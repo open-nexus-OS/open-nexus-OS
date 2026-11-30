@@ -259,8 +259,10 @@ fn take_home(
     }
     let state = ipc.rec.thread().call.take();
     if let Some(state) = state {
+        // The server's share is not known here (its answer waited in the queue): a call
+        // collected this way is never counted as trivial.
         let ns = ipc.timer.now().saturating_sub(state.started_ns);
-        crate::ipc_stats::record_call_round_trip(usize::from(state.hart), ns);
+        crate::ipc_stats::record_call_round_trip(usize::from(state.hart), ns, u64::MAX);
     }
     Ok(Outcome::Done(total))
 }
@@ -287,6 +289,7 @@ pub(super) fn complete_call_waiter_if_any(
     pid: crate::task::Pid,
     endpoint: ipc::EndpointId,
     now: u64,
+    served_ns: u64,
 ) {
     use crate::sched::record::Thread;
     let Some(rec) = crate::sched::record::get(pid) else {
@@ -319,7 +322,7 @@ pub(super) fn complete_call_waiter_if_any(
     crate::ipc_stats::record_call_in_regs();
     if let Some(state) = thread.call.take() {
         let ns = now.saturating_sub(state.started_ns);
-        crate::ipc_stats::record_call_round_trip(usize::from(state.hart), ns);
+        crate::ipc_stats::record_call_round_trip(usize::from(state.hart), ns, served_ns);
     }
     crate::task::completion::complete_in_frame(rec.frame_mut(), len, regs);
 }

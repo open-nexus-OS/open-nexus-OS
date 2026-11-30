@@ -84,9 +84,10 @@ pub(crate) fn stage_idle_reentry_frame(frame: &mut crate::trap::TrapFrame) {
 /// this hart's `HartLocal` slot and the guard is dropped BEFORE the sret
 /// path runs. No lock is ever held across a context switch.
 ///
-/// Boot hart: also drives the timer-cap/IRQ backstop and IPC deadline
-/// delivery while idle (v1: PLIC + timer-cap delivery stay boot-owned).
-/// Secondary harts: WFI idle; woken by resched IPIs and their own timer.
+/// Every hart delivers what is due on it while idle — the deadline walk, the timer caps, the
+/// lines — without the kernel lock (TASK-0330 P4, `idle::deliver`); the boot hart also carries
+/// the heartbeat, the watchdog, the liveness witness and memory pressure. WFI idle; woken by
+/// resched IPIs, its lines and its own timer.
 /// Iterations of the hart-speed loop: two instructions each, a few milliseconds once per hart.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 const SPEED_LOOP_ITERS: u64 = 1_000_000;
@@ -231,35 +232,37 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
             .flatten()
             .map(|pid| dispatch_unlocked(cpu, pid).ok_or(pid))
         });
+        // The task the unlocked path picked or stole and its record could not start.
+        let pre_picked = fast.and_then(Result::err);
         let attempt = if let Some(Ok(staged)) = fast {
             Attempt::Switch(staged)
-        } else if fast.is_none() && !idle::lock_due(cpu) {
-            // TASK-0363 P6/P4: nothing picked, nothing stolen, nothing due — no deadline, no
-            // timer cap, no stashed line (and on the boot hart no pressure, no heartbeat) — so
-            // no kernel lock: sleep.
-            Attempt::Idle
-        } else if fast.is_none() && idle::caps_due_alone(cpu) {
-            // TASK-0330 P4: timer caps alone are due — typically ones a task armed here
-            // (windowd's pacer, a driver's poll). This hart delivers them under their own
-            // locks, then looks again: the woken task may be its own.
-            let fired = crate::trap::deliver_timers().unwrap_or(0);
-            idle::note_walk(cpu, true, fired);
+        } else if pre_picked.is_none() && idle::deliver_due(cpu) && idle::deliver(cpu) {
+            // TASK-0330 P4 (ADR-0102): nothing picked, something due — a deadline, a timer cap,
+            // a stashed line, the boot hart's heartbeat — delivered without the kernel lock, each
+            // part under its objects' own locks, interrupts masked; and it delivered something.
+            // Look again before sleeping (TASK-0363 P4): a delivery that woke a task homed here
+            // sends no IPI, and a hart that slept on it ran it at its next heartbeat (late_idle
+            // 2 -> 859, board 2026-11-16T14-46-46). A delivery that found nothing falls through
+            // to the sleep, whose arm is this hart's own floor (`idle::deliver`).
             Attempt::Retry
+        } else if !idle::lock_due(cpu, pre_picked.is_some()) {
+            // TASK-0363 P6/P4: nothing picked, nothing stolen, nothing due, and on the boot hart
+            // no pressure, no witness look, no stall — so no kernel lock: sleep.
+            Attempt::Idle
         } else {
-            let pre_picked = fast.and_then(Result::err);
-            // The idle loop's holds by what they are for (`KINIT: bkl idle split`).
-            let holder = match (pre_picked, cpu.is_boot()) {
-                (Some(_), _) => crate::lock_share::IDLE,
-                (None, true) => crate::lock_share::IDLE_DELIVER,
-                (None, false) => crate::lock_share::IDLE_DUE,
+            // The idle loop's residual holds by what they are for (`KINIT: idle delivery`): the
+            // pick the record cannot dispatch, else the boot hart's stall, witness or pressure.
+            let holder = if pre_picked.is_some() {
+                crate::lock_share::IDLE
+            } else {
+                crate::lock_share::IDLE_DELIVER
             };
             let Ok(mut kernel) = crate::trap::KernelGuard::acquire_as(holder) else {
                 // Runtime not installed yet — nothing to schedule.
                 core::hint::spin_loop();
                 continue;
             };
-            let (scheduler, tasks, router, spaces, timer, hart_timers, waitsets, fences) =
-                kernel.parts();
+            let (scheduler, tasks, router, spaces, timer, _, _, _) = kernel.parts();
             // Where this hold stands, for a stall line (`KINIT: bkl stall`, `smp::tlb`'s tags).
             let stage =
                 |n| crate::smp::tlb::note_activity(cpu, crate::smp::tlb::ACT_IDLE_LOCKED, n);
@@ -274,6 +277,12 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
             {
                 crate::liveness::dump_snapshot(tasks, timer.now());
                 panic!("watchdog: no progress");
+            }
+
+            // ADR-0085: a memory level or a swap notice for its sink — under the lock, which the
+            // idle loop takes for it alone (rare); before the pick, which may find the sink.
+            if cpu.is_boot() && crate::mm::pressure_endpoint::pending() {
+                crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
             }
 
             // The task the unlocked path picked or stole and could not start, else the own
@@ -389,77 +398,20 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
                         }
                     }
                 }
-            } else if cpu.is_boot() {
-                // Reactive idle delivery (nothing runnable): fired timer caps,
-                // pending device IRQs, and elapsed IPC deadlines would
-                // otherwise be missed here — the async handlers only act on
-                // U-mode interrupts. v1: boot-hart-owned (PLIC contexts and
-                // timer-cap delivery move per-hart in A6/A7).
-                // TASK-0363 P6: the one gated deadline walk first (every kind, skipped while
-                // nothing is due), then the events — whose re-arm reads the walk's exact gate.
-                stage(4);
-                let now = timer.now();
-                idle::note_delivery(now);
-                let t_walk = riscv::register::time::read() as u64;
-                let due = idle::timed_due(now);
-                let woke = crate::syscall::api::expire_deadlines(
-                    now, tasks, router, scheduler, waitsets, fences,
-                );
-                let t_events = riscv::register::time::read() as u64;
-                crate::lock_share::record_deliver(
-                    crate::lock_share::DeliverPart::DeadlineWalk,
-                    t_walk,
-                    t_events.saturating_sub(t_walk),
-                );
-                stage(5);
-                let fired =
-                    crate::trap::process_expired_timers(timer, hart_timers, router, scheduler);
-                idle::note_walk(cpu, due, woke + fired);
-                crate::irq::dispatch_external(router, tasks, scheduler);
-                if crate::mm::pressure_endpoint::pending() {
-                    crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
-                }
-                crate::lock_share::record_deliver(
-                    crate::lock_share::DeliverPart::Events,
-                    t_events,
-                    (riscv::register::time::read() as u64).saturating_sub(t_events),
-                );
-                // TASK-0324 P5-a liveness witness (ADR-0062): the watchdog above measures the
-                // PROGRESS EPOCH, which every trap bumps — a timer tick included — so it cannot
-                // tell a wedged fleet from one that waits quietly. This check names the wedge:
-                // no task dispatched since the last sample, every online hart idle, and at least
-                // one task blocked. Once per boot, FAIL-shaped so the harness gate fails the lane.
-                stage(6);
-                #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-                crate::liveness::quiet_stall_witness(cpu, tasks, now);
-                // Look again before sleeping (TASK-0363 P4): a delivery that woke a task homed
-                // here — the display and input drivers live on this hart — sends no IPI, and a
-                // hart that slept on it ran it at its next heartbeat (late_idle 2 -> 859, board
-                // 2026-11-16T14-46-46). The look finds nothing due and sleeps when nothing woke.
-                Attempt::Retry
-            } else if crate::irq::has_stash(cpu) {
-                // RFC-0118: a line this hart claimed while it was idle (its driver is homed
-                // here) is delivered under the lock held now; the driver it woke is on this
-                // hart's queue, so look again instead of sleeping.
-                stage(7);
-                crate::irq::dispatch_external(router, tasks, scheduler);
-                Attempt::Retry
-            } else if idle::timed_due(timer.now()) {
-                // TASK-0363 P6: a deadline or a timer cap is due — typically one a task that
-                // blocked or armed here set this hart's timer for (windowd's pacer, a driver's
-                // poll): this hart delivers it, the boot hart may be asleep. Then look again:
-                // the woken task may be this hart's.
-                stage(8);
-                let now = timer.now();
-                let woke = crate::syscall::api::expire_deadlines(
-                    now, tasks, router, scheduler, waitsets, fences,
-                );
-                let fired =
-                    crate::trap::process_expired_timers(timer, hart_timers, router, scheduler);
-                idle::note_walk(cpu, true, woke + fired);
-                Attempt::Retry
             } else {
-                Attempt::Idle
+                // Nothing picked: only the boot hart's own reasons took the lock (a pre-pick is
+                // always picked). TASK-0324 P5-a liveness witness (ADR-0062): the watchdog above
+                // measures the PROGRESS EPOCH, which every trap bumps — a timer tick included — so
+                // it cannot tell a wedged fleet from one that waits quietly. This check names the
+                // wedge: no task dispatched since the last sample, every online hart idle, and at
+                // least one task blocked. Asked for by the delivery's atomic sample
+                // (`idle::deliver`); once per boot, FAIL-shaped so the harness gate fails the lane.
+                stage(4);
+                if idle::take_witness() {
+                    crate::liveness::quiet_stall_witness(cpu, tasks, timer.now());
+                }
+                // Look again: the pressure dispatch may have woken a task homed here.
+                Attempt::Retry
             }
         }; // BKL guard drops HERE — before any context switch (A2b invariant).
 

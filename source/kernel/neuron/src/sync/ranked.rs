@@ -14,7 +14,8 @@
 //!   refusals reaching a panic); the order rule itself in `lock_rank`
 //! PUBLIC API: RankedLock::new(), set_key(), lock(), try_lock(), RankedGuard, holds_none()
 //! INVARIANTS: interrupts are off before the take and until the guard is gone; the hart's held
-//!   ranks are touched with interrupts off only; a refusal panics before the hart waits.
+//!   ranks are touched with interrupts off only; a refusal panics before the hart waits; a
+//!   waiter that missed reads the lock word and tries the take only when it reads free.
 //! ADR: docs/adr/0102-a-thread-blocks-in-two-steps-and-a-waker-never-waits-ipc-leaves-the-kernel-lock.md
 
 use core::ops::{Deref, DerefMut};
@@ -60,8 +61,13 @@ impl<T> RankedLock<T> {
         ranks::ask(self.class, self.key(), true);
         let mut spin: Option<Spin> = None;
         let guard = loop {
-            if let Some(guard) = self.inner.try_lock() {
-                break guard;
+            // The first attempt takes; after a miss the hart reads the word and tries only when it
+            // reads free (test-and-test-and-set): a CAS asks for the line, and a waiter's CAS
+            // every turn starved an LR/SC beside the held word (board, cycle 5).
+            if spin.is_none() || !self.inner.is_locked() {
+                if let Some(guard) = self.inner.try_lock() {
+                    break guard;
+                }
             }
             if spin.is_none() {
                 spin = Some(Spin::begin(self as *const Self as usize));

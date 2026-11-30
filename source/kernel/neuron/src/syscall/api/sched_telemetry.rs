@@ -65,7 +65,7 @@ pub(super) fn sched_telemetry_op(
             );
             let (
                 sweep_us,
-                sweep_tasks,
+                sweep_looked,
                 sweep_calls,
                 sweep_mean_us,
                 sweep_skipped,
@@ -74,12 +74,13 @@ pub(super) fn sched_telemetry_op(
             ) = crate::trap::budgets::sweep_report();
             log_info!(
                 target: "smp",
-                "KINIT: sweep bring-up max={}us tasks={} calls={} mean={}us skipped={} wakes={} wakeus={}",
+                "KINIT: sweep bring-up max={}us looked={} calls={} mean={}us skipped={} busy={} wakes={} wakeus={}",
                 sweep_us,
-                sweep_tasks,
+                sweep_looked,
                 sweep_calls,
                 sweep_mean_us,
                 sweep_skipped,
+                crate::trap::budgets::sweep_busy(),
                 sweep_wakes,
                 sweep_wake_us
             );
@@ -288,16 +289,19 @@ pub(super) fn sched_telemetry_op(
             log_info!(target: "ipc", "KINIT: ipc sends by hart {:?}", by_hart);
             // TASK-0330 P2: the call budget on every hart, from the calls made there.
             let (fastest, mean, calls) = crate::ipc_stats::call_round_trips_us();
+            let (trivial, trivial_n) = crate::ipc_stats::trivial_round_trips_us();
             log_info!(
                 target: "ipc",
-                "KINIT: ipc call rt by hart (fastest_us={:?} mean_us={:?} n={:?})",
+                "KINIT: ipc call rt by hart (fastest_us={:?} mean_us={:?} n={:?} trivial_fastest_us={:?} trivial_n={:?})",
                 fastest,
                 mean,
-                calls
+                calls,
+                trivial,
+                trivial_n
             );
             let (
                 sweep_us,
-                sweep_tasks,
+                sweep_looked,
                 sweep_calls,
                 sweep_mean_us,
                 sweep_skipped,
@@ -306,12 +310,13 @@ pub(super) fn sched_telemetry_op(
             ) = crate::trap::budgets::sweep_report();
             log_info!(
                 target: "smp",
-                "KINIT: sweep steady max={}us tasks={} calls={} mean={}us skipped={} wakes={} wakeus={}",
+                "KINIT: sweep steady max={}us looked={} calls={} mean={}us skipped={} busy={} wakes={} wakeus={}",
                 sweep_us,
-                sweep_tasks,
+                sweep_looked,
                 sweep_calls,
                 sweep_mean_us,
                 sweep_skipped,
+                crate::trap::budgets::sweep_busy(),
                 sweep_wakes,
                 sweep_wake_us
             );

@@ -322,11 +322,12 @@ pub(super) fn send(ipc: &Ipc<'_>, args: &Args, lends: bool) -> IpcResult {
                     let pid = task::Pid::from_raw(waiter);
                     // A committed `ipc_call` waiter is finished HERE when the reply fits the
                     // return registers (TASK-0054C P4a); anything longer stays queued.
+                    // How long this sender worked since it took its last message: a server's
+                    // share of the call it answers (`ipc_stats`: a trivial call's round trip).
+                    let now = ipc.timer.now();
+                    let served_ns = now.saturating_sub(ipc.rec.received_ns());
                     super::ipc_call::complete_call_waiter_if_any(
-                        ipc.router,
-                        pid,
-                        endpoint,
-                        ipc.timer.now(),
+                        ipc.router, pid, endpoint, now, served_ns,
                     );
                     let here = crate::smp::cpu_current_id();
                     let cross = crate::sched::record::get(pid).is_some_and(|r| r.home() != here);

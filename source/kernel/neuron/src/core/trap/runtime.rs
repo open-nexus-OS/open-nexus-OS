@@ -13,6 +13,7 @@
 //! ADR: docs/adr/0016-kernel-libs-architecture.md
 
 use super::*;
+use crate::sync::cache_line::CacheLine;
 
 /// Identifier selecting a trap domain (e.g. syscall table) for a task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -51,21 +52,18 @@ static_assertions::assert_impl_all!(TrapRuntime: Send, Sync);
 // Keep runtime state in a single global slot.
 static TRAP_RUNTIME: Mutex<Option<TrapRuntime>> = Mutex::new(None);
 
-// TASK-0277 (A2a): the kernel "big lock" (BKL). Every materialization of
-// `&mut` kernel subsystem references from `KernelHandles` happens under this
-// lock, held for the FULL duration of use (via `KernelGuard`), not just for
-// the pointer copy. Tier 1 of the lock hierarchy: BKL -> per-CPU run-queue
-// locks -> leaf atomics; never acquire the BKL while holding a run-queue lock.
-static KERNEL_LOCK: crate::sync::spin_irq::SpinIrqLock<()> =
-    crate::sync::spin_irq::SpinIrqLock::new(());
+// TASK-0277 (A2a): the kernel "big lock" (BKL). Every materialization of `&mut` kernel
+// subsystem references from `KernelHandles` happens under this lock, held for the FULL duration
+// of use (via `KernelGuard`), not just for the pointer copy. Tier 1 of the lock hierarchy: BKL
+// -> per-CPU run-queue locks -> leaf atomics; never acquire the BKL while holding a run-queue
+// lock. Each of its words owns a cache line (TASK-0330 P4, `#[used]`: `sync::cache_line`).
+#[used]
+static KERNEL_LOCK: CacheLine<crate::sync::spin_irq::SpinIrqLock<()>> =
+    CacheLine::new(crate::sync::spin_irq::SpinIrqLock::new(()));
 
 /// RAII access to the kernel subsystems: holds the BKL until dropped and
-/// materializes the `&mut` set from the installed handles.
-///
-/// A2 migration note: while the boot-hart gate is still in place this lock is
-/// uncontended scaffolding; it becomes load-bearing when secondary harts
-/// start serving syscalls (A3). Guards must NEVER be held across a context
-/// switch that leaves via `sret` (A2b invariant).
+/// materializes the `&mut` set from the installed handles. Guards must NEVER be held across a
+/// context switch that leaves via `sret` (A2b invariant).
 pub(crate) struct KernelGuard {
     _bkl: crate::sync::spin_irq::SpinIrqGuard<'static, ()>,
     pub(super) handles: KernelHandles,
@@ -91,12 +89,16 @@ impl Drop for KernelGuard {
 /// How often the kernel lock was taken (written under it) — a waiter reads it before and
 /// after its wait to learn how often it was passed over.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-static LOCK_TAKES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[used]
+static LOCK_TAKES: CacheLine<core::sync::atomic::AtomicU64> =
+    CacheLine::new(core::sync::atomic::AtomicU64::new(0));
 
 /// Who took the kernel lock last: `(cpu + 1) << 16 | holder` (written under it) — what a waiter
 /// names when a hold stalls (`budgets::watch_stall`).
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-static LOCK_HOLDER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+#[used]
+static LOCK_HOLDER: CacheLine<core::sync::atomic::AtomicUsize> =
+    CacheLine::new(core::sync::atomic::AtomicUsize::new(0));
 
 /// The CPU that took the kernel lock last and what for (`lock_share`'s holder id).
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -109,23 +111,21 @@ impl KernelGuard {
     /// Takes the lock for `holder` (`lock_share`: a syscall number or a trap kind). Every take
     /// names its holder; there is no unnamed take.
     pub(crate) fn acquire_as(holder: usize) -> Result<Self, RuntimeKernelAccessFailure> {
-        // A3: every hart serves the runtime; exclusion comes from the BKL,
-        // not from a boot-hart gate.
-        // Bounded contention probe: long acquisition spins are the smoking
-        // gun for cross-hart BKL contention inflating IPC round-trips.
+        // A3: every hart serves the runtime; the BKL excludes. The wait is timed: a long spin
+        // is cross-hart contention inflating IPC round-trips.
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
         let t0 = riscv::register::time::read() as u64;
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
         let takes_before = LOCK_TAKES.load(core::sync::atomic::Ordering::Relaxed);
-        // P2 soft-realtime preference: cpu0 carries the pinned display/input
-        // chain (service_topology::affinity_for), so it gets RIGHT OF WAY at
-        // the BKL — while cpu0 is waiting, other harts back off before
-        // acquiring, letting cpu0 take the next release instead of joining a
-        // convoy. Bounded (backoff limit) so background harts cannot starve.
+        // P2 soft-realtime preference: cpu0 carries the pinned display/input chain
+        // (service_topology::affinity_for), so it gets RIGHT OF WAY at the BKL — while cpu0 is
+        // waiting, other harts back off before acquiring, letting cpu0 take the next release
+        // instead of joining a convoy. Bounded (backoff limit) so background harts cannot starve.
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
         let (bkl, deferred) = {
             use core::sync::atomic::{AtomicBool, Ordering};
-            static CPU0_WAITING: AtomicBool = AtomicBool::new(false);
+            #[used]
+            static CPU0_WAITING: CacheLine<AtomicBool> = CacheLine::new(AtomicBool::new(false));
             let me = crate::smp::cpu_current_id();
             let is_cpu0 = me.is_boot();
             if is_cpu0 {
@@ -150,8 +150,12 @@ impl KernelGuard {
                     core::hint::spin_loop();
                     continue;
                 }
-                if let Some(guard) = KERNEL_LOCK.try_lock() {
-                    break guard;
+                // The first attempt takes; after a miss, a CAS only when the word reads free
+                // (TTAS): a waiter's CAS each turn starved an LR/SC on its line (board, cycle 5).
+                if tag_before.is_none() || !KERNEL_LOCK.is_locked() {
+                    if let Some(guard) = KERNEL_LOCK.try_lock() {
+                        break guard;
+                    }
                 }
                 if tag_before.is_none() {
                     tag_before = Some(crate::smp::tlb::swap_activity(
@@ -159,14 +163,9 @@ impl KernelGuard {
                         holder,
                     ));
                 }
-                // A hart waiting for the BKL holds no kernel state: service a
-                // pending TLB shootdown right here. Acks are otherwise
-                // trap-driven and this spin masks interrupts, so a
-                // BKL-HELD shootdown (ASID-pool recycle on a spawn storm)
-                // waited 400 ms on a hart that was waiting on the BKL —
-                // `tlb shootdown ack timeout` panics in interactive boots
-                // (2026-09-08, surfaced once the user-fault dump no longer
-                // masked the window).
+                // A hart waiting for the BKL holds no kernel state and spins masked: it answers a
+                // pending TLB shootdown right here (a BKL-held shootdown on a spawn storm waited
+                // 400 ms on a BKL waiter — `tlb shootdown ack timeout`, 2026-09-08).
                 let _ = crate::smp::tlb::poll_mailbox(me);
                 core::hint::spin_loop();
             };
@@ -374,9 +373,13 @@ pub fn dispatch_tick_arm(delta_cycles: u64) {
     let armed = armed_slot().load(Ordering::Relaxed);
     let pending = (armed != 0).then(|| crate::hal::platform::ns_to_ticks(armed));
     let tick = pending.filter(|&d| d > now && d < tick).unwrap_or(tick);
-    let own = match own_floor_ns() {
-        u64::MAX => u64::MAX,
-        ns => crate::hal::platform::ns_to_ticks(ns),
+    // Without waiting for a walk: a dispatch's arm runs under a thread hold
+    // (`sched::reserve::runs` inside a wake or a block's commit), and a walk that waits for
+    // that thread would never let a waiting read end. A walk running reads as "due now".
+    let own = match own_floor_ns_now() {
+        None => now,
+        Some(u64::MAX) => u64::MAX,
+        Some(ns) => crate::hal::platform::ns_to_ticks(ns),
     };
     let at = crate::deadline_rule::dispatch_arm(now, tick, own);
     let before = crate::smp::tlb::swap_activity(crate::smp::tlb::ACT_TIMER_ARM, 0);
@@ -569,6 +572,14 @@ pub(crate) fn selftest_edt_probe(timer: &dyn Timer) -> bool {
 pub(crate) fn own_floor_ns() -> u64 {
     let global = super::own_deadlines::blocked_gate().min(crate::timer::next_cap_ns());
     super::own_deadlines::floor(crate::smp::cpu_current_id().as_index()).max(global)
+}
+
+/// [`own_floor_ns`] without waiting for a walk (TASK-0330 P4): `None` while one runs.
+#[cfg(all(target_arch = "riscv64", target_os = "none", feature = "timer_irq"))]
+pub(crate) fn own_floor_ns_now() -> Option<u64> {
+    let global = super::own_deadlines::blocked_gate_now()?.min(crate::timer::next_cap_ns());
+    let own = super::own_deadlines::floor_now(crate::smp::cpu_current_id().as_index())?;
+    Some(own.max(global))
 }
 
 /// After a delivery (`timer_events`), at `now`: ADR-0052 — this hart's armed deadline was

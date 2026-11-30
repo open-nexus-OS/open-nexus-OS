@@ -26,7 +26,6 @@ use crate::{
 };
 use core::slice;
 
-use crate::deadline_rule::{deadline_verdict, DeadlineVerdict};
 use crate::task::BlockReason;
 
 // Mechanical split of the former single-file api.rs (TASK: god-file split).
@@ -34,6 +33,9 @@ use crate::task::BlockReason;
 // below; submodule-private helpers are widened to pub(super) only.
 mod caps;
 pub(crate) use caps::CAP_TRANSFER_REPLACE_DEAD;
+/// TASK-0363 P6 / TASK-0330 P4: THE deadline walk, without the kernel lock and the task table.
+mod deadline_walk;
+pub(crate) use deadline_walk::expire_deadlines;
 mod eof_scan;
 mod exec;
 mod exec_copy;
@@ -245,128 +247,12 @@ fn park_hart_or_self_wake(
 }
 
 /// The deadline walk at a scheduling transition (`yield`, a blocking receive, a waitset's
-/// wait). O(tasks), and each expiry wakes a task: its cost is attributed apart
-/// (`trap::budgets::record_sweep`) and gated — skipped while `now` is before the earliest
+/// wait). O(timed waiters), and each expiry wakes a task: its cost is attributed apart
+/// (`trap::budgets::record_sweep`) and gated — skipped while the clock is before the earliest
 /// pending deadline (`trap::own_deadlines::blocked_gate`; `sync::noted_bound` proves that
 /// cannot lose a wakeup beside a thread blocking under no kernel lock).
 fn wake_expired_blocked(ctx: &mut Context<'_>) {
-    let now = ctx.timer.now();
-    let _ = expire_deadlines(now, ctx.tasks, ctx.router, ctx.scheduler, ctx.waitsets, ctx.fences);
-}
-
-/// THE deadline walk (TASK-0363 P6): every blocked task whose receive, send, waitset or fence
-/// deadline has passed is taken out of its wait and woken — from a scheduling syscall, the timer
-/// interrupt and the idle hart alike (before: three copies, two of which knew only IPC, and the
-/// idle hart walked every task on every turn). Skipped while `now` is before the gate. Each
-/// hart's own floor is recomputed with it (TASK-0363 P8). Returns how many tasks it woke.
-pub(crate) fn expire_deadlines(
-    now: u64,
-    tasks: &mut task::TaskTable,
-    router: &ipc::Router,
-    scheduler: &mut Scheduler,
-    waitsets: &crate::waitset::WaitsetTable,
-    fences: &crate::fence::FenceTable,
-) -> usize {
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    if now < crate::trap::own_deadlines::blocked_gate() {
-        crate::trap::budgets::record_sweep_skipped();
-        return 0;
-    }
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    let sweep_t0 = riscv::register::time::read() as u64;
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    crate::trap::own_deadlines::begin(crate::trap::own_deadlines::Kind::Blocked);
-    let len = tasks.len();
-    // Wake-half attribution (see `budgets::SWEEP_MAX_WAKES`): counted only on
-    // tasks that actually expired, so a quiet sweep pays nothing for it.
-    let mut wakes = 0usize;
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    let mut wake_ticks = 0u64;
-    for pid_usize in 0..len {
-        let pid = task::Pid::from_raw(pid_usize as u32);
-        let Some(t) = tasks.task(pid) else {
-            continue;
-        };
-        // One hold of its thread lock reads what it waits for, where, and whether it is
-        // blocked already: a thread blocks under no kernel lock (ADR-0102), beside this walk.
-        let Some((reason, blocked_on, blocked)) = t.waiting() else {
-            continue;
-        };
-        // The decision is `deadline_rule` (host-tested); this loop only acts on it. Every
-        // deadline still pending is noted: the earliest is the gate above after this walk, and
-        // its hart's own floor — exact, with what blocks beside the walk kept
-        // (`sync::noted_bound`).
-        let verdict = deadline_verdict(reason.and_then(BlockReason::deadline_ns), now, blocked);
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        if let Some(d) = verdict.pending() {
-            use crate::trap::own_deadlines as own;
-            own::note(own::Kind::Blocked, blocked_on.as_index(), d);
-        }
-        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
-        let _ = blocked_on;
-        if verdict != DeadlineVerdict::Expired {
-            continue;
-        }
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        let arm_t0 = riscv::register::time::read() as u64;
-        // A deadline delivered late names itself (the first few of a boot): how late, by
-        // which hart, for a task that blocked on which — the hart whose timer was armed for it.
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        {
-            const LATE_NS: u64 = 2_000_000;
-            const NAMED: usize = 8;
-            static LATE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-            let late = now.saturating_sub(reason.and_then(BlockReason::deadline_ns).unwrap_or(now));
-            if late >= LATE_NS && LATE.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < NAMED {
-                log_info!(
-                    target: "smp",
-                    "KINIT: deadline late (pid={} late_us={} by=cpu{} blocked_on=cpu{})",
-                    pid.as_raw(),
-                    late / 1_000,
-                    crate::smp::cpu_current_id().as_index(),
-                    blocked_on.as_index()
-                );
-            }
-        }
-        // Take the timed-out waiter out of what it waits on, then wake it (it returns
-        // `TimedOut` on re-entry).
-        match reason {
-            Some(BlockReason::IpcRecv { endpoint, .. }) => {
-                let _ = router.remove_recv_waiter(endpoint, pid.as_raw());
-            }
-            Some(BlockReason::IpcSend { endpoint, .. }) => {
-                let _ = router.remove_send_waiter(endpoint, pid.as_raw());
-            }
-            Some(BlockReason::Waitset { ws_id, .. }) => {
-                // Every member lists it (a receiver's and a sender's): the members are copied
-                // out, the endpoints visited without the waitset's lock.
-                let mut buf = [0u32; crate::waitset::MAX_WAITSET_MEMBERS];
-                let n = waitsets.members(crate::waitset::WaitsetId(ws_id), &mut buf).unwrap_or(0);
-                sync_objects::deregister_members(router, &buf[..n], pid.as_raw());
-            }
-            Some(BlockReason::Fence { fence_id, .. }) => {
-                fences.remove_waiter(crate::fence::FenceId(fence_id), pid.as_raw());
-            }
-            _ => {}
-        }
-        observe_wake_outcome(tasks.wake(pid, scheduler));
-        wakes += 1;
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        {
-            wake_ticks += (riscv::register::time::read() as u64).saturating_sub(arm_t0);
-        }
-    }
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    {
-        crate::trap::own_deadlines::publish(crate::trap::own_deadlines::Kind::Blocked);
-        crate::trap::budgets::record_sweep(
-            (riscv::register::time::read() as u64).saturating_sub(sweep_t0),
-            len,
-            wakes,
-            wake_ticks,
-        );
-    }
-    wakes
+    let _ = expire_deadlines(ctx.router, ctx.waitsets, ctx.fences);
 }
 
 /// Registers the default set of syscall handlers.
@@ -576,16 +462,12 @@ fn sys_boot_handoff(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
 /// for the byte-level interleave corruption that `sys_debug_putc`'s lock-free path produced.
 /// Args: (ptr, len). Over-long lines are clamped, not rejected.
 fn sys_debug_write(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    const MAX_DEBUG_WRITE: usize = 1024;
-    let ptr = args.get(0);
-    let len = core::cmp::min(args.get(1), MAX_DEBUG_WRITE);
-    if len == 0 {
-        return Ok(0);
+    // The pages committed first (a lazy page, a swapped one), then the body of the entry before
+    // the lock (`ipc_ctx::console_write`): whole lines per task, like `debug_putc`.
+    let len = core::cmp::min(args.get(1), ipc_ctx::MAX_DEBUG_WRITE);
+    if len != 0 {
+        ensure_user_range(ctx, args.get(0), len, UserAccess::Read)?;
     }
-    ensure_user_range(ctx, ptr, len, UserAccess::Read)?;
-    // SAFETY: `ensure_user_range` proved [ptr, ptr+len) mapped readable in the caller's space.
-    let bytes = unsafe { slice::from_raw_parts(ptr as *const u8, len) };
-    // TASK-0333 6f-3: whole lines per task, like `debug_putc` (the hart funnel orders the harts).
-    crate::hal::console_line::task_write(ctx.tasks.current_pid().as_raw(), bytes);
-    Ok(len)
+    let out = ipc_ctx::console_write(&ctx.ipc()?, args);
+    ipc_ctx::locked(ctx, out)
 }

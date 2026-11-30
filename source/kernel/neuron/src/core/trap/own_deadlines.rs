@@ -19,13 +19,17 @@
 //! INVARIANTS: every bound here is a `noted_bound::Bound` — lowered by the block, inside the
 //!   hold of the thread lock that makes the wait visible to the walk (`task::wake::
 //!   prepare_block`, under no kernel lock since TASK-0330 P2), or by the arm; set exact by the
-//!   walk, of which one runs at a time (the kernel lock's). A bound too low costs a look, one
-//!   too high would lose an expiry: a read beside a walk waits for it, so a reader holds no lock
-//!   the walk takes and never reads from inside the walk. A deadline belongs to
-//!   the hart it was armed on, wherever its task runs later.
+//!   walk, of which one runs at a time — by its kind's sequence ([`try_begin`]; TASK-0330 P4:
+//!   any hart's, a hart that finds one running walks nothing). A bound too low costs a look,
+//!   one too high would lose an expiry: a read beside a walk waits for it, so a reader holds no
+//!   ranked lock (asserted) and never reads from inside the walk (a walk masks its hart's
+//!   interrupts). A walk's result becomes the bounds as its guard drops — no walk ends with
+//!   the bounds cleared and its result unpublished. A deadline belongs to the hart it was armed
+//!   on, wherever its task runs later.
 
+use crate::sync::cache_line::CacheLine;
 use crate::sync::hart_table::{HartTable, SizeError};
-use crate::sync::noted_bound::{Bound, Walks};
+use crate::sync::noted_bound::{self, Bound, Walks};
 
 /// What a deadline is of.
 #[derive(Clone, Copy)]
@@ -40,11 +44,18 @@ static BLOCKED: HartTable<Bound> = HartTable::new(Bound::new());
 static CAPS: HartTable<Bound> = HartTable::new(Bound::new());
 /// The earliest deadline of any blocked task: the walk's gate.
 static ALL_BLOCKED: Bound = Bound::new();
-static BLOCKED_WALKS: Walks = Walks::new();
-static CAP_WALKS: Walks = Walks::new();
+/// Each sequence on a line of its own (TASK-0330 P4): `CAP_WALKS` shared one with the kernel
+/// lock, whose waiters' CAS starved the begin inside the timer table's hold (board, cycle 5).
+#[used]
+static BLOCKED_WALKS: CacheLine<Walks> = CacheLine::new(Walks::new());
+#[used]
+static CAP_WALKS: CacheLine<Walks> = CacheLine::new(Walks::new());
 
-/// Sizes the floors for a machine of `harts` CPUs (`smp::size_for_machine`).
+/// Sizes the floors for a machine of `harts` CPUs (`smp::size_for_machine`), on the boot hart
+/// after the platform is parsed — where the line the sequences are padded to is checked too.
 pub fn size(harts: usize) -> Result<(), SizeError> {
+    #[cfg(target_os = "none")]
+    crate::sync::cache_line::check_platform();
     BLOCKED.size(harts, Bound::new)?;
     CAPS.size(harts, Bound::new)
 }
@@ -83,30 +94,49 @@ pub fn lower(kind: Kind, cpu: usize, ns: u64) {
     }
 }
 
-/// A walk over every pending deadline of `kind` starts: [`note`] each, then [`publish`]. One
-/// walk of a kind at a time.
-pub fn begin(kind: Kind) {
-    walks(kind).begin();
+/// A walk over every pending deadline of a kind, from [`try_begin`]: [`Walk::note`] each, then
+/// [`Walk::publish`] (or the drop, which publishes too).
+#[must_use = "the walk publishes and ends when it drops"]
+pub struct Walk {
+    kind: Kind,
+    /// The kind's sequence, odd while this guard lives; dropped after [`Walk`]'s own drop
+    /// published, so a read never meets the bounds cleared and the walk over.
+    _seq: noted_bound::Walk<'static>,
+}
+
+/// A walk over every pending deadline of `kind` starts, its bounds cleared — unless one runs
+/// (`None`: walk nothing, the running walk began after the caller's stable read of its gate and
+/// reads its clock after it began, so it expires what was due to the caller).
+pub fn try_begin(kind: Kind) -> Option<Walk> {
+    let seq = walks(kind).try_begin()?;
     for f in table(kind).iter().chain(all(kind)) {
         f.clear();
     }
+    Some(Walk { kind, _seq: seq })
 }
 
-/// The walk found `ns` pending on `cpu`.
-pub fn note(kind: Kind, cpu: usize, ns: u64) {
-    slot(kind, cpu).note(ns);
-    if let Some(all) = all(kind) {
-        all.note(ns);
+impl Walk {
+    /// The walk found `ns` pending on `cpu`.
+    pub fn note(&self, cpu: usize, ns: u64) {
+        slot(self.kind, cpu).note(ns);
+        if let Some(all) = all(self.kind) {
+            all.note(ns);
+        }
+    }
+
+    /// The walk is complete: its exact bounds, and what waiters noted since it began, are the
+    /// bounds; then the next walk may begin.
+    pub fn publish(self) {
+        drop(self);
     }
 }
 
-/// The walk is complete: its exact bounds, and what waiters noted since it began, are the
-/// bounds.
-pub fn publish(kind: Kind) {
-    for f in table(kind).iter().chain(all(kind)) {
-        f.publish();
+impl Drop for Walk {
+    fn drop(&mut self) {
+        for f in table(self.kind).iter().chain(all(self.kind)) {
+            f.publish();
+        }
     }
-    walks(kind).end();
 }
 
 /// `cpu`'s own floor: the earliest of its blocked tasks' and its timer caps' deadlines
@@ -120,4 +150,15 @@ pub fn floor(cpu: usize) -> u64 {
 /// (`u64::MAX`: none). The walk is skipped while the clock is before it.
 pub fn blocked_gate() -> u64 {
     BLOCKED_WALKS.stable(|| ALL_BLOCKED.get())
+}
+
+/// [`floor`] without waiting for a walk (`noted_bound::Walks::peek`): `None` while one runs.
+pub fn floor_now(cpu: usize) -> Option<u64> {
+    let blocked = BLOCKED_WALKS.peek(|| slot(Kind::Blocked, cpu).get())?;
+    Some(blocked.min(CAP_WALKS.peek(|| slot(Kind::Cap, cpu).get())?))
+}
+
+/// [`blocked_gate`] without waiting for a walk: `None` while one runs.
+pub fn blocked_gate_now() -> Option<u64> {
+    BLOCKED_WALKS.peek(|| ALL_BLOCKED.get())
 }

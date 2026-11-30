@@ -8,15 +8,17 @@
 //! device's runs enter here too: the caller's address space and the memory object are behind
 //! their own locks as well; since P4 the copies into and out of an object (`vmo_write`,
 //! `vmo_read`), `yield`, a capability's clone and close (an endpoint's death included), a
-//! timer's set and cancel and a console byte do (`ipc_ctx::body` is the list). A user
-//! thread's syscall runs that body
+//! timer's set and cancel, the console's byte and write, and a driver's interrupt
+//! acknowledgement do (`ipc_ctx::body` is the list). A user thread's syscall runs that body
 //! here; the kernel lock is taken only when the body asks for it (a page of the caller's not
 //! ready, an order waiting for it), and then the whole syscall re-executes under it.
 //!
-//! How it ends: a return value goes into the thread's saved frame and the trap returns to it —
-//! or, a task that this syscall woke going ahead of it (ADR-0096), the thread is requeued and
-//! the hart returns into its scheduler loop, whose pick is the switch. A blocked thread's hart
-//! returns into its loop as well; from the block on, the record is whoever wakes it.
+//! How it ends: a return value goes into the thread's saved frame and the trap returns to it.
+//! Or a task that this syscall woke goes ahead of it (ADR-0096): the thread is requeued and the
+//! hart returns into its scheduler loop, whose pick is the switch. That exit is shared with the
+//! interrupts' (`leave`). A blocked thread's hart returns into its loop as well; from the block
+//! on, the record belongs to whoever wakes it. The objects are named here once and lent to the
+//! deliveries without the lock (`deliver`).
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -29,6 +31,7 @@
 //! ADR: docs/adr/0102-a-thread-blocks-in-two-steps-and-a-waker-never-waits-ipc-leaves-the-kernel-lock.md
 
 use super::errno::encode_error;
+use super::leave::How;
 use super::*;
 use crate::syscall::api::ipc_ctx::{self, Ipc, Outcome};
 use crate::syscall::Args;
@@ -70,17 +73,25 @@ pub(super) fn install(
         spaces: NonNull::from(spaces),
         timers: NonNull::from(timers),
     });
+    // The address a stall line's spin tag names while a hart waits for the timer table.
+    log_info!(target: "timer", "KINIT: timer table at 0x{:x}", timers.lock_at());
 }
 
-/// The timer caps that fired, delivered by this hart under no kernel lock (TASK-0330 P4): the
-/// idle loop's, for a hart with nothing else due. How many fired; `None` before the runtime.
-pub(crate) fn deliver_timers() -> Option<usize> {
+/// The objects a delivery without the kernel lock works on (`deliver`); `None` before
+/// `install`.
+pub(super) fn delivery() -> Option<super::deliver::Delivery> {
     let objects = OBJECTS.get()?;
     // SAFETY: `install` named live objects that `kmain` never drops; shared references only,
-    // each object behind its own lock.
-    let (timers, router) = unsafe { (objects.timers.as_ref(), objects.router.as_ref()) };
-    let mut queues = crate::sched::Scheduler::unlocked();
-    Some(process_expired_timers(objects.timer, timers, router, &mut queues))
+    // each object behind its own locks.
+    unsafe {
+        Some(super::deliver::Delivery {
+            router: objects.router.as_ref(),
+            waitsets: objects.waitsets.as_ref(),
+            fences: objects.fences.as_ref(),
+            timer: objects.timer,
+            timers: objects.timers.as_ref(),
+        })
+    }
 }
 
 /// Serves the user syscall in `frame` without the kernel lock, if it is an IPC syscall and
@@ -136,7 +147,7 @@ pub(super) fn serve(frame: &mut TrapFrame) -> bool {
         // Nothing is changed: the locked path runs the syscall whole.
         Ok(Outcome::Locked) => return false,
         Ok(Outcome::Blocked(_)) => {
-            leave(frame);
+            super::leave::leave(frame);
             return true;
         }
         Ok(Outcome::Done(value)) => (value, false),
@@ -148,23 +159,8 @@ pub(super) fn serve(frame: &mut TrapFrame) -> bool {
     let saved = rec.frame_mut();
     saved.x[10] = ret;
     saved.sepc = saved.sepc.wrapping_add(4);
-    // Requeued, the thread is any hart's to take — and to kill and reap: this hart is off its
-    // space in the hold that queues it.
-    let off = crate::hart_spaces::enter_kernel_space;
-    let mut order = crate::sched::Scheduler::unlocked();
-    let gone = if yields { order.yield_if_waiting(off) } else { order.preempt_if_ready(off) };
-    if gone {
-        leave(frame);
-    } else {
-        *frame = *saved;
-    }
+    // Requeued, the thread is any hart's to take, kill and reap: this hart leaves its space in
+    // the hold that queues it. Kept, the trap returns to the saved frame.
+    super::leave::exit_saved(frame, rec, if yields { How::Yield } else { How::Preempt });
     true
-}
-
-/// This hart runs its thread no more: it returns into its scheduler loop.
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-#[track_caller]
-fn leave(frame: &mut TrapFrame) {
-    crate::task::set_current_here(Pid::KERNEL);
-    crate::cpu_main::stage_idle_reentry_frame(frame);
 }

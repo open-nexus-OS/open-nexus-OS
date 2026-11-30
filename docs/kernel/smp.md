@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/core/smp, source/kernel/neuron/src/sync, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/runtime.rs]
 contracts: [RFC-0021, RFC-0118, ADR-0049, ADR-0052]
-verified: 2026-11-25
+verified: 2026-11-30
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -57,8 +57,8 @@ stay 0.
 
 | primitive | use |
 |---|---|
-| `SpinIrqLock` (`source/kernel/neuron/src/sync/spin_irq.rs`) | the only lock allowed on a trap-reachable path; clears SIE before spinning, restores on drop; same-hart re-lock panics in debug builds |
-| BKL (`KERNEL_LOCK` + `KernelGuard`, `source/kernel/neuron/src/core/trap/runtime.rs`) | every mutable borrow of kernel subsystems, held for the whole borrow |
+| `SpinIrqLock` (`source/kernel/neuron/src/sync/spin_irq.rs`) | the only lock allowed on a trap-reachable path; clears SIE before spinning, restores on drop; a waiter reads before it takes (RFC-0102); same-hart re-lock panics in debug builds |
+| BKL (`KERNEL_LOCK` + `KernelGuard`, `source/kernel/neuron/src/core/trap/runtime.rs`) | what borrows the task table (lifecycle, orders, pressure), held for the whole borrow |
 | `PerCpu` (`source/kernel/neuron/src/sync/percpu.rs`) | a slot reachable only from its own CPU, IRQs masked; host-tested, not yet used by a subsystem |
 | atomics | online/idle masks, resched flags, TLB mailboxes — leaf level |
 
@@ -67,8 +67,9 @@ only by try-lock, for a steal) → leaf atomics; the queue rules: `sched/run_que
 A task's frame is its scheduling record's (`sched/record.rs`, fixed address): written before its
 enqueue, read after its pick, by nobody between (a breach: `KINIT: FAIL frame owner`).
 
-BKL rules from ADR-0049: the lock-free class (only `nsec`) takes no lock, phased syscalls drop it for their
-expensive middle, cpu0 (display and input) gets right of way while it waits, and a hart spinning on
+BKL rules (ADR-0049): IPC, waits, faults, mappings, timers, the console, capabilities, interrupts
+and idle loops take none (TASK-0330, ADR-0102); cpu0 (display and input) gets right of way while
+it waits, and a hart spinning on
 the BKL keeps servicing TLB shootdown requests. Hold and wait times are budgeted in
 `source/kernel/neuron/src/core/trap/budgets.rs`; a breach fails the boot gate.
 
@@ -76,7 +77,7 @@ Every take names its holder (`KernelGuard::acquire_as`), and the boot-end fence 
 the lock's time went in the steady window (`source/kernel/neuron/src/core/trap/lock_share.rs`,
 `baseline.rs`): `KINIT: bkl held us (sched= ipc= mm= task= caps= misc= timer= ipi= ext= fault=
 idle=)`, `KINIT: bkl takes (…)`, `KINIT: bkl top sum` for the three largest holders and
-`KINIT: bkl idle split` (the idle loop's dispatch, a secondary's due deliveries, the boot hart's);
+`KINIT: idle delivery` (the idle loops' delivery without the lock, by part, and their holds left);
 `KINIT: ready latency class=…` states how long a runnable task waited for a hart, per QoS class
 (`source/kernel/neuron/src/sched/ready_stats.rs`); a wait above one millisecond is attributed to
 what the task's hart ran when the task became runnable — `late_idle` (no task: the wake did not

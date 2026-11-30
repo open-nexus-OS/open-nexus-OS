@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/sched, source/kernel/neuron/src/task/wake.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/libs/nexus-sched/src/time_right.rs]
 contracts: [RFC-0120, RFC-0021, ADR-0052, ADR-0096, ADR-0101]
-verified: 2026-11-25
+verified: 2026-11-30
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -54,7 +54,11 @@ their shares, 1–1000), and nothing starves. Rules that follow:
   earns one turn at most.
 - A `yield` goes behind every queued task; a tick or a preempting wake keeps the virtual time.
 - Reserved time counts against the fair share: a holder gets the larger of the two.
-- Every timer interrupt of a user task asks the order again.
+- Every timer interrupt of a user task asks the order again, without the kernel lock: the task
+  goes back into the order and runs on only if the order's own pick would hand it back
+  (`HartQueues::requeue_unless_first`, `Scheduler::tick_give_up`, one metered hold); given up,
+  its frame is in its record before that hold and its hart leaves its space inside it
+  (`trap::leave`, TASK-0330 P4).
 
 Markers: `KSELFTEST: sched fair ok (weights=4:1 heavy_us= light_us= off_pm= max_hold_us=)` —
 two hogs driven on the boot hart for 100 ms are metered within two of the longest holds of their

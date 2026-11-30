@@ -18,6 +18,7 @@
 //! take) -> leaf atomics. Never acquire the kernel lock while holding a ranked lock.
 
 pub mod block_table;
+pub mod cache_line;
 pub mod class_stats;
 pub mod hart_table;
 pub mod loan_word;

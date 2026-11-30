@@ -19,7 +19,8 @@
 //! - Cap lifecycle: closing a timer cap removes it from all queues
 //! - The table is behind its own lock (class `ipc`, RFC-0102; TASK-0330 P4): a hart delivers
 //!   what fired under no kernel lock. The gates (`NEXT_CAP_NS`, each hart's floor) are lowered
-//!   and set exact inside that lock.
+//!   and set exact inside that lock — which makes the cap walks serial (`own_deadlines::
+//!   try_begin` always begins in it).
 //! - A delivery is one hold of that lock, from the pop to the last event sent
 //!   ([`HartTimers::deliver`]): one timer's events reach its endpoint in the order they fired,
 //!   whichever harts deliver, and an endpoint's death ([`HartTimers::forget_endpoint`]) comes
@@ -90,12 +91,51 @@ pub struct HartTimers {
     inner: RankedLock<Timers>,
 }
 
+/// What a hold of the table does: the detail of this hart's activity tag while it holds it
+/// (`smp::tlb::ACT_TIMERS`). A stall line then names the holder and its operation by itself —
+/// board cycle 5's hang (2026-11-27) was a hold of this table nobody could name.
+#[derive(Clone, Copy)]
+enum Op {
+    Alloc = 1,
+    Arm = 2,
+    Disarm = 3,
+    Free = 4,
+    Deliver = 5,
+    OwnedBy = 6,
+    FreeOwned = 7,
+    ForgetEndpoint = 8,
+    Len = 9,
+}
+
+impl Op {
+    /// Names the hold that follows. Taken before the lock: a wait for it shows as a spin on the
+    /// table's address, and the spin restores this tag once the table is held.
+    fn tag(self) -> Tag {
+        Tag(crate::smp::tlb::swap_activity(crate::smp::tlb::ACT_TIMERS, self as usize))
+    }
+}
+
+/// The tag this hart had before a hold of the table, restored when the hold is over.
+struct Tag(usize);
+
+impl Drop for Tag {
+    fn drop(&mut self) {
+        crate::smp::tlb::restore_activity(self.0);
+    }
+}
+
 impl HartTimers {
     pub fn new() -> Self {
         let inner = RankedLock::new(Class::Ipc, Timers::new());
         // The first of the IPC objects: a delivery sends while it holds the table.
         inner.set_key(0);
         Self { inner }
+    }
+
+    /// The table lock's address — what a spin tag (`ACT_SPIN_WAIT`) names while a hart waits
+    /// for it (`KINIT: timer table at 0x…`).
+    pub fn lock_at(&self) -> usize {
+        &self.inner as *const RankedLock<Timers> as usize
     }
 
     /// Allocate a new timer slot. Returns the timer ID.
@@ -105,21 +145,25 @@ impl HartTimers {
         notify_ep: u32,
         interval_ns: u64,
     ) -> Result<TimerId, TimerError> {
+        let _op = Op::Alloc.tag();
         self.inner.lock().alloc(owner_pid, notify_ep, interval_ns)
     }
 
     /// Arm a timer with an absolute deadline, on CPU `cpu` (whose timer wakes for it).
     pub fn arm(&self, timer_id: TimerId, deadline_ns: u64, cpu: u32) -> Result<(), TimerError> {
+        let _op = Op::Arm.tag();
         self.inner.lock().arm(timer_id, deadline_ns, cpu)
     }
 
     /// Disarm a timer. An event already sent stays queued on its endpoint.
     pub fn disarm(&self, timer_id: TimerId) -> Result<(), TimerError> {
+        let _op = Op::Disarm.tag();
         self.inner.lock().disarm(timer_id)
     }
 
     /// Remove a timer entirely (called on cap close).
     pub fn free(&self, timer_id: TimerId) -> Result<(), TimerError> {
+        let _op = Op::Free.tag();
         self.inner.lock().free(timer_id)
     }
 
@@ -127,6 +171,7 @@ impl HartTimers {
     /// table: `send` takes the timer's endpoint and what a wake takes (a thread, a run queue),
     /// never a waitset, a fence or a timer. Returns how many fired.
     pub fn deliver(&self, now: u64, mut send: impl FnMut(TimerId, &TimerState)) -> usize {
+        let _op = Op::Deliver.tag();
         let mut timers = self.inner.lock();
         let fired = timers.pop_expired(now);
         for (id, state) in &fired {
@@ -145,12 +190,14 @@ impl HartTimers {
 
     /// Check whether a timer exists and is owned by the given PID.
     pub fn owned_by(&self, timer_id: TimerId, pid: u32) -> bool {
+        let _op = Op::OwnedBy.tag();
         self.inner.lock().owned_by(timer_id, pid)
     }
 
     /// Frees every timer `pid` owns — its exit (TASK-0333 6a: a task's objects die with it,
     /// as a `cap_close` of each would free them). Returns how many.
     pub fn free_owned_by(&self, pid: u32) -> usize {
+        let _op = Op::FreeOwned.tag();
         self.inner.lock().free_owned_by(pid)
     }
 
@@ -158,11 +205,13 @@ impl HartTimers {
     /// into whatever its slot holds next. A delivery is one hold of the table, so every fire
     /// popped for the endpoint was sent before this returns. Returns how many timers.
     pub fn forget_endpoint(&self, endpoint: u32) -> usize {
+        let _op = Op::ForgetEndpoint.tag();
         self.inner.lock().forget_endpoint(endpoint)
     }
 
     /// Live timers (the record).
     pub fn len(&self) -> usize {
+        let _op = Op::Len.tag();
         self.inner.lock().len()
     }
 
@@ -253,11 +302,15 @@ impl Timers {
             core::sync::atomic::Ordering::Release,
         );
         use crate::trap::own_deadlines as own;
-        own::begin(own::Kind::Cap);
+        // The table's hold makes the cap walks serial, so this one begins. A skip would still
+        // keep the floors lower bounds (what was armed since the last walk stays noted).
+        let walk = own::try_begin(own::Kind::Cap);
+        debug_assert!(walk.is_some(), "cap walk outside the timer table's hold");
+        let Some(walk) = walk else { return };
         for (cpu, deadline) in self.armed() {
-            own::note(own::Kind::Cap, cpu as usize, deadline);
+            walk.note(cpu as usize, deadline);
         }
-        own::publish(own::Kind::Cap);
+        walk.publish();
     }
 
     /// Disarm a timer. No event is delivered for a disarmed timer.

@@ -5,8 +5,9 @@
 //! now — the question a wake's trap exit asks before it returns to the interrupted task
 //! (ADR-0096, since TASK-0363 P3 by the order of ADR-0101: a reservation with budget left, a
 //! heavier earlier virtual deadline, an equal one past parity; asked only when a task came into
-//! the order), the switch it leads to as one queue operation — and the running task's class set
-//! in place.
+//! the order), the switch it leads to as one queue operation, the turn at its timer (back into
+//! the order, on again only if the pick would hand it back; TASK-0330 P4) — and the running
+//! task's class set in place.
 //! OWNERS: @kernel-sched-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -15,20 +16,9 @@
 //! ADR: docs/adr/0101-the-fair-class-orders-by-virtual-deadline-a-reservation-runs-first.md
 
 use super::*;
+use crate::run_queue::order::Turn;
 
 impl Scheduler {
-    /// Whether a queued task goes ahead of the running task on this hart now: the wake that
-    /// queued it preempts at the trap exit, so the display and input chain runs within interrupt
-    /// latency, not within a tick. The running task is charged to now first (its virtual time,
-    /// its budget). `false` when no task runs here (the idle loop rescans its queues itself).
-    pub fn ready_before_current(&self) -> bool {
-        let cpu = Self::current_cpu_index();
-        // Asked at a trap's exit: only a task that came into the order since can go ahead
-        // (`HartQueues::take_arrived`), and the meter is run for the question only then.
-        with(cpu, HartQueues::take_arrived) == Some(true)
-            && meter::metered(cpu, |q| q.ready_before_current()) == Some(true)
-    }
-
     /// The running task gives way and the next runs, in one queue operation: one charge, one
     /// round of the hart's lock, the pick made on the queue the requeue left. `behind_all`: a
     /// yield (behind every task queued here); else a preemption (as it stands in the order).
@@ -48,9 +38,10 @@ impl Scheduler {
         (arrived == Some(true)).then(|| Self::give_way_if(false, true)).flatten()
     }
 
-    /// The switch of a syscall that ran off the kernel lock (ADR-0102): if a queued task goes
-    /// ahead of the running one, the running one is requeued as it stands in the order — without
-    /// a pick, which is the hart's scheduler loop's. `true`: requeued; the caller made its saved
+    /// The switch of a syscall or a device interrupt that took no kernel lock (ADR-0102; the
+    /// device's since TASK-0330 P4, `trap::leave`): if a queued task goes ahead of the running
+    /// one, the running one is requeued as it stands in the order — without a pick, which is
+    /// the hart's scheduler loop's. `true`: requeued; the caller made its saved
     /// frame complete before and touches it no more — `left` ran in the hold that queued it,
     /// before any hart can take it (where the caller's hart leaves its address space).
     /// `false`: it runs on (nothing goes ahead, or the queue is at its bound).
@@ -66,6 +57,37 @@ impl Scheduler {
     pub fn yield_if_waiting(&mut self, left: impl FnOnce()) -> bool {
         crate::liveness::bump();
         Self::give_up(Self::current_cpu_index(), true, left)
+    }
+
+    /// The running task's turn at a timer interrupt that took no kernel lock (TASK-0363 P3,
+    /// TASK-0330 P4): back into the order as a preemption, and on again only if the pick would
+    /// hand it back (`HartQueues::requeue_unless_first`). One metered hold, and no other task
+    /// picked there: the hart's scheduler loop picks. `true`: queued, and `left` ran in the hold
+    /// that queued it, before any hart can take it. `false`: it runs on.
+    pub fn tick_give_up(&mut self, left: impl FnOnce()) -> bool {
+        crate::liveness::bump();
+        let cpu = Self::current_cpu_index();
+        let now = ready::now_ticks();
+        let turned = meter::metered(cpu, |q| {
+            let old = q.current()?;
+            let turn = q.requeue_unless_first(now);
+            if turn == Turn::Gone {
+                hand(old.id, Owner::Queued(cpu as u16));
+                left();
+            }
+            Some((turn, q.current()))
+        })
+        .flatten();
+        match turned {
+            Some((Turn::Gone, _)) => true,
+            // Handed back as a pick hands a task over: counted like one (`ready_stats`), as the
+            // locked tick's requeue and pick counted it.
+            Some((Turn::Kept, Some(task))) => {
+                ready::dispatched(&task);
+                false
+            }
+            _ => false,
+        }
     }
 
     /// Requeues the running task of hart `cpu` if another goes ahead of it — any queued one for

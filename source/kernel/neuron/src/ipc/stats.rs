@@ -112,14 +112,39 @@ pub fn sends_by_hart() -> [u64; HART_SLOTS] {
 static CALL_FASTEST_NS: [AtomicU64; HART_SLOTS] = [const { AtomicU64::new(u64::MAX) }; HART_SLOTS];
 static CALL_SUM_NS: [AtomicU64; HART_SLOTS] = [const { AtomicU64::new(0) }; HART_SLOTS];
 static CALL_COUNT: [AtomicU64; HART_SLOTS] = [const { AtomicU64::new(0) }; HART_SLOTS];
+/// The same, of the TRIVIAL calls only — the server answered within [`TRIVIAL_SERVED_NS`] of
+/// taking the request: the path's cost on that hart, comparable to `ipc call budget`'s ping.
+static TRIVIAL_FASTEST_NS: [AtomicU64; HART_SLOTS] =
+    [const { AtomicU64::new(u64::MAX) }; HART_SLOTS];
+static TRIVIAL_COUNT: [AtomicU64; HART_SLOTS] = [const { AtomicU64::new(0) }; HART_SLOTS];
 
-/// One call's round trip of `ns`, made on `hart`.
+/// A call is trivial when its server answered this soon after it took its last message.
+pub const TRIVIAL_SERVED_NS: u64 = 16_000;
+
+/// One call's round trip of `ns`, made on `hart`, whose server worked `served_ns` on it
+/// (`u64::MAX`: not known). A served time measured too short (the server took another message
+/// in between) can only add a slower call to the trivial ones, never a faster one.
 #[inline]
-pub fn record_call_round_trip(hart: usize, ns: u64) {
+pub fn record_call_round_trip(hart: usize, ns: u64, served_ns: u64) {
     let i = hart.min(HART_SLOTS - 1);
     CALL_FASTEST_NS[i].fetch_min(ns, Ordering::Relaxed);
     CALL_SUM_NS[i].fetch_add(ns, Ordering::Relaxed);
     CALL_COUNT[i].fetch_add(1, Ordering::Relaxed);
+    if served_ns <= TRIVIAL_SERVED_NS {
+        TRIVIAL_FASTEST_NS[i].fetch_min(ns, Ordering::Relaxed);
+        TRIVIAL_COUNT[i].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The window's trivial calls by hart: the fastest in microseconds and how many (a hart
+/// without one reads 0, 0).
+pub fn trivial_round_trips_us() -> ([u64; HART_SLOTS], [u64; HART_SLOTS]) {
+    let n: [u64; HART_SLOTS] = core::array::from_fn(|i| TRIVIAL_COUNT[i].load(Ordering::Relaxed));
+    let fastest = core::array::from_fn(|i| match n[i] {
+        0 => 0,
+        _ => TRIVIAL_FASTEST_NS[i].load(Ordering::Relaxed) / 1_000,
+    });
+    (fastest, n)
 }
 
 /// The window's call round trips by hart: the fastest and the mean in microseconds, and how
@@ -202,10 +227,16 @@ pub fn reset() {
     {
         c.store(0, Ordering::Relaxed);
     }
-    for b in PAYLOAD_HIST.iter().chain(&SENDS_BY_HART).chain(&CALL_SUM_NS).chain(&CALL_COUNT) {
+    for b in PAYLOAD_HIST
+        .iter()
+        .chain(&SENDS_BY_HART)
+        .chain(&CALL_SUM_NS)
+        .chain(&CALL_COUNT)
+        .chain(&TRIVIAL_COUNT)
+    {
         b.store(0, Ordering::Relaxed);
     }
-    for f in &CALL_FASTEST_NS {
+    for f in CALL_FASTEST_NS.iter().chain(&TRIVIAL_FASTEST_NS) {
         f.store(u64::MAX, Ordering::Relaxed);
     }
     CALLS_IN_REGS.store(0, Ordering::Relaxed);
@@ -240,14 +271,20 @@ mod tests {
         // A call's round trip lands on the hart it was made on: the fastest, the mean and the
         // count; a hart without calls reads zero, one past the report's width shares the last
         // slot. (In this test: the counters are global, and the test harness runs in parallel.)
-        record_call_round_trip(1, 61_000);
-        record_call_round_trip(1, 69_000);
-        record_call_round_trip(99, 40_000);
+        record_call_round_trip(1, 61_000, 9_000);
+        record_call_round_trip(1, 69_000, 900_000);
+        record_call_round_trip(99, 40_000, u64::MAX);
         let (fastest, mean, n) = call_round_trips_us();
         assert_eq!((fastest[1], mean[1], n[1]), (61, 65, 2));
         assert_eq!((fastest[0], mean[0], n[0]), (0, 0, 0));
         assert_eq!((fastest[HART_SLOTS - 1], n[HART_SLOTS - 1]), (40, 1));
+        // Trivial: only the call its server answered within the bound; an unknown server time
+        // never counts.
+        let (trivial, trivial_n) = trivial_round_trips_us();
+        assert_eq!((trivial[1], trivial_n[1]), (61, 1));
+        assert_eq!((trivial[HART_SLOTS - 1], trivial_n[HART_SLOTS - 1]), (0, 0));
         reset();
         assert_eq!(call_round_trips_us(), ([0; HART_SLOTS], [0; HART_SLOTS], [0; HART_SLOTS]));
+        assert_eq!(trivial_round_trips_us(), ([0; HART_SLOTS], [0; HART_SLOTS]));
     }
 }

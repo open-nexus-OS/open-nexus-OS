@@ -16,7 +16,7 @@
 use crate::mm::page_table::{PageFlags, PageTable};
 use crate::mm::{frame_pool, user_copy, PAGE_SIZE};
 
-const BASE: usize = 0x1000_0000;
+const BASE: usize = 0x3000_0000;
 const READ_ONLY: usize = BASE + 2 * PAGE_SIZE;
 const KERNEL_ONLY: usize = BASE + 3 * PAGE_SIZE;
 const UNMAPPED: usize = BASE + 4 * PAGE_SIZE;

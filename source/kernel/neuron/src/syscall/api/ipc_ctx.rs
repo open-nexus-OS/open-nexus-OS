@@ -253,6 +253,7 @@ pub(super) fn take(
                 // Receiving frees queue capacity: wake one parked sender and the waitsets
                 // waiting for room (TASK-0339).
                 wake_after_recv(ipc.router, endpoint);
+                ipc.rec.note_received(ipc.timer.now());
                 return Ok(Taken::Message(msg));
             }
             Err(ipc::IpcError::QueueEmpty) if !nonblock => {
@@ -288,6 +289,7 @@ pub(super) fn take(
                     }
                     let msg = found?;
                     wake_after_recv(ipc.router, endpoint);
+                    ipc.rec.note_received(ipc.timer.now());
                     return Ok(Taken::Message(msg));
                 }
                 match ipc.sleep() {
@@ -491,6 +493,9 @@ pub(crate) fn body(nr: usize) -> Option<Body> {
         nrs::SYSCALL_TIMER_SET => sync_objects::timer_set,
         nrs::SYSCALL_TIMER_CANCEL => sync_objects::timer_cancel,
         nrs::SYSCALL_DEBUG_PUTC => |ipc, args| Ok(Outcome::Done(console_byte(ipc.me, args))),
+        nrs::SYSCALL_DEBUG_WRITE => console_write,
+        // A driver's acknowledgement: its capability table, then the line table's own lock.
+        nrs::SYSCALL_IRQ_COMPLETE => sync_objects::irq_complete,
         _ => return None,
     };
     Some(body)
@@ -502,6 +507,25 @@ pub(super) fn console_byte(pid: task::Pid, args: &Args) -> usize {
     let byte = (args.get(0) & 0xff) as u8;
     crate::hal::console_line::task_write(pid.as_raw(), &[byte]);
     byte as usize
+}
+
+/// The most `debug_write` takes in one call.
+pub(super) const MAX_DEBUG_WRITE: usize = 1024;
+
+/// `debug_write`: up to [`MAX_DEBUG_WRITE`] bytes of the caller's memory onto its console line
+/// (TASK-0330 P4) — read whole through its own tables first, so a page not ready asks for the
+/// lock before one byte is written (the locked path commits the pages and runs this again).
+pub(super) fn console_write(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
+    let len = core::cmp::min(args.get(1), MAX_DEBUG_WRITE);
+    if len == 0 {
+        return Ok(Outcome::Done(0));
+    }
+    let mut bytes = [0u8; MAX_DEBUG_WRITE];
+    if !ipc.read(args.get(0), &mut bytes[..len]) {
+        return Ok(Outcome::Locked);
+    }
+    crate::hal::console_line::task_write(ipc.me.as_raw(), &bytes[..len]);
+    Ok(Outcome::Done(len))
 }
 
 /// Before the kernel lock nothing can park the caller on a swapped page of the object

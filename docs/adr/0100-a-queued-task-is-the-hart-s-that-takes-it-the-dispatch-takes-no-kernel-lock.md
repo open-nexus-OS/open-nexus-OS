@@ -64,8 +64,8 @@ them, and a kill or a freeze that cannot reap a task a hart is starting.
   cap and no deadline for 6 s (headless). The dispatch arm reads the hart's own floor, arms "now"
   for a due deadline and keeps interrupts masked until the user code runs, where the handler
   delivers it; an idle hart that delivers on several harts had hidden it.
-- Out of scope here: the timer preemption and the syscall exit's switch (they run inside a trap
-  that holds the lock for other reasons) and the deadline walk (TASK-0363 P6).
+- Out of scope here, and since TASK-0330 P4 without the kernel lock too: the timer preemption,
+  the syscall exit's switch and the deadline walk (ADR-0102, its decisions of 2026-11-26/27).
 
 ## Measured
 

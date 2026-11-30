@@ -6,7 +6,7 @@ status: in_progress
 status_note: "recut 2026-10-06 to the end state; P0 seeded 2026-11-09 (W46), the phases after P0 are planned in the repo"
 owner: ["@kernel-team"]
 created: 2026-09-21
-updated: 2026-11-26
+updated: 2026-11-30
 subsystem: kernel
 kind: service
 novelty: variant
@@ -58,22 +58,28 @@ phases:
     note: "committed ee10ce1a (2026-11-12). QEMU: ci-os-smp1 green (build/logs/smp1--2026-11-11T18-30-48), ci-os-smp green on the final tree (smp--2026-11-11T19-13-04), 10 of 10 boots at -smp 8 with all eight harts online, 0 lost, 0 panics (T18-34-13..T19-02-21; lane 8 green, 2 red on the lock budget at eight emulated harts). Board (build dev-c22532d5): KSELFTEST: smp online ok harts=8 clusters=2, per-hart state ok (harts=8 unsized=0), plic ctx cpu0..7 ok, init: affinity applied n=0x1f fail=0x0 online=0xff, bkl budget ok (max_wait=2476us max_hold=1ms), ipc call budget ok (rt=32us), not one bkl long wait/hold line. Retired-name gate green. Record: docs/board/measurements/2026-11-11-n-harts. The interrupt that follows its driver's home CPU was cut out of this phase on 2026-11-12 (operator): it is P8"
   - id: P2
     story: "an IPC between two services on two harts waits for no third: an endpoint, a waitset and a fence each carry their own lock, a process's capability table its own, and a call lends the caller's time right to the thread that serves it"
-    state: building
+    state: done
     gate: "host: lock-rank tests for the IPC objects; QEMU: the -smp 8 stress lane green; board: KSELFTEST: ipc call budget ok (rt <= 64 us) measured on every hart and no IPC syscall among the kernel lock's holders"
     started: 2026-11-18
+    done: 2026-11-27
+    evidence: build/logs/board--2026-11-27T08-56-11
     note: "queued behind the sprint's proving and building phases (operator, 2026-11-18). No longer blocked on TASK-0363 (done 2026-11-18: the run queues are off the kernel lock). On a multi-hart QEMU lane 'KSELFTEST: ipc call budget' fails (rt 821-952 us at 8 harts, smp--2026-11-18). 2026-11-20 back to the backlog (cleanup, operator: blocked and not worked on = backlog)."
   - id: P3
     story: "a page fault and a mapping on one hart wait for no other process: a lock per address space and per memory object, frames from a per-hart magazine, and a shootdown reaches only the harts that ran the address space"
-    state: building
-    gate: "KSELFTEST: tlb shootdown targeted ok (harts reached <= harts that ran the ASID, counted); board: the fault path's longest hold below 100 us and 8 threads touching fresh pages reach >= 6x the rate of one"
+    state: done
+    gate: "KSELFTEST: tlb shootdown targeted ok (harts reached <= harts that ran the ASID, counted); board: the fault path's longest hold below 100 us and 8 threads touching fresh pages reach >= 0.9x the memory's own scaling (SELFTEST: fault scale x10 >= 0.9 * SELFTEST: zero scale x10 — the board's DRAM writes scale 1.2x from one hart to eight, operator 2026-11-26)"
     started: 2026-11-24
+    done: 2026-11-26
+    evidence: build/logs/board--2026-11-26T12-59-10
     note: "first step (ADR-0098): vmo_runs stops walking an object under the lock — on the board it holds 0.4-1.5 ms per call (234-795 ms per 10 s window) and every interactive wait above 50 ms falls in such a window; number: no hold above 100 us. Second (found 2026-11-11): a fault zeroes its frame under the kernel lock (mm/populate fill -> vmo::commit) — on QEMU a host page fault inside that zeroing made every other hart wait 44-155 ms (docs/board/measurements/2026-11-11-n-harts; 'KINIT: fault long step=fill'); the zeroing leaves the lock with the per-object lock"
   - id: P4
-    story: "no kernel path takes a global lock: the kernel lock and its guard are deleted, a wrong lock order is refused by a rank check in debug builds, and every lock class has a budget the boot gate judges"
-    state: building
-    gate: "retired-name gate for KERNEL_LOCK and KernelGuard; board: KSELFTEST: lock budgets ok for every class at 8 harts; the smp8 lane part of test-all and test-all green"
+    story: "the hot kernel paths take no global lock: IPC, faults, mappings, timers, the console, a capability's clone and close, the interrupts from user mode, the deadline walk and the idle loops run under ranked per-object locks, a wrong lock order is refused by the rank check in debug builds, and a spinning waiter never starves a holder on the board"
+    state: done
+    gate: "board: KINIT: bkl top sum without ids 80 and 82, id 87 <= 1 ms per 10 s window; KSELFTEST: bkl budget ok with max_wait <= 5 ms and max_hold <= 2 ms; no KINIT: bkl stall; 10 window closes without a hang; QEMU: the lock_rank_check lane and smp8 green"
     started: 2026-11-25
-    note: "found 2026-11-11 by 'KINIT: bkl long hold': the telemetry operation of the sched syscall (by=48) formats its report under the lock, 21-36 ms once in every two-hart boot with the other hart waiting as long; by=69 11-127 ms during bring-up; 'console off lock' 1.1-5.1 ms on a multi-hart QEMU lane is a rung there (config/fail-marker-allow-mttcg.txt) until the budgets per class are judged on the board"
+    done: 2026-11-30
+    evidence: build/logs/board--2026-11-30T09-42-36
+    note: "board cycle 6 (2026-11-30, dev-82e3bc7e): bkl budget ok max_wait=950us max_hold=0ms, no stall, ids 80/82 gone, 87 107us per window, ipc class max_hold 55-182us, idle delivery caps 2.7-5.9us per delivery, 10 window closes without a hang (operator). Cycle 5's hang was a livelock on the timer table (CW-A's compare-and-swap beside the kernel lock's line), fixed by RFC-0102's spin discipline"
   - id: P5
     story: "a blocking receive and a capability close cost what they touch, not what the system holds: an endpoint and a memory object count the capabilities that name them (for an endpoint: send, receive, any) where one is installed, moved into a message, received or dropped, and no path walks another process's capability table — built right after P0, before the split order is decided, so the order is not read from a scan"
     state: done
@@ -106,6 +112,18 @@ phases:
     done: 2026-11-12
     evidence: build/logs/board--2026-11-12T12-31-01
     note: "built 2026-11-12, gate met, waiting for the commit. Host: core/irq_route.rs, 10 tests (one context at a time, a move under a claim waits for its completion, completion where the claim was made, target online and with a context, a dead driver's line released, 10 000 random events against a controller as specified); 280 kernel host tests green. QEMU: ci-os-smp1 green without the line (build/logs/smp1--2026-11-12T11-53-14), ci-os-smp green on the first attempt with KSELFTEST: irq off boot hart ok (cpu=1 irq=5) (smp--2026-11-12T11-56-27, the block device's line), three boots at -smp 8 green with the line on cpu 2, 7 and 6 (T11-58-47..T12-03-59). Board (build dev-0f0ef702, board--2026-11-12T12-31-01): KSELFTEST: irq off boot hart ok (cpu=6 irq=101) — the storage host; ladder complete at 109 rungs (three added: per-hart state, smp online, irq off boot hart), storage on the host controller, keyboard and pointer live, bkl budget ok (max_wait=416us). check, diag, dep-gate green. Record: docs/board/measurements/2026-11-11-n-harts (last section). Cut from P1 on 2026-11-12 (operator)"
+  - id: P9
+    story: "a call between two threads on one hart costs what it did before the SMP lane: the round trip that crept from 47 to 65 us on QEMU (2026-11-09 -> 2026-11-27) is measured part by part, and what was added without need is cut"
+    state: dropped
+    gate: "headless: KSELFTEST: ipc call budget ok with rt <= 56 us (budget 64) in three runs; board: KSELFTEST: ipc call budget ok and KINIT: ipc call rt by hart trivial_fastest_us <= 64 on every hart with trivial calls"
+    started: 2026-11-27
+    evidence: build/logs/headless--2026-11-27T11-38-40
+    note: "operator 2026-11-27: stopped at the time-box, QEMU probe re-baselined to 72 us (RFC-0096 amendment). Not hardware-limited (board 28-36 us before 2026-11-18, meets 64 today at 47-62), but no single cheap cut: parts measured on QEMU (fastest/mean): switch 4.7/4.9, re-entry 0.5, user before call/reply 0.5/1.0-4.1, call body with cap move 4.1/15.6, reply body 2.2/7.4; the server runs next after 96.4 % of calls; neither the TLB flush nor vector state costs it"
+  - id: P10
+    story: "no kernel path takes a global lock: a process's exit, the telemetry syscall and the task table leave the kernel lock, the kernel lock and its guard are deleted, and every lock class has a budget the boot gate judges"
+    state: planned
+    gate: "retired-name gate for KERNEL_LOCK and KernelGuard; board: KSELFTEST: lock budgets ok for every class at 8 harts; the smp8 lane part of test-all and test-all green"
+    note: "split from P4 on 2026-11-30 (P4's proven slice is done). Found 2026-11-11 by 'KINIT: bkl long hold': the telemetry operation of the sched syscall (by=48) formats its report under the lock, 21-36 ms once in every two-hart boot with the other hart waiting as long; by=69 11-127 ms during bring-up; 'console off lock' 1.1-5.1 ms on a multi-hart QEMU lane is a rung there (config/fail-marker-allow-mttcg.txt) until the budgets per class are judged on the board; a process's exit (by=11) leads the lock's holders since 2026-11-27"
 ---
 
 > Status (migrated 2026-11-02): Draft (recut 2026-10-06 to the end state — n harts from the FDT, not `MAX_CPUS` 4 → 8; no distributed kernel; seeded 2026-09-21 by the hardware fast track — `tasks/IMPLEMENTATION-ORDER.md`; starts after Block 3)

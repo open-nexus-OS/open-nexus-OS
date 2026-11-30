@@ -59,7 +59,7 @@ class states, or never together.
 | 5 | IPC object | an endpoint's queues and waiters; a waitset; a fence; the timer table | by object address; the timer table first (it sends while it is held) |
 | 6 | thread | a thread's run state, block reason and wait links | never |
 | 7 | run queue | one hart's queues and its current task | ascending CPU index |
-| 8 | leaf | a frame magazine or bank, the kernel heap, the console ring, the pressure sink's writers | never; nothing is taken under a leaf |
+| 8 | leaf | a frame magazine or bank, the kernel heap, the console ring, the pressure sink's writers, the interrupt lines (`LINES`: claim, complete, bind) | never; nothing is taken under a leaf |
 
 - A **registry** lock is released before the object's own lock is taken: the lookup returns a
   counted reference (ADR-0073's lifetime), so an object cannot die under its user.
@@ -153,12 +153,12 @@ see the kernel lock held.
 
 State 2026-11-25 (ADR-0100, ADR-0102): the idle loop's steal takes the run-queue locks alone —
 the thief's own, then by try its victim's and a refused task's home — and a hart that gives a
-thread up under no kernel lock leaves its address space in that hold. `yield`, a capability's
-clone and the close of a capability whose object the kernel lock does not guard (a memory
-object, a kind with no object) run before the lock; an endpoint's, a timer's, a waitset's and
-a fence's close stay under it — their tables are freed by id there. A deadline's bounds (the
-walk's gate, each hart's floor) are kept by the blocking thread and the walk under no common
-lock (`sync::noted_bound`).
+thread up under no kernel lock leaves its address space in that hold. `yield` and every
+capability's clone and close (an endpoint's death included, ADR-0102) run before the lock. A
+deadline's bounds (the walk's gate, each hart's floor) are kept by the blocking thread and the
+walk under no common lock (`sync::noted_bound`). The walks' sequence is no lock and has no rank:
+a walk only tries to begin and never waits for another; a reader waits out a walk only outside
+any hold a walk takes, and inside one it reads without waiting (`Walks::peek`).
 
 ### What a lock may be held across
 
@@ -170,6 +170,23 @@ lock (`sync::noted_bound`).
 - Work whose length a caller decides (a copy, a zero fill, a range of pages) is staged under the
   lock and done outside it (ADR-0049's phased class becomes the general rule), or bounded per
   take by a constant the budget covers.
+
+### Spin discipline (amendment 2026-11-27, board cycle 5)
+
+Without the Zacas extension a compare-and-swap is a load-reserved/store-conditional loop, and a
+store-conditional fails when another hart takes the line. On the board a holder of the timer
+table spun in such a loop on a sequence word that shared a line with the kernel lock, while
+eight harts' compare-and-swap on the kernel lock took that line on every turn: the exit that
+held the kernel lock waited for the table, and the board hung (inferred from the spin tags and
+the layout; QEMU's emulation does not show it). Three rules follow:
+
+- A waiter spins by reading. The first attempt takes; after a miss it reads the word and tries
+  the take only when it reads free (`RankedLock`, `SpinIrqLock`, the kernel lock's wait).
+- A sequence word another hart may spin near changes by one atomic instruction (`fetch_or`,
+  `fetch_add`), never by a compare-and-swap loop (`noted_bound::Walks`).
+- The hottest statics own their cache line (`sync::CacheLine`, 64 bytes, asserted; `#[used]`, or
+  the linker shrinks the padding): the kernel lock's words, each walk sequence. A device tree
+  that names a wider line prints one `KINIT:` line, and the kernel runs on.
 
 ### The rank check
 

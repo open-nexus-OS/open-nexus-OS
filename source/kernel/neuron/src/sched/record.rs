@@ -15,7 +15,10 @@
 //! TEST_COVERAGE: the owner rule in `run_queue_tests.rs` (host); every QEMU lane and the board
 //!   ladder fail on a `KINIT: FAIL frame owner` line
 //! INVARIANTS: a record's address never changes; a pid's record is claimed once, before its task
-//!   exists; the frame is touched only by a hart `Owner::may_touch` admits
+//!   exists; the frame is touched only by a hart `Owner::may_touch` admits; a pid's timed-waiters
+//!   bit is set in the thread hold that makes a timed wait visible, before its deadline lowers
+//!   the walk's bounds, and cleared only in a hold of that lock that finds no timed wait
+//!   (TASK-0330 P4, `sync::noted_bound`)
 
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
@@ -78,6 +81,9 @@ pub struct Record {
     /// The identity the kernel stamps on every message the task sends (its service name's
     /// hash, set once at its spawn; 0: none) — read by a send without the task table.
     service_id: AtomicU64,
+    /// When the task last took a message from a queue (ns; TASK-0330 P2): its reply reads how
+    /// long it worked on the request (`ipc_stats::record_call_round_trip`).
+    received_ns: AtomicU64,
     /// An order another hart left while the task ran elsewhere (ADR-0082: a kill, a freeze;
     /// 0: none) — a word, so the task's own trap entry asks without a lock.
     pending: AtomicU8,
@@ -133,6 +139,34 @@ impl Thread {
         self.wait = Wait::Running;
         self.reason = None;
     }
+
+    /// The wait with a deadline it is in — blocked, or preparing to — as the deadline walk reads
+    /// it in one hold; `None` while it does not wait, or waits without a deadline (none, or 0:
+    /// forever). A preparing wait has lowered the walk's bounds in the hold that set it.
+    pub fn timed_wait(&self) -> Option<TimedWait> {
+        if !matches!(self.wait, Wait::Blocked | Wait::Preparing) {
+            return None;
+        }
+        let reason = self.reason?;
+        let deadline_ns = reason.deadline_ns().filter(|&ns| ns != 0)?;
+        Some(TimedWait {
+            reason,
+            deadline_ns,
+            blocked_on: self.blocked_on,
+            blocked: self.is_blocked(),
+        })
+    }
+}
+
+/// A wait with a deadline, as one hold of the thread lock found it ([`Thread::timed_wait`]).
+#[derive(Debug, Clone, Copy)]
+pub struct TimedWait {
+    pub reason: BlockReason,
+    pub deadline_ns: u64,
+    /// The CPU it blocks on: whose timer and own floor its deadline is armed on.
+    pub blocked_on: CpuId,
+    /// Blocked already (else preparing: pending at its deadline whatever the clock says).
+    pub blocked: bool,
 }
 
 // SAFETY: the frame and the floating-point states are reached only through their accessors,
@@ -166,6 +200,7 @@ impl Record {
             home: AtomicU32::new(0),
             affinity: AtomicU64::new(0),
             service_id: AtomicU64::new(0),
+            received_ns: AtomicU64::new(0),
             pending: AtomicU8::new(0),
             thread: RankedLock::new(Class::Thread, Thread::new()),
             caps: RankedLock::new(Class::Process, CapTable::empty()),
@@ -186,6 +221,16 @@ impl Record {
     /// Its messages carry `id` from here on.
     pub fn set_service_id(&self, id: u64) {
         self.service_id.store(id, Ordering::Release);
+    }
+
+    /// It took a message from a queue at `now`.
+    pub fn note_received(&self, now: u64) {
+        self.received_ns.store(now, Ordering::Relaxed);
+    }
+
+    /// When it last took a message from a queue (0: never).
+    pub fn received_ns(&self) -> u64 {
+        self.received_ns.load(Ordering::Relaxed)
     }
 
     /// The order left for the task, if any.
@@ -405,6 +450,48 @@ impl Record {
 static FIRST: [Record; BLOCK] = [const { Record::new() }; BLOCK];
 /// Blocks `1..`: allocated by `claim`, never freed.
 static BLOCKS_AT: [AtomicPtr<Record>; BLOCKS] = [const { AtomicPtr::new(null_mut()) }; BLOCKS];
+
+/// The timed waiters (TASK-0330 P4): bit `pid % 64` of word `pid / 64` is set while the thread
+/// may wait with a deadline — by its block, in the thread hold that makes the wait visible and
+/// before the wait lowers the walk's bounds; cleared by the deadline walk alone, inside a hold of
+/// that thread lock that finds no timed wait. So the walk looks at the timed waiters and a word
+/// per block, not at every record: pids are never reused, and a dead task's record would cost a
+/// lock and a class-stats update at every walk.
+static TIMED: [AtomicU64; BLOCKS] = [const { AtomicU64::new(0) }; BLOCKS];
+/// One past the highest block a timed wait was set in: how far the walk reads.
+static TIMED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+
+/// `pid` waits with a deadline — called in its thread hold (`thread`: what the hold found, the
+/// wait already visible), before its deadline lowers the walk's bounds.
+pub fn set_timed(pid: Pid, thread: &Thread) {
+    debug_assert!(thread.timed_wait().is_some(), "timed bit set for no timed wait");
+    let (block, bit) = (pid.as_index() / BLOCK, pid.as_index() % BLOCK);
+    if let Some(word) = TIMED.get(block) {
+        // The reach first: a walk that reads the bit reads its block.
+        TIMED_BLOCKS.fetch_max(block + 1, Ordering::SeqCst);
+        word.fetch_or(1 << bit, Ordering::SeqCst);
+    }
+}
+
+/// `pid` waits with no deadline — called in its thread hold whose look found no timed wait
+/// (`thread`), by the deadline walk: a later timed wait sets the bit again in its own hold.
+pub fn clear_timed(pid: Pid, thread: &Thread) {
+    debug_assert!(thread.timed_wait().is_none(), "timed bit cleared under a timed wait");
+    let (block, bit) = (pid.as_index() / BLOCK, pid.as_index() % BLOCK);
+    if let Some(word) = TIMED.get(block) {
+        word.fetch_and(!(1 << bit), Ordering::SeqCst);
+    }
+}
+
+/// The index as the deadline walk reads it — after its bounds were cleared: each block's first
+/// pid and its word, each word read as the walk reaches it.
+pub fn timed_words() -> impl Iterator<Item = (Pid, u64)> {
+    let blocks = TIMED_BLOCKS.load(Ordering::SeqCst).min(BLOCKS);
+    TIMED[..blocks]
+        .iter()
+        .enumerate()
+        .map(|(block, word)| (Pid::from_raw((block * BLOCK) as u32), word.load(Ordering::SeqCst)))
+}
 
 /// The record of `pid`, if it was claimed (a pid past the directory, or one no task holds — a
 /// selftest's probe id — has none).

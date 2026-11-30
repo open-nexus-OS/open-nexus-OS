@@ -86,9 +86,11 @@ pub fn prepare_block(pid: Pid, reason: BlockReason) {
         // Its deadline lowers the walk's gate and this hart's own floor (TASK-0363 P8) in the
         // hold that makes the wait visible: a walk beside this block either sees the wait or
         // began before the note and keeps it (`sync::noted_bound`). A deadline in no bound
-        // would be delivered by the next walk for another task's.
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        if let Some(deadline_ns) = reason.deadline_ns() {
+        // would be delivered by the next walk for another task's. The walk finds the wait
+        // through its timed-waiters bit, set first (TASK-0330 P4): a walk that cleared the
+        // bounds after this lower reads the bit after its clear.
+        if let Some(deadline_ns) = reason.deadline_ns().filter(|&ns| ns != 0) {
+            crate::sched::record::set_timed(pid, &thread);
             use crate::trap::own_deadlines as own;
             own::lower(own::Kind::Blocked, cpu.as_index(), deadline_ns);
         }

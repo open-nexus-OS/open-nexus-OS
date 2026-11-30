@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/core/idle.rs, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/own_deadlines.rs, source/kernel/neuron/src/core/trap/runtime.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/kernel/neuron/src/core/smp/runtime.rs, source/kernel/neuron/src/task/deadline_rule.rs, source/kernel/neuron/src/timer.rs, source/kernel/neuron/src/mm/pressure_endpoint.rs, source/kernel/neuron/src/task/wake.rs]
 contracts: [ADR-0052, RFC-0021]
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -45,8 +45,13 @@ or the arm and set exact by the deadline walk and every timer pop or cancel. A t
 no kernel lock, beside a walk, so each bound is two words (`sync/noted_bound.rs`): what waiters
 noted since the last walk began, and that walk's result — read as their minimum, a read beside a
 walk made again after it. A walk counts a wait still being prepared, and the block lowers its
-bound in the hold that makes the wait visible: no deadline is in neither word. A secondary with only timer caps due delivers them under the timer table's own lock, without
-the kernel lock (`caps_due_alone`, TASK-0330 P4). A hart that delivered re-arms to its own floor (`trap/timer_events.rs`); before, it
+bound in the hold that makes the wait visible: no deadline is in neither word. Every idle hart
+delivers what is due on it without the kernel lock (`idle::deliver` → `trap::deliver_idle`,
+TASK-0330 P4): the deadline walk (one at a time; a hart that finds a walk running leaves the
+expiries to it), the fired timer caps, its device lines, interrupts masked; it looks again only
+if that delivered something, else it sleeps on its own floor (the gates are global lower bounds). The lock is left for a pick the record cannot start and, on the boot hart, a
+stall's dump, the witness's look or a pressure level (`idle::lock_due`; `KINIT: idle delivery`
+times both). A hart that delivered re-arms to its own floor (`trap/timer_events.rs`); before, it
 re-armed to the global earliest — another hart's deadline, which then woke two harts, the second
 for nothing.
 

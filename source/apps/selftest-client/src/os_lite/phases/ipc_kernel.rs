@@ -129,7 +129,7 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     // FASTEST timed call is judged (`rt=`) — a regression raises every round, the
     // rest of the hart's work only some; the mean is printed beside it.
     match probes::ipc_kernel::ipc_call_budget_probe() {
-        Ok(probes::ipc_kernel::CallBudget { fastest_us, mean_us }) => {
+        Ok(probes::ipc_kernel::CallBudget { fastest_us, mean_us, clock_ns }) => {
             let marker = if fastest_us <= probes::ipc_kernel::IPC_CALL_RT_BUDGET_US {
                 crate::markers::M_KSELFTEST_IPC_CALL_BUDGET_OK_RT
             } else {
@@ -141,6 +141,8 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             emit_u64(mean_us);
             emit_bytes(b"us budget=");
             emit_u64(probes::ipc_kernel::IPC_CALL_RT_BUDGET_US);
+            emit_bytes(b" clock_ns=");
+            emit_u64(clock_ns);
             emit_line(")");
         }
         Err(()) => emit_line(crate::markers::M_SELFTEST_IPC_CALL_BENCH_FAIL),

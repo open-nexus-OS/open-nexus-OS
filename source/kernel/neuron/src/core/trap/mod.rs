@@ -142,6 +142,8 @@ impl TrapFrame {
 pub mod baseline;
 pub mod budgets;
 mod cache_right;
+/// TASK-0330 P4: the walk, the timer caps and the lines, delivered without the kernel lock.
+mod deliver;
 mod errno;
 /// TASK-0330 P7: a dying kernel's first act — one hart speaks, on the kernel's own space.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -158,6 +160,8 @@ mod handler;
 mod illegal;
 /// TASK-0330 P2: the IPC syscalls' entry before the kernel lock.
 mod ipc_entry;
+/// TASK-0330 P4: the one exit of a trap that gives its task up without the kernel lock.
+mod leave;
 /// TASK-0363 P8: each hart's own deadlines — what it, and only it, wakes for.
 pub mod own_deadlines;
 /// ADR-0082: the kill / freeze orders a hart executes for its current task at a trap entry.
@@ -181,7 +185,8 @@ fn install_entries(
     fault_entry::install(spaces);
 }
 
-pub(crate) use ipc_entry::deliver_timers;
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+pub(crate) use deliver::deliver_idle;
 pub(crate) use timer_events::{process_expired_timers, OP_TIMER_FIRED};
 
 pub use fault::*;

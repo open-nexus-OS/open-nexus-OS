@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/mm/hart_spaces.rs, source/kernel/neuron/src/mm/address_space.rs, source/kernel/neuron/src/core/trap/pending.rs, source/kernel/neuron/src/core/trap/fault.rs, source/kernel/neuron/src/task/reap.rs]
 contracts: [ADR-0082, ADR-0100, RFC-0021]
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -37,7 +37,7 @@ verified: 2026-11-26
 | a syscall that blocks or exits | `core/trap/handler.rs` `handle_ecall` | loads the next task's frame and activates its space; the idle task's space is the kernel's |
 | a task killed by its fault | `core/trap/fault.rs` `kill_faulting_user_task` | `trap::pending::park_hart` |
 | a task ended, frozen or preempted by an order, nothing else runnable | `core/trap/pending.rs` `switch_to_next` | `park_hart` |
-| a syscall that entered before the kernel lock blocks its caller or requeues it | `task/wake.rs` `commit_block`, `sched/class.rs` `preempt_if_ready` | `hart_spaces::enter_kernel_space`, in the hold that gives the thread up (its thread lock, its queue's lock): before a waker, a thief or a kill can find it (ADR-0102) |
+| a syscall that entered before the kernel lock, or an interrupt from user mode, blocks or requeues its thread | `task/wake.rs` `commit_block`, `core/trap/leave.rs` `give_up` (`preempt_if_ready`, `yield_if_waiting`, `tick_give_up`) | `hart_spaces::enter_kernel_space`, in the hold that gives the thread up (its thread lock, its queue's lock): before a waker, a thief or a kill can find it (ADR-0102) |
 | a task released from its own exit (a thread that outlived its leader) | `task/reap.rs` `release_reaped` | `AddressSpaceManager::leave` before the release — only when no task owns the space any more: a process reaping one of its threads runs on the space it shares with it and stays |
 
 ## Why it is a rule

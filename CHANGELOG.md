@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed - 2026-11-30 (the board no longer hangs when a process with threads exits — TASK-0330 P4, RFC-0102)
+
+- A deadline walk begins with one atomic instruction instead of a compare-and-swap loop. On the
+  board such a loop, inside the timer table's hold, starved while the kernel lock's waiters took
+  its cache line; the exit holding the kernel lock waited for the table, and the board hung
+  (cycle 5: `bkl budget FAIL max_hold=149ms nr=11`, then a hang at a window's close).
+- Every spin lock's waiter reads the word and tries the take only when it reads free; the kernel
+  lock's words and each walk sequence own a 64-byte line (`sync::CacheLine`).
+- A hold of the timer table names itself in the hart's activity tag (`c` in `KINIT: bkl stall`),
+  and `KINIT: timer table at 0x…` names the address a spin on it shows.
+
+### Changed - 2026-11-27 (the call budget on one QEMU hart is 72 us — TASK-0330 P9, RFC-0096)
+
+- `KSELFTEST: ipc call budget` judges the fastest one-hart round trip against 72 us (was 64)
+  and prints the clock read it subtracts (`clock_ns=`, one bare syscall). The SMP lane raised
+  the round trip on QEMU from 47 to 66 us; measured part by part there is no single cheap cut
+  (the call body with its capability move and the reply body are the largest shares). The
+  board meets 64 us (47-62) and is judged by P2's per-hart gate. A two-trap exchange (192 us)
+  still fails the budget 2.7 times over.
+
+### Changed - 2026-11-27 (interrupts, the deadline walk and the idle loops leave the kernel lock — TASK-0330 P4, ADR-0102)
+
+- The deadline walk runs on any hart, one at a time, without the kernel lock and without the
+  task table: it visits only the records a block with a deadline marked (`syscall/api/
+  deadline_walk.rs`); a hart that meets a running walk leaves the expiries to it. The steady walk
+  on one hart: 23 us -> 3 us at most.
+- A timer, device or resched interrupt from user mode delivers (the walk, the fired timer caps,
+  the device lines) and preempts without the lock, through the syscall exit's path
+  (`trap/deliver.rs`, `trap/leave.rs`); the tick keeps its task only if the queue's own pick
+  would. A device line wakes its driver through the record; the line table is a leaf lock.
+- Every idle hart delivers what is due itself, without the lock, and looks again only if that
+  delivered something (its due gates are global; a look that found another hart's cap sleeps);
+  the lock is left for orders, pressure, a stall's dump, the witness and a pick the record
+  cannot start. On QEMU the timer interrupt, device interrupts and the idle deliveries
+  left the lock's three largest holders.
+- Telemetry: `KINIT: idle delivery (n= dry= walk_us= caps_us= lines_us= bkl_dispatch=
+  bkl_rest=)` replaces `KINIT: bkl idle split`; `KINIT: sweep` counts `looked=` (the timed
+  waiters a walk visited, formerly `tasks=`) and `busy=` (walks left to another's).
+
+### Changed - 2026-11-26 (console writes and interrupt acknowledgements leave the kernel lock — TASK-0330 P2/P4)
+
+- `debug_write` and `irq_complete` enter before the kernel lock (`ipc_ctx::body`): the caller's
+  bytes read whole through its own tables (a page not ready asks for the lock before one byte is
+  written), the line table and the interrupt table under their own locks. On the board they were
+  the largest and the fourth-largest holder of the lock (58-150 ms and 17-32 ms per 10 s).
+- The kernel times every `ipc_call` on the hart it was made on: `KINIT: ipc call rt by hart
+  (fastest_us=[..] mean_us=[..] n=[..] trivial_fastest_us=[..] trivial_n=[..])` at the boot's
+  end — P2's call budget on every hart, from the calls the system makes (no probe pinned to a
+  hart); a trivial call is one its server answered within 16 us (every receive stamps its time
+  in the receiver's record), so a hart whose callers only reach busy servers is not misread.
+
 ### Fixed - 2026-11-26 (a busy hart takes its timer interrupt — TASK-0330 P2/P4, ADR-0100)
 
 - Every task started from the scheduler loop rewrote the 10 ms preemption tick, and the arm

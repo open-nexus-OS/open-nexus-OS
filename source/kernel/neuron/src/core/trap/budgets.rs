@@ -195,6 +195,7 @@ pub fn reset(now: u64) {
     SWEEP_CALLS.store(0, Ordering::Relaxed);
     SWEEP_TICKS_TOTAL.store(0, Ordering::Relaxed);
     SWEEP_SKIPPED.store(0, Ordering::Relaxed);
+    SWEEP_BUSY.store(0, Ordering::Relaxed);
     LONG_WAIT_LOGGED.store(0, Ordering::Relaxed);
     LONG_HOLD_LOGGED.store(0, Ordering::Relaxed);
     // The walk's gate (`own_deadlines::blocked_gate`) is live state, not accounting.
@@ -206,6 +207,20 @@ pub static SWEEP_SKIPPED: AtomicUsize = AtomicUsize::new(0);
 #[inline]
 pub fn record_sweep_skipped() {
     SWEEP_SKIPPED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Walks not begun because another hart's walk was running (TASK-0330 P4): the walk that ran
+/// serves them. Many against few calls would show harts queueing on one walk.
+static SWEEP_BUSY: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+pub fn record_sweep_busy() {
+    SWEEP_BUSY.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The walks [`record_sweep_busy`] counted since the last [`reset`].
+pub fn sweep_busy() -> usize {
+    SWEEP_BUSY.load(Ordering::Relaxed)
 }
 
 /// Deadline-sweep attribution (`syscall::api::wake_expired_blocked`): the one
@@ -313,10 +328,11 @@ pub fn record_sweep(ticks: u64, tasks: usize, wakes: usize, wake_ticks: u64) {
     SWEEP_TICKS_TOTAL.fetch_add(ticks, Ordering::Relaxed);
 }
 
-/// `(max_us, tasks_at_max, calls, mean_us, skipped, wakes_at_max,
-/// wake_us_at_max)` for the sweep since the last [`reset`]. `skipped` is the
-/// O(1)-gate win; the last two split the worst call into its wake half and
-/// (by subtraction) its scan half.
+/// `(max_us, looked_at_max, calls, mean_us, skipped, wakes_at_max,
+/// wake_us_at_max)` for the sweep since the last [`reset`]. `looked_at_max` is
+/// the timed waiters the worst walk looked at (its index, TASK-0330 P4), not
+/// every task; `skipped` is the O(1)-gate win; the last two split the worst
+/// call into its wake half and (by subtraction) its scan half.
 pub fn sweep_report() -> (u64, usize, usize, u64, usize, usize, u64) {
     let calls = SWEEP_CALLS.load(Ordering::Relaxed);
     let total = SWEEP_TICKS_TOTAL.load(Ordering::Relaxed);

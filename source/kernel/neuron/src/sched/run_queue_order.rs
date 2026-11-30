@@ -10,12 +10,14 @@
 //! the weighted mean of its tasks', and among the tasks not ahead of it (eligible) the earliest
 //! virtual deadline runs (its virtual time plus a slice over its weight). A woken task is placed
 //! by its lag, so a sleep neither earns nor costs share; a heavier wake goes ahead at once, an
-//! equal one when the running task has run past the hart's virtual time.
+//! equal one when the running task has run past the hart's virtual time. At its timer the
+//! running task goes back into the order and runs on only if the pick would hand it back.
 //! OWNERS: @kernel-sched-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: `run_queue_order_tests.rs` (host): the ratio of two weights, the budget per
-//!   period, the overrun counted, the lanes, the wake rule, the lag across harts, `test_reject_*`
+//!   period, the overrun counted, the lanes, the wake rule, the lag across harts, the tick's turn
+//!   against requeue-and-pick over random queues, `test_reject_*`
 //! ADR: docs/adr/0101-the-fair-class-orders-by-virtual-deadline-a-reservation-runs-first.md
 
 use super::{HartQueues, QosClass, Task, CLASSES};
@@ -54,6 +56,17 @@ pub struct Charge {
     /// Its reservation's budget ran out in that time (an overrun: it runs fair until its
     /// deadline).
     pub exhausted: bool,
+}
+
+/// What the running task's timer did with it (`HartQueues::requeue_unless_first`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// Queued as it stands in the order: the hart runs nothing until its loop picks.
+    Gone,
+    /// The pick would hand it straight back: it runs on, taken back as `pick` takes a task.
+    Kept,
+    /// Not turned: the hart runs nothing, or its class's queue is at its bound.
+    Stayed,
 }
 
 /// How far from its hart's base a task's virtual time counts in the mean: far above any slice
@@ -224,6 +237,31 @@ impl HartQueues {
         let next = self.next_after(&found, self.vbase);
         self.current = next.and_then(|(class, i)| self.queues[class].remove(i));
         self.current
+    }
+
+    /// The running task's turn at its timer (TASK-0330 P4): requeued as a preemption, and
+    /// taken straight back if the pick would hand it back — the pick's survey, virtual time and
+    /// removal, in the caller's one hold. Otherwise it stays queued and the hart runs nothing:
+    /// the pick is the hart's scheduler loop's. Never another task picked and left undispatched
+    /// (what a requeue and a pick in one hold leave a trap with).
+    pub fn requeue_unless_first(&mut self, now: u64) -> Turn {
+        let Some(running) = self.current else {
+            return Turn::Stayed;
+        };
+        if !self.requeue_current(now) {
+            return Turn::Stayed;
+        }
+        let found = self.survey();
+        let vnow = found.mean.at(self.vbase);
+        let first = self.next_after(&found, vnow).filter(|&(class, i)| {
+            self.queues[class].peek(i).is_some_and(|task| task.id == running.id)
+        });
+        let Some((class, i)) = first else {
+            return Turn::Gone;
+        };
+        (self.arrived, self.vbase) = (false, vnow);
+        self.current = self.queues[class].remove(i);
+        Turn::Kept
     }
 
     /// Whether a queued task goes ahead of the running one now (a wake's trap exit): a

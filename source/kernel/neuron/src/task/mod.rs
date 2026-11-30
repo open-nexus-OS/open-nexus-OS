@@ -556,19 +556,6 @@ impl Task {
         thread.reason.filter(|_| thread.is_blocked())
     }
 
-    /// What a task that waits — blocked, or preparing to — waits for, the CPU it blocks on and
-    /// whether it is blocked already (the deadline walk's reading, one hold); `None` while it
-    /// does neither. A preparing wait has lowered the walk's bounds in the hold that set it.
-    pub fn waiting(&self) -> Option<(Option<BlockReason>, crate::types::CpuId, bool)> {
-        use crate::sync::wait_word::Wait;
-        let thread = self.rec.thread();
-        matches!(thread.wait, Wait::Blocked | Wait::Preparing).then_some((
-            thread.reason,
-            thread.blocked_on,
-            thread.is_blocked(),
-        ))
-    }
-
     fn clear_blocked(&mut self) {
         self.rec.thread().end_wait();
     }

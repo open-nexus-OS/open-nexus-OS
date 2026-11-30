@@ -95,6 +95,9 @@ pub const ACT_IDLE_LOCKED: usize = 9;
 pub const ACT_TIMER_ARM: usize = 10;
 /// An unmap under the kernel lock (detail: 1 clear, 2 forget, 3 the object's reclaim).
 pub const ACT_UNMAP: usize = 11;
+/// Holding the timer table (detail: the operation, `timer.rs` `Op`: 1 alloc, 2 arm, 3 disarm,
+/// 4 free, 5 deliver, 6 owned, 7 free a process's, 8 forget an endpoint's, 9 count).
+pub const ACT_TIMERS: usize = 12;
 
 #[inline]
 pub fn note_activity(cpu: CpuId, class: usize, detail: usize) {

@@ -128,6 +128,35 @@ a wake is a hint and a wake too many costs one retry.
   after the store (`ipc_reclaim::stored`): the closer marks it dead before it forgets, so one
   of the two finds the store. A line and the sink serialize bind and forget on their own
   lock. Rejected: a generation in the endpoint id (a new ABI; the pin already exists).
+- **The deadline walk is any hart's, one at a time** (2026-11-26, TASK-0330 P4). It runs
+  without the kernel lock and without the task table, over the scheduling records a block with
+  a deadline marked in the timed-waiters index, interrupts masked. Its sequence admits one walk
+  (`Walks::try_begin`); a hart that finds one running leaves the expiries to it (`busy=` in
+  `KINIT: sweep`), and the walk wakes only after it stored its bound. A reader inside a hold a
+  walk may need — the dispatch's timer arm under a thread hold — reads without waiting
+  (`Walks::peek`): beside a walk it arms now, the user code's timer interrupt delivers, and
+  nothing stores what it read (unlike the rejected sleeper above). The sequence begins with one
+  atomic instruction (`fetch_or`): a compare-and-swap is a retry loop without Zacas, and on the
+  board (cycle 5, 2026-11-27) it starved inside the timer table's hold while the kernel lock's
+  waiters took its cache line, and the board hung (inferred from the spin tags and the layout;
+  RFC-0102's spin discipline). Rejected: the task table behind its own lock (a second walk over
+  every task; the records are at fixed addresses).
+- **An interrupt from user mode leaves like a syscall** (2026-11-27, TASK-0330 P4). A timer,
+  device or resched interrupt delivers without the kernel lock — the walk, the fired timer caps,
+  the device lines, in that order (`trap::deliver`) — then gives its task up as the syscall exit
+  does (`trap::leave`): the frame into the record, one queue hold that requeues the task and
+  leaves its address space, the return into the scheduler loop. The tick keeps the task only
+  if the queue's own pick would hand it back (`requeue_unless_first`). A kernel-mode interrupt
+  delivers and preempts nothing. Rejected: activating the next space in the trap (two
+  dispatchers; the loop is the one).
+- **The kernel lock is taken when something needs it** (2026-11-27, TASK-0330 P4). A trap takes
+  it for an order (kill, freeze) or a pressure level; an idle loop for a pick the record cannot
+  start, and on the boot hart for a stall's dump, the witness's look (at most every 500 ms, the
+  other harts idle) or a pressure level. Every idle loop delivers what is due itself and looks
+  again only after it delivered something: its due gates are global lower bounds, and a look
+  that found another hart's cap sleeps on its own floor. On QEMU (one hart, two with the rank check, eight) the timer
+  interrupt (holder 80), device interrupts (82) and the idle deliveries (86, 87) left the
+  lock's three largest holders; a process's exit (11) leads.
 - **What leaves the lock in P2:** send, receive, call and reply, waitset wait, fence wait and
   signal. Teardown (a process's exit, the expiry walk) stays under the kernel lock until P4 and
   takes the objects' locks like everyone.
@@ -144,8 +173,11 @@ a wake is a hint and a wake too many costs one retry.
   rung of the ladder that never comes.
 - A wake costs one more load (the lender word), a block one more (the borrower word); a call
   by a task with no reservation costs two loads and lends nothing.
-- Refuted if the board still names an IPC syscall among the kernel lock's holders, or
-  `KSELFTEST: ipc call budget` misses 64 us on any hart: then a step is wrong and is reverted.
+- Refuted if the board still names an IPC syscall among the kernel lock's holders, or a hart's
+  fastest trivial call misses 64 us (`KINIT: ipc call rt by hart`): then a step is wrong and is
+  reverted.
+- The interrupts and the idle loops are judged by the same holders: refuted if a board window
+  of 10 s names holder 80, 82 or 87 with more than 1 ms.
 
 ## Alternatives considered
 

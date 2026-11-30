@@ -124,22 +124,25 @@ pub fn log_smp_baseline() {
         targeted,
         reached
     );
-    // TASK-0363 P2 S3: the idle loop's holds by what they are for, and the boot hart's delivery
-    // by its two parts (a step that does not move its holder's share is reverted — ADR-0098).
+    // TASK-0330 P4: the idle loops' delivery by its two parts, without the kernel lock, and the
+    // idle loop's holds that are left — a pick the record could not start, the boot hart's stall,
+    // witness and pressure (a step that does not move its holder's share is reverted — ADR-0098).
     let held = |id| lock_share::holder(id, tpu);
-    let (dispatch, due, deliver) =
-        (held(lock_share::IDLE), held(lock_share::IDLE_DUE), held(lock_share::IDLE_DELIVER));
+    let (dispatch, rest) = (held(lock_share::IDLE), held(lock_share::IDLE_DELIVER));
+    let (deliveries, dry) = lock_share::deliveries();
+    let part = |p| lock_share::deliver_us(p, tpu);
     log_info!(
         target: "smp",
-        "KINIT: bkl idle split (dispatch={}us/{} due={}us/{} deliver={}us/{} events_us={} walk_us={})",
+        "KINIT: idle delivery (n={} dry={} walk_us={} caps_us={} lines_us={} bkl_dispatch={}us/{} bkl_rest={}us/{})",
+        deliveries,
+        dry,
+        part(lock_share::DeliverPart::DeadlineWalk),
+        part(lock_share::DeliverPart::Caps),
+        part(lock_share::DeliverPart::Lines),
         dispatch.0,
         dispatch.1,
-        due.0,
-        due.1,
-        deliver.0,
-        deliver.1,
-        lock_share::deliver_us(lock_share::DeliverPart::Events, tpu),
-        lock_share::deliver_us(lock_share::DeliverPart::DeadlineWalk, tpu)
+        rest.0,
+        rest.1
     );
     // TASK-0363 P4: timer interrupts that woke an idle hart, those that found nothing due, and of
     // those the safety nets (the boot hart's heartbeat among them); the gate is the busiest

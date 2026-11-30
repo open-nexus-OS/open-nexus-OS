@@ -6,7 +6,7 @@
 //! STATUS: In Progress
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: host unit tests (mutual exclusion, guard drop, relock detection)
-//! PUBLIC API: SpinIrqLock::new(), SpinIrqLock::lock(), SpinIrqGuard
+//! PUBLIC API: SpinIrqLock::new(), lock(), try_lock(), is_locked(), SpinIrqGuard
 //! DEPENDS_ON: spin::Mutex, sstatus.SIE CSR (OS target only)
 //! INVARIANTS: SIE is cleared BEFORE acquisition and restored to its prior
 //!             state on guard drop; same-hart re-lock panics in debug builds
@@ -127,6 +127,9 @@ impl<T> SpinIrqLock<T> {
         // (`KINIT: bkl stall`), so a kernel-lock holder stuck on a second lock is not a blank.
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
         let mut tag_before: Option<usize> = None;
+        // The first attempt takes; after a miss the hart reads the word and tries only when it
+        // reads free (test-and-test-and-set): no CAS asks for a held word's line while it waits.
+        let mut missed = false;
         loop {
             #[cfg(debug_assertions)]
             {
@@ -138,15 +141,18 @@ impl<T> SpinIrqLock<T> {
             }
 
             let was_enabled = irq_save_disable();
-            if let Some(guard) = self.inner.try_lock() {
-                #[cfg(debug_assertions)]
-                self.holder.store(current_cpu_index_for_debug() + 1, Ordering::Release);
-                #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-                if let Some(tag) = tag_before {
-                    crate::smp::tlb::restore_activity(tag);
+            if !missed || !self.inner.is_locked() {
+                if let Some(guard) = self.inner.try_lock() {
+                    #[cfg(debug_assertions)]
+                    self.holder.store(current_cpu_index_for_debug() + 1, Ordering::Release);
+                    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+                    if let Some(tag) = tag_before {
+                        crate::smp::tlb::restore_activity(tag);
+                    }
+                    return SpinIrqGuard { lock: self, guard: Some(guard), was_enabled };
                 }
-                return SpinIrqGuard { lock: self, guard: Some(guard), was_enabled };
             }
+            missed = true;
             #[cfg(all(target_arch = "riscv64", target_os = "none"))]
             if tag_before.is_none() {
                 tag_before = Some(crate::smp::tlb::swap_activity(
@@ -178,6 +184,13 @@ impl<T> SpinIrqLock<T> {
         }
         irq_restore(was_enabled);
         None
+    }
+
+    /// Whether the lock reads held right now — a relaxed load, no synchronization: a waiter
+    /// spins on it and tries the take only when it reads free (the kernel lock's wait).
+    #[inline]
+    pub fn is_locked(&self) -> bool {
+        self.inner.is_locked()
     }
 }
 
@@ -247,6 +260,16 @@ mod tests {
             *g += 1;
         }
         assert_eq!(*lock.lock(), 8);
+    }
+
+    #[test]
+    fn a_hold_reads_locked_and_the_release_reads_free() {
+        let lock = SpinIrqLock::new(());
+        assert!(!lock.is_locked());
+        let held = lock.lock();
+        assert!(lock.is_locked());
+        drop(held);
+        assert!(!lock.is_locked());
     }
 
     #[test]

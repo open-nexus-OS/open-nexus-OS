@@ -3,9 +3,10 @@
 
 //! CONTEXT: Trap dispatch split out of the former single-file trap.rs:
 //! __trap_rust (interrupt dispatch S_SOFT/S_TIMER/S_EXT + exception/page-fault
-//! paths), handle_ecall syscall dispatch, -errno encoding and the timer-tick
-//! user preemption path. Safety invariants (BKL scope, sret discipline,
-//! lock-free S_SOFT ack) are documented inline and moved verbatim.
+//! paths), handle_ecall syscall dispatch, -errno encoding. A user-mode interrupt
+//! delivers (`deliver`) and gives its task up (`leave`) without the kernel lock
+//! (TASK-0330 P4); an order still runs under it. Safety invariants (lock scope,
+//! sret discipline, lock-free S_SOFT ack) are documented inline.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -260,23 +261,24 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
             // and its initiator would wait a whole round (100 ms, with whatever it holds).
             let _ = crate::smp::tlb::poll_mailbox(cpu);
             let outcome = crate::smp::handle_ssoft_resched(cpu);
-            // A4: an acked resched request PREEMPTS the interrupted user task
-            // so a cross-core-woken task runs within IPI latency, not a full
-            // timer period. Interrupted S-mode (WFI idle / cpu_main) needs
-            // nothing: the loop rescans its queue right after the trap.
+            // A4: an acked resched request PREEMPTS the interrupted user task, so a task woken
+            // from another hart runs within IPI latency, not a full timer period. It takes the
+            // tick's turn without the kernel lock (TASK-0330 P4, `leave`). Interrupted S-mode
+            // (WFI idle / cpu_main) needs nothing: the loop rescans its queue right after the
+            // trap.
             const SSTATUS_SPP: usize = 1 << 8;
             if matches!(outcome, crate::smp::ReschedTrapOutcome::Acked)
                 && frame.sstatus & SSTATUS_SPP == 0
             {
-                if let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::IPI) {
-                    // ADR-0082: the IPI may carry an order for the interrupted task.
-                    if super::pending::run_pending_guarded(frame, &mut kernel) {
-                        return;
-                    }
-                    let (scheduler, tasks, _router, spaces, _timer, _ht, _ws, _fences) =
-                        kernel.parts();
-                    super::pending::preempt_current_user_task(frame, tasks, scheduler, spaces);
+                let task = super::leave::interrupted();
+                // ADR-0082: the IPI may carry an order for the interrupted task.
+                if super::pending::run_order(frame, crate::lock_share::IPI, task) {
+                    return;
                 }
+                if let Some(rec) = task {
+                    super::leave::give_up_here(frame, rec, super::leave::How::Tick);
+                }
+                assert!(crate::sync::ranked::holds_none(), "ranked lock held past an IPI");
             }
             return;
         }
@@ -329,12 +331,11 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
                     }
                 }
             }
-            // Supervisor timer tick. Preemption + scheduler/task access is only safe
-            // when we interrupted a USER-mode task (sstatus.SPP == 0): such a context
-            // holds no kernel borrows, so mutating the scheduler/task table here cannot
-            // alias S-mode kernel code (timer IRQs are hardware-masked while SIE is
-            // clear inside any S-mode trap handler). When we interrupt S-mode (kernel
-            // idle/boot), we only re-arm the heartbeat and resume untouched.
+            // Supervisor timer tick. Delivery and preemption only when we interrupted a USER-mode
+            // task (sstatus.SPP == 0): that context holds no lock, and SIE stays clear for the
+            // whole trap. Since TASK-0330 P4 neither takes the kernel lock (ADR-0102). An
+            // interrupted S-mode context may be this hart's own walk, stash take or hold, so it
+            // only re-arms its net and resumes untouched.
             const SSTATUS_SPP: usize = 1 << 8;
             let interrupted_user = frame.sstatus & SSTATUS_SPP == 0;
             #[cfg(feature = "selftest_kernel_fault")]
@@ -342,38 +343,32 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
                 super::fault_fixture::tick();
             }
             if interrupted_user {
-                if let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::TIMER) {
-                    // BKL held for the whole delivery+preempt sequence (A2a);
-                    // released on scope exit, before the asm epilogue runs.
-                    // ADR-0082: an order left for the interrupted task runs first.
-                    if super::pending::run_pending_guarded(frame, &mut kernel) {
-                        return;
-                    }
-                    let (scheduler, tasks, router, spaces, timer, hart_timers, waitsets, fences) =
-                        kernel.parts();
-                    // TASK-0363 P6: the one gated deadline walk (receive, send, waitset, fence),
-                    // then the fired timer caps, whose re-arm reads the walk's exact gate.
-                    let now = timer.now();
-                    crate::syscall::api::expire_deadlines(
-                        now, tasks, router, scheduler, waitsets, fences,
-                    );
-                    process_expired_timers(timer, hart_timers, router, scheduler);
-                    // Backstop for device IRQs: the S_EXT handler delivers them
-                    // immediately while a task runs, but if one asserted during an
-                    // S-mode window (or while every task was blocked) the timer tick
-                    // drains and delivers it here within one period. No-op when
-                    // nothing is pending (claim() returns None).
-                    crate::irq::dispatch_external(router, tasks, scheduler);
+                let task = super::leave::interrupted();
+                // ADR-0082: an order left for the interrupted task runs first, under the lock.
+                if super::pending::run_order(frame, crate::lock_share::TIMER, task) {
+                    return;
+                }
+                // TASK-0363 P6: the one gated deadline walk, then the fired timer caps (their
+                // re-arm reads the walk's exact gate and keeps the tick armed), then the device
+                // lines. The lines are the backstop for a line that asserted in an S-mode window.
+                if super::deliver::deliver_here().is_some() {
                     // ADR-0085: a memory level crossed by a reap or a fault since the last
-                    // syscall epilogue is delivered within one tick.
+                    // syscall epilogue is delivered within one tick, under the kernel lock,
+                    // which is taken only for it.
                     if crate::mm::pressure_endpoint::pending() {
-                        crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
+                        if let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::TIMER) {
+                            let (scheduler, tasks, router, ..) = kernel.parts();
+                            crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
+                        }
                     }
                     // Preemptive (TASK-0363 P3, ADR-0101): every timer interrupt of a user task
-                    // — its tick, its budget's end, a deadline — puts it back in the order and
-                    // picks; the order hands it back when it is still the one to run. Shares
-                    // (TASK-0042) are weights now, not extra ticks.
-                    super::pending::preempt_current_user_task(frame, tasks, scheduler, spaces);
+                    // (its tick, its budget's end, a deadline) puts it back in the order. It runs
+                    // on only if the pick would hand it back; otherwise this hart returns into
+                    // its loop, whose pick is the switch. Shares (TASK-0042) are weights now.
+                    if let Some(rec) = task {
+                        super::leave::give_up_here(frame, rec, super::leave::How::Tick);
+                    }
+                    assert!(crate::sync::ranked::holds_none(), "ranked lock held past a tick");
                     return;
                 }
             }
@@ -384,19 +379,24 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
         }
         const S_EXT_INT: usize = 9;
         if code == S_EXT_INT {
-            // External device interrupt via the PLIC. Deliver to bound userspace
-            // drivers (waking a blocked driver) only when we interrupted U-mode —
-            // the same exclusivity guarantee as the timer path (no S-mode kernel
-            // code is concurrently borrowing the router/tasks/scheduler).
+            // External device interrupt via the PLIC, from U-mode: delivered to its bound driver
+            // under the lines' and the router's own locks (TASK-0330 P4). Then (ADR-0096) a
+            // driver it woke that goes ahead of the interrupted task by the order's wake rule
+            // runs now: the GPU's or the input line's wake reaches gpud/hidrawd within interrupt
+            // latency, not at the next tick (TASK-0351 P5). The interrupted task is requeued
+            // and this hart returns into its loop (`leave`).
             const SSTATUS_SPP: usize = 1 << 8;
-            if frame.sstatus & SSTATUS_SPP == 0 && super::pending::deliver_external(frame) {
+            if frame.sstatus & SSTATUS_SPP == 0 && super::deliver::lines_here() {
+                if let Some(rec) = super::leave::interrupted() {
+                    super::leave::give_up_here(frame, rec, super::leave::How::Preempt);
+                }
+                assert!(crate::sync::ranked::holds_none(), "ranked lock held past a line");
                 return;
             }
-            // S-mode interrupt (this hart's idle loop — it may hold the BKL
-            // itself, so no delivery here): claim into the per-hart stash, the
-            // source stays masked, and the idle loop's `dispatch_external`
-            // delivers under the BKL. Before the runtime is installed: drain
-            // without delivery so a stray source cannot storm.
+            // S-mode interrupt (this hart's idle loop, which may be in a hold or a delivery of
+            // its own, so no delivery here): claim into the per-hart stash, the source stays
+            // masked, and the idle loop's `dispatch_external` delivers it. Before the runtime
+            // is installed: drain without delivery so a stray source cannot storm.
             if crate::smp::runtime_ready() {
                 crate::irq::stash_undelivered();
             } else {

@@ -24,7 +24,11 @@ use core::fmt;
 use core::marker::PhantomData;
 
 mod held;
-pub use held::{Dropped, Held, HeldCounts};
+// Only the kernel proper closes capabilities and judges what a close dropped; a host build
+// compiles it for its tests.
+#[cfg(any(test, target_os = "none"))]
+pub use held::Dropped;
+pub use held::{Held, HeldCounts};
 // The address spaces live in the kernel proper; a host build compiles this for its tests.
 #[cfg(any(test, target_os = "none"))]
 pub use held::Mapped;

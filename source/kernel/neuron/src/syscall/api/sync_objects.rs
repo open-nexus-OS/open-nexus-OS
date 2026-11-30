@@ -184,15 +184,23 @@ pub(super) fn sys_mem_pressure_bind(ctx: &mut Context<'_>, args: &Args) -> SysRe
 /// after it has drained the device (cleared the interrupt condition). Args:
 /// (irq_source_id).
 pub(super) fn sys_irq_complete(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
+    let out = irq_complete(&ctx.ipc()?, args);
+    locked(ctx, out)
+}
+
+/// The body of `irq_complete` (TASK-0330 P4): the caller's device capability names the line,
+/// and the line table completes the claim under its own lock — no kernel lock on either path.
+/// Args: (irq_source_id).
+pub(super) fn irq_complete(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     let irq_raw = args.get(0) as u32;
     let irq =
         crate::hal::plic::IrqId::new(irq_raw).ok_or(Error::Capability(CapError::InvalidSlot))?;
     // Re-arming a line is the same authority as binding it.
-    if !ctx.tasks.current_caps_mut().holds_device_irq(irq_raw) {
+    if !ipc.caps().holds_device_irq(irq_raw) {
         return Err(Error::Capability(CapError::PermissionDenied));
     }
     crate::irq::complete(irq);
-    Ok(0)
+    Ok(Outcome::Done(0))
 }
 
 #[inline]

@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/mm/populate.rs, source/kernel/neuron/src/core/trap/fault_entry.rs, source/kernel/neuron/src/mm/frames/magazine.rs, source/kernel/neuron/src/mm/space_regions.rs, source/kernel/neuron/src/mm/vmo/mapping.rs, source/kernel/neuron/src/cap/space_maps.rs, source/kernel/neuron/src/mm/hart_spaces.rs, source/kernel/neuron/src/core/smp/tlb.rs, source/kernel/neuron/src/syscall/api/vm_map.rs, source/kernel/neuron/src/syscall/api/vmo_runs.rs, source/kernel/neuron/src/syscall/api/vmo_copy.rs, source/kernel/neuron/src/syscall/api/pinned.rs, source/kernel/neuron/src/mm/reclaim.rs]
 contracts: [ADR-0103, RFC-0102, RFC-0100]
-verified: 2026-11-25
+verified: 2026-11-30
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

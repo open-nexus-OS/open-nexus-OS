@@ -3,8 +3,10 @@ schema: 1
 id: TASK-0024
 title: "DSoftBus QUIC-v2 OS follow-up: reliability + bounded recovery + transport hardening (rebased 2026-08-14 onto verified repo reality)"
 status: draft
+status_note: "due here: curve25519-dalek >= 5.1 (dsoftbus, bootfmt); drop the RUSTSEC-2026-0620 ignore in config/deny.toml then (operator 2026-11-30)"
 owner: ["@runtime"]
 created: 2025-12-22
+updated: 2026-11-30
 subsystem: distributed
 depends_on: [TASK-0003, TASK-0020, TASK-0022]
 links:

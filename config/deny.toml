@@ -44,6 +44,25 @@ ignore = [
     "RUSTSEC-2026-0204", # crossbeam-epoch: invalid-ptr deref only when formatting a dangling Atomic/Shared — host dev/tooling path, not exercised
     "RUSTSEC-2026-0190", # anyhow fmt::Pointer invalid deref — host test crates only (e2e_policy/remote_e2e), needs std, never in the no_std OS binary
     "RUSTSEC-2026-0185", # quinn-proto remote memory exhaustion — host QUIC test/dev stack only; the OS DSoftBus transport does not link quinn-proto
+    # heapless 0.7.17 unsound (FindMutView, spsc peek, IndexMap truncate, SortedLinkedList,
+    # Deque, a panicking Drop, …) — only via smoltcp 0.10, a dev-dependency of nexus-net-os
+    # (host tests); the OS graph does not link it. Fixed in heapless >= 0.9.4, which needs a
+    # smoltcp release on it; goes with that upgrade (with RUSTSEC-2023-0089 above).
+    "RUSTSEC-2026-0574",
+    "RUSTSEC-2026-0575",
+    "RUSTSEC-2026-0576",
+    "RUSTSEC-2026-0577",
+    "RUSTSEC-2026-0578",
+    "RUSTSEC-2026-0579",
+    "RUSTSEC-2026-0580",
+    "RUSTSEC-2026-0581",
+    "RUSTSEC-2026-0582",
+    # curve25519-dalek 4.1.3 (via dsoftbus and ed25519-dalek -> bootfmt): a wrong scalar
+    # multiplication in the x86 AVX-512 backend only, which 4.x picks at runtime on nightly builds
+    # on CPUs with avx512ifma + avx512vl. The RISC-V OS never compiles it; host builds on such a
+    # CPU could. Fixed in curve25519-dalek >= 5.1 (with ed25519-dalek's next major) — the
+    # dsoftbus/network lane upgrades it and removes this line (TASK-0024, operator 2026-11-30).
+    "RUSTSEC-2026-0620",
 ]
 
 [bans]

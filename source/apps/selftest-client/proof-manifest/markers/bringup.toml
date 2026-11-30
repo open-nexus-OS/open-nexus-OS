@@ -1533,6 +1533,15 @@ phase = "bringup"
 [marker."SELFTEST: fault scale FAIL"]
 phase = "bringup"
 
+# TASK-0330 P3 step 0 (2026-11-26): the same rounds writing every byte of the same pages,
+# committed by then — no fault, the memory's own write rate over the CPUs: the ceiling the
+# fault path's factor is judged against on the board, not by a QEMU lane.
+[marker."SELFTEST: zero scale (threads="]
+phase = "bringup"
+
+[marker."SELFTEST: zero scale FAIL"]
+phase = "bringup"
+
 [marker."SELFTEST: thread spawn FAIL (spawn)"]
 phase = "bringup"
 

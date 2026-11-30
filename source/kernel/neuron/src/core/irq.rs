@@ -30,7 +30,8 @@ use crate::hal::plic::{self, IrqId, MAX_IRQ};
 use crate::ipc::{self, EndpointId};
 use crate::irq_route::{self, Cpu, Route, Step, Steps};
 use crate::sched::Scheduler;
-use crate::sync::spin_irq::SpinIrqLock;
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::RankedLock;
 use crate::task;
 use crate::types::CpuId;
 
@@ -55,10 +56,13 @@ struct Lines {
 }
 
 /// One lock for the routes and for every enable-word write they cause: the controller's
-/// enable words are read-modify-write and shared by the lines of a context. A leaf lock —
-/// taken in the external-interrupt trap as well, hence with interrupts off.
-static LINES: SpinIrqLock<Lines> =
-    SpinIrqLock::new(Lines { route: [Route::UNBOUND; TABLE_LEN], owner: [None; TABLE_LEN] });
+/// enable words are read-modify-write and shared by the lines of a context. A leaf lock
+/// (RFC-0102 rank 8: nothing is taken under it) — taken in the external-interrupt trap as well,
+/// hence with interrupts off; ranked since TASK-0330 P4, so the rank check sees it.
+static LINES: RankedLock<Lines> = RankedLock::new(
+    Class::Leaf,
+    Lines { route: [Route::UNBOUND; TABLE_LEN], owner: [None; TABLE_LEN] },
+);
 
 /// Which tasks ever bound a line, by `pid mod 256` — a filter in front of `rehome`'s scan,
 /// so a task that owns no line costs a migration one load (a false hit costs one scan).
@@ -326,16 +330,13 @@ pub fn drain_undelivered() {
 /// bound endpoint (and waking a blocked driver). Unbound sources are quarantined
 /// (completed + masked) so a stray device cannot storm the CPU.
 ///
-/// Caller contract: invoked with exclusive borrows — the S_EXT/timer trap with
-/// a USER-mode interrupted context, or the scheduler idle loop under the BKL —
-/// so `router`/`tasks`/`scheduler` are the unique live borrows. Delivers this
-/// hart's stash (sources already claimed by an S-mode trap) first.
-pub fn dispatch_external(
-    router: &ipc::Router,
-    tasks: &mut task::TaskTable,
-    scheduler: &mut Scheduler,
-) {
+/// No task table and no kernel lock of its own (TASK-0330 P4): the router's endpoints, the
+/// lines under `LINES`, and the driver woken through its scheduling record. Delivers this
+/// hart's stash (sources already claimed by an S-mode trap) first. Returns how many lines went
+/// to a driver (a quarantined one wakes nobody).
+pub fn dispatch_external(router: &ipc::Router) -> usize {
     let cpu = here();
+    let mut delivered = 0;
     let stashed = take_stashed(usize::from(cpu));
     for (w, word) in stashed.iter().enumerate() {
         let mut bits = *word;
@@ -346,7 +347,10 @@ pub fn dispatch_external(
                 continue;
             };
             match binding(irq) {
-                Some(ep) => deliver(irq, ep, router, tasks, scheduler),
+                Some(ep) => {
+                    deliver(irq, ep, router);
+                    delivered += 1;
+                }
                 // Unbound since the claim: quarantine like a fresh claim.
                 None => quarantine(irq, cpu),
             }
@@ -362,11 +366,15 @@ pub fn dispatch_external(
             continue;
         }
         match binding(irq) {
-            Some(ep) => deliver(irq, ep, router, tasks, scheduler),
+            Some(ep) => {
+                deliver(irq, ep, router);
+                delivered += 1;
+            }
             // No driver: complete + mask so it cannot re-fire indefinitely.
             None => quarantine(irq, cpu),
         }
     }
+    delivered
 }
 
 /// The first line a CPU other than the boot hart delivered is named once (the proof that
@@ -376,20 +384,15 @@ static OFF_BOOT_NAMED: AtomicBool = AtomicBool::new(false);
 /// Delivers one claimed source to its bound endpoint and wakes the waiter.
 /// The source stays masked (no complete) until the driver services the device
 /// and calls `irq_complete` — prevents a level storm.
-fn deliver(
-    irq: IrqId,
-    ep: EndpointId,
-    router: &ipc::Router,
-    tasks: &mut task::TaskTable,
-    scheduler: &mut Scheduler,
-) {
+fn deliver(irq: IrqId, ep: EndpointId, router: &ipc::Router) {
     let payload = irq_payload(irq);
     let header =
         ipc::header::MessageHeader::new(0, ep, OP_IRQ_FIRED as u16, 0, payload.len() as u32);
     let msg = ipc::Message::new(header, ipc::Payload::from_slice(&payload), None);
     if router.send(ep, msg).is_ok() {
         if let Ok(Some(waiter)) = router.pop_recv_waiter(ep) {
-            let _ = tasks.wake(task::Pid::from_raw(waiter), scheduler);
+            // The driver's scheduling record and the run queues (`task::wake::wake`).
+            let _ = task::wake::wake(task::Pid::from_raw(waiter), &mut Scheduler::unlocked());
         }
         let cpu = crate::smp::cpu_current_id();
         if !cpu.is_boot() && !OFF_BOOT_NAMED.swap(true, Ordering::AcqRel) {

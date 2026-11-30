@@ -33,11 +33,10 @@ pub const FAULT: usize = SYSCALLS + 3;
 pub const IDLE: usize = SYSCALLS + 4;
 /// Every other taker (a phased syscall's re-take, a pending order, a cache right).
 pub const OTHER: usize = SYSCALLS + 5;
-/// A secondary hart's scheduling loop with nothing of its own and something due: a stashed
-/// line, a deadline or a timer cap reached (its steal takes no kernel lock, TASK-0330 P4).
-pub const IDLE_DUE: usize = SYSCALLS + 6;
-/// The boot hart's scheduling loop with nothing of its own: the deliveries (expired timers,
-/// interrupts, memory pressure, the deadline walk).
+// `SYSCALLS + 6` is retired: a secondary hart's due deliveries, which run without the lock since
+// TASK-0330 P4 (`trap::deliver_idle`). The ids after it keep their numbers, so logs compare.
+/// The boot hart's scheduling loop taking the lock for what still needs it: a stall's dump, the
+/// liveness witness's look, a memory-pressure level. Its deliveries run without the lock.
 pub const IDLE_DELIVER: usize = SYSCALLS + 7;
 const HOLDERS: usize = SYSCALLS + 8;
 
@@ -78,7 +77,7 @@ pub const fn group_of(id: usize) -> Group {
         IPI => Group::Ipi,
         EXTERNAL => Group::External,
         FAULT => Group::Fault,
-        IDLE | IDLE_DUE | IDLE_DELIVER => Group::Idle,
+        IDLE | IDLE_DELIVER => Group::Idle,
         _ => Group::Misc,
     }
 }
@@ -98,16 +97,34 @@ pub fn record(holder: usize, t0: u64, ticks: u64) {
     COUNT[slot].fetch_add(1, Ordering::Relaxed);
 }
 
-/// The parts of the boot hart's idle delivery, timed inside its hold (`IDLE_DELIVER`).
+/// The parts of a hart's idle delivery, which takes no kernel lock (`trap::deliver_idle`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliverPart {
-    /// Expired timers, interrupts and memory pressure.
-    Events = 0,
+    /// The timer caps that fired (`process_expired_timers`).
+    Caps = 0,
     /// The one deadline walk (receive, send, waitset, fence; `syscall::api::expire_deadlines`).
     DeadlineWalk = 1,
+    /// The device lines: this hart's stash and its claims (`irq::dispatch_external`).
+    Lines = 2,
 }
 
-static DELIVER_TICKS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static DELIVER_TICKS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The idle deliveries in this window, and those that delivered nothing.
+static DELIVERIES: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+
+/// One idle delivery ran; `dry`: it woke no task, fired no cap and handed no line on.
+#[inline]
+pub fn record_delivery(dry: bool) {
+    DELIVERIES[0].fetch_add(1, Ordering::Relaxed);
+    if dry {
+        DELIVERIES[1].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `(deliveries, dry)` in this window.
+pub fn deliveries() -> (usize, usize) {
+    (DELIVERIES[0].load(Ordering::Relaxed), DELIVERIES[1].load(Ordering::Relaxed))
+}
 
 /// `ticks` of the idle delivery went to `part` (in the window it began in, as `record`).
 #[inline]
@@ -125,9 +142,10 @@ pub fn reset(now: u64) {
         count.store(0, Ordering::Relaxed);
     }
     DELIVER_TICKS.iter().for_each(|ticks| ticks.store(0, Ordering::Relaxed));
+    DELIVERIES.iter().for_each(|n| n.store(0, Ordering::Relaxed));
 }
 
-/// Holder `id`'s microseconds and takes in this window (`IDLE`, `IDLE_DUE`, …).
+/// Holder `id`'s microseconds and takes in this window (`IDLE`, `IDLE_DELIVER`, …).
 pub fn holder(id: usize, ticks_per_us: u64) -> (u64, usize) {
     let slot = if id < HOLDERS { id } else { OTHER };
     (
@@ -187,8 +205,8 @@ mod tests {
         assert_eq!(group_of(44), Group::Misc, "console write");
         assert_eq!(group_of(FAULT), Group::Fault);
         assert_eq!(group_of(IDLE), Group::Idle);
-        assert_eq!(group_of(IDLE_DUE), Group::Idle, "the idle loop's parts stay one group");
-        assert_eq!(group_of(IDLE_DELIVER), Group::Idle);
+        assert_eq!(group_of(IDLE_DELIVER), Group::Idle, "the idle loop's holds stay one group");
+        assert_eq!(group_of(SYSCALLS + 6), Group::Misc, "a retired id is no idle hold");
         assert_eq!(group_of(OTHER), Group::Misc);
         assert_eq!(group_of(usize::MAX), Group::Misc);
     }
@@ -217,17 +235,23 @@ mod tests {
 
         // The idle loop's parts: per holder, one group; the delivery's parts by their own clock.
         record(IDLE_DELIVER, 1_500, 30);
-        record(IDLE_DUE, 1_600, 5);
+        record(IDLE, 1_600, 5);
         assert_eq!(holder(IDLE_DELIVER, 1), (30, 1));
         assert_eq!(by_group(1).0[Group::Idle as usize], 35);
         record_deliver(DeliverPart::DeadlineWalk, 1_500, 20);
-        record_deliver(DeliverPart::Events, 900, 99); // began before the window
+        record_deliver(DeliverPart::Caps, 900, 99); // began before the window
+        record_deliver(DeliverPart::Lines, 1_700, 7);
         assert_eq!(deliver_us(DeliverPart::DeadlineWalk, 1), 20);
-        assert_eq!(deliver_us(DeliverPart::Events, 1), 0);
+        assert_eq!(deliver_us(DeliverPart::Caps, 1), 0);
+        assert_eq!(deliver_us(DeliverPart::Lines, 1), 7);
+        record_delivery(true);
+        record_delivery(false);
+        assert_eq!(deliveries(), (2, 1), "every delivery counted, the dry ones apart");
 
         reset(2_000);
         assert_eq!(by_group(1), ([0; GROUPS], [0; GROUPS]));
         assert_eq!(deliver_us(DeliverPart::DeadlineWalk, 1), 0);
+        assert_eq!(deliveries(), (0, 0));
         assert_eq!(window_start(), 2_000);
     }
 }

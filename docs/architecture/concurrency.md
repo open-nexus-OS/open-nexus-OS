@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/sync, source/kernel/neuron/src/core/trap/runtime.rs, source/kernel/neuron/src/core/trap/budgets.rs, source/kernel/neuron/src/core/smp, source/libs/nexus-sync]
 contracts: [RFC-0021, ADR-0049]
-verified: 2026-11-18
+verified: 2026-11-30
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -21,11 +21,11 @@ verified: 2026-11-18
 
 ## The model in one paragraph
 
-The kernel is a **measured, budgeted big kernel lock** with three declarative escape classes
-(lock-free, phased, cpu0 right of way; ADR-0049). Each hart's run queues sit behind that hart's own
-lock, below the BKL (TASK-0363 P2; their callers still hold the BKL); leaf state (online mask, resched flags, TLB mailboxes, counters) is atomics. It is not a
-lock-free kernel: IPC, present and timer arming run under the BKL, and splitting the lock is not
-done. Hold and wait times are budgeted in `source/kernel/neuron/src/core/trap/budgets.rs` and
+The **big kernel lock** (ADR-0049) is left for what borrows the task table: process lifecycle,
+orders, pressure. IPC, waits, faults, mappings, timers, the console, capabilities, interrupts and
+idle loops take ranked per-object locks (RFC-0102, ADR-0102). Each hart's run queues sit behind
+that hart's own lock; leaf state (online mask, resched flags, TLB mailboxes, counters) is
+atomics. Hold and wait times are budgeted in `source/kernel/neuron/src/core/trap/budgets.rs` and
 enforced by the boot gate (`KSELFTEST: bkl budget ok`). Every take names its holder and the
 boot-end fence prints the lock's time per subsystem ([../kernel/smp.md](../kernel/smp.md)); the
 lock's end — classes with one rank order, no global lock — is RFC-0102.
@@ -48,7 +48,7 @@ lock's end — classes with one rank order, no global lock — is RFC-0102.
 
 | tier | lock | guards |
 |---|---|---|
-| 1 | `KERNEL_LOCK` (BKL, a `SpinIrqLock`) via `KernelGuard` | tasks, the order of scheduling steps, IPC router, address spaces and ASIDs, timers, waitsets, fences |
+| 1 | `KERNEL_LOCK` (BKL, a `SpinIrqLock`) via `KernelGuard` | the task table (lifecycle, orders, pressure); below it the ranked object locks (RFC-0102): router, spaces, timers, waitsets, fences |
 | 2 | one hart's run-queue lock (`sched::RUN_QUEUES`), held for one queue operation; a second hart's only by try-lock (a steal, its park) | that hart's queue per class and its running task (`sched/run_queue.rs`, host-tested), and the owner word of each task's scheduling record (`sched/record.rs`: its frame, touched only by its running hart or, while free, under tier 1) |
 | 3 | leaf atomics and `SpinIrqLock` leaves (console line, console ring, device lines `irq::LINES`) | masks, counters, mailboxes, console bytes, each line's controller context and its enable writes |
 
@@ -57,14 +57,13 @@ Rules:
 - Acquire strictly downward. Never take the BKL while holding a lock below it.
 - `SpinIrqLock` (`source/kernel/neuron/src/sync/spin_irq.rs`) is the only lock allowed on a
   trap-reachable path: SIE is cleared before the spin, so a trap on the holding hart cannot re-enter.
-- No guard is held across a context switch. A task picked from the hart's own queue is staged
-  from its scheduling record without the BKL (ADR-0100, `core/dispatch.rs`); any other decision
-  stages under the BKL, drops the guard, then switches (`core/cpu_main.rs`).
-- Fault diagnostics on the way to `panic!` read handles lock-free
-  (`runtime_kernel_handles_diagnostic`) and never mutate — a fault inside a syscall already holds
-  the BKL.
-- A hart spinning for the BKL keeps servicing TLB shootdowns, so a BKL-holding initiator can
-  always collect its acks ([smp.md](../kernel/smp.md)).
+  A waiter reads before it takes, and hot words own a cache line (RFC-0102).
+- No guard is held across a context switch: a pick is staged (from its record without the BKL,
+  ADR-0100; otherwise under it), the guard dropped, then the hart switches (`core/cpu_main.rs`).
+- Fault diagnostics before `panic!` read handles lock-free (`runtime_kernel_handles_diagnostic`),
+  never mutating — the faulting hart may hold a lock.
+- A hart spinning for the BKL keeps answering TLB shootdowns, so their initiator collects its acks
+  ([smp.md](../kernel/smp.md)).
 
 ## Atomic orderings
 

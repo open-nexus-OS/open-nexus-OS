@@ -2,20 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: what a trap entry does to the hart's CURRENT task before anything else runs on
-//! its behalf. (1) The orders (TASK-0333 6d, ADR-0082): a `Pending::Kill` or
-//! `Pending::Freeze` another hart left while this task was running here, delivered by a
-//! resched IPI — checked at the two entries a user task has into the kernel, the syscall
-//! path (`handle_ecall`) and the interrupt path (timer tick, IPI), the way a signal is
-//! delivered on the return to user mode; the frozen task's trap re-executes on the thaw
-//! (its `sepc` is not advanced). (2) The timer-tick preemption of a user task
-//! (`preempt_current_user_task`), the switch both share.
+//! its behalf: the orders (TASK-0333 6d, ADR-0082). Another hart leaves a `Pending::Kill` or a
+//! `Pending::Freeze` while this task runs here, and rings a resched IPI. The order is checked at
+//! the two entries a user task has into the kernel: the syscall path (`handle_ecall`) and the
+//! interrupt path (timer tick, IPI). This is how a signal is delivered on the return to user
+//! mode. A frozen task's trap re-executes on the thaw (its `sepc` is not advanced). An order
+//! runs under the kernel lock, which an interrupt takes only when one is left (`run_order`).
+//! Here, too, is the syscall exit's switch under the lock. The interrupts' preemption takes no
+//! lock (TASK-0330 P4: `leave`).
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: QEMU SMP lanes (`KSELFTEST: task freeze ok`, `KSELFTEST: process exit takes
-//!   threads ok` with a running worker thread); the preemption by every lane's input chain
+//!   threads ok` with a running worker thread)
 
 use super::*;
+use crate::sched::record::Record;
 use crate::task::Pending;
 
 /// The syscall entry's check, from the syscall context.
@@ -35,8 +37,17 @@ pub(crate) fn run_pending_in(
     )
 }
 
-/// An interrupt entry's check, from the kernel guard (BKL held by the caller).
-pub(crate) fn run_pending_guarded(frame: &mut TrapFrame, kernel: &mut KernelGuard) -> bool {
+/// An interrupt entry's check from user mode (TASK-0330 P4). The kernel lock is taken (as
+/// `holder`) only when the record of the interrupted task `task` holds an order, or when no
+/// record carries the task off the lock (`leave::interrupted` found none). `true`: the task
+/// left this hart and `frame` is staged, so the trap returns at once.
+pub(super) fn run_order(frame: &mut TrapFrame, holder: usize, task: Option<&Record>) -> bool {
+    if task.is_some_and(|rec| rec.pending().is_none()) {
+        return false;
+    }
+    let Ok(mut kernel) = KernelGuard::acquire_as(holder) else {
+        return false;
+    };
     let (scheduler, tasks, router, spaces, _timer, hart_timers, waitsets, fences) = kernel.parts();
     run_pending_for_current(frame, tasks, router, scheduler, spaces, hart_timers, waitsets, fences)
 }
@@ -64,74 +75,6 @@ fn stage_yield(ctx: &mut crate::syscall::api::Context<'_>, old_pid: crate::types
         if let Some(next) = ctx.scheduler.give_way(true) {
             ctx.tasks.set_current(next);
         }
-    }
-}
-
-/// A device interrupt that arrived in user mode: delivered to its driver under the BKL, and
-/// (ADR-0096) a driver of a class above the interrupted task's that it woke runs now — the
-/// GPU's or the input line's wake reaches gpud/hidrawd within interrupt latency, not at the
-/// next tick (the board's passes cost the tick, not the GPU: TASK-0351 P5). `false` when the
-/// BKL could not be taken: the source stays stashed for the idle loop.
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-pub(crate) fn deliver_external(frame: &mut TrapFrame) -> bool {
-    let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::EXTERNAL) else {
-        return false;
-    };
-    let (scheduler, tasks, router, spaces, _timer, _ht, _ws, _fences) = kernel.parts();
-    crate::irq::dispatch_external(router, tasks, scheduler);
-    if scheduler.ready_before_current() {
-        preempt_current_user_task(frame, tasks, scheduler, spaces);
-    }
-    true
-}
-
-/// Preempts the running user task on a timer tick: re-enqueue it, pick the next
-/// runnable task (round-robin within its QoS class), and load that task's saved
-/// frame so the trap epilogue resumes it. Resolves cooperative-scheduler starvation
-/// — without this, a service that stays runnable via `poll + yield` (e.g. the GPU
-/// compositor's reactive pacing under the heavy virgl bring-up) can monopolise the
-/// CPU and freeze lower-traffic services such as the input chain.
-///
-/// No-op (resumes the interrupted task) when it is the only runnable task.
-///
-/// # Safety contract (caller-enforced)
-/// Must be called only from a supervisor interrupt trap with a **user-mode** interrupted
-/// context (`sstatus.SPP == 0`) under the BKL. That guarantees `tasks`/`scheduler`/
-/// `spaces` are not concurrently borrowed by S-mode kernel code, so the `&mut`s are the
-/// unique live borrows. The function itself contains no `unsafe`.
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-pub(crate) fn preempt_current_user_task(
-    frame: &mut TrapFrame,
-    tasks: &mut task::TaskTable,
-    scheduler: &mut Scheduler,
-    spaces: &mut AddressSpaceManager,
-) {
-    let old_pid = tasks.current_pid();
-    // The interrupted task's live registers first, while this hart still holds its record
-    // (TASK-0363 P2 S2): once it is requeued another hart may take it, and must find them.
-    if let Some(task) = tasks.task_mut(old_pid) {
-        *task.frame_mut() = *frame;
-    }
-    // Requeue the running task as it stands in the order (TASK-0363 P3: its virtual time kept),
-    // then pick the next. If the order hands back the same task, it is still the one to run —
-    // resume it with its registers untouched (cheap fast path for a single busy task).
-    let Some(next) = scheduler.give_way(false) else {
-        return;
-    };
-    if next == old_pid {
-        return;
-    }
-    // Commit the switch, mirroring the syscall path: retarget the task table, swap the
-    // address space, then load the next task's saved frame for the trap epilogue to restore.
-    tasks.set_current(next);
-    #[cfg(not(feature = "selftest_no_satp"))]
-    if let Some(handle) = tasks.task(next).and_then(|t| t.address_space()) {
-        // On activation failure the next task cannot be resumed safely; the page-fault
-        // path reaps it when it runs. Loading its frame below is still correct.
-        let _ = spaces.activate(handle);
-    }
-    if let Some(task) = tasks.task(next) {
-        *frame = *task.frame();
     }
 }
 

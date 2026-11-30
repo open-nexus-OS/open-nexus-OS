@@ -186,21 +186,21 @@ mod tests {
     #[test]
     fn a_range_inside_a_page_is_one_piece() {
         let mut t = Tables::new();
-        t.map(0x1000_0000, 0x9000_0000, RW);
+        t.map(0x3000_0000, 0x9000_0000, RW);
         assert_eq!(
-            t.walk(0x1000_0010, 100, Access::Write),
+            t.walk(0x3000_0010, 100, Access::Write),
             Ok(alloc::vec![Piece { pa: 0x9000_0010, offset: 0, len: 100 }])
         );
-        assert_eq!(t.walk(0x1000_0010, 0, Access::Read), Ok(Vec::new()));
+        assert_eq!(t.walk(0x3000_0010, 0, Access::Read), Ok(Vec::new()));
     }
 
     #[test]
     fn a_range_across_pages_follows_each_page_to_its_own_frame() {
         let mut t = Tables::new();
-        t.map(0x1000_0000, 0x9000_5000, RW);
-        t.map(0x1000_1000, 0x9000_2000, RW);
+        t.map(0x3000_0000, 0x9000_5000, RW);
+        t.map(0x3000_1000, 0x9000_2000, RW);
         assert_eq!(
-            t.walk(0x1000_0ff0, 0x30, Access::Read),
+            t.walk(0x3000_0ff0, 0x30, Access::Read),
             Ok(alloc::vec![
                 Piece { pa: 0x9000_5ff0, offset: 0, len: 0x10 },
                 Piece { pa: 0x9000_2000, offset: 0x10, len: 0x20 },
@@ -236,13 +236,13 @@ mod tests {
     #[test]
     fn test_reject_a_missing_page_also_in_the_middle() {
         let mut t = Tables::new();
-        t.map(0x1000_0000, 0x9000_0000, RW);
+        t.map(0x3000_0000, 0x9000_0000, RW);
         assert_eq!(t.walk(0x2000_0000, 8, Access::Read), Err(Miss));
         // The first page is there, the second is not: the walk stops between them.
         let mut seen = 0;
         let r = pieces(
             Tables::ROOT,
-            0x1000_0ff8,
+            0x3000_0ff8,
             16,
             Access::Read,
             |table, index| t.entries.get(&(table, index)).copied().unwrap_or(0),
@@ -257,23 +257,23 @@ mod tests {
     #[test]
     fn test_reject_a_page_without_the_user_bit() {
         let mut t = Tables::new();
-        t.map(0x1000_0000, 0x9000_0000, RW & !USER);
-        assert_eq!(t.walk(0x1000_0000, 8, Access::Read), Err(Miss));
-        assert_eq!(t.walk(0x1000_0000, 8, Access::Write), Err(Miss));
+        t.map(0x3000_0000, 0x9000_0000, RW & !USER);
+        assert_eq!(t.walk(0x3000_0000, 8, Access::Read), Err(Miss));
+        assert_eq!(t.walk(0x3000_0000, 8, Access::Write), Err(Miss));
     }
 
     #[test]
     fn test_reject_a_write_to_a_read_only_page() {
         let mut t = Tables::new();
-        t.map(0x1000_0000, 0x9000_0000, RO);
-        assert!(t.walk(0x1000_0000, 8, Access::Read).is_ok());
-        assert_eq!(t.walk(0x1000_0000, 8, Access::Write), Err(Miss));
+        t.map(0x3000_0000, 0x9000_0000, RO);
+        assert!(t.walk(0x3000_0000, 8, Access::Read).is_ok());
+        assert_eq!(t.walk(0x3000_0000, 8, Access::Write), Err(Miss));
         // Writable but not yet dirty: the MMU would fault or update the entry — not ours.
-        t.map(0x1000_1000, 0x9000_1000, RW & !DIRTY);
-        assert_eq!(t.walk(0x1000_1000, 8, Access::Write), Err(Miss));
+        t.map(0x3000_1000, 0x9000_1000, RW & !DIRTY);
+        assert_eq!(t.walk(0x3000_1000, 8, Access::Write), Err(Miss));
         // An execute-only page is not readable.
-        t.map(0x1000_2000, 0x9000_2000, VALID | EXECUTE | USER | ACCESSED);
-        assert_eq!(t.walk(0x1000_2000, 8, Access::Read), Err(Miss));
+        t.map(0x3000_2000, 0x9000_2000, VALID | EXECUTE | USER | ACCESSED);
+        assert_eq!(t.walk(0x3000_2000, 8, Access::Read), Err(Miss));
     }
 
     #[test]
@@ -283,22 +283,22 @@ mod tests {
         t.map_2m(0x4000_0000, 0xa000_1000, RW);
         assert_eq!(t.walk(0x4000_0000, 8, Access::Read), Err(Miss));
         // A table where the last level's leaf belongs.
-        t.map(0x1000_0000, 0x9000_0000, VALID);
-        assert_eq!(t.walk(0x1000_0000, 8, Access::Read), Err(Miss));
+        t.map(0x3000_0000, 0x9000_0000, VALID);
+        assert_eq!(t.walk(0x3000_0000, 8, Access::Read), Err(Miss));
         // Reserved bits set.
-        t.map(0x1000_1000, 0x9000_0000, RW | 1 << 60);
-        assert_eq!(t.walk(0x1000_1000, 8, Access::Read), Err(Miss));
+        t.map(0x3000_1000, 0x9000_0000, RW | 1 << 60);
+        assert_eq!(t.walk(0x3000_1000, 8, Access::Read), Err(Miss));
     }
 
     #[test]
     fn a_refusal_of_the_piece_ends_the_walk() {
         let mut t = Tables::new();
-        t.map(0x1000_0000, 0x9000_0000, RW);
-        t.map(0x1000_1000, 0x9000_1000, RW);
+        t.map(0x3000_0000, 0x9000_0000, RW);
+        t.map(0x3000_1000, 0x9000_1000, RW);
         let mut seen = 0;
         let r = pieces(
             Tables::ROOT,
-            0x1000_0000,
+            0x3000_0000,
             2 * PAGE,
             Access::Read,
             |table, index| t.entries.get(&(table, index)).copied().unwrap_or(0),

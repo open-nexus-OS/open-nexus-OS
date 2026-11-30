@@ -5,15 +5,14 @@
 //! sent to its notification endpoint as `OP_TIMER_FIRED`, and the receiver waiting there is
 //! woken; then the delivering hart re-arms for its own next deadline. Everything it touches is
 //! behind its own lock — the timer table, the endpoint, the woken thread's record, the run
-//! queues — so a hart delivers with or without the kernel lock (TASK-0330 P4): the timer
-//! interrupt and the boot hart's idle delivery inside it, a secondary's idle loop without
-//! (`ipc_entry::deliver_timers`).
+//! queues — so a hart delivers without the kernel lock (TASK-0330 P4): a user-mode timer
+//! interrupt and every hart's idle loop (`trap::deliver`).
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: `KSELFTEST: timer cap` (fire, cancel, a waitset's member), `SELFTEST: timed
-//!   coalesce ok`, the rank-check lane (QEMU); `KINIT: bkl idle split` shows what is left under
-//!   the lock
+//!   coalesce ok`, the rank-check lane (QEMU); `KINIT: idle delivery` times the idle loops'
+//!   share
 //! INVARIANTS: the caller holds no ranked lock; the events are sent inside the timer table's
 //!   hold that popped them (`HartTimers::deliver`) — in a timer's order, before its
 //!   endpoint's death

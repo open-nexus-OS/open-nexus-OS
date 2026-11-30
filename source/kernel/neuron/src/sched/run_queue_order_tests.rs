@@ -4,7 +4,8 @@
 //! CONTEXT: host tests of one hart's order (TASK-0363 P3, RFC-0120, ADR-0101): two weights share
 //! a hart in their ratio, a reservation gets its budget first every period and runs fair after
 //! it (the overrun counted), the earlier deadline first, the wake rule, and a task's lag across
-//! harts — with every `test_reject_*` of the order.
+//! harts, the tick's turn (keeps the running task iff requeue-and-pick would, over random
+//! queues) — with every `test_reject_*` of the order.
 //! OWNERS: @kernel-sched-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -12,7 +13,9 @@
 
 use std::collections::BTreeMap;
 
-use super::super::Res;
+use proptest::prelude::*;
+
+use super::super::{Res, CLASS_CAPACITY};
 use super::*;
 
 const SLICE: u64 = 1_000;
@@ -323,4 +326,136 @@ fn test_reject_a_miss_counted_for_a_budget_spent_in_time() {
     q.pick();
     let (_, overruns) = run_hogs(&mut q, &mut now, 10_000);
     assert_eq!((overruns, q.take_missed()), (100, 0));
+}
+
+#[test]
+fn a_tick_keeps_the_running_task_only_while_the_pick_would_hand_it_back() {
+    let (mut q, mut now) = (hart(), 0);
+    assert_eq!(q.requeue_unless_first(now), Turn::Stayed, "nothing runs");
+    q.push(task(1, QosClass::Normal, 100), 0).unwrap();
+    q.pick();
+    now += 3 * SLICE;
+    q.charge(now);
+    assert_eq!(q.requeue_unless_first(now), Turn::Kept, "alone, it runs on");
+    assert_eq!(q.current().map(|t| t.id), Some(1));
+    // An equal peer arrives, and the running task runs a slice past the hart's virtual time.
+    q.push(task(2, QosClass::Normal, 100), now).unwrap();
+    now += SLICE;
+    q.charge(now);
+    assert_eq!(q.requeue_unless_first(now), Turn::Gone);
+    assert_eq!(q.current(), None, "the hart's loop picks, not the tick");
+    assert_eq!(q.pick().map(|t| t.id), Some(2));
+}
+
+#[test]
+fn a_reservation_runs_on_at_its_tick_while_it_has_budget() {
+    let mut q = hart();
+    q.push(reserved(1, 3_000, 10_000, 0), 0).unwrap();
+    q.push(task(2, QosClass::PerfBurst, 1000), 0).unwrap();
+    assert_eq!(q.pick().map(|t| t.id), Some(1));
+    q.charge(1_000);
+    assert_eq!(q.requeue_unless_first(1_000), Turn::Kept, "budget left: before a heavier task");
+    q.charge(3_500);
+    assert_eq!(q.requeue_unless_first(3_500), Turn::Gone, "spent: fair until its deadline");
+    assert_eq!(q.pick().map(|t| t.id), Some(2));
+}
+
+#[test]
+fn test_reject_a_tick_that_drops_the_running_task_at_a_full_class() {
+    let mut q = hart();
+    q.push(task(500, QosClass::Normal, 100), 0).unwrap();
+    q.pick();
+    for id in 1..=CLASS_CAPACITY as u32 {
+        q.push(task(id, QosClass::Normal, 100), 0).unwrap();
+    }
+    assert_eq!(q.requeue_unless_first(1), Turn::Stayed, "the class is at its bound");
+    assert_eq!(q.current().map(|t| t.id), Some(500), "it stays the running task");
+}
+
+/// A hart after a random history: `tasks` (class, shares, a reservation as budget and period)
+/// queued at 0, then at each step, after `dt`, a charge and the old turn — a tick (requeue and
+/// pick), a yield, or a block (the task leaves and is woken at the next step) — so virtual times,
+/// lags, budgets and deadlines lie wherever the order left them. Charged to the end.
+fn after_history(
+    tasks: &[(usize, u16, Option<(u64, u64)>)],
+    steps: &[(u8, u64)],
+    last: u64,
+) -> (HartQueues, u64) {
+    let (mut q, mut now, mut asleep) = (hart(), 0, None);
+    for (id, &(class, shares, res)) in (1u32..).zip(tasks) {
+        let res =
+            res.map(|(budget, period)| Res { deadline: period, left: budget, period, budget });
+        let qos = QosClass::DESCENDING[class];
+        assert!(q.push(Task { res, ..task(id, qos, shares) }, 0).is_ok());
+    }
+    q.pick();
+    for &(kind, dt) in steps {
+        now += dt;
+        q.charge(now);
+        if let Some(woken) = asleep.take() {
+            assert!(q.push(woken, now).is_ok());
+        }
+        if kind == 0 {
+            q.requeue_current(now);
+        } else if kind == 1 {
+            q.yield_current(now);
+        } else {
+            asleep = q.take_current();
+        }
+        q.pick();
+    }
+    now += last;
+    q.charge(now);
+    (q, now)
+}
+
+/// What the order decides by: the running task, the queued ones in order, the hart's base.
+fn order_of(q: &HartQueues) -> (Option<Task>, Vec<Task>, u64) {
+    (q.current(), q.queued().copied().collect(), q.vbase)
+}
+
+/// The queued tasks in order with their virtual times (a survey may have refreshed budgets).
+fn times_of(q: &HartQueues) -> Vec<(u32, u64)> {
+    q.queued().map(|t| (t.id, t.vt)).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// The tick keeps the running task iff a requeue and a pick would hand it straight back, and
+    /// then leaves the hart as they leave it. Otherwise it leaves the queue the requeue leaves,
+    /// and the loop's pick makes the choice the trap's pick would have made.
+    #[test]
+    fn test_reject_a_tick_that_keeps_a_task_the_pick_would_not(
+        tasks in prop::collection::vec(
+            (0..CLASSES, 1u16..=1000, prop::option::of((1u64..4_000, 4_000u64..20_000))),
+            1..10,
+        ),
+        steps in prop::collection::vec((0u8..3, 1u64..3_000), 0..48),
+        last in 1u64..3_000,
+    ) {
+        let (mut tick, now) = after_history(&tasks, &steps, last);
+        let (mut picked, _) = after_history(&tasks, &steps, last);
+        let (mut requeued, _) = after_history(&tasks, &steps, last);
+        let running = tick.current();
+        let turn = tick.requeue_unless_first(now);
+        let Some(running) = running else {
+            prop_assert_eq!(turn, Turn::Stayed);
+            return Ok(());
+        };
+        prop_assert!(picked.requeue_current(now) && requeued.requeue_current(now));
+        let pick = picked.pick();
+        if pick.map(|t| t.id) == Some(running.id) {
+            prop_assert_eq!(turn, Turn::Kept);
+            prop_assert_eq!(order_of(&tick), order_of(&picked));
+        } else {
+            prop_assert_eq!(turn, Turn::Gone);
+            prop_assert_eq!(tick.current(), None);
+            prop_assert_eq!(times_of(&tick), times_of(&requeued));
+            prop_assert_eq!(tick.pick(), pick, "the loop's pick is the one the trap's would be");
+            prop_assert_eq!(order_of(&tick), order_of(&picked));
+        }
+        prop_assert_eq!(tick.take_missed(), picked.take_missed());
+        prop_assert_eq!(tick.take_arrived(), picked.take_arrived());
+    }
 }

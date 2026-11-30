@@ -27,18 +27,28 @@ use super::super::super::ipc::clients::cached_samgrd_client;
 /// TASK-0333 6f-3 ([`ipc_call_budget_probe`]).
 ///
 /// Measured 41–43 µs across every profile that runs this phase — smp1, visible,
-/// reset, ota-downgrade, ota-tamper — a 5 % band. The budget is 64: enough
+/// reset, ota-downgrade, ota-tamper — a 5 % band. The budget was 64: enough
 /// headroom that CI jitter cannot trip it, tight enough that the two-trap path
 /// this replaced (192 µs) fails it three times over. A regression that puts a
 /// kernel entry back into an exchange stops being a number someone has to
 /// notice in a log.
+///
+/// 72 since 2026-11-27 (TASK-0330 P9, the operator's call): the SMP lane made the
+/// one-hart round trip on QEMU 47 -> 66 µs — per-thread float state, per-hart
+/// queues, the record path, time rights, the bodies before the kernel lock.
+/// Measured part by part, it has no single cheap cut: the call body with its
+/// capability move and the reply body are the largest shares; no other task runs
+/// between call and reply, and neither the TLB flush nor vector state costs it.
+/// 72 is the measured 66 with margin; the two-trap path (192 µs) still fails it
+/// 2.7 times over. The board meets 64 (47-62 µs) and is judged there by P2's
+/// per-hart gate (`KINIT: ipc call rt by hart`).
 ///
 /// It lives HERE and not in `core/trap/budgets.rs`, which RFC-0096 named,
 /// because the round trip is measured by this probe and nothing in the kernel
 /// can see it; a constant in the kernel would be a mirror with no way to check
 /// itself. The budget the KERNEL owns — zero allocations for a short message —
 /// is asserted by the counting allocator in `just test-kernel`.
-pub(crate) const IPC_CALL_RT_BUDGET_US: u64 = 64;
+pub(crate) const IPC_CALL_RT_BUDGET_US: u64 = 72;
 
 /// Exchanges per run. Small enough to stay inside samgrd's per-request
 /// budget under icount, large enough that the mean is not one trap's jitter.
@@ -113,6 +123,8 @@ pub(crate) fn ipc_call_bench_probe() -> core::result::Result<BenchResult, ()> {
 pub(crate) struct CallBudget {
     pub fastest_us: u64,
     pub mean_us: u64,
+    /// The clock read subtracted from every round: one bare syscall's round trip (TASK-0330 P9).
+    pub clock_ns: u64,
 }
 
 /// Clock reads timed back to back, to learn what a timed round pays for its own clock (each
@@ -142,6 +154,7 @@ pub(crate) fn ipc_call_budget_probe() -> core::result::Result<CallBudget, ()> {
     Ok(CallBudget {
         fastest_us: fastest_ns / 1_000,
         mean_us: sum_ns / 1_000 / u64::from(BENCH_ROUNDS),
+        clock_ns,
     })
 }
 
