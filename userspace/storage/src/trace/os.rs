@@ -8,18 +8,55 @@
 //! sequence number, the slot the ring rule gives that number), and the loader's region and flags
 //! stay as the loader left them. Appending allocates nothing (it is a periodic path):
 //! whole sectors go straight from the caller's text, a partial last sector through one sector
-//! kept here. A region that fills, or text the kernel ring dropped before it got here, sets
-//! `OS_OVERFLOW`; bytes that do not fit are not written.
+//! kept here. Past the region's end the text goes round its ring (`OS_HEAD` stays: the boot), so
+//! the record keeps its first and its newest text; the header says how much went past, and the
+//! reader names the gap. Text lost there, or dropped by the kernel ring before it got here, sets
+//! `OS_OVERFLOW`. A wrapped append torn before its header shows up to that append's bytes of
+//! newer text where the oldest of the ring was.
 //! OWNERS: @runtime @devx
 //! STATUS: Functional
 //! API_STABILITY: Internal (the record is RFC-0107's contract)
 //! TEST_COVERAGE: unit tests below
 
+use alloc::vec::Vec;
+
 use super::{
-    slot_lba, Header, TraceError, OS_AT, OS_OVERFLOW, OS_REGION, OS_RESCUED, SECTOR, SLOTS,
+    slot_lba, Header, TraceError, OS_AT, OS_HEAD, OS_OVERFLOW, OS_REGION, OS_RESCUED, OS_RING,
+    SECTOR, SLOTS,
 };
 use crate::gpt::Partition;
 use crate::BlockDevice;
+
+/// Where byte `total` of the text lies in the region.
+const fn place(total: usize) -> usize {
+    if total < OS_HEAD {
+        total
+    } else {
+        OS_HEAD + (total - OS_HEAD) % OS_RING
+    }
+}
+
+/// The text of a region read as it lies: itself, or — once it wrapped — the head, a line that
+/// names the gap, and the ring from its oldest whole sector on.
+pub(super) fn unwrap(header: &Header, region: Vec<u8>) -> Vec<u8> {
+    let total = header.os_total();
+    if header.os_wrapped == 0 || region.len() != OS_REGION {
+        return region;
+    }
+    // The sector the text ends in holds nothing of the oldest text any more.
+    let oldest = total.next_multiple_of(SECTOR) - OS_RING;
+    let mut text = region[..OS_HEAD].to_vec();
+    let gap = oldest - OS_HEAD;
+    text.extend_from_slice(alloc::format!("\n[trace: {gap} bytes not kept]\n").as_bytes());
+    let (from, to) = (place(oldest), place(total));
+    if from < to {
+        text.extend_from_slice(&region[from..to]);
+    } else {
+        text.extend_from_slice(&region[from..]);
+        text.extend_from_slice(&region[OS_HEAD..to]);
+    }
+    text
+}
 
 /// The OS writer: one slot, its OS region, the header last.
 pub struct OsTrace {
@@ -54,25 +91,25 @@ impl OsTrace {
             return Err(TraceError::NotThisBoot);
         }
         let mut tail = [0u8; SECTOR];
-        let used = header.os_len as usize;
+        let used = header.os_total();
         if used % SECTOR != 0 {
-            let at = lba + OS_AT + (used / SECTOR) as u64;
+            let at = lba + OS_AT + (place(used) / SECTOR) as u64;
             dev.read_block(at, &mut tail).map_err(|_| TraceError::Io)?;
         }
         Ok(Self { lba, header, tail })
     }
 
-    /// Bytes kept in the OS region so far.
+    /// Bytes of OS text written so far, what the ring overwrote included.
     pub fn len(&self) -> usize {
-        self.header.os_len as usize
+        self.header.os_total()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Appends `text` — as much as the region still holds — then writes the header. `lost` says
-    /// text was dropped before it reached here. Returns the bytes kept.
+    /// Appends `text`, then writes the header. `lost` says text was dropped before it reached
+    /// here. Returns the bytes taken: all of them, until the header's counts are full (4 GiB).
     pub fn append<D: BlockDevice>(
         &mut self,
         dev: &mut D,
@@ -102,10 +139,10 @@ impl OsTrace {
     ) -> Result<usize, TraceError> {
         let io = |_| TraceError::Io;
         let used = self.len();
-        let n = text.len().min(OS_REGION - used);
+        let n = text.len().min(u32::MAX as usize - used);
         let mut header = self.header;
         header.flags |= extra;
-        if lost || n < text.len() {
+        if lost || n < text.len() || used + n > OS_REGION {
             header.flags |= OS_OVERFLOW;
         }
         if n == 0 && header == self.header {
@@ -113,7 +150,7 @@ impl OsTrace {
         }
         let mut pos = used;
         let mut rest = &text[..n];
-        let sector_of = |pos: usize| self.lba + OS_AT + (pos / SECTOR) as u64;
+        let sector_of = |pos: usize| self.lba + OS_AT + (place(pos) / SECTOR) as u64;
         // The partial sector first: what is on the disk, then the new bytes.
         if pos % SECTOR != 0 && !rest.is_empty() {
             let off = pos % SECTOR;
@@ -123,9 +160,9 @@ impl OsTrace {
             pos += take;
             rest = &rest[take..];
         }
-        // Whole sectors straight from the text.
-        let whole = rest.len() / SECTOR * SECTOR;
-        if whole > 0 {
+        // Whole sectors straight from the text, up to the region's end at a time.
+        while rest.len() >= SECTOR {
+            let whole = (rest.len() / SECTOR * SECTOR).min(OS_REGION - place(pos));
             dev.write_blocks(sector_of(pos), &rest[..whole]).map_err(io)?;
             pos += whole;
             rest = &rest[whole..];
@@ -137,7 +174,8 @@ impl OsTrace {
             dev.write_block(sector_of(pos), &self.tail).map_err(io)?;
             pos += rest.len();
         }
-        header.os_len = pos as u32;
+        header.os_len = pos.min(OS_REGION) as u32;
+        header.os_wrapped = (pos - header.os_len as usize) as u32;
         dev.write_block(self.lba, &header.encode()).map_err(io)?;
         dev.sync().map_err(io)?;
         self.header = header;
@@ -235,17 +273,63 @@ mod tests {
         assert_eq!(reject(&dev, 7, seq), Some(TraceError::NotThisBoot), "not a slot at all");
     }
 
+    /// A long run in the block owner's chunks, read back at every wrap position that matters: the
+    /// boot and the newest text are there byte for byte, and the gap between them is named.
     #[test]
-    fn test_reject_text_past_the_region_and_text_the_ring_lost() {
+    fn a_long_run_keeps_its_boot_and_its_newest_text() {
+        for extra in [1, 511, 512, 513, OS_RING - 1, OS_RING, OS_RING + 700, 3 * OS_RING + 77] {
+            let mut dev = disk();
+            let (lba, seq) = booted(&mut dev, b"b\n");
+            let part = part_of(&dev);
+            let text = stream(OS_REGION + extra);
+            let mut os = OsTrace::open(&dev, &part, lba, seq).expect("open");
+            for (i, chunk) in text.chunks(4096 - 13).enumerate() {
+                assert_eq!(os.append(&mut dev, chunk, false), Ok(chunk.len()));
+                // The block owner restarts now and then: it goes on where the text ends.
+                if i % 97 == 0 {
+                    os = OsTrace::open(&dev, &part, lba, seq).expect("reopen");
+                }
+            }
+            assert_eq!(os.len(), text.len());
+            let got = records(&dev, &part).expect("records").pop().expect("record");
+            assert_eq!(got.header.flags & OS_OVERFLOW, OS_OVERFLOW);
+            let oldest = text.len().next_multiple_of(SECTOR) - OS_RING;
+            let mut want = text[..OS_HEAD].to_vec();
+            let gap = oldest - OS_HEAD;
+            want.extend_from_slice(alloc::format!("\n[trace: {gap} bytes not kept]\n").as_bytes());
+            want.extend_from_slice(&text[oldest..]);
+            assert!(got.os == want, "extra={extra}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_just_fills_the_region_lost_nothing() {
         let mut dev = disk();
         let (lba, seq) = booted(&mut dev, b"b\n");
         let mut os = OsTrace::open(&dev, &part_of(&dev), lba, seq).expect("open");
-        let big = stream(OS_REGION + 100);
-        assert_eq!(os.append(&mut dev, &big, false), Ok(OS_REGION));
-        assert_eq!(os.append(&mut dev, b"more", false), Ok(0));
+        let text = stream(OS_REGION);
+        assert_eq!(os.append(&mut dev, &text, false), Ok(OS_REGION));
         let got = records(&dev, &part_of(&dev)).expect("records").pop().expect("record");
-        assert_eq!(got.os.len(), OS_REGION);
-        assert_eq!(got.header.flags & (OS_OVERFLOW | OS_COMPLETE), OS_OVERFLOW);
+        assert!(got.os == text);
+        assert_eq!(got.header.flags & (OS_COMPLETE | OS_OVERFLOW), 0);
+    }
+
+    #[test]
+    fn test_reject_a_header_that_wrapped_a_region_it_did_not_fill() {
+        let wrapped = |os_len: u32| Header {
+            slot: 0,
+            seq: 1,
+            loader_len: 0,
+            os_len,
+            flags: 0,
+            os_wrapped: 9,
+        };
+        assert!(Header::decode(&wrapped(OS_REGION as u32).encode()).is_some());
+        assert!(Header::decode(&wrapped(OS_REGION as u32 - 1).encode()).is_none());
+    }
+
+    #[test]
+    fn test_reject_text_the_ring_lost() {
         let mut dev = disk();
         let (lba, seq) = booted(&mut dev, b"b\n");
         let mut os = OsTrace::open(&dev, &part_of(&dev), lba, seq).expect("open");

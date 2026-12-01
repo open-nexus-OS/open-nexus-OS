@@ -257,22 +257,18 @@ pub(super) fn take(
                 return Ok(Taken::Message(msg));
             }
             Err(ipc::IpcError::QueueEmpty) if !nonblock => {
-                ipc.router.clear_eof_pending(endpoint);
                 if deadline_ns != 0 && ipc.timer.now() >= deadline_ns {
+                    ipc.router.clear_eof_pending(endpoint);
                     return Err(Error::Ipc(ipc::IpcError::TimedOut));
                 }
                 ipc.prepare(BlockReason::IpcRecv { endpoint, deadline_ns });
-                // IMPORTANT: if the endpoint is gone, do not block (would deadlock forever).
-                if let Err(e) = ipc.router.register_recv_waiter(endpoint, me) {
-                    ipc.abort();
-                    return Err(e.into());
-                }
-                // Avoid missed-wakeup: a sender can enqueue between our empty check and waiter
-                // registration. Look again once registered; a message there is taken without
+                // Avoid missed-wakeup: a sender can enqueue between our empty check and the
+                // registration. One hold looks again and registers (an endpoint that is gone
+                // refuses: blocking on it would be forever); a message there is taken without
                 // blocking.
-                let found = match ipc.router.recv(endpoint) {
-                    Ok(msg) => Some(Ok(msg)),
-                    Err(ipc::IpcError::QueueEmpty) => {
+                let found = match ipc.router.recv_or_register(endpoint, me) {
+                    Ok(Some(msg)) => Some(Ok(msg)),
+                    Ok(None) => {
                         // RFC-0079 last-sender EOF (opt-in): the one host-tested verdict.
                         (verdict(false) == Some(EmptyQueue::PeerClosed))
                             .then_some(Err(ipc::IpcError::PeerClosed))

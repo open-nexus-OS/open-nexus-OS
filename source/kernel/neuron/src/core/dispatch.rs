@@ -33,6 +33,10 @@ pub(super) fn dispatch_unlocked(cpu: CpuId, pid: Pid) -> Option<*const crate::tr
     let staged = crate::smp::hart_local_stage_resume(cpu, frame);
     crate::hart_spaces::enter_space(view);
     crate::smp::record_user_dispatch(cpu);
+    // The lock budgets judge from the first user dispatch on (TASK-0330 P10).
+    if !crate::sync::lock_budget::begun() {
+        crate::sync::lock_budget::begin(crate::trap::budgets::ticks_per_us());
+    }
     note_first_user_dispatch(cpu);
     Some(staged)
 }

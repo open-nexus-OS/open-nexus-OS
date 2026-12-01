@@ -244,6 +244,8 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
         crate::smp::tlb::ACT_TRAP,
         (frame.scause << 8) | (frame.x[17] & 0xff),
     );
+    let by = crate::lock_share::trap_id(frame.scause, frame.x[17]);
+    crate::sync::class_stats::mine().note_by(by);
     if is_interrupt(frame.scause) {
         const S_SOFT_INT: usize = 1;
         // Supervisor timer: rearm via SBI and return.

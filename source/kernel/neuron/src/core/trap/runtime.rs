@@ -49,8 +49,9 @@ unsafe impl Sync for TrapRuntime {}
 static_assertions::assert_impl_all!(TrapRuntime: Send, Sync);
 
 // RFC-0003 (Phase 0): trap/syscall runtime must be deterministic and must not allocate.
-// Keep runtime state in a single global slot.
-static TRAP_RUNTIME: Mutex<Option<TrapRuntime>> = Mutex::new(None);
+// Keep runtime state in a single global slot: written once by the boot hart, read by every hart
+// on every idle turn and every locked syscall — so a word to load, not a lock to take (P10).
+static TRAP_RUNTIME: spin::Once<TrapRuntime> = spin::Once::new();
 
 // TASK-0277 (A2a): the kernel "big lock" (BKL). Every materialization of `&mut` kernel
 // subsystem references from `KernelHandles` happens under this lock, held for the FULL duration
@@ -58,6 +59,7 @@ static TRAP_RUNTIME: Mutex<Option<TrapRuntime>> = Mutex::new(None);
 // -> per-CPU run-queue locks -> leaf atomics; never acquire the BKL while holding a run-queue
 // lock. Each of its words owns a cache line (TASK-0330 P4, `#[used]`: `sync::cache_line`).
 #[used]
+#[cfg_attr(target_os = "none", link_section = ".data.cache_line")]
 static KERNEL_LOCK: CacheLine<crate::sync::spin_irq::SpinIrqLock<()>> =
     CacheLine::new(crate::sync::spin_irq::SpinIrqLock::new(()));
 
@@ -90,6 +92,7 @@ impl Drop for KernelGuard {
 /// after its wait to learn how often it was passed over.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 #[used]
+#[link_section = ".data.cache_line"]
 static LOCK_TAKES: CacheLine<core::sync::atomic::AtomicU64> =
     CacheLine::new(core::sync::atomic::AtomicU64::new(0));
 
@@ -97,6 +100,7 @@ static LOCK_TAKES: CacheLine<core::sync::atomic::AtomicU64> =
 /// names when a hold stalls (`budgets::watch_stall`).
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 #[used]
+#[link_section = ".data.cache_line"]
 static LOCK_HOLDER: CacheLine<core::sync::atomic::AtomicUsize> =
     CacheLine::new(core::sync::atomic::AtomicUsize::new(0));
 
@@ -125,6 +129,7 @@ impl KernelGuard {
         let (bkl, deferred) = {
             use core::sync::atomic::{AtomicBool, Ordering};
             #[used]
+            #[link_section = ".data.cache_line"]
             static CPU0_WAITING: CacheLine<AtomicBool> = CacheLine::new(AtomicBool::new(false));
             let me = crate::smp::cpu_current_id();
             let is_cpu0 = me.is_boot();
@@ -210,8 +215,7 @@ impl KernelGuard {
         #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
         let taken_at = 0;
         let handles = TRAP_RUNTIME
-            .lock()
-            .as_ref()
+            .get()
             .map(|runtime| runtime.kernel)
             .ok_or(RuntimeKernelAccessFailure::NotInstalled)?;
         Ok(Self { _bkl: bkl, handles, holder, taken_at })
@@ -285,7 +289,7 @@ pub fn install_runtime(
         },
         syscalls: syscalls_ptr,
     };
-    *TRAP_RUNTIME.lock() = Some(runtime);
+    TRAP_RUNTIME.call_once(|| runtime);
     TrapDomainId::default()
 }
 
@@ -298,7 +302,7 @@ pub fn register_trap_domain(syscalls: &SyscallTable) -> TrapDomainId {
 }
 
 pub(crate) fn runtime_installed() -> bool {
-    TRAP_RUNTIME.lock().is_some()
+    TRAP_RUNTIME.is_completed()
 }
 
 /// BKL-free handle copy for FAULT DIAGNOSTICS ONLY (read-only, best-effort).
@@ -309,16 +313,12 @@ pub(crate) fn runtime_installed() -> bool {
 /// through these handles; every mutating path goes through `KernelGuard`.
 pub(super) fn runtime_kernel_handles_diagnostic(
 ) -> Result<KernelHandles, RuntimeKernelAccessFailure> {
-    TRAP_RUNTIME
-        .lock()
-        .as_ref()
-        .map(|runtime| runtime.kernel)
-        .ok_or(RuntimeKernelAccessFailure::NotInstalled)
+    TRAP_RUNTIME.get().map(|runtime| runtime.kernel).ok_or(RuntimeKernelAccessFailure::NotInstalled)
 }
 
 pub(super) fn runtime_domain(id: TrapDomainId) -> Option<NonNull<SyscallTable>> {
     let _ = id;
-    TRAP_RUNTIME.lock().as_ref().map(|runtime| runtime.syscalls)
+    TRAP_RUNTIME.get().map(|runtime| runtime.syscalls)
 }
 
 pub(super) fn runtime_default_domain() -> TrapDomainId {
@@ -506,41 +506,40 @@ pub(crate) fn armed_deadline_ns() -> u64 {
     armed_slot().load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// Arm this hart's wakeup for `deadline_ns`, keeping the earliest pending
-/// deadline (ADR-0052). `Timer::set_wakeup` overwrites the single per-hart
-/// compare register; routing every arming path through here turns a later,
-/// LONGER deadline into a no-op instead of a clobber. `deadline_ns == 0`
-/// means "no deadline" and never arms.
+/// Arm this hart's wakeup for `deadline_ns` (0: none, never arms), keeping the earliest pending
+/// deadline (ADR-0052): the compare register is one per hart, and a later arm is spared, not a
+/// clobber. The decision is `deadline_rule::wakeup_arm`: a pending shadow at or before the
+/// deadline spares the write (an elapsed one covers nothing — an S-mode timer trap leaves it);
+/// a write is never later than the deadline, the preemption bound or this hart's own floor,
+/// whatever the shadow says. The floor is read without waiting for a walk — a caller may hold a
+/// ranked lock — and a walk running reads as "due now": the timer fires and its handler looks.
 pub(crate) fn arm_wakeup(timer: &dyn Timer, deadline_ns: u64) {
     use core::sync::atomic::Ordering;
     if deadline_ns == 0 {
         return;
     }
     let slot = armed_slot();
-    let armed = slot.load(Ordering::Relaxed);
-    // A shadow deadline suppresses this arm only while it is STILL PENDING.
-    // Not every timer-IRQ path clears the shadow (an S-mode trap re-arms
-    // without running `process_expired_timers`), so an ELAPSED shadow must
-    // self-heal here — otherwise it would read as "earlier" forever and this
-    // hart's timer would fall silent (observed as windowd present-NACK storms
-    // right after boot).
-    if armed > timer.now() && armed <= deadline_ns {
+    let (now, shadow) = (timer.now(), slot.load(Ordering::Relaxed));
+    // The spared arm reads no floor: the common case of a hart with an earlier deadline armed.
+    if crate::deadline_rule::shadow_spares(now, deadline_ns, shadow) {
         return;
     }
-    slot.store(deadline_ns, Ordering::Relaxed);
-    // The compare register also carries the preemption tick of a running user task: an arm never
-    // pushes it past the tick (TASK-0363 P8 — with the re-arm at the own deadline instead of the
-    // global one, a 1 s fallback left a user task unpreempted and an interactive peer waiting up
-    // to 25 ms; the shadow keeps the deadline). An idle hart rewrites it before it sleeps.
-    let now = timer.now();
-    let mut tick = now.saturating_add(crate::hal::platform::PREEMPT_TICK_NS);
-    // TASK-0363 P3: nor past the running holder's budget end (`sched::reserve`).
-    if let Some(end) = crate::sched::reserve::budget_end_ns(crate::smp::cpu_current_id().as_index())
-        .filter(|&end| end > now)
-    {
-        tick = tick.min(end);
+    let (tick, own) = (preempt_bound_ns(now), own_floor_ns_now().unwrap_or(now));
+    if let Some(arm) = crate::deadline_rule::wakeup_arm(now, deadline_ns, tick, shadow, own) {
+        slot.store(arm.shadow, Ordering::Relaxed);
+        timer.set_wakeup(arm.at);
     }
-    timer.set_wakeup(deadline_ns.min(tick));
+}
+
+/// The latest the compare register may stand while user code runs, from `now` (ns): the
+/// preemption tick (TASK-0363 P8: a 1 s arm left a user task unpreempted and an interactive
+/// peer waiting up to 25 ms), and the running holder's budget end (TASK-0363 P3,
+/// `sched::reserve`). An idle hart rewrites its timer before it sleeps.
+fn preempt_bound_ns(now: u64) -> u64 {
+    let tick = now.saturating_add(crate::hal::platform::PREEMPT_TICK_NS);
+    crate::sched::reserve::budget_end_ns(crate::smp::cpu_current_id().as_index())
+        .filter(|&end| end > now)
+        .map_or(tick, |end| tick.min(end))
 }
 
 /// Deterministic KSELFTEST probe for the ADR-0052 earliest-wins contract:
@@ -575,21 +574,21 @@ pub(crate) fn own_floor_ns() -> u64 {
 }
 
 /// [`own_floor_ns`] without waiting for a walk (TASK-0330 P4): `None` while one runs.
-#[cfg(all(target_arch = "riscv64", target_os = "none", feature = "timer_irq"))]
 pub(crate) fn own_floor_ns_now() -> Option<u64> {
     let global = super::own_deadlines::blocked_gate_now()?.min(crate::timer::next_cap_ns());
     let own = super::own_deadlines::floor_now(crate::smp::cpu_current_id().as_index())?;
     Some(own.max(global))
 }
 
-/// After a delivery (`timer_events`), at `now`: ADR-0052 — this hart's armed deadline was
-/// consumed (timer IRQ) or is being re-evaluated (idle loop). The shadow is cleared, then the
-/// hart re-arms to its OWN earliest deadline, timer caps and blocked tasks alike (TASK-0363 P8:
-/// before, the global earliest — another hart's deadline, which then woke two harts, the second
-/// for nothing). The gates are exact after a delivery; the fallback heartbeat stays the net.
+/// After a delivery (`timer_events`) whose clock read `now`: this hart's armed deadline was
+/// consumed (timer IRQ) or is being re-evaluated (idle loop), and it re-arms to its OWN floor,
+/// timer caps and blocked tasks alike (TASK-0363 P8: never another hart's deadline, which woke
+/// two harts, the second for nothing). The decision is `deadline_rule::rearm`: the preemption
+/// bound, never later than the floor, `now` for a floor already due — the next trap looks
+/// again; the shadow names the floor while it is pending. The read waits out a walk (the
+/// caller holds no ranked lock); a hart that sleeps next rewrites all of it (`idle_arm`).
 pub(super) fn rearm_own(timer: &dyn Timer, now: u64) {
-    armed_slot().store(0, core::sync::atomic::Ordering::Relaxed);
-    let own = own_floor_ns();
-    let fallback_ns = now.saturating_add(default_tick_cycles().saturating_mul(100));
-    arm_wakeup(timer, if own > now && own < fallback_ns { own } else { fallback_ns });
+    let arm = crate::deadline_rule::rearm(now, preempt_bound_ns(now), own_floor_ns());
+    armed_slot().store(arm.shadow, core::sync::atomic::Ordering::Relaxed);
+    timer.set_wakeup(arm.at);
 }

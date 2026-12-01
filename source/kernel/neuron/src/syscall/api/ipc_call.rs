@@ -130,15 +130,15 @@ fn request(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
         // A call with no reply capability has nowhere to be answered.
         return Err(AddressSpaceError::InvalidArgs.into());
     }
-    let endpoint_of = |slot: usize| ipc.caps().get(slot).map(|cap| cap.kind);
     let denied = Error::Ipc(ipc::IpcError::PermissionDenied);
     // Held from here until the call ends: the capability travels, the caller waits on.
-    let reply = {
+    let (reply, target) = {
         let caps = ipc.caps();
+        let target = caps.get(send_slot).map(|cap| cap.kind);
         let slot = user_hdr.src as usize;
         match caps.get(slot).map(|cap| cap.kind) {
             Ok(CapabilityKind::Endpoint(_)) => {
-                caps.pin_endpoint(slot, Rights::empty()).map_err(|_| denied)?
+                (caps.pin_endpoint(slot, Rights::empty()).map_err(|_| denied)?, target)
             }
             Ok(_) => return Err(AddressSpaceError::InvalidArgs.into()),
             Err(_) => return Err(denied),
@@ -147,7 +147,7 @@ fn request(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
 
     // ADR-0082: a call to a frozen receiver would wait for an answer only a thaw can bring —
     // refused at once (`Frozen`), like a send that would park on it.
-    if let Ok(CapabilityKind::Endpoint(id)) = endpoint_of(send_slot) {
+    if let Ok(CapabilityKind::Endpoint(id)) = target {
         if ipc.router.endpoint_frozen(id) {
             return Err(Error::Ipc(ipc::IpcError::Frozen));
         }
@@ -171,16 +171,6 @@ fn request(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     collect(ipc, endpoint, out_ptr, out_max)
 }
 
-/// Whether the last peer of a committed call is gone — the SAME host-tested predicate the
-/// receive path uses (inventing a second EOF rule here is how the two would drift).
-fn peer_closed(router: &ipc::Router, endpoint: ipc::EndpointId) -> bool {
-    let any_sender = super::eof_scan::foreign_sender_remains(router, endpoint);
-    if any_sender {
-        router.mark_endpoint_had_sender(endpoint);
-    }
-    crate::ipc_eof::should_disconnect(true, router.endpoint_had_sender(endpoint), any_sender)
-}
-
 /// A committed call takes its answer or waits for it. RFC-0096 says exactly two things end a
 /// call: the reply, or the death of the last peer — a wake with neither (another reader took
 /// the frame, a wake too many) leaves it committed and waiting.
@@ -196,26 +186,26 @@ fn collect(ipc: &Ipc<'_>, endpoint: ipc::EndpointId, out_ptr: usize, out_max: us
                 return Err(Error::Ipc(err));
             }
         }
-        if peer_closed(ipc.router, endpoint) {
-            // The answer is queued before the peer lets go of the reply capability: a queue
-            // that fills between the look above and this verdict is taken first.
-            if ipc.router.pending(endpoint) {
-                continue;
-            }
-            end();
-            return Err(Error::Ipc(ipc::IpcError::PeerClosed));
-        }
         ipc.prepare(BlockReason::IpcCall { reply_ep: endpoint });
-        if let Err(err) = ipc.router.register_recv_waiter(endpoint, me) {
-            ipc.abort();
-            end();
-            return Err(Error::Ipc(err));
-        }
-        // The answer, or the peer's death, may have come before the registration.
-        if ipc.router.pending(endpoint) || peer_closed(ipc.router, endpoint) {
-            ipc.abort();
-            let _ = ipc.router.remove_recv_waiter(endpoint, me);
-            continue;
+        // The answer, or the peer's death, may have come before the registration: both are read
+        // in its hold, the answer first — the peer queues it before it lets go of the reply
+        // capability, and a queue that fills needs the same hold.
+        match ipc.router.register_reply_waiter(endpoint, me) {
+            Err(err) => {
+                ipc.abort();
+                end();
+                return Err(Error::Ipc(err));
+            }
+            Ok(ipc::Outlook::Open) => {}
+            Ok(outlook) => {
+                ipc.abort();
+                let _ = ipc.router.remove_recv_waiter(endpoint, me);
+                if outlook == ipc::Outlook::Message {
+                    continue;
+                }
+                end();
+                return Err(Error::Ipc(ipc::IpcError::PeerClosed));
+            }
         }
         match ipc.sleep() {
             Slept::Blocked => return Ok(Outcome::Blocked(Waits::Recv(endpoint))),

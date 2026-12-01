@@ -36,9 +36,10 @@ use super::super::super::ipc::clients::cached_samgrd_client;
 /// 72 since 2026-11-27 (TASK-0330 P9, the operator's call): the SMP lane made the
 /// one-hart round trip on QEMU 47 -> 66 µs — per-thread float state, per-hart
 /// queues, the record path, time rights, the bodies before the kernel lock.
-/// Measured part by part, it has no single cheap cut: the call body with its
-/// capability move and the reply body are the largest shares; no other task runs
-/// between call and reply, and neither the TLB flush nor vector state costs it.
+/// Nothing is named as the cause. The lane counts instructions (1 us = 500), so it cannot see a
+/// TLB flush or a cache miss; on it a round is about 33 000 instructions, spread over some
+/// fifteen kernel entries and scheduler passes and about fifty lock takes (traced 2026-11-30 on
+/// a call burst of the same shape; its server was not identified).
 /// 72 is the measured 66 with margin; the two-trap path (192 µs) still fails it
 /// 2.7 times over. The board meets 64 (47-62 µs) and is judged there by P2's
 /// per-hart gate (`KINIT: ipc call rt by hart`).

@@ -118,6 +118,49 @@ pub fn watch_stall(t0: u64) {
     );
 }
 
+/// Stalls of a ranked lock since boot, one per 50 ms.
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+pub static RANKED_STALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// The ranked locks' stall line (TASK-0330 P10): a hart that has waited since `t0` for 50 ms for
+/// the lock at `at` names its class, who took it last and what for, and every hart's activity
+/// tag, once per 50 ms whoever waits. It shares the line budget of [`watch_stall`].
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+pub fn watch_ranked_stall(t0: u64, class: &str, at: usize, cpu: usize, by: usize) {
+    let now = riscv::register::time::read() as u64;
+    let step = crate::hal::platform::ns_to_ticks(50_000_000);
+    let last = STALL_NAMED_AT.load(Ordering::Relaxed);
+    if now.saturating_sub(t0) < step
+        || now.saturating_sub(last) < step
+        || STALL_NAMED_AT.compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed).is_err()
+    {
+        return;
+    }
+    // Counted past the lines' bound too: the window's line carries the count.
+    RANKED_STALLS.fetch_add(1, Ordering::Relaxed);
+    if STALL_LINES.fetch_add(1, Ordering::Relaxed) >= 24 {
+        return;
+    }
+    let act = crate::smp::tlb::activity_of;
+    log_info!(
+        target: "smp",
+        "KINIT: lock stall class={} at=0x{:x} waited_ms={} holder=cpu{} by={} act=[{:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x}]",
+        class,
+        at,
+        now.saturating_sub(t0) / (ticks_per_us().max(1) * 1_000),
+        cpu,
+        by,
+        act(0),
+        act(1),
+        act(2),
+        act(3),
+        act(4),
+        act(5),
+        act(6),
+        act(7)
+    );
+}
+
 /// A hold of the convoy class names its holder — a syscall or a trap kind; the ecall budget
 /// sees syscalls only (the first few).
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]

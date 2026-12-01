@@ -6,8 +6,10 @@
 //! host-tested; the walk (`syscall::api::expire_deadlines`) only acts on it. The deadline a wait
 //! carries is read by `task::BlockReason::deadline_ns`, an exhaustive match: receive, send,
 //! waitset and fence carry one, every other kind is untimed, and a new kind is decided there at
-//! compile time. With it what a hart going to sleep arms (TASK-0363 P8): its own deadlines,
-//! never another hart's.
+//! compile time. With it every decision about a hart's timer: what it arms going to sleep
+//! (TASK-0363 P8: its own deadlines, never another hart's), at a dispatch, inside a syscall
+//! and after a delivery — one rule over its own floor ([`dispatch_arm`]); `core/trap/runtime.rs`
+//! only acts on it.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -93,6 +95,49 @@ pub const fn dispatch_arm(now: u64, tick: u64, own: u64) -> u64 {
     }
 }
 
+/// What an arm writes (2026-11-30): the timer, and the hart's shadow of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arm {
+    /// When the timer fires.
+    pub at: u64,
+    /// The pending deadline the timer is at or before from this write on (0: none): a later arm
+    /// for a deadline at or after it is spared.
+    pub shadow: u64,
+}
+
+/// Whether an arm for `deadline` is spared: the shadow is pending and at most `deadline`
+/// (ADR-0052 earliest-wins). Every write keeps the timer at or before a pending shadow, so the
+/// spared arm's deadline is covered; an elapsed shadow covers nothing.
+pub const fn shadow_spares(now: u64, deadline: u64, shadow: u64) -> bool {
+    shadow > now && shadow <= deadline
+}
+
+/// The arm for `deadline` inside a syscall, in one unit with `now`: `None` when the shadow
+/// spares it; else the deadline, never later than the preemption bound `tick` nor than the
+/// hart's own deadlines starting at `own` (`now` when one is due — [`dispatch_arm`]'s rule).
+/// The shadow becomes the earlier of the deadline and a pending own one. Before, this arm
+/// decided from the shadow alone: with it 0, elapsed or later it wrote `min(deadline, tick)`
+/// over a timer a dispatch had set to the own floor, and a blocked task's timeout ran late by
+/// up to the tick.
+pub const fn wakeup_arm(now: u64, deadline: u64, tick: u64, shadow: u64, own: u64) -> Option<Arm> {
+    if shadow_spares(now, deadline, shadow) {
+        return None;
+    }
+    let bound = if deadline < tick { deadline } else { tick };
+    let shadow = if own > now && own < deadline { own } else { deadline };
+    Some(Arm { at: dispatch_arm(now, bound, own), shadow })
+}
+
+/// The arm after a delivery, in one unit with `now`: the preemption bound `tick`, never later
+/// than the hart's own deadlines starting at `own`, `now` when one is due — a deadline that
+/// passed between the walk's clock and this one, a walk skipped as busy, an expired waiter
+/// past the walk's bound: the next trap serves it. The shadow is the own floor while pending.
+/// Before, a due floor armed a fallback: the hart looked again at the tick.
+pub const fn rearm(now: u64, tick: u64, own: u64) -> Arm {
+    let shadow = if own > now && own != u64::MAX { own } else { 0 };
+    Arm { at: dispatch_arm(now, tick, own), shadow }
+}
+
 /// The next deadline of a periodic timer of `interval` that fell due at `deadline` and is
 /// delivered at `now` (`deadline <= now`), and the whole periods that passed after `deadline`:
 /// drift-free on its own phase and ahead of `now` — a timer delivered late fires once, says how
@@ -109,8 +154,211 @@ pub const fn periodic_rearm(deadline: u64, interval: u64, now: u64) -> (u64, u64
 #[cfg(test)]
 mod tests {
     use super::{
-        deadline_verdict, dispatch_arm, periodic_rearm, sleep_arm, DeadlineVerdict, SleepArm,
+        deadline_verdict, dispatch_arm, periodic_rearm, rearm, sleep_arm, wakeup_arm, Arm,
+        DeadlineVerdict, SleepArm,
     };
+
+    /// ADR-0052: an arm programs the timer, a later one is spared, an earlier one moves it.
+    #[test]
+    fn a_later_arm_is_spared_and_an_earlier_one_moves_the_timer() {
+        let (now, tick, none) = (1_000, 11_000, u64::MAX);
+        assert_eq!(wakeup_arm(now, 9_000, tick, 0, none), Some(Arm { at: 9_000, shadow: 9_000 }));
+        assert_eq!(wakeup_arm(now, 9_500, tick, 9_000, none), None);
+        assert_eq!(wakeup_arm(now, 9_000, tick, 9_000, none), None);
+        assert_eq!(
+            wakeup_arm(now, 4_000, tick, 9_000, none),
+            Some(Arm { at: 4_000, shadow: 4_000 })
+        );
+        // Past the tick, the timer stays at the tick and the shadow keeps the deadline.
+        assert_eq!(wakeup_arm(now, 90_000, tick, 0, none), Some(Arm { at: tick, shadow: 90_000 }));
+    }
+
+    /// Hole B (2026-11-30): a dispatch set the timer to the own floor; the shadow is 0, elapsed
+    /// or later; an arm for a later deadline must not move the timer past that floor.
+    #[test]
+    fn test_reject_an_arm_that_passes_the_own_floor() {
+        let (now, tick, own) = (1_000, 11_000, 3_000);
+        for shadow in [0, 500, now, 8_000, u64::MAX] {
+            for deadline in [3_001, 8_000, tick, 90_000] {
+                if let Some(arm) = wakeup_arm(now, deadline, tick, shadow, own) {
+                    assert_eq!(arm.at, own, "shadow={shadow} deadline={deadline}");
+                    assert_eq!(arm.shadow, own);
+                }
+            }
+        }
+        // A floor already due (or a walk running, read as now): the timer fires at once.
+        for own in [0, 999, now] {
+            let arm = wakeup_arm(now, 8_000, tick, 0, own);
+            assert_eq!(arm, Some(Arm { at: now, shadow: 8_000 }));
+        }
+        // Never later than the deadline, the tick or the floor, whatever the shadow says.
+        for shadow in [0, 500, 2_000, 7_000] {
+            for deadline in [1, now, 2_500, 6_000, 20_000] {
+                for own in [1, now, 2_000, 5_000, 15_000, u64::MAX] {
+                    let Some(arm) = wakeup_arm(now, deadline, tick, shadow, own) else {
+                        assert!(shadow > now && shadow <= deadline);
+                        continue;
+                    };
+                    assert!(arm.at <= deadline.max(now) && arm.at <= tick);
+                    assert!(arm.at <= own.max(now));
+                    assert!(arm.shadow <= now || arm.at <= arm.shadow);
+                }
+            }
+        }
+    }
+
+    /// Hole A (2026-11-30): after a delivery whose clock a deadline passed, the re-arm is
+    /// `now`, not the tick; a pending floor is armed and shadowed, none leaves the tick.
+    #[test]
+    fn test_reject_a_rearm_that_leaves_a_due_floor_to_the_tick() {
+        let (now, tick) = (5_000, 15_000);
+        for own in [0, 1, 4_999, now] {
+            assert_eq!(rearm(now, tick, own), Arm { at: now, shadow: 0 });
+        }
+        assert_eq!(rearm(now, tick, 9_000), Arm { at: 9_000, shadow: 9_000 });
+        assert_eq!(rearm(now, tick, 40_000), Arm { at: tick, shadow: 40_000 });
+        assert_eq!(rearm(now, tick, u64::MAX), Arm { at: tick, shadow: 0 });
+    }
+
+    /// One hart of the model: its clock, its timer and shadow, its own pending deadlines (a
+    /// bit per entry of `DEADLINES`), and whether user code runs.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Hart {
+        now: u64,
+        compare: u64,
+        shadow: u64,
+        floor: u8,
+        user: bool,
+    }
+
+    const TICK: u64 = 4;
+    const NET: u64 = 6;
+    const DEADLINES: [u64; 4] = [2, 3, 5, 7];
+    const END: u64 = 9;
+
+    impl Hart {
+        fn own(&self) -> u64 {
+            let pending = DEADLINES.iter().enumerate().filter(|(i, _)| self.floor & (1 << i) != 0);
+            pending.map(|(_, &d)| d).min().unwrap_or(u64::MAX)
+        }
+
+        /// `trap::arm_wakeup` for `DEADLINES[i]`, the floor read as `own`.
+        fn arm(mut self, i: usize, own: u64) -> Self {
+            let tick = self.now + TICK;
+            if let Some(arm) = wakeup_arm(self.now, DEADLINES[i], tick, self.shadow, own) {
+                (self.compare, self.shadow) = (arm.at, arm.shadow);
+            }
+            self
+        }
+
+        /// `trap::dispatch_tick_arm`: the tick, a pending shadow, the floor.
+        fn dispatch(mut self) -> Self {
+            let mut tick = self.now + TICK;
+            if self.shadow > self.now && self.shadow < tick {
+                tick = self.shadow;
+            }
+            self.compare = dispatch_arm(self.now, tick, self.own());
+            self.user = true;
+            self
+        }
+
+        /// `idle::sleep` with `trap::idle_arm`.
+        fn sleep(mut self) -> Self {
+            let own = self.own();
+            self.shadow = if own > self.now && own != u64::MAX { own } else { 0 };
+            self.compare = sleep_arm(self.now, own, self.now + NET).at;
+            self
+        }
+
+        /// `idle::on_timer`: the net, a pending shadow kept and honoured.
+        fn loop_timer(mut self) -> Self {
+            let net = self.now + NET;
+            let pending = self.shadow > self.now && self.shadow < net;
+            self.compare = if pending { self.shadow } else { net };
+            self
+        }
+
+        /// The timer trap in user code: the delivery (`walked`: not skipped as busy) and
+        /// `trap::rearm_own`.
+        fn trap(mut self, walked: bool) -> Self {
+            if walked {
+                for (i, &d) in DEADLINES.iter().enumerate() {
+                    if d <= self.now {
+                        self.floor &= !(1 << i);
+                    }
+                }
+            }
+            let arm = rearm(self.now, self.now + TICK, self.own());
+            (self.compare, self.shadow) = (arm.at, arm.shadow);
+            self
+        }
+
+        /// The invariant where the hart leaves the kernel.
+        fn leaves(self, what: &str) -> Self {
+            let bound = self.own().max(self.now);
+            assert!(
+                self.compare <= bound,
+                "{what}: timer {} past the floor {bound} (now {} shadow {} floor {:#b})",
+                self.compare,
+                self.now,
+                self.shadow,
+                self.floor
+            );
+            assert!(!self.user || self.compare <= self.now + TICK, "{what}: past the tick");
+            self
+        }
+    }
+
+    /// Every order of the events a hart's timer sees, to the end of the model's clock: block
+    /// with a deadline, arm a cap, arm for a receive that finds its message, a deadline ended
+    /// by another hart, the timer in the loop, a dispatch, a sleep, the timer trap in user code
+    /// (delivering or skipped), a preemption, a clock step — the floor read exact or while a
+    /// walk runs. Wherever user code runs next or the hart sleeps, its timer is at or before
+    /// its own floor (now when that is due).
+    #[test]
+    fn test_reject_any_order_of_events_that_leaves_the_timer_past_the_own_floor() {
+        let start = Hart { now: 0, compare: NET, shadow: 0, floor: 0, user: false };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut open = std::vec![start];
+        while let Some(h) = open.pop() {
+            if !seen.insert(h) {
+                continue;
+            }
+            let mut next = std::vec::Vec::new();
+            for i in 0..DEADLINES.len() {
+                if h.floor & (1 << i) != 0 {
+                    next.push(Hart { floor: h.floor & !(1 << i), ..h });
+                }
+            }
+            if h.now < END {
+                next.push(Hart { now: h.now + 1, ..h });
+            }
+            if h.user {
+                for i in 0..DEADLINES.len() {
+                    for own in [h.own(), h.now] {
+                        let armed = h.arm(i, own);
+                        let held = Hart { floor: armed.floor | (1 << i), ..armed };
+                        next.push(armed.leaves("a receive that found its message"));
+                        next.push(held.leaves("a cap armed"));
+                        next.push(Hart { user: false, ..held });
+                    }
+                }
+                next.push(Hart { user: false, ..h });
+                if h.compare <= h.now {
+                    next.push(h.trap(true).leaves("a trap that delivered"));
+                    next.push(h.trap(false).leaves("a trap whose walk was skipped"));
+                }
+            } else {
+                next.push(h.dispatch().leaves("a dispatch"));
+                next.push(h.sleep().leaves("a sleep"));
+                if h.compare <= h.now {
+                    next.push(h.loop_timer());
+                }
+            }
+            open.extend(next);
+        }
+        assert!(seen.len() > 1_000, "the model explored {} states", seen.len());
+    }
 
     /// On time, a periodic timer moves one period on; delivered late, it fires once, counts
     /// the periods that passed and is ahead of the clock again on its own phase.

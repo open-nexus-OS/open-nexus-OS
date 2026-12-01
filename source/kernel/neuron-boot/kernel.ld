@@ -55,6 +55,15 @@ SECTIONS
      * the toolchain would otherwise default it to a low address (breaking kernel statics). */
     __global_pointer$ = . + 0x800;
     *(.sdata .sdata.*)
+    /* The words that own a cache line (`sync::CacheLine`), together: a static the compiler split
+     * or shrank keeps its alignment but not its size, and the linker packs a neighbour into its
+     * line (TASK-0330 P4: it did). `scripts/check-cache-lines.sh` keeps the count and the sources
+     * in step. */
+    . = ALIGN(64);
+    __cache_lines_start = .;
+    KEEP(*(.data.cache_line))
+    __cache_lines_end = .;
+    . = ALIGN(64);
     *(.data .data.*)
     *(.got .got.*)
   } : data
@@ -106,3 +115,7 @@ SECTIONS
   } : data
   __image_end = .;
 }
+
+/* One line per word of `.data.cache_line` (`sync::CacheLine`, ten of them): a word the compiler
+ * split or shrank fails the link, here. */
+ASSERT(__cache_lines_end - __cache_lines_start == 64 * 10, "a word of .data.cache_line does not fill its cache line, or the count here is stale (scripts/check-cache-lines.sh)")

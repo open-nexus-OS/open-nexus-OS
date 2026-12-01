@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/core/idle.rs, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/own_deadlines.rs, source/kernel/neuron/src/core/trap/runtime.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/kernel/neuron/src/core/smp/runtime.rs, source/kernel/neuron/src/task/deadline_rule.rs, source/kernel/neuron/src/timer.rs, source/kernel/neuron/src/mm/pressure_endpoint.rs, source/kernel/neuron/src/task/wake.rs]
 contracts: [ADR-0052, RFC-0021]
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -66,8 +66,9 @@ idle check and WFI, it arms "now": writing the register to the future would clea
 interrupt. The S-mode timer trap re-arms only the net; the loop delivers what is due.
 
 While a user task runs, the same register carries its preemption tick: `arm_wakeup` writes the
-earlier of the deadline and the 10 ms tick (`hal::platform::PREEMPT_TICK_NS`), the shadow keeps the
-deadline. A re-arm at an own deadline 1 s out left a task unpreempted and an interactive peer
+earliest of the deadline, the 10 ms tick (`hal::platform::PREEMPT_TICK_NS`) and the hart's own
+floor ("now" when it is due); a pending shadow may spare the write, never make one later
+(`deadline_rule::wakeup_arm`; a delivery's re-arm: `rearm`). A re-arm at an own deadline 1 s out left a task unpreempted and an interactive peer
 waiting 25 ms; now a same-class wait ends at the slice (board max 11.5 ms).
 
 A dispatch from the loop arms the tick the same way and never later than the hart's own floor:

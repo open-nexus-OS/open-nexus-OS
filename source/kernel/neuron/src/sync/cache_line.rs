@@ -27,7 +27,9 @@ pub const LINE: usize = 64;
 /// `#[used]`: LLVM's global optimizer splits a static whose only uses are loads and stores into
 /// the fields it touches, and the split keeps the alignment but not the size — the linker then
 /// packed other symbols behind the word (release build: `LOCK_HOLDER` 8 bytes, `CPU0_WAITING`
-/// one byte with `UART0` in its line). A static the used-list names is never split.
+/// one byte with `UART0` in its line). A static the used-list names is never split. It also goes
+/// into the link section `.data.cache_line`: the link fails if that section is not one line per
+/// word (`kernel.ld`), and `scripts/check-cache-lines.sh` fails for a word outside it.
 #[repr(align(64))]
 pub struct CacheLine<T>(T);
 

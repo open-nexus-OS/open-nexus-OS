@@ -178,12 +178,10 @@ pub(crate) fn vmo_create_reserve(
     let (reach, noncoherent) = if typed.device_slot == VMO_CREATE_NO_DEVICE {
         (crate::dma_reach::DmaReach::ALL, false)
     } else {
-        let caps = ctx
-            .tasks
-            .caps_of(ctx.tasks.current_pid())
-            .ok_or(Error::Capability(CapError::PermissionDenied))?;
-        let dev = caps.device(typed.device_slot)?;
+        // The table of devices is asked with the process's lock released (a registry, RFC-0102).
         let denied = Error::Capability(CapError::PermissionDenied);
+        let caller = ctx.tasks.current_pid();
+        let dev = ctx.tasks.caps_of(caller).ok_or(denied)?.device(typed.device_slot)?;
         let reach = crate::mm::devices::reach(dev).ok_or(denied)?;
         (reach, crate::mm::devices::noncoherent(dev).unwrap_or(false))
     };
@@ -331,14 +329,14 @@ pub(super) fn ensure_user_range(
     }
     let handle =
         ctx.tasks.current_task().address_space().ok_or(AddressSpaceError::InvalidHandle)?;
-    let mut space = ctx.address_spaces.get(handle)?;
-    crate::mm::populate::fill_range(&mut space, ptr, len, access).map_err(|e| match e {
-        crate::mm::populate::FillError::Exhausted => AddressSpaceError::OutOfFrames.into(),
-        crate::mm::populate::FillError::Violation(_) | crate::mm::populate::FillError::Damaged => {
-            AddressSpaceError::BadUserMemory.into()
+    crate::mm::populate::fill_range(ctx.address_spaces, handle, ptr, len, access).map_err(|e| {
+        match e {
+            crate::mm::populate::FillError::Exhausted => AddressSpaceError::OutOfFrames.into(),
+            crate::mm::populate::FillError::Violation(_)
+            | crate::mm::populate::FillError::Damaged => AddressSpaceError::BadUserMemory.into(),
+            // ADR-0088: the syscall entry parks the caller; the syscall re-executes once it is back.
+            crate::mm::populate::FillError::PageIn { token, slot } => Error::PageIn { token, slot },
         }
-        // ADR-0088: the syscall entry parks the caller; the syscall re-executes once it is back.
-        crate::mm::populate::FillError::PageIn { token, slot } => Error::PageIn { token, slot },
     })
 }
 

@@ -76,8 +76,9 @@ channel.
   proof compares them with `uart.log`.
 - **No fake success**: a writer marks its region complete only after its last bytes are on the
   disk; a reader shows an incomplete region as incomplete, never as a finished boot.
-- **Bounded resources**: fixed slots and regions; a writer that reaches its region's end stops and
-  sets the region's overflow flag; the loader's capture buffer and the kernel ring are static.
+- **Bounded resources**: fixed slots and regions; the loader's writer stops at its region's end,
+  the OS writer goes round the ring in its region's end (amended 2026-12-01); both set the
+  region's overflow flag; the loader's capture buffer and the kernel ring are static.
 - **Fail-closed reading**: a slot counts only with its magic, its version, a matching header CRC
   and lengths inside their regions; anything else is shown as absent or damaged, never guessed.
 - **Write authority**: before the OS, only the loader; in the OS, only the block owner itself
@@ -99,7 +100,13 @@ channel.
 - **Header** (512 bytes, little-endian): `magic` = `NXTRACE1` (8 bytes); `version` u32 = 1;
   `slot` u32; `seq` u64 (the boot's sequence number, from 1); `loader_len` u32 and `os_len` u32
   (bytes used in each region); `flags` u32 (bit 0 loader complete, bit 1 loader overflow, bit 2 OS
-  complete, bit 3 OS overflow); `crc32` (IEEE) of bytes 0..40 at 40; the rest zero.
+  complete, bit 3 OS overflow, bit 4 OS rescued); `os_wrapped` u32 at 36 (OS bytes written past the
+  region's end, 0: none); `crc32` (IEEE) of bytes 0..40 at 40; the rest zero.
+- **A long run** (amended 2026-12-01, TASK-0330 P10): the OS region's first 384 KiB — the boot —
+  stay; the rest is a ring. `os_wrapped` is nonzero only with `os_len` at the region's size; a
+  reader shows the head, a line `[trace: <n> bytes not kept]`, and the ring from its oldest whole
+  sector. A wrapped append torn before its header shows at most that append's bytes of newer text
+  in the oldest text's place.
 - **Slot choice** (the loader, once it knows the boot disk): read the eight headers (a header
   counts only in its own slot); `seq` = the highest valid `seq` + 1 (1 on an empty partition);
   `slot` = (`seq` − 1) mod 8. Taking a slot over clears its old header first; after that the slot

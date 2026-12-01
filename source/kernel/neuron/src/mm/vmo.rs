@@ -21,8 +21,9 @@
 //!   paths are proven by the VMO selftests and every service image
 //! INVARIANTS: an id names at most one live object; frames of a destroyed
 //!   object are back in the pool before the id is reusable; a `Fixed` object
-//!   never frees; the table lock is a leaf (never held across a memset or a codec call — a
-//!   squeezed page's record is copied in and out under it, ADR-0087).
+//!   never frees; the table lock is class Object (RFC-0102: interrupts off for the hold, under
+//!   it only the heap and the frame pool) and never held across a memset or a codec call — a
+//!   squeezed page's record is copied in and out under it, ADR-0087.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -31,12 +32,9 @@ use super::frame_pool;
 use crate::cap::{Held, HeldCounts, Rights};
 use crate::dma_reach::{DmaReach, MAX_DMA_WINDOWS};
 use crate::frames::{Block, FrameError, FRAME_SIZE, MAX_ORDER};
-use crate::lazy::{LazyPages, PAGE};
-
-#[cfg(debug_assertions)]
-type TableLock<T> = crate::sync::dbg_mutex::DbgMutex<T>;
-#[cfg(not(debug_assertions))]
-type TableLock<T> = spin::Mutex<T>;
+use crate::lazy::{LazyPages, PageState, PAGE};
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::RankedLock;
 
 /// A live object's id: never 0, the table index plus one.
 pub type VmoId = u32;
@@ -181,17 +179,6 @@ impl VmoObject {
         self.lazy.as_ref().map_or(self.len, |pages| pages.committed() * PAGE)
     }
 
-    /// Committed bytes of `[offset, offset + len)` — what a region over the object costs. A
-    /// region over the whole object reads the running count (no page walk: the growth report
-    /// measures every space at each reap, gpud's surfaces alone 130 000 pages).
-    pub fn committed_in(&self, offset: usize, len: usize) -> usize {
-        match &self.lazy {
-            Some(pages) if offset == 0 && len >= self.len => pages.committed() * PAGE,
-            Some(pages) => pages.committed_in(offset / PAGE, len.div_ceil(PAGE)) * PAGE,
-            None => len,
-        }
-    }
-
     /// The physically contiguous runs `(pa, len)` in object order — adjacent blocks are one run
     /// (a trimmed contiguous object is several blocks and still one base).
     pub fn runs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -238,7 +225,10 @@ struct VmoTable {
     objects: Vec<Option<VmoObject>>,
 }
 
-static TABLE: TableLock<VmoTable> = TableLock::new(VmoTable { objects: Vec::new() });
+/// Every object, behind ONE lock of class Object (RFC-0102 rank 4): taken under a space, never
+/// under an endpoint, a thread or a run queue, and never twice by one hart.
+static TABLE: RankedLock<VmoTable> =
+    RankedLock::new(Class::Object, VmoTable { objects: Vec::new() });
 
 impl VmoTable {
     /// Stores the object in the lowest free slot, taking it out of `object` only then. Refused —
@@ -524,9 +514,39 @@ pub fn stats() -> (usize, usize, usize, usize) {
 }
 
 /// Committed bytes of `[offset, offset + len)` of `id` (`len` itself for an eager object, 0 for
-/// one that is gone) — what a region over it costs its space.
+/// one that is gone) — what a region over it costs its space. A region over the whole object
+/// reads the running count (the growth report measures every space at each reap, gpud's
+/// surfaces alone 130 000 pages); a part of a lazy object is walked `HOLD_PAGES` pages to a hold
+/// of the table, so no hold is as long as the region the caller names (RFC-0102).
 pub fn committed_in(id: VmoId, offset: usize, len: usize) -> usize {
-    with(id, |o| o.committed_in(offset, len)).unwrap_or(0)
+    const HOLD_PAGES: usize = 256;
+    // `Ok`: the answer of one hold; `Err`: the pages of a lazy object, to walk a part of.
+    let looked = with(id, |o| match &o.lazy {
+        Some(pages) if offset == 0 && len >= o.len => Ok(pages.committed() * PAGE),
+        Some(_) => Err(o.len / PAGE),
+        None => Ok(len),
+    });
+    let object_pages = match looked {
+        Some(Ok(bytes)) => return bytes,
+        Some(Err(pages)) => pages,
+        None => return 0,
+    };
+    let mut page = offset / PAGE;
+    let end = page.saturating_add(len.div_ceil(PAGE)).min(object_pages);
+    let mut committed = 0;
+    while page < end {
+        let stop = end.min(page + HOLD_PAGES);
+        let counted = with(id, |o| {
+            let pages = o.lazy.as_ref()?;
+            let framed = |&i: &usize| matches!(pages.state(i), Some(PageState::Frame(_)));
+            Some((page..stop).filter(framed).count())
+        });
+        // The object went away between two holds: what was counted of it is no cost any more.
+        let Some(counted) = counted.flatten() else { return 0 };
+        committed += counted;
+        page = stop;
+    }
+    committed * PAGE
 }
 
 /// Whether the live object `id` is one physically contiguous (DMA) block.

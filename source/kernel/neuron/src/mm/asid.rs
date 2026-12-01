@@ -17,6 +17,43 @@ pub(super) const MAX_ASIDS: usize = 256;
 const WORD_BITS: usize = core::mem::size_of::<u64>() * 8;
 const BITMAP_WORDS: usize = MAX_ASIDS.div_ceil(WORD_BITS);
 
+/// What a new space is named with: its ASID and its slot. The registry's content — a slot's own
+/// lock is never asked whether it is free (TASK-0330 P10).
+pub(super) struct SpaceNames {
+    pub(super) asids: AsidAllocator,
+    /// A bit per slot that holds a space or is about to.
+    taken: [u64; BITMAP_WORDS],
+}
+
+impl SpaceNames {
+    pub(super) const fn new() -> Self {
+        Self { asids: AsidAllocator::new(), taken: [0; BITMAP_WORDS] }
+    }
+
+    /// Claims the first free slot of `len`.
+    pub(super) fn claim(&mut self, len: usize) -> Option<usize> {
+        let at = self.taken.iter().enumerate().find_map(|(word, &bits)| {
+            (bits != u64::MAX).then(|| word * WORD_BITS + bits.trailing_ones() as usize)
+        })?;
+        (at < len).then(|| self.set(at))
+    }
+
+    /// Claims slot `at`, just added, and answers it.
+    pub(super) fn set(&mut self, at: usize) -> usize {
+        if let Some(word) = self.taken.get_mut(at / WORD_BITS) {
+            *word |= 1 << (at % WORD_BITS);
+        }
+        at
+    }
+
+    /// Slot `at` is empty again.
+    pub(super) fn release(&mut self, at: usize) {
+        if let Some(word) = self.taken.get_mut(at / WORD_BITS) {
+            *word &= !(1 << (at % WORD_BITS));
+        }
+    }
+}
+
 pub(super) struct AsidAllocator {
     bitmap: [u64; BITMAP_WORDS],
     next: usize,

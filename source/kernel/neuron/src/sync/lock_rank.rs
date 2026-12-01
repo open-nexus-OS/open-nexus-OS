@@ -4,15 +4,18 @@
 //! CONTEXT: the lock classes of RFC-0102 and the rule that orders them (TASK-0330 P2) — pure,
 //! so it runs on the host. A hart takes locks in ascending rank only; two locks of one class
 //! are held together only where the class states an order (processes by pid — a parent before
-//! its child —, IPC objects by address, run queues by CPU index), and nothing is taken under a
-//! leaf. `Held` is what one hart holds right now; the ranked lock (`sync::ranked`) asks it
+//! its child —, IPC objects by address, run queues by CPU index, the console's by key), nothing
+//! but the console is taken under a leaf, and nothing but a leaf or the console under a
+//! registry: a table from an id to its object is held for a claim or a lookup, never around the
+//! object. `Held` is what one hart holds right now; the ranked lock (`sync::ranked`) asks it
 //! before every take, so no caller can skip the question.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: host (`tests::test_reject_lock_rank_inversion`,
 //!   `test_reject_two_run_queues_descending`, `test_reject_two_endpoints_out_of_order`,
-//!   `test_reject_lock_under_a_leaf`, the allowed orders, a release out of order)
+//!   `test_reject_lock_under_a_leaf`, `test_reject_an_object_lock_under_a_registry`,
+//!   `test_reject_a_lock_under_the_console`, the allowed orders, a release out of order)
 //! INVARIANTS: a refusal names both locks; a `try` take cannot wait, so it is free of the order
 //!   within its class and bound by the ranks like every take.
 //! ADR: docs/adr/0102-a-thread-blocks-in-two-steps-and-a-waker-never-waits-ipc-leaves-the-kernel-lock.md
@@ -35,13 +38,16 @@ pub enum Class {
     Thread = 6,
     /// One hart's queues and its current task.
     RunQueue = 7,
-    /// A frame magazine or bank, the kernel heap, the console ring.
+    /// A frame magazine or bank, a small table of counts.
     Leaf = 8,
+    /// The console's ring, its serial line, the tasks' half lines: a line may be printed under
+    /// any lock, so this class is above the leaf.
+    Console = 9,
 }
 
 impl Class {
     /// The number of classes.
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
     /// Every class, by rank.
     pub const ALL: [Class; Class::COUNT] = [
         Class::Registry,
@@ -52,6 +58,7 @@ impl Class {
         Class::Thread,
         Class::RunQueue,
         Class::Leaf,
+        Class::Console,
     ];
 
     /// The class's name in a refusal and in the budget line.
@@ -66,6 +73,7 @@ impl Class {
             Class::Thread => "thread",
             Class::RunQueue => "runq",
             Class::Leaf => "leaf",
+            Class::Console => "console",
         }
     }
 
@@ -77,7 +85,12 @@ impl Class {
 
     /// Whether two locks of the class may be held together — in ascending key order.
     const fn pairs(self) -> bool {
-        matches!(self, Class::Process | Class::Ipc | Class::RunQueue)
+        matches!(self, Class::Process | Class::Ipc | Class::RunQueue | Class::Console)
+    }
+
+    /// Whether a lock of the class may be taken under a registry.
+    const fn under_a_registry(self) -> bool {
+        matches!(self, Class::Leaf | Class::Console)
     }
 }
 
@@ -151,8 +164,21 @@ impl Held {
         }
         match self.highest() {
             Some(held) if held > class => Err(Refusal::Inversion { held, taking: class }),
+            _ if class != Class::Registry && !class.under_a_registry() && self.in_a_registry() => {
+                Err(Refusal::Inversion { held: Class::Registry, taking: class })
+            }
             _ => Ok(()),
         }
+    }
+
+    fn in_a_registry(&self) -> bool {
+        self.held().iter().any(|&(held, _)| held == Class::Registry)
+    }
+
+    /// Whether the hart holds exactly this lock: a hart that died inside a hold and prints.
+    #[must_use]
+    pub fn holds(&self, class: Class, key: usize) -> bool {
+        self.held().contains(&(class, key))
     }
 
     /// The hart took `(class, key)` — after a `check` that allowed it.
@@ -269,10 +295,40 @@ mod tests {
     fn test_reject_lock_under_a_leaf() {
         let mut held = Held::EMPTY;
         take(&mut held, Class::Leaf, 1).unwrap();
-        for class in Class::ALL {
+        for class in Class::ALL.into_iter().filter(|&class| class != Class::Console) {
             assert!(held.check(class, 2).is_err(), "{} under a leaf", class.name());
             assert!(held.check_try(class, 2).is_err(), "{} tried under a leaf", class.name());
         }
+        // A line is printed under any lock.
+        assert_eq!(take(&mut held, Class::Console, 1), Ok(()));
+    }
+
+    #[test]
+    fn test_reject_a_lock_under_the_console() {
+        let mut held = Held::EMPTY;
+        take(&mut held, Class::Console, 1).unwrap();
+        for class in Class::ALL.into_iter().filter(|&class| class != Class::Console) {
+            assert!(held.check(class, 2).is_err(), "{} under the console", class.name());
+            assert!(held.check_try(class, 2).is_err(), "{} tried there", class.name());
+        }
+        // The ring before the line it feeds, never the other way.
+        assert!(held.check(Class::Console, 0).is_err());
+        assert_eq!(held.check(Class::Console, 2), Ok(()));
+        assert!(held.holds(Class::Console, 1) && !held.holds(Class::Console, 2));
+    }
+
+    #[test]
+    fn test_reject_an_object_lock_under_a_registry() {
+        let mut held = Held::EMPTY;
+        take(&mut held, Class::Registry, 1).unwrap();
+        for class in &Class::ALL[1..Class::Leaf.index()] {
+            let refused = Err(Refusal::Inversion { held: Class::Registry, taking: *class });
+            assert_eq!(held.check(*class, 2), refused, "{}", class.name());
+            assert_eq!(held.check_try(*class, 2), refused, "{} tried", class.name());
+        }
+        // A frame for the table's growth, and a line.
+        assert_eq!(take(&mut held, Class::Leaf, 3), Ok(()));
+        assert_eq!(take(&mut held, Class::Console, 4), Ok(()));
     }
 
     #[test]
@@ -293,9 +349,11 @@ mod tests {
     #[test]
     fn test_reject_a_nest_deeper_than_the_ranks() {
         let mut held = Held::EMPTY;
-        for (key, class) in Class::ALL.into_iter().enumerate() {
+        // Every class above the registry, and the console's second lock.
+        for (key, class) in Class::ALL.into_iter().enumerate().skip(1) {
             take(&mut held, class, key).unwrap();
         }
-        assert_eq!(held.check(Class::Leaf, 99), Err(Refusal::TooDeep));
+        take(&mut held, Class::Console, 98).unwrap();
+        assert_eq!(held.check(Class::Console, 99), Err(Refusal::TooDeep));
     }
 }

@@ -47,8 +47,10 @@ static ALL_BLOCKED: Bound = Bound::new();
 /// Each sequence on a line of its own (TASK-0330 P4): `CAP_WALKS` shared one with the kernel
 /// lock, whose waiters' CAS starved the begin inside the timer table's hold (board, cycle 5).
 #[used]
+#[cfg_attr(target_os = "none", link_section = ".data.cache_line")]
 static BLOCKED_WALKS: CacheLine<Walks> = CacheLine::new(Walks::new());
 #[used]
+#[cfg_attr(target_os = "none", link_section = ".data.cache_line")]
 static CAP_WALKS: CacheLine<Walks> = CacheLine::new(Walks::new());
 
 /// Sizes the floors for a machine of `harts` CPUs (`smp::size_for_machine`), on the boot hart

@@ -161,6 +161,7 @@ fn wake_expired(
         }
         _ => {}
     }
+    crate::sched::ready::deadline_wakes(pid);
     observe_wake_outcome(task::wake::wake(pid, &mut Scheduler::unlocked()));
     true
 }

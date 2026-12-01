@@ -14,7 +14,66 @@ use alloc::vec::Vec;
 
 use super::{EndpointId, Router, WaiterId};
 
+/// What a caller that waits for its reply finds at the reply endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outlook {
+    /// A message is queued.
+    Message,
+    /// No message, and the last peer that could send one is gone.
+    PeerClosed,
+    /// No message yet: a peer may still send one.
+    Open,
+}
+
 impl Router {
+    /// Registers `pid` as a receiver of `id` and reads what it finds there, in one hold of the
+    /// endpoint. A message queued or a peer gone before the hold is in the answer; one after it
+    /// finds the registration. The call's wait used eight holds of the same lock for this.
+    pub fn register_reply_waiter(
+        &self,
+        id: EndpointId,
+        pid: WaiterId,
+    ) -> Result<Outlook, super::IpcError> {
+        let mut ep = self.ep(id).ok_or(super::IpcError::NoSuchEndpoint)?;
+        if !ep.alive {
+            return Err(super::IpcError::NoSuchEndpoint);
+        }
+        ep.register_recv_waiter(pid);
+        if !ep.queue.is_empty() {
+            return Ok(Outlook::Message);
+        }
+        let any_sender = ep.counts.foreign_senders() > 0;
+        ep.had_sender |= any_sender;
+        Ok(if crate::ipc_eof::should_disconnect(true, ep.had_sender, any_sender) {
+            Outlook::PeerClosed
+        } else {
+            Outlook::Open
+        })
+    }
+
+    /// A receiver about to wait on `id`, in one hold: the EOF latch is cleared (it observed the
+    /// endpoint), a queued message is taken, and only without one `pid` is registered. A sender
+    /// writes before the hold (its message is the answer) or after it (it finds `pid`).
+    pub fn recv_or_register(
+        &self,
+        id: EndpointId,
+        pid: WaiterId,
+    ) -> Result<Option<super::Message>, super::IpcError> {
+        let mut ep = self.ep(id).ok_or(super::IpcError::NoSuchEndpoint)?;
+        ep.eof_pending = false;
+        match ep.pop() {
+            Ok(msg) => {
+                self.release(&ep, msg.payload.len());
+                Ok(Some(msg))
+            }
+            Err(super::IpcError::QueueEmpty) => {
+                ep.register_recv_waiter(pid);
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// RFC-0079: whether endpoint `id` has EVER had a sender (the monotonic
     /// latch). `false` for a missing/dead endpoint. The EOF decision requires
     /// this true, so an endpoint that never had a sender never wrongly EOFs.

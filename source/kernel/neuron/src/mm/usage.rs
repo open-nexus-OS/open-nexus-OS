@@ -16,6 +16,8 @@
 
 use super::address_space::{AddressSpace, AddressSpaceManager, AsHandle};
 use crate::accounting::MmStats;
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::RankedLock;
 use crate::va_space::RegionKind;
 
 /// Resident, contiguous-DMA and reserved bytes of one address space.
@@ -108,13 +110,13 @@ pub fn space_usage(space: &AddressSpace) -> SpaceUsage {
 }
 
 /// Each followed process's committed high-water (`crate::growth`).
-static MARKS: spin::Mutex<crate::growth::Marks> = spin::Mutex::new(crate::growth::Marks::new());
+static MARKS: RankedLock<crate::growth::Marks> =
+    RankedLock::new(Class::Leaf, crate::growth::Marks::new());
 
 /// At a reap (TASK-0333 6b-3): every live space measured against the high-water last reported
 /// for its process; one that reached a new high by a step is named — `KINIT: mm grew (pid= sid=
 /// rss= by=)`. The first sight of a process sets its mark silently.
 pub fn report_growth(tasks: &crate::task::TaskTable, spaces: &AddressSpaceManager) {
-    let mut marks = MARKS.lock();
     for index in 0..tasks.len() {
         let Some(task) = tasks.task(crate::types::Pid::from_raw(index as u32)) else { continue };
         let Some(space) = task.address_space().and_then(|h| spaces.get(h).ok()) else {
@@ -122,7 +124,8 @@ pub fn report_growth(tasks: &crate::task::TaskTable, spaces: &AddressSpaceManage
         };
         let (rss, sid) = (space_usage(&space).rss, task.service_id());
         drop(space);
-        if let Some(by) = marks.note(index as u32, sid, rss) {
+        let grew = MARKS.lock().note(index as u32, sid, rss);
+        if let Some(by) = grew {
             log_info!(target: "mm", "KINIT: mm grew (pid={} sid={:#x} rss={} by={})", index, sid, rss, by);
         }
     }

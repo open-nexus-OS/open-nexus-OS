@@ -21,8 +21,8 @@
 //!   `crate::pressure`); `KSELFTEST: swap ok (…)` on every lane and the board
 //! INVARIANTS: one key per boot, never readable and never logged; a counter seals one export
 //!   only; a parked thread's request stays queued until its page is back, gone or the pager is;
-//!   the locks here are leaves — the seal is taken before the object table, the notices with
-//!   nothing else held.
+//!   the notices are a leaf; the seal is held across a cipher call and taken before the object
+//!   table, so it has no class yet (TASK-0330 P10 S3 decides it with the page-in's park).
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,6 +35,8 @@ use crate::lazy::seal::{Sealer, KEY_LEN, MAX_SEALED, TAG_LEN};
 use crate::lazy::swap::{self as wire, SwapEntry};
 use crate::pressure;
 use crate::sched::Scheduler;
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::RankedLock;
 use crate::task::{self, BlockReason, Pid};
 use crate::va_space::VaRegion;
 
@@ -235,8 +237,12 @@ struct Notices {
     wake: Vec<u64>,
 }
 
-static NOTICES: spin::Mutex<Notices> =
-    spin::Mutex::new(Notices { requests: Vec::new(), drops: Vec::new(), wake: Vec::new() });
+/// A leaf: nothing is sent or woken under it. What goes out is taken (or marked) first, outside
+/// is sent, and what the sink refused goes back.
+static NOTICES: RankedLock<Notices> = RankedLock::new(
+    Class::Leaf,
+    Notices { requests: Vec::new(), drops: Vec::new(), wake: Vec::new() },
+);
 
 /// Something waits for a delivery.
 static PENDING: AtomicBool = AtomicBool::new(false);
@@ -249,10 +255,16 @@ pub fn ask(token: u64, slot: u32) -> bool {
     if super::pressure_endpoint::binding().is_none() {
         return false;
     }
-    let mut notices = NOTICES.lock();
-    if !notices.requests.iter().any(|r| r.token == token) {
-        notices.requests.push(Request { token, slot, sent: false });
-        PENDING.store(true, Ordering::Release);
+    let first = {
+        let mut notices = NOTICES.lock();
+        let first = !notices.requests.iter().any(|r| r.token == token);
+        if first {
+            notices.requests.push(Request { token, slot, sent: false });
+            PENDING.store(true, Ordering::Release);
+        }
+        first
+    };
+    if first {
         super::pressure_endpoint::kick();
     }
     PARKED.fetch_add(1, Ordering::Relaxed);
@@ -268,21 +280,53 @@ pub fn answered(token: u64) {
 /// thread parked on one of its pages is woken at the next delivery (it retries and finds its page
 /// gone — it cannot have been parked on a page of an object no space maps).
 pub fn dropped(id: u32, slots: &[u32]) {
-    let mut notices = NOTICES.lock();
-    let Notices { requests, drops, wake } = &mut *notices;
-    let before = wake.len();
-    requests.retain(|r| {
-        let gone = wire::token_parts(r.token).0 == id;
-        if gone {
-            wake.push(r.token);
+    let waits = {
+        let mut notices = NOTICES.lock();
+        let Notices { requests, drops, wake } = &mut *notices;
+        let before = wake.len();
+        requests.retain(|r| {
+            let gone = wire::token_parts(r.token).0 == id;
+            if gone {
+                wake.push(r.token);
+            }
+            !gone
+        });
+        drops.extend_from_slice(slots);
+        let waits = !slots.is_empty() || wake.len() != before;
+        if waits {
+            PENDING.store(true, Ordering::Release);
         }
-        !gone
-    });
-    drops.extend_from_slice(slots);
-    if !slots.is_empty() || wake.len() != before {
-        PENDING.store(true, Ordering::Release);
+        waits
+    };
+    if waits {
         super::pressure_endpoint::kick();
     }
+}
+
+/// The next request the sink has not heard, marked as sent before it goes out.
+fn next_request() -> Option<(u64, u32)> {
+    let mut notices = NOTICES.lock();
+    let next = notices.requests.iter_mut().find(|r| !r.sent)?;
+    next.sent = true;
+    Some((next.token, next.slot))
+}
+
+/// The sink refused `token`: its request waits again (unless it was answered meanwhile).
+fn refused(token: u64) {
+    let mut notices = NOTICES.lock();
+    if let Some(request) = notices.requests.iter_mut().find(|r| r.token == token) {
+        request.sent = false;
+    }
+}
+
+/// Up to one frame of dropped slots, taken out; how many.
+fn next_drops(slots: &mut [u32; pressure::DROP_BATCH]) -> usize {
+    let mut notices = NOTICES.lock();
+    let n = notices.drops.len().min(slots.len());
+    for (out, slot) in slots.iter_mut().zip(notices.drops.drain(..n)) {
+        *out = slot;
+    }
+    n
 }
 
 /// Whether a notice waits for the sink.
@@ -307,42 +351,39 @@ pub fn deliver(
         let mut notices = NOTICES.lock();
         let Notices { requests, drops, wake } = &mut *notices;
         let mut woken = core::mem::take(wake);
-        match endpoint {
-            None => {
-                woken.extend(requests.drain(..).map(|r| r.token));
-                drops.clear();
-            }
-            Some(endpoint) => {
-                for request in requests.iter_mut().filter(|r| !r.sent) {
-                    let frame = pressure::encode_page_in(request.token, request.slot);
-                    if !super::pressure_endpoint::send_frame(
-                        router, tasks, scheduler, endpoint, &frame,
-                    ) {
-                        break;
-                    }
-                    request.sent = true;
-                }
-                while !drops.is_empty() {
-                    let mut frame = [0u8; pressure::DROP_MAX_LEN];
-                    let len = pressure::encode_drops(drops, &mut frame);
-                    if !super::pressure_endpoint::send_frame(
-                        router,
-                        tasks,
-                        scheduler,
-                        endpoint,
-                        &frame[..len],
-                    ) {
-                        break;
-                    }
-                    drops.drain(..(len - 2) / 4);
-                }
-            }
-        }
-        if requests.iter().any(|r| !r.sent) || !drops.is_empty() {
-            PENDING.store(true, Ordering::Release);
+        if endpoint.is_none() {
+            woken.extend(requests.drain(..).map(|r| r.token));
+            drops.clear();
         }
         woken
     };
+    if let Some(endpoint) = endpoint {
+        while let Some((token, slot)) = next_request() {
+            let frame = pressure::encode_page_in(token, slot);
+            if !super::pressure_endpoint::send_frame(router, tasks, scheduler, endpoint, &frame) {
+                refused(token);
+                break;
+            }
+        }
+        let mut slots = [0u32; pressure::DROP_BATCH];
+        loop {
+            let n = next_drops(&mut slots);
+            if n == 0 {
+                break;
+            }
+            let mut frame = [0u8; pressure::DROP_MAX_LEN];
+            let len = pressure::encode_drops(&slots[..n], &mut frame);
+            let frame = &frame[..len];
+            if !super::pressure_endpoint::send_frame(router, tasks, scheduler, endpoint, frame) {
+                NOTICES.lock().drops.extend_from_slice(&slots[..n]);
+                break;
+            }
+        }
+        let notices = NOTICES.lock();
+        if notices.requests.iter().any(|r| !r.sent) || !notices.drops.is_empty() {
+            PENDING.store(true, Ordering::Release);
+        }
+    }
     for token in woken {
         wake_parked(tasks, scheduler, token);
     }

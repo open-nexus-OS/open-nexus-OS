@@ -198,6 +198,7 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
     crate::liveness::bump();
 
     loop {
+        crate::sync::class_stats::mine().note_by(crate::lock_share::IDLE);
         if cpu.is_boot() {
             // Watchdog backstop (~20ms): only fires if we can't even ACQUIRE the
             // kernel lock to snapshot (e.g. a wedged BKL holder). The primary

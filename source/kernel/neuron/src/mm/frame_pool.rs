@@ -15,7 +15,7 @@
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: the allocator is host-tested in `crate::frames`; this wrapper
 //!   is proven by every boot (`KINIT: mm frames (…)`) and every page table
-//! INVARIANTS: one pool, one lock (leaf: never held across a log line); a
+//! INVARIANTS: one pool, one lock (class Leaf, RFC-0102: never held across a log line); a
 //!   refused free is reported, never swallowed; a hart's magazine (`frames::magazine`) holds
 //!   only frames the pool handed out, its lock and the pool's are never held together, and
 //!   nobody is refused while a magazine holds a frame.
@@ -26,13 +26,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::frames::magazine::{Magazine, BATCH};
 use crate::frames::{Block, FrameAllocator, FrameError, Range, Stats};
 use crate::sync::hart_table::{HartTable, SizeError};
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::RankedLock;
 
-#[cfg(debug_assertions)]
-type PoolLock<T> = crate::sync::dbg_mutex::DbgMutex<T>;
-#[cfg(not(debug_assertions))]
-type PoolLock<T> = spin::Mutex<T>;
-
-static POOL: PoolLock<Option<FrameAllocator>> = PoolLock::new(None);
+/// The bank, class Leaf (RFC-0102 rank 8): taken under anything, nothing ranked under it.
+static POOL: RankedLock<Option<FrameAllocator>> = RankedLock::new(Class::Leaf, None);
 
 /// Why the pool could not be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,14 +83,16 @@ pub fn alloc(order: u8) -> Result<Block, FrameError> {
 }
 
 /// One magazine per hart, each behind its own lock: its hart takes from it, and a pool that
-/// ran dry takes back what the others hold. Never held together with the pool's lock.
-static MAGAZINES: HartTable<PoolLock<Magazine>> = HartTable::new(PoolLock::new(Magazine::new()));
+/// ran dry takes back what the others hold. Never held together with the pool's lock, nor two
+/// of them: all are class Leaf, which the rank check holds once.
+static MAGAZINES: HartTable<RankedLock<Magazine>> =
+    HartTable::new(RankedLock::new(Class::Leaf, Magazine::new()));
 /// Frames a dry pool took back from the magazines.
 static FLUSHED: AtomicU64 = AtomicU64::new(0);
 
 /// Sizes the magazines for the machine (the boot hart, before a secondary starts).
 pub fn size(harts: usize) -> Result<(), SizeError> {
-    MAGAZINES.size(harts, || PoolLock::new(Magazine::new()))
+    MAGAZINES.size(harts, || RankedLock::new(Class::Leaf, Magazine::new()))
 }
 
 /// A frame from this hart's magazine, refilled from the pool when it is empty. `None`: the

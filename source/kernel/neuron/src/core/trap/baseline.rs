@@ -13,10 +13,35 @@
 //! TEST_COVERAGE: `lock_share`, `ready_stats` (host); the lines on every QEMU lane's console
 //! ADR: docs/adr/0049-bkl-lockclass-and-softrt-cpu-placement.md
 
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use crate::lock_share::{self, Group};
+use crate::sync::lock_budget;
 
 const CLASS_NAMES: [&str; crate::ready_stats::LANES] =
     ["idle", "normal", "interactive", "burst", "reserved"];
+
+/// The boot's lock verdict is out: every later window is judged by itself.
+static LOCKS_JUDGED: AtomicBool = AtomicBool::new(false);
+/// Windows after it with a class above its budget.
+static WINDOWS_OVER: AtomicUsize = AtomicUsize::new(0);
+
+/// The boot's verdict over every lock class, from the first user dispatch to here (RFC-0102
+/// "Budgets", TASK-0330 P10): red with a class above its budget or unmeasured, or with a hart
+/// that took no lock. Called after the window's report, which folds the last window in.
+pub fn log_lock_budgets() {
+    let classes = crate::sync::lock_rank::Class::ALL.map(crate::sync::class_stats::span);
+    let judged =
+        lock_budget::Judged { classes: &classes, ticks_per_us: super::budgets::ticks_per_us() };
+    let (harts, w) =
+        (crate::sync::class_stats::harts_seen(), crate::sync::class_stats::windows_read());
+    if judged.all_ok() && harts >= crate::smp::cpu_online().count() {
+        log_info!(target: "smp", "KSELFTEST: lock budgets ok (harts={} windows={}{} us hold/wait)", harts, w, judged);
+    } else {
+        log_error!(target: "smp", "KSELFTEST: lock budgets FAIL (harts={} windows={}{} us hold/wait)", harts, w, judged);
+    }
+    LOCKS_JUDGED.store(true, Ordering::Release);
+}
 
 /// Logs the window's lock share and ready latency. Called under the lock by the telemetry
 /// syscall: its own hold is not released yet and so is not in the sums it prints.
@@ -60,19 +85,38 @@ pub fn log_smp_baseline() {
     );
     // TASK-0330 P2 (RFC-0102): what each ranked lock class cost in the window — a class that
     // left the kernel lock shows here what it holds and waits on its own.
-    for class in crate::sync::lock_rank::Class::ALL {
-        let window = crate::sync::class_stats::take_window(class);
-        if window.takes != 0 {
-            log_info!(
-                target: "smp",
-                "KINIT: lock class {} (takes={} waited={} max_hold_us={} max_wait_us={})",
-                class.name(),
-                window.takes,
-                window.waited,
-                window.max_hold / tpu.max(1),
-                window.max_wait / tpu.max(1)
-            );
-        }
+    // One line of the verdict's form and one of the takes.
+    let windows = crate::sync::class_stats::take_windows();
+    let judged = lock_budget::Judged { classes: &windows, ticks_per_us: tpu };
+    let w = crate::sync::class_stats::windows_read();
+    // After the boot's verdict every window has its own. The counts run on: a long run is judged
+    // by its last line, also where the trace kept no line of the middle.
+    let over = LOCKS_JUDGED.load(Ordering::Acquire) && judged.any_over();
+    let over_so_far = WINDOWS_OVER.fetch_add(usize::from(over), Ordering::Relaxed);
+    log_info!(
+        target: "smp",
+        "KINIT: lock classes (w={} over={} stalls={}{} us hold/wait)",
+        w,
+        over_so_far + usize::from(over),
+        super::budgets::RANKED_STALLS.load(Ordering::Relaxed),
+        judged
+    );
+    let taken = lock_budget::Taken(&windows);
+    log_info!(target: "smp", "KINIT: lock takes (w={}{} taken/waited)", w, taken);
+    if over {
+        log_error!(target: "smp", "KINIT: lock budgets FAIL (w={})", w);
+    }
+    // TASK-0330 P10: the holds above their class's budget since the last window, by whom and what
+    // for (`lock_budget`; the first twelve).
+    for breach in lock_budget::drain() {
+        log_info!(
+            target: "smp",
+            "KINIT: lock long hold class={} us={} cpu={} by={}",
+            breach.class.name(),
+            breach.ticks / tpu.max(1),
+            breach.cpu,
+            breach.by
+        );
     }
     // TASK-0330 P3: single frames the harts took from their magazines against the refills that
     // asked the pool, and what a dry pool took back.

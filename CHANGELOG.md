@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-01 (every kernel lock has a class; the lock classes' verdict; the trace keeps a long run's end — TASK-0330 P10, RFC-0102, RFC-0107)
+
+- The memory-object table, the frame pool, the device table, the time rights, the pressure and
+  swap bookkeeping and the console are ranked locks, checked and counted; a new class Console
+  stands above the leaf. The trap runtime is read without a lock. The squeeze's scratch and the
+  swap's key have no class yet.
+- Nothing but a leaf is taken under a registry any more. The IPC router no longer walks every
+  endpoint under its registry lock at each creation and each exit: an owner's live endpoints are
+  counted. The fence and waitset tables have no table lock. A new address space asks a bitmap for
+  its slot, not every slot's lock.
+- `KSELFTEST: lock budgets ok|FAIL` judges every class's longest hold and wait from the first user
+  dispatch on, beside the kernel lock's verdict; its FAIL is tolerated with named causes until the
+  kernel lock is deleted. `KINIT: deadline run late` names a task a deadline woke in time that
+  waited 2 ms for a hart.
+- Shorter holds: a squeeze holds the space for one page, an unmap for 256 leaves, a fault and a
+  syscall's buffer check to look and to install only, a crash report to read the stack words; a
+  device-reach frame is found through the bank's summary. A `compare_exchange` beside a word
+  others write all the time starves on the board's core (0 of 39168 attempts in 50 ms): measured.
+- The boot trace keeps its first 384 KiB and the newest rest instead of stopping when it is full.
+
+### Fixed - 2026-11-30 (a due deadline is never armed past — TASK-0330 P10, ADR-0052)
+
+- The arm inside a syscall and the re-arm after a delivery are decided by pure rules
+  (`task/deadline_rule.rs`: `wakeup_arm`, `rearm`) over the hart's own floor, like the sleep's
+  and the dispatch's. Before, a re-arm with the floor already due armed the tick, and an arm that
+  read an elapsed shadow wrote past the floor: a timeout could run late by up to a tick. Found by
+  reading; not seen on a lane.
+
+### Changed - 2026-11-30 (every ranked lock's cost is counted per hart; a stalled wait names its holder — TASK-0330 P10)
+
+- Each hart counts its lock takes, waits and holds on its own cache lines, without read-modify-
+  writes; `sync/lock_budget.rs` holds the hold and wait budget of every class. A hold above its
+  budget is recorded with its CPU and cause (`KINIT: lock long hold class= us= cpu= by=`).
+- A hart that waits 50 ms for a ranked lock prints `KINIT: lock stall` with the holder, like the
+  kernel lock's waiters do today.
+- An `ipc_call` registers for its reply and reads the endpoint in one hold (eight before), a
+  blocking receive in one (three before); the hart's identity is read without a division. One
+  call on the instruction-counted lane: 67 -> 69 us with the counting, 99 with its first form.
+
 ### Fixed - 2026-11-30 (the board no longer hangs when a process with threads exits — TASK-0330 P4, RFC-0102)
 
 - A deadline walk begins with one atomic instruction instead of a compare-and-swap loop. On the
@@ -22,8 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `KSELFTEST: ipc call budget` judges the fastest one-hart round trip against 72 us (was 64)
   and prints the clock read it subtracts (`clock_ns=`, one bare syscall). The SMP lane raised
-  the round trip on QEMU from 47 to 66 us; measured part by part there is no single cheap cut
-  (the call body with its capability move and the reply body are the largest shares). The
+  the round trip on QEMU from 47 to 66 us; no single cause is named (the lane counts instructions:
+  about 33 000 a round). The
   board meets 64 us (47-62) and is judged by P2's per-hart gate. A two-trap exchange (192 us)
   still fails the budget 2.7 times over.
 

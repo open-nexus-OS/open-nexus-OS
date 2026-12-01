@@ -149,6 +149,13 @@ phase = "end"
 phase = "end"
 proves = "TASK-0330 S2a: no console syscall held the kernel lock longer than the budget in the steady-state window — the UART's own interrupt sends the bytes (RFC-0107's ring keeps them first, in order)"
 
+# TASK-0330 P10 (RFC-0102 "Budgets"): every lock class's longest hold and wait from the first user
+# dispatch to this fence, against the one table (`sync::lock_budget`). A class nobody took is
+# unmeasured and red. Printed beside the kernel lock's verdict until that lock is deleted.
+[marker."KSELFTEST: lock budgets ok ("]
+phase = "end"
+proves = "TASK-0330 P10: no lock class was held or waited for past its budget, on every hart, from the first user dispatch on"
+
 # TASK-0054C P3a: the payload-size distribution over the same window. RFC-0096
 # named a 64-byte inline tier before anything measured what fraction of messages
 # it would cover, and an average cannot answer that — this line can.

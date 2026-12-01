@@ -59,10 +59,18 @@ class states, or never together.
 | 5 | IPC object | an endpoint's queues and waiters; a waitset; a fence; the timer table | by object address; the timer table first (it sends while it is held) |
 | 6 | thread | a thread's run state, block reason and wait links | never |
 | 7 | run queue | one hart's queues and its current task | ascending CPU index |
-| 8 | leaf | a frame magazine or bank, the kernel heap, the console ring, the pressure sink's writers, the interrupt lines (`LINES`: claim, complete, bind) | never; nothing is taken under a leaf |
+| 8 | leaf | a frame magazine or bank, the time rights' table, the pressure tracker and the sink's writers, the swap notices, the interrupt lines (`LINES`: claim, complete, bind) | never; nothing but the console is taken under a leaf |
+| 9 | console | the console's ring, its serial line, the tasks' half lines (TASK-0330 P10: a line is printed under any lock, a leaf included) | by key: ring, line, half lines; nothing is taken under it |
 
 - A **registry** lock is released before the object's own lock is taken: the lookup returns a
   counted reference (ADR-0073's lifetime), so an object cannot die under its user.
+  Under a registry a hart takes a leaf (a frame for the table's growth) and the console, nothing
+  else: the rank check refuses the rest (TASK-0330 P10). A registry held around an object's lock,
+  or for a walk over the objects, is a global lock by another name — the IPC router's was, at
+  every creation and every exit. An id table that needs no lock has none (`sync::slot_table`).
+- **A lock held across a codec or cipher call** (the squeeze's scratch, the swap's key) has no
+  class yet: interrupts may not stay off that long. TASK-0330 P10 S3 decides it with their park.
+- A lock that is only ever tried, never waited for (the debug trap log), has no class.
 - The **wake** path is why threads and run queues rank below the IPC objects: a send holds the
   endpoint, marks the receiver runnable (thread), and enqueues it (run queue).
 - The **fault** path takes the address space, then the object, then a leaf for the frame.
@@ -196,10 +204,13 @@ type's, not the caller's, so no take can skip it. Its logic is host-tested.
 
 ### Budgets
 
-Each class has a longest hold and a longest wait in microseconds (`core/trap/budgets.rs`, the one
+Each class has a longest hold and a longest wait in microseconds (`sync/lock_budget.rs`, the one
 table), set from the board's measurement when the class leaves the global lock and judged at the
-boot-end fence: `KSELFTEST: lock budgets ok (class=max_hold/max_wait …)`; a breach is the FAIL
-form and fails the lane. The global lock's budget line (`KSELFTEST: bkl budget ok`) is deleted
+boot-end fence over the span since the first user dispatch: `KSELFTEST: lock budgets ok (harts=
+windows= class=max_hold/max_wait … us hold/wait)`; a breach (`>hold/wait`), a class nobody took
+(`unmeasured`) or a hart that took no lock is the FAIL form and fails the lane. After the fence
+every window carries the running count of windows over budget and of stalls (`KINIT: lock classes
+(w= over= stalls= …)`). The global lock's budget line (`KSELFTEST: bkl budget ok`) is deleted
 with the lock, in the same change as its entries in `qemu-test.sh`, the marker lists and the docs.
 
 ### The end
@@ -214,7 +225,8 @@ that takes no lock, and work done outside the lock.
 |---|---|
 | a lower rank is never taken under a higher one | `test_reject_lock_rank_inversion` (host) + the debug check on every QEMU lane |
 | two locks of a class only in the class's order | `test_reject_two_run_queues_descending`, `test_reject_two_endpoints_out_of_order` |
-| nothing is taken under a leaf | `test_reject_lock_under_a_leaf` |
+| nothing but the console is taken under a leaf, nothing under the console | `test_reject_lock_under_a_leaf`, `test_reject_a_lock_under_the_console` |
+| a registry is never held around an object | `test_reject_an_object_lock_under_a_registry` |
 | no lock across a switch or a return to user mode | the debug check at the switch and at `sret`: held rank must be none |
 | an object outlives its users | the lifetime selftests of ADR-0073 kept green at 8 harts |
 | an endpoint's and a memory object's counts equal the capabilities naming them | host model: the counts against a census after 10 000 random capability operations; retired-name gate for the census walk |

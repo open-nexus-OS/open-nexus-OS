@@ -26,8 +26,10 @@ use crate::types::CpuId;
 use sbi_rt as sbi;
 
 mod bringup;
+pub(crate) mod cells;
 pub(crate) mod hart_state;
 mod lock_ping;
+pub(crate) mod lrsc;
 mod masks;
 mod runtime;
 pub mod tlb;
@@ -66,6 +68,8 @@ pub struct HartLocal {
     pub(crate) cpu_index: usize,
     /// Validity tag so a bogus `tp` is never mistaken for a hart-local block.
     pub(crate) magic: usize,
+    /// This hart's lock statistics (`class_stats`); null before the sizing.
+    pub(crate) cells: *const crate::sync::class_stats::HartCells,
     /// Staging slot for the next context switch (A2b): the schedule decision
     /// copies the task frame here UNDER the BKL, the guard drops, then the
     /// sret path reads only this hart-local copy — no lock is ever held
@@ -85,6 +89,7 @@ impl HartLocal {
         scratch_sp: 0,
         cpu_index: 0,
         magic: 0,
+        cells: core::ptr::null(),
         resume_frame: crate::trap::TrapFrame::EMPTY,
         #[cfg(any(debug_assertions, feature = "lock_rank_check"))]
         ranks: crate::sync::lock_rank::Held::EMPTY,
@@ -142,12 +147,14 @@ pub fn size_for_machine() {
         .and_then(|()| crate::trap::fp::size(harts))
         .and_then(|()| crate::trap::size_hart_deadlines(harts))
         .and_then(|()| crate::trap::own_deadlines::size(harts))
+        .and_then(|()| crate::sync::class_stats::size(harts))
         .and_then(|()| crate::sched::size(harts))
         .and_then(|()| crate::mm::frame_pool::size(harts));
     if let Err(error) = sized {
         log_error!(target: "smp", "KPANIC: smp slab harts={} ({:?})", harts, error);
         panic!("smp slab: per-hart state not sized");
     }
+    cells::point_blocks(harts);
     if let Err(error) = bringup::reserve_stacks(harts) {
         log_error!(target: "smp", "KPANIC: smp slab harts={} stacks ({:?})", harts, error);
         panic!("smp slab: secondary stacks not reserved");
@@ -206,8 +213,9 @@ fn hart_local_ptr(cpu: CpuId) -> *mut HartLocal {
 /// only one to touch them: a hart reads and writes its own block only.
 #[cfg(all(target_os = "none", any(debug_assertions, feature = "lock_rank_check")))]
 pub(crate) fn lock_ranks() -> *mut crate::sync::lock_rank::Held {
-    // SAFETY: the block is a static; the field's address is taken without a reference to it.
-    unsafe { core::ptr::addr_of_mut!((*hart_local_ptr(cpu_current_id())).ranks) }
+    let cpu = cpu_from_hart_local_tp().unwrap_or(CpuId::BOOT); // before `tp`: the boot hart's
+                                                               // SAFETY: the block is a static; the field's address is taken without a reference to it.
+    unsafe { core::ptr::addr_of_mut!((*hart_local_ptr(cpu)).ranks) }
 }
 
 /// Fills a hart's local block. Must happen strictly before that hart's trap
@@ -274,6 +282,7 @@ pub fn hart_local_stage_resume(
 /// block is installed — the console's line discipline (`hal::console_line`) asks here on every
 /// byte and must never count as an identity fallback.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[inline]
 pub(crate) fn cpu_from_hart_local_tp() -> Option<CpuId> {
     let raw_tp: usize;
     // SAFETY: reading `tp` is side-effect free.
@@ -281,21 +290,25 @@ pub(crate) fn cpu_from_hart_local_tp() -> Option<CpuId> {
         core::arch::asm!("mv {o}, tp", o = out(reg) raw_tp, options(nomem, nostack, preserves_flags));
     }
     let base = HART_LOCALS.as_ptr() as usize;
-    let stride = core::mem::size_of::<HartLocalBlock>();
-    let end = base + stride * HART_LOCALS.len();
-    if raw_tp < base || raw_tp >= end || (raw_tp - base) % stride != 0 {
+    const STRIDE: usize = core::mem::size_of::<HartLocalBlock>();
+    // Every lock take asks (TASK-0330 P10), so no division: the block's own index must name the
+    // block `tp` points at, which holds for a block's start and for no other address.
+    let offset = raw_tp.wrapping_sub(base);
+    if offset > STRIDE * (HART_LOCALS.len() - 1)
+        || offset % core::mem::align_of::<HartLocalBlock>() != 0
+    {
         return None;
     }
-    let idx = (raw_tp - base) / stride;
-    // SAFETY: bounds-checked pointer into HART_LOCALS; reads are plain loads.
+    // SAFETY: `offset` leaves a whole block inside HART_LOCALS and is aligned for one; the
+    // array is initialised for the kernel's life, and the reads are plain loads of words.
     let (magic, cpu_index) = unsafe {
         let block = raw_tp as *const HartLocal;
-        ((*block).magic, (*block).cpu_index)
+        (core::ptr::addr_of!((*block).magic).read(), core::ptr::addr_of!((*block).cpu_index).read())
     };
-    if magic != HART_LOCAL_MAGIC || cpu_index != idx {
+    if magic != HART_LOCAL_MAGIC || cpu_index >= HART_LOCALS.len() || cpu_index * STRIDE != offset {
         return None;
     }
-    Some(CpuId::from_raw(idx as u16))
+    Some(CpuId::from_raw(cpu_index as u16))
 }
 
 /// Counterfactual counter: identity resolutions that missed the tp fast path.

@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/mm/populate.rs, source/kernel/neuron/src/core/trap/fault_entry.rs, source/kernel/neuron/src/mm/frames/magazine.rs, source/kernel/neuron/src/mm/space_regions.rs, source/kernel/neuron/src/mm/vmo/mapping.rs, source/kernel/neuron/src/cap/space_maps.rs, source/kernel/neuron/src/mm/hart_spaces.rs, source/kernel/neuron/src/core/smp/tlb.rs, source/kernel/neuron/src/syscall/api/vm_map.rs, source/kernel/neuron/src/syscall/api/vmo_runs.rs, source/kernel/neuron/src/syscall/api/vmo_copy.rs, source/kernel/neuron/src/syscall/api/pinned.rs, source/kernel/neuron/src/mm/reclaim.rs]
 contracts: [ADR-0103, RFC-0102, RFC-0100]
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -21,11 +21,15 @@ verified: 2026-11-30
 
 | path | holds | never |
 |---|---|---|
-| a user page fault (`populate::fill_free`, asked first by `trap/fault_entry.rs`) | its own space for the look, **nothing** while it takes and zeroes the frame, its own space for the install — which happens only if the region is still what the look saw | a second space; the kernel lock (a violation, a squeezed or swapped page, an empty pool go to the locked path, which redoes the fault whole) |
+| a user page fault (`populate::fill_free`, asked first by `trap/fault_entry.rs`) | its own space for the look, **nothing** while it takes and zeroes the frame, its own space for the install — which happens only if the region is still what the look saw | a second space; the kernel lock (a violation, a squeezed or swapped page, an empty pool go to the locked path, which redoes the fault whole — `fill_unheld`, with the space held to look and to install only; a syscall's buffer check the same, page by page) |
 | `vm_map`, `vmo_runs` | the object's capability for the call (`pinned::pin`: a second, counted one), then the caller's space | the kernel lock |
 | `vmo_write`, `vmo_read` (`vmo_copy`) | the object's capability and its count for the copy's length; **no lock** while bytes move — the caller's buffer is translated (`mm::user_copy`), a page of it not ready is filled as its fault would (`Ipc::fill`); four pages a stretch, the shootdown mailbox read between | the kernel lock (only what the free fill refuses re-runs under it) |
-| `vm_unmap` (`vm_ops::unmap_range`) | the space for the clear, **nothing** across the shootdown, the space for the forget | a lock across the wait for another hart |
-| a squeeze batch (`squeeze::run`) | the child's space for the walk; shootdown and frees after it | the same |
+| `vm_unmap` (`vm_ops::unmap_range`) | the space for the clear, 256 leaves at a time, **nothing** across the shootdown, the space for the forget | a lock across the wait for another hart |
+| a squeeze batch (`squeeze::run`) | the child's space for one page (or 64 looks) at a time; one shootdown and the frees after the batch | the same |
+
+The object table (class object), the frame pool and the magazines (leaf) are ranked locks since
+TASK-0330 P10; the device table is a registry and is never asked under a process's lock. A space's
+slot comes from a bitmap in the registry of names (`asid::SpaceNames`), never from a slot's lock.
 
 Single frames come from a magazine per hart (sixteen, refilled under the pool's lock); a free
 goes straight to the pool, so a double free is refused where it happens.

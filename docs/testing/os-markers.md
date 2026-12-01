@@ -46,9 +46,9 @@ verified: 2026-11-30
 | 9 | `vfs` | 29 | vfs.toml |
 | 10 | `net` | 80 | net.toml |
 | 11 | `remote` | 21 | remote.toml |
-| 12 | `end` | 212 | board.toml, end.toml, ui.toml, usb.toml |
+| 12 | `end` | 213 | board.toml, end.toml, ui.toml, usb.toml |
 
-1320 markers in 15 files.
+1321 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker

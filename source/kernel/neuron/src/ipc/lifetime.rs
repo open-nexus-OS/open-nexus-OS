@@ -58,33 +58,21 @@ impl Router {
         depth: usize,
         owner: Option<WaiterId>,
     ) -> Result<EndpointId, IpcError> {
-        // The registry lock: one creation or reuse at a time (ADR-0102).
-        let mut owners = self.owners.lock();
-        if owner.is_some_and(|pid| self.owned_alive(pid) >= super::MAX_ENDPOINTS_PER_OWNER) {
-            return Err(IpcError::NoSpace);
-        }
-        // The id is the next slot's; everything the endpoint needs is made before the table
-        // grows, so a refusal leaves no slot behind.
-        let id = self.slot_count() as EndpointId;
-        let endpoint = Self::fresh(&mut owners, id, depth, owner)?;
-        // ADR-0093: the table grows by a block, above the kernel heap's reserve — or `ENOSPC`.
-        let grown = self.grow().ok_or(IpcError::NoSpace)?;
-        self.install(grown, endpoint);
+        let (grown, endpoint) = {
+            // The registry lock: one new slot at a time (ADR-0102).
+            let mut owners = self.owners.lock();
+            let counted = Self::count_in(&mut owners, owner, super::MAX_ENDPOINTS_PER_OWNER)?;
+            // The id is the next slot's; everything the endpoint needs is made before the table
+            // grows, so a refusal leaves no slot behind.
+            let id = self.slot_count() as EndpointId;
+            let counts = HeldCounts::endpoint(id, owner).ok_or(IpcError::NoSpace)?;
+            let endpoint = Endpoint::with_depth(depth.clamp(1, 256), owner, counts, counted);
+            // ADR-0093: the table grows by a block, above the kernel heap's reserve — or `ENOSPC`.
+            (self.grow().ok_or(IpcError::NoSpace)?, endpoint)
+        };
+        // The slot is this creation's alone: an empty one is found by nobody.
+        self.install(grown, endpoint, Option::is_none)?;
         Ok(grown)
-    }
-
-    /// A fresh endpoint for slot `id`, with a header of its own and its owner's byte counter.
-    fn fresh(
-        owners: &mut super::table::Owners,
-        id: EndpointId,
-        depth: usize,
-        owner: Option<WaiterId>,
-    ) -> Result<Endpoint, IpcError> {
-        let counts = HeldCounts::endpoint(id, owner).ok_or(IpcError::NoSpace)?;
-        let owner_bytes = Self::owner_counter(owners, owner).map_err(|()| IpcError::NoSpace)?;
-        let mut endpoint = Endpoint::with_depth(depth.clamp(1, 256), owner, counts);
-        endpoint.owner_bytes = owner_bytes;
-        Ok(endpoint)
     }
 
     /// Whether `id` is latched "no receiver can ever drain this" (a send returns
@@ -115,13 +103,6 @@ impl Router {
         let mut live = 0;
         self.each(|_, ep| live += usize::from(ep.alive));
         live
-    }
-
-    /// Live endpoints `owner` owns (the per-owner valve's count).
-    pub(super) fn owned_alive(&self, owner: WaiterId) -> usize {
-        let mut owned = 0;
-        self.each(|_, ep| owned += usize::from(ep.alive && ep.owner == Some(owner)));
-        owned
     }
 
     /// Every live endpoint owned by `owner`, appended to `out` (what its exit closes).
@@ -160,15 +141,12 @@ impl Router {
         depth: usize,
         owner: Option<WaiterId>,
     ) -> Result<EndpointId, IpcError> {
-        let mut owners = self.owners.lock();
-        if self.ep(id).is_none_or(|ep| !Self::forgotten(&ep)) {
-            return Err(IpcError::NoSuchEndpoint);
-        }
-        if owner.is_some_and(|pid| self.owned_alive(pid) >= super::MAX_ENDPOINTS_PER_OWNER) {
-            return Err(IpcError::NoSpace);
-        }
-        let endpoint = Self::fresh(&mut owners, id, depth, owner)?;
-        self.install(id, endpoint);
+        let counted =
+            Self::count_in(&mut self.owners.lock(), owner, super::MAX_ENDPOINTS_PER_OWNER)?;
+        let counts = HeldCounts::endpoint(id, owner).ok_or(IpcError::NoSpace)?;
+        let endpoint = Endpoint::with_depth(depth.clamp(1, 256), owner, counts, counted);
+        // The question and the answer in one hold: of two reuses one finds the slot taken.
+        self.install(id, endpoint, |slot| slot.as_ref().is_some_and(Self::forgotten))?;
         Ok(id)
     }
 }

@@ -26,7 +26,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::console_line::{LineBuf, LineOwner, TaskLines};
 use crate::sync::hart_table::{HartTable, SizeError};
-use crate::sync::spin_irq::SpinIrqLock;
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::RankedLock;
 
 /// The gate a unit goes out through — one hart's whole line at a time.
 static GATE: LineOwner = LineOwner::new();
@@ -34,7 +35,8 @@ static GATE: LineOwner = LineOwner::new();
 /// Userspace's half lines, per task (TASK-0333 6f-3): a task's bytes enter its hart's line only
 /// as a whole line, so a task switched out mid-line can no longer have another task's line
 /// appended to its first half. The lock is held while bytes are copied, never while they go out.
-static TASK_LINES: SpinIrqLock<TaskLines> = SpinIrqLock::new(TaskLines::new());
+static TASK_LINES: RankedLock<TaskLines> =
+    RankedLock::with_key(Class::Console, 2, TaskLines::new());
 
 /// A userspace task's console bytes (`debug_putc`, `debug_write`): gathered per task, sent at
 /// its `\n` as one line through this hart's funnel (`\r\n` on the wire, as every console line).

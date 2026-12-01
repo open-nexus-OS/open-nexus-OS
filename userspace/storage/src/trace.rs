@@ -31,6 +31,12 @@ const SLOT_SECTORS: u64 = (SLOT_BYTES / SECTOR) as u64;
 pub const LOADER_REGION: usize = 64 * 1024;
 /// The OS region: the rest of the slot.
 pub const OS_REGION: usize = SLOT_BYTES - SECTOR - LOADER_REGION;
+/// The OS region's first part is the boot and stays; the rest is a ring, so a long run keeps its
+/// newest text too (TASK-0330 P10: a stress run filled the region after 15 of 200 windows).
+pub const OS_HEAD: usize = 384 * 1024;
+/// The ring after it.
+pub const OS_RING: usize = OS_REGION - OS_HEAD;
+const _: () = assert!(OS_HEAD % SECTOR == 0 && OS_RING % SECTOR == 0);
 const LOADER_AT: u64 = 1;
 const OS_AT: u64 = 1 + (LOADER_REGION / SECTOR) as u64;
 /// The partition's name in the layout.
@@ -60,9 +66,17 @@ pub struct Header {
     pub loader_len: u32,
     pub os_len: u32,
     pub flags: u32,
+    /// Bytes of OS text written past the region's end, into its ring (0: none).
+    pub os_wrapped: u32,
 }
 
 impl Header {
+    /// The OS text's length as it was written, what the ring overwrote included.
+    #[must_use]
+    pub fn os_total(&self) -> usize {
+        self.os_len as usize + self.os_wrapped as usize
+    }
+
     /// The header sector: the fields, then the CRC-32 (IEEE) of bytes 0..40 at 40, zeros after.
     pub fn encode(&self) -> [u8; SECTOR] {
         let mut s = [0u8; SECTOR];
@@ -73,6 +87,7 @@ impl Header {
         s[24..28].copy_from_slice(&self.loader_len.to_le_bytes());
         s[28..32].copy_from_slice(&self.os_len.to_le_bytes());
         s[32..36].copy_from_slice(&self.flags.to_le_bytes());
+        s[36..40].copy_from_slice(&self.os_wrapped.to_le_bytes());
         let crc = crate::gpt::crc32_ieee(&s[..CRC_SPAN]);
         s[CRC_SPAN..CRC_SPAN + 4].copy_from_slice(&crc.to_le_bytes());
         s
@@ -97,11 +112,13 @@ impl Header {
             loader_len: u32_at(24),
             os_len: u32_at(28),
             flags: u32_at(32),
+            os_wrapped: u32_at(36),
         };
         let fits = header.slot < SLOTS
             && header.seq >= 1
             && header.loader_len as usize <= LOADER_REGION
-            && header.os_len as usize <= OS_REGION;
+            && header.os_len as usize <= OS_REGION
+            && (header.os_wrapped == 0 || header.os_len as usize == OS_REGION);
         fits.then_some(header)
     }
 }
@@ -174,7 +191,7 @@ impl LoaderTrace {
         let parts = parse_gpt(dev).map_err(|_| TraceError::NoPartition)?;
         let part = partition(&parts).ok_or(TraceError::NoPartition)?;
         let (slot, seq) = next(&headers(dev, &part)?);
-        let header = Header { slot, seq, loader_len: 0, os_len: 0, flags: 0 };
+        let header = Header { slot, seq, loader_len: 0, os_len: 0, flags: 0, os_wrapped: 0 };
         Ok(Self { lba: slot_lba(&part, slot)?, part, header, taken: false })
     }
 
@@ -260,7 +277,7 @@ pub fn records<D: BlockDevice>(dev: &D, part: &Partition) -> Result<Vec<Record>,
             Ok(buf)
         };
         let loader = region(LOADER_AT, header.loader_len)?;
-        let os = region(OS_AT, header.os_len)?;
+        let os = os::unwrap(&header, region(OS_AT, header.os_len)?);
         out.push(Record { header, loader, os });
     }
     out.sort_unstable_by_key(|r| r.header.seq);
@@ -316,15 +333,22 @@ mod tests {
         assert!(records(&dev, &part).expect("records").is_empty());
         assert_eq!(next(&headers(&dev, &part).expect("headers")), (0, 1));
         // Out-of-bounds lengths are refused even with a matching CRC.
-        let bad =
-            Header { slot: 0, seq: 1, loader_len: LOADER_REGION as u32 + 1, os_len: 0, flags: 0 };
+        let bad = Header {
+            slot: 0,
+            seq: 1,
+            loader_len: LOADER_REGION as u32 + 1,
+            os_len: 0,
+            flags: 0,
+            os_wrapped: 0,
+        };
         assert_eq!(Header::decode(&bad.encode()), None);
-        let wrong_slot = Header { slot: SLOTS, seq: 1, loader_len: 0, os_len: 0, flags: 0 };
+        let wrong_slot =
+            Header { slot: SLOTS, seq: 1, loader_len: 0, os_len: 0, flags: 0, os_wrapped: 0 };
         assert_eq!(Header::decode(&wrong_slot.encode()), None);
         // A valid header in another slot's place (a copied sector) does not count there.
         let mut dev = disk();
         let part = part_of(&dev);
-        let stray = Header { slot: 5, seq: 1, loader_len: 0, os_len: 0, flags: 0 };
+        let stray = Header { slot: 5, seq: 1, loader_len: 0, os_len: 0, flags: 0, os_wrapped: 0 };
         dev.write_block(part.first_lba + 2 * SLOT_SECTORS, &stray.encode()).expect("write");
         assert!(records(&dev, &part).expect("records").is_empty());
     }

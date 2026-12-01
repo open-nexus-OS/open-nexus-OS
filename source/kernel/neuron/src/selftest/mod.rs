@@ -1476,6 +1476,8 @@ fn run_smp_selftests(ctx: &mut Context<'_>) {
                 secondaries
             );
         }
+        // TASK-0330 P10: what a neighbour in the line does to a compare-and-swap (a measurement).
+        crate::smp::lrsc::selftest_lrsc();
     }
 
     // Counterfactual anti-fake proof:

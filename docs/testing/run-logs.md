@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [scripts/qemu-test.sh, scripts/qemu-launcher.sh, scripts/build.sh, scripts/hypothesis-log.sh, tools/os2vm.sh, tools/uart-filter.py]
 contracts: [RFC-0107, ADR-0063]
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -102,8 +102,8 @@ hypotheses (`DNS`, `N*`, `B`–`F`). Rerun a slice with `RUN_PHASE=<phase>`.
 
 **A lock taken against the order (`smp8--*`, `NEURON_BOOT_FEATURES=lock_rank_check`):** grep
 `PANIC` — `KPANIC: lock <class> 0x… taken under <class> 0x…` names the two locks,
-`ranked lock held past an IPC syscall` the body, `frame owner` a frame saved twice;
-`KINIT: lock class <class> (takes= waited= max_hold_us= max_wait_us=)`; the memory lines:
+`ranked lock held past an IPC syscall` the body, `frame owner` a double save;
+`KINIT: lock classes`, `lock long hold` (`by`: syscall; 80 timer, 83 fault), `lock stall`;
 [../kernel/memory-locks.md](../kernel/memory-locks.md#proof-and-numbers).
 
 **Input lane stuck:** `H4` records from the injector name the scenario step and the missing

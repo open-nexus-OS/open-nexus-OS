@@ -16,7 +16,6 @@ extern crate alloc;
 
 use core::fmt::{self, Write};
 use core::ptr::NonNull;
-use spin::Mutex;
 
 use crate::{hal::Timer, ipc, mm::AddressSpaceManager, sched::Scheduler};
 use crate::{

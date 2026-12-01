@@ -521,6 +521,29 @@ fn test_reject_trimming_a_free_block_or_keeping_nothing() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
+    /// The search through the summary answers what a search bit by bit answers, over sparse maps
+    /// wider than one summary word (4096 blocks) and any window.
+    #[test]
+    fn the_next_free_block_is_the_one_a_plain_search_finds(
+        freed in prop::collection::vec(0usize..12_288, 0..40),
+        windows in prop::collection::vec((0usize..12_400, 0usize..12_400), 1..40),
+    ) {
+        let mut bank =
+            super::Bank::new(Range { base: 0x8000_0000, size: 12_288 * FRAME_SIZE }).unwrap();
+        for frame in freed {
+            let _ = bank.free(Block { base: 0x8000_0000 + frame as u64 * FRAME_SIZE, order: 0 });
+        }
+        for (from, to) in windows {
+            for order in 0..=2 {
+                prop_assert_eq!(
+                    bank.next_free(order, from, to),
+                    bank.next_free_naive(order, from, to),
+                    "order={} from={} to={}", order, from, to
+                );
+            }
+        }
+    }
+
     /// Any block, any prefix: the kept pieces hold exactly `keep` frames, the rest is free, and
     /// freeing the pieces restores the pool.
     #[test]

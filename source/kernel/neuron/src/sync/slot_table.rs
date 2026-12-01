@@ -6,7 +6,9 @@
 //! so two harts working on two objects share nothing but the count; finding an object by its
 //! id takes no table lock. An id comes from one counter and lives in the slot `id % slots`:
 //! the slot remembers the id it holds, so an id whose object was freed names nothing, also
-//! once the slot has a new tenant. The counter is taken under the table's registry lock.
+//! once the slot has a new tenant. The table has no lock of its own (TASK-0330 P10): an insert
+//! counts itself in, then looks for the free slot that count keeps for it. Before, a registry
+//! lock was held around the slot's.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -19,7 +21,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use super::lock_rank::Class;
 use super::ranked::RankedLock;
@@ -27,19 +29,13 @@ use super::ranked::RankedLock;
 /// A slot: the id it holds and the object, or nothing.
 type Slot<T> = RankedLock<Option<(u32, T)>>;
 
-/// The id after `id` (0 names nothing and is never issued).
-const fn after(id: u32) -> u32 {
-    match id.wrapping_add(1) {
-        0 => 1,
-        next => next,
-    }
-}
-
 /// A bounded table of objects, each under its own lock.
 pub struct SlotTable<T> {
     slots: Box<[Slot<T>]>,
-    /// The next id to try, under the registry lock: one insert chooses a slot at a time.
-    next: RankedLock<u32>,
+    /// The next id to try.
+    next: AtomicU32,
+    /// The objects in the table and the inserts on their way into a slot; above the slots only
+    /// by refused inserts that have not taken their count back yet.
     live: AtomicUsize,
 }
 
@@ -59,7 +55,7 @@ impl<T> SlotTable<T> {
             .collect();
         Self {
             slots: slots.into_boxed_slice(),
-            next: RankedLock::new(Class::Registry, first),
+            next: AtomicU32::new(first),
             live: AtomicUsize::new(0),
         }
     }
@@ -74,24 +70,30 @@ impl<T> SlotTable<T> {
 
     /// Puts `value` into a free slot and returns its id; `None` when the table is full.
     pub fn insert(&self, value: T) -> Option<u32> {
-        let mut next = self.next.lock();
-        if self.live.load(Ordering::Acquire) >= self.slots.len() {
+        // Counted before it is placed: from here on one free slot is this insert's share, so the
+        // search ends — at whichever slot it finds free first. An add and a take-back, not a
+        // compare-and-swap loop: the id counter beside it is written by every other insert (board,
+        // 2026-12-01: such a neighbour starves the loop). Two inserts at the bound may both refuse.
+        if self.live.fetch_add(1, Ordering::AcqRel) >= self.slots.len() {
+            self.live.fetch_sub(1, Ordering::AcqRel);
             return None;
         }
-        // A slot is free and inserts are serialized: `slots` ids in a row reach every slot
-        // (one more covers the id the wrap skips).
-        for _ in 0..=self.slots.len() {
-            let id = *next;
-            *next = after(id);
-            let Some(slot) = self.slot(id) else { continue };
+        loop {
+            // Ids in a row reach every slot; 0 names nothing and is passed over.
+            let Some((id, slot)) = self.next_id().and_then(|id| Some((id, self.slot(id)?))) else {
+                continue;
+            };
             let mut slot = slot.lock();
             if slot.is_none() {
                 *slot = Some((id, value));
-                self.live.fetch_add(1, Ordering::AcqRel);
                 return Some(id);
             }
         }
-        None
+    }
+
+    /// The next id to try; `None` for the one that names nothing.
+    fn next_id(&self) -> Option<u32> {
+        Some(self.next.fetch_add(1, Ordering::Relaxed)).filter(|&id| id != 0)
     }
 
     /// Runs `f` on the object `id` names, under its lock; `None` when `id` names nothing.
@@ -223,6 +225,35 @@ mod tests {
             victim = again;
         }
         assert_eq!(t.len(), 8);
+    }
+
+    /// Four threads insert and remove beside each other on a table of three: every insert the
+    /// count let in finds a slot, and no id is issued twice.
+    #[test]
+    fn inserts_beside_removals_keep_the_bound_and_issue_no_id_twice() {
+        let t = table(3);
+        let ids: Vec<u32> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4u32)
+                .map(|thread| {
+                    let t = &t;
+                    scope.spawn(move || {
+                        let mut seen = Vec::new();
+                        for round in 0..2000 {
+                            let Some(id) = t.insert(thread * 10_000 + round) else { continue };
+                            assert_eq!(t.remove(id), Some(thread * 10_000 + round));
+                            seen.push(id);
+                        }
+                        seen
+                    })
+                })
+                .collect();
+            threads.into_iter().flat_map(|thread| thread.join().expect("thread")).collect()
+        });
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len());
+        assert_eq!(t.len(), 0);
     }
 
     #[test]

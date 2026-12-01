@@ -3450,6 +3450,12 @@ if [[ "$REQUIRE_SMP" == "1" ]]; then
     echo "[error] BKL budget gate failed: KSELFTEST: bkl budget ok" >&2
     exit 1
   fi
+  # TASK-0330 P10: the lock classes' verdict replaces it (RFC-0102 "Budgets"). Its line is owed
+  # here; a red one is judged by the FAIL gate (config/fail-marker-allow.txt names the causes).
+  if [[ "$(count_lines "KSELFTEST: lock budgets ")" -lt 1 ]]; then
+    echo "[error] lock class verdict missing: KSELFTEST: lock budgets" >&2
+    exit 1
+  fi
   if [[ "$(count_lines "KSELFTEST: runtime timer budget ok")" -lt 1 ]]; then
     echo "[error] tick budget proof missing: KSELFTEST: runtime timer budget ok" >&2
     exit 1

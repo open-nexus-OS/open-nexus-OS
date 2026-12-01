@@ -37,7 +37,8 @@ use super::console_ring;
 use super::platform::{uart_read_reg, uart_write_reg, LSR_TX_IDLE, UART_LSR, UART_TX};
 use super::plic::IrqId;
 use crate::console_tx::{lap_note, Cursor, FIFO_BURST, NOTE_MAX};
-use crate::sync::spin_irq::SpinIrqLock;
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::{RankedGuard, RankedLock};
 
 /// The serial line reads the ring — or, before the runtime and in a panic, each byte goes to
 /// the transmitter as it is written.
@@ -76,8 +77,8 @@ impl Line {
 }
 
 /// The line; IRQ-safe, since the drain runs in the external-interrupt trap and a kick may run
-/// under the kernel lock on another hart.
-static LINE: SpinIrqLock<Line> = SpinIrqLock::new(Line::new());
+/// under any lock on another hart.
+static LINE: RankedLock<Line> = RankedLock::with_key(Class::Console, 1, Line::new());
 
 const UART_IER: usize = 0x1;
 const UART_IIR: usize = 0x2;
@@ -188,14 +189,8 @@ fn thre_off(base: usize) {
 }
 
 /// The line's lock, waited for up to the bound; `None` when a hart holds it past that.
-fn lock_bounded() -> Option<crate::sync::spin_irq::SpinIrqGuard<'static, Line>> {
-    for _ in 0..TX_LOCK_TRIES {
-        if let Some(line) = LINE.try_lock() {
-            return Some(line);
-        }
-        core::hint::spin_loop();
-    }
-    None
+fn lock_bounded() -> Option<RankedGuard<'static, Line>> {
+    LINE.lock_within(TX_LOCK_TRIES)
 }
 
 /// Whether the serial line reads the ring now.

@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/sync, source/kernel/neuron/src/core/trap/runtime.rs, source/kernel/neuron/src/core/trap/budgets.rs, source/kernel/neuron/src/core/smp, source/libs/nexus-sync]
 contracts: [RFC-0021, ADR-0049]
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -50,7 +50,7 @@ lock's end — classes with one rank order, no global lock — is RFC-0102.
 |---|---|---|
 | 1 | `KERNEL_LOCK` (BKL, a `SpinIrqLock`) via `KernelGuard` | the task table (lifecycle, orders, pressure); below it the ranked object locks (RFC-0102): router, spaces, timers, waitsets, fences |
 | 2 | one hart's run-queue lock (`sched::RUN_QUEUES`), held for one queue operation; a second hart's only by try-lock (a steal, its park) | that hart's queue per class and its running task (`sched/run_queue.rs`, host-tested), and the owner word of each task's scheduling record (`sched/record.rs`: its frame, touched only by its running hart or, while free, under tier 1) |
-| 3 | leaf atomics and `SpinIrqLock` leaves (console line, console ring, device lines `irq::LINES`) | masks, counters, mailboxes, console bytes, each line's controller context and its enable writes |
+| 3 | leaf atomics, the ranked leaves (device lines `irq::LINES`, the pool, the time rights) and the console's three locks (class 9, RFC-0102) | masks, counters, mailboxes, console bytes, each line's controller context and its enable writes |
 
 Rules:
 

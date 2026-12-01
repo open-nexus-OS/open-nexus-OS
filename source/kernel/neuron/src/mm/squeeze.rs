@@ -7,7 +7,8 @@
 //! decides `allowed`: `vmo_lifetime::squeeze_allowed` over the child's own objects) is handed to
 //! `vmo::squeeze::squeeze_page`. A batch examines at most [`BATCH_PAGES`] committed pages and
 //! scans at most [`SCAN_PAGES`] page words, so the kernel lock is never held for a whole process
-//! (16 pages ≈ 0.8 ms on the board's core, 6f-0's measurement). The PTE of every page that gave
+//! (16 pages ≈ 0.8 ms on the board's core, 6f-0's measurement); the space is held for one page
+//! of it at a time. The PTE of every page that gave
 //! its frame up is cleared with the space held, ONE shootdown runs with the space released (no
 //! lock across a wait for another hart, RFC-0102; idle harts flush at their next dispatch), and
 //! only then do the frames go back to the pool — no hart can reach a frame the pool handed on.
@@ -83,28 +84,58 @@ pub fn run(
     allowed: &[u32],
     batch: &mut Batch,
 ) -> usize {
-    let (next, raw, freed, spare) = {
-        let Ok(mut space) = spaces.get(handle) else { return 0 };
-        let (next, freed, spare) = walk(&mut space, from_va, allowed, batch);
-        (next, space.raw(), freed, spare)
-    };
-    if !freed.is_empty() {
+    let mut spare = Spare::new();
+    let mut freed: Vec<u64> = Vec::with_capacity(BATCH_PAGES);
+    let (mut examined, mut scanned, mut next) = (0usize, 0usize, from_va);
+    // One page's codec call, or a few looks, to a hold of the space: a batch in one hold was
+    // 0.8 ms on the board (TASK-0330 P10). The child stays parked between two holds and its
+    // regions are read anew in each; every frame taken is freed after the one shootdown below.
+    let mut raw = None;
+    while examined < BATCH_PAGES && scanned < SCAN_PAGES {
+        let Ok(mut space) = spaces.get(handle) else {
+            next = 0;
+            break;
+        };
+        raw = Some(space.raw());
+        let step =
+            walk(&mut space, next, allowed, batch, (&mut spare, &mut freed), SCAN_PAGES - scanned);
+        drop(space);
+        (next, examined, scanned) = (step.next, examined + step.examined, scanned + step.scanned);
+        if next == 0 {
+            break;
+        }
+    }
+    if let Some(raw) = raw.filter(|_| !freed.is_empty()) {
         let _ = crate::smp::tlb::shootdown_of(raw);
     }
-    for pa in freed.into_iter().chain(spare) {
+    for pa in freed.into_iter().chain(spare.drain()) {
         frame_pool::free(Block { base: pa, order: 0 });
     }
     next
 }
 
-/// The walk of [`run`] with the space held: the pages' frames whose PTEs it cleared, and the
-/// spare frames it did not use.
+/// What one hold of the space did.
+struct Step {
+    /// Where the next one starts; 0: the walk reached the end.
+    next: usize,
+    examined: usize,
+    scanned: usize,
+}
+
+/// Committed pages one hold examines, and page words it scans.
+const STEP_PAGES: usize = 1;
+const STEP_SCAN: usize = 64;
+
+/// One hold's part of [`run`]'s walk: the frames of the pages whose PTEs it cleared go to
+/// `freed`.
 fn walk(
     space: &mut AddressSpace,
     from_va: usize,
     allowed: &[u32],
     batch: &mut Batch,
-) -> (usize, Vec<u64>, Vec<u64>) {
+    (spare, freed): (&mut Spare, &mut Vec<u64>),
+    scan_left: usize,
+) -> Step {
     let regions: Vec<VaRegion> = space
         .va_space()
         .regions()
@@ -112,13 +143,12 @@ fn walk(
         .filter(|r| r.lazy && allowed.contains(&r.vmo) && r.va + r.len > from_va)
         .copied()
         .collect();
-    let mut spare = Spare::new();
-    let mut freed: Vec<u64> = Vec::with_capacity(BATCH_PAGES);
+    let scan = scan_left.min(STEP_SCAN);
     let (mut examined, mut scanned, mut next) = (0usize, 0usize, 0usize);
     'walk: for region in &regions {
         let mut va = from_va.max(region.va);
         while va < region.va + region.len {
-            if examined == BATCH_PAGES || scanned == SCAN_PAGES {
+            if examined == STEP_PAGES || scanned == scan {
                 next = va;
                 break 'walk;
             }
@@ -134,7 +164,7 @@ fn walk(
             }
             let held = spare.held();
             let index = page_index(region.va, region.offset, va);
-            let outcome = squeeze_page(region.vmo, index, &mut spare);
+            let outcome = squeeze_page(region.vmo, index, spare);
             batch.taken += (held - spare.held()) as u64;
             let frame = match outcome {
                 PageOutcome::Untouched => None,
@@ -164,5 +194,5 @@ fn walk(
             va += PAGE_SIZE;
         }
     }
-    (next, freed, spare.drain().collect())
+    Step { next, examined, scanned }
 }

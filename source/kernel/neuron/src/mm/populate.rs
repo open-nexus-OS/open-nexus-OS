@@ -39,6 +39,17 @@ pub enum FillError {
     PageIn { token: u64, slot: u32 },
 }
 
+impl From<super::vmo::VmoError> for FillError {
+    fn from(e: super::vmo::VmoError) -> Self {
+        match e {
+            super::vmo::VmoError::Exhausted => Self::Exhausted,
+            super::vmo::VmoError::Damaged => Self::Damaged,
+            super::vmo::VmoError::Swapped { token, slot } => Self::PageIn { token, slot },
+            _ => Self::Violation(Violation::NoRegion),
+        }
+    }
+}
+
 /// Pages filled since boot (a fault or a kernel range that committed and mapped a page).
 static FILLED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -110,12 +121,7 @@ fn install(
 pub fn fill(space: &mut AddressSpace, va: usize, access: Access) -> Result<(), FillError> {
     let page = va & !(PAGE_SIZE - 1);
     let Some((region, index)) = look(space, page, access)? else { return Ok(()) };
-    let pa = super::vmo::commit(region.vmo, index).map_err(|e| match e {
-        super::vmo::VmoError::Exhausted => FillError::Exhausted,
-        super::vmo::VmoError::Damaged => FillError::Damaged,
-        super::vmo::VmoError::Swapped { token, slot } => FillError::PageIn { token, slot },
-        _ => FillError::Violation(Violation::NoRegion),
-    })?;
+    let pa = super::vmo::commit(region.vmo, index)?;
     install(space, page, &region, pa)
 }
 
@@ -157,9 +163,44 @@ pub fn fill_free(
     }
 }
 
-/// Make every page of `[ptr, ptr + len)` accessible for `access` (the syscalls' checked range).
+/// [`fill`] whole — a squeezed page inflated, a refusal named — with the space `handle` names
+/// held to look and to install only (TASK-0330 P10: no frame is zeroed or inflated with a space
+/// held and interrupts off). The same re-check as [`fill_free`]'s: a page whose region or frame moved on
+/// between the two holds is filled again, and the last time with the space held throughout.
+pub fn fill_unheld(
+    spaces: &AddressSpaceManager,
+    handle: AsHandle,
+    va: usize,
+    access: Access,
+) -> Result<(), FillError> {
+    const TRIES: usize = 3;
+    let page = va & !(PAGE_SIZE - 1);
+    let gone = |_| FillError::Violation(Violation::NoRegion);
+    for _ in 0..TRIES {
+        let Some((region, index)) = look(&*spaces.get(handle).map_err(gone)?, page, access)? else {
+            return Ok(());
+        };
+        let _ = super::vmo::commit(region.vmo, index).map_err(FillError::from)?;
+        let mut space = spaces.get(handle).map_err(gone)?;
+        match look(&space, page, access)? {
+            None => return Ok(()),
+            Some(now) if now == (region, index) => {
+                // The frame the object names now: another thread's commit may have been first.
+                if let Some(pa) = super::vmo::translate(region.vmo, index * PAGE_SIZE) {
+                    return install(&mut space, page, &region, pa);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    fill(&mut *spaces.get(handle).map_err(gone)?, page, access)
+}
+
+/// Make every page of `[ptr, ptr + len)` of the space `handle` names accessible for `access`
+/// (the syscalls' checked range), a page at a time.
 pub fn fill_range(
-    space: &mut AddressSpace,
+    spaces: &AddressSpaceManager,
+    handle: AsHandle,
     ptr: usize,
     len: usize,
     access: Access,
@@ -169,7 +210,7 @@ pub fn fill_range(
     };
     let mut page = ptr & !(PAGE_SIZE - 1);
     while page < end {
-        fill(space, page, access)?;
+        fill_unheld(spaces, handle, page, access)?;
         page += PAGE_SIZE;
     }
     Ok(())

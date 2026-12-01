@@ -36,7 +36,7 @@ use crate::sync::ranked::RankedLock;
 use crate::task;
 
 /// The rule over the booted pool; `None` until the pool exists.
-static TRACKER: spin::Mutex<Option<Tracker>> = spin::Mutex::new(None);
+static TRACKER: RankedLock<Option<Tracker>> = RankedLock::new(Class::Leaf, None);
 
 /// The level to deliver next, plus one; 0 = nothing pending.
 static PENDING: AtomicU8 = AtomicU8::new(0);
@@ -65,10 +65,16 @@ pub fn init(boot_free_per_bank: impl IntoIterator<Item = u64>, free: u64) {
 
 /// The pool's free frames changed. Leaf: called with the pool lock dropped, takes only its own.
 pub fn observe(free: u64) {
-    let mut guard = TRACKER.lock();
-    let Some(tracker) = guard.as_mut() else { return };
-    if let Some(level) = tracker.observe(free) {
-        PENDING.store(level as u8 + 1, Ordering::Release);
+    let changed = {
+        let mut guard = TRACKER.lock();
+        let level = guard.as_mut().and_then(|tracker| tracker.observe(free));
+        // Under the lock: of two levels the later one stays.
+        if let Some(level) = level {
+            PENDING.store(level as u8 + 1, Ordering::Release);
+        }
+        level.is_some()
+    };
+    if changed {
         kick();
     }
 }

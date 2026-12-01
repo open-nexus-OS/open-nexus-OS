@@ -14,6 +14,9 @@
 
 use super::{cpu_online, request_resched, secondaries_online, AtomicUsize, Ordering};
 
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+use super::lrsc;
+
 // ——— A2 lock-ping selftest: proves SpinIrqLock excludes across real harts ———
 
 static LOCK_PING_COUNTER: crate::sync::spin_irq::SpinIrqLock<usize> =
@@ -24,6 +27,8 @@ static LOCK_PING_ACKS: AtomicUsize = AtomicUsize::new(0);
 /// Secondary-hart side: performs the requested lock-ping rounds exactly once.
 /// Called from the secondary park loop.
 pub fn lock_ping_participate(participated: &mut bool) {
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    lrsc::participate();
     if *participated {
         return;
     }

@@ -24,7 +24,7 @@ use crate::sync::lock_rank::Class;
 use crate::sync::ranked::{RankedGuard, RankedLock};
 use crate::types::{Asid, Pid};
 
-use super::asid::{AsidAllocator, MAX_ASIDS};
+use super::asid::{SpaceNames, MAX_ASIDS};
 use super::kernel_layout::map_kernel_segments;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 use super::page_table::PAGE_SIZE;
@@ -245,7 +245,7 @@ type Slot = RankedLock<Option<Box<AddressSpace>>>;
 /// slot a new space takes; it is never taken while a space is held.
 pub struct AddressSpaceManager {
     slots: BlockTable<Slot>,
-    asids: RankedLock<AsidAllocator>,
+    names: RankedLock<SpaceNames>,
     harts: &'static crate::hart_spaces::HartSpaces,
 }
 
@@ -284,7 +284,7 @@ impl AddressSpaceManager {
             crate::hart_spaces::HartSpaces::new(crate::topology::hart_count(), spaces).install();
         Self {
             slots: BlockTable::with_blocks(blocks),
-            asids: RankedLock::new(Class::Registry, AsidAllocator::new()),
+            names: RankedLock::new(Class::Registry, SpaceNames::new()),
             harts,
         }
     }
@@ -317,35 +317,36 @@ impl AddressSpaceManager {
     /// Allocates a fresh address space and returns its handle. The space is built outside
     /// every lock; the registry lock is held to name its ASID and again to place it.
     pub fn create(&self) -> Result<AsHandle, AddressSpaceError> {
-        let asid = self.asids.lock().allocate().ok_or(AddressSpaceError::AsidExhausted)?;
+        let asid = self.names.lock().asids.allocate().ok_or(AddressSpaceError::AsidExhausted)?;
         let built = AddressSpace::new(asid).map_err(AddressSpaceError::from).and_then(|space| {
             crate::kheap::admits(core::mem::size_of::<AddressSpace>())
                 .then(|| Box::new(space))
                 .ok_or(AddressSpaceError::OutOfFrames)
         });
-        let space = match built {
+        let mut space = match built {
             Ok(space) => space,
             Err(err) => {
-                self.asids.lock().free(asid);
+                self.names.lock().asids.free(asid);
                 return Err(err);
             }
         };
         let pt_pages = space.page_table_pages();
-        // Under the registry lock a free slot stays free: only this path fills one.
-        let mut registry = self.asids.lock();
-        let free = self.slots.iter().position(|slot| slot.lock().is_none()).or_else(|| {
-            self.slots.grow(crate::kheap::admits, || RankedLock::new(Class::Space, None)).ok()
-        });
-        let Some((index, slot)) = free.and_then(|at| Some((at, self.slots.get(at)?))) else {
-            registry.free(asid);
+        let placed = {
+            let mut names = self.names.lock();
+            names.claim(self.slots.len()).or_else(|| {
+                let fresh = || RankedLock::new(Class::Space, None);
+                self.slots.grow(crate::kheap::admits, fresh).ok().map(|at| names.set(at))
+            })
+        };
+        // The slot is this space's alone from its claim on: it is filled under its own lock.
+        let Some((index, slot)) = placed.and_then(|at| Some((at, self.slots.get(at)?))) else {
+            self.names.lock().asids.free(asid);
             return Err(AddressSpaceError::OutOfFrames);
         };
         let handle = AsHandle::from_index(index);
-        let mut space = space;
         space.raw = handle.to_raw();
         self.harts.fresh(space.raw);
         *slot.lock() = Some(space);
-        drop(registry);
         record_address_space_create(pt_pages);
         Ok(handle)
     }
@@ -450,7 +451,10 @@ impl AddressSpaceManager {
         if let Some(space) = gone {
             let asid = space.asid();
             drop(space);
-            self.asids.lock().free(asid);
+            let mut names = self.names.lock();
+            names.asids.free(asid);
+            names.release(handle.index());
+            drop(names);
             record_address_space_destroy();
         }
         Ok(())

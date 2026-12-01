@@ -10,6 +10,7 @@
 //! API_STABILITY: Stable
 //! TEST_COVERAGE: exercised via Router host tests in `ipc/mod.rs`
 
+use super::table::{Counted, OwnerBook};
 use super::{IpcError, Message, WaiterId};
 use crate::cap::{Held, HeldCounts};
 use alloc::collections::VecDeque;
@@ -51,9 +52,10 @@ pub(super) struct Endpoint {
     /// ADR-0082: a receiver of this endpoint is frozen. A send that finds the queue full
     /// returns `Frozen` instead of parking; what fits the queue waits for the thaw.
     pub(super) frozen: bool,
-    /// ADR-0102: the owner's queued-byte counter, shared by all its endpoints — what a send
-    /// reserves from under this endpoint's lock, with no table of owners on its way.
-    pub(super) owner_bytes: Option<Arc<core::sync::atomic::AtomicUsize>>,
+    /// The owner's book: what a send reserves its bytes from.
+    pub(super) book: Option<Arc<OwnerBook>>,
+    /// This endpoint's place in the book's live count, while it lives.
+    counted: Option<Counted>,
 }
 
 impl Endpoint {
@@ -62,6 +64,7 @@ impl Endpoint {
         depth: usize,
         owner: Option<WaiterId>,
         counts: Arc<HeldCounts>,
+        counted: Option<Counted>,
     ) -> Self {
         // Byte-based DoS hardening: in addition to queue depth, cap the total bytes that can be
         // buffered in an endpoint. This keeps memory use bounded even if messages are large.
@@ -85,8 +88,15 @@ impl Endpoint {
             eof_pending: false,
             receiver_gone: false,
             frozen: false,
-            owner_bytes: None,
+            book: counted.as_ref().map(|counted| counted.book().clone()),
+            counted,
         }
+    }
+
+    /// The endpoint is dead from here on, and out of its owner's count.
+    pub(super) fn die(&mut self) {
+        self.alive = false;
+        self.counted = None;
     }
 
     pub(super) fn push(&mut self, msg: Message) -> core::result::Result<(), (IpcError, Message)> {
@@ -189,7 +199,7 @@ impl Endpoint {
         if !self.alive || self.owner != Some(owner) {
             return None;
         }
-        self.alive = false;
+        self.die();
         self.clear_queue_into(dropped);
         let recv: Vec<WaiterId> = self.recv_waiters.drain(..).collect();
         // A waitset waiting for room learns the death like a parked sender does.

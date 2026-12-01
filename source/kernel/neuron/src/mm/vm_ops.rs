@@ -179,29 +179,64 @@ pub(crate) fn fence_asid(_asid: crate::types::Asid) {}
 /// BKL DROPPED (phased like VMO_CREATE; a BKL-held shootdown wait tripped the
 /// 10ms `bkl budget ok` gate at SMP≥2), then calls [`forget_range`].
 pub fn clear_range(space: &mut AddressSpace, va: usize, len: usize) -> Result<(), VmOpError> {
-    // From here on no fault fills the region and no second unmap takes it: the space is free
-    // again before `forget_range`.
-    let region = space_regions::begin_unmap(space, va, len).map_err(VmOpError::Va)?;
-    let end = region.va + region.len;
-    let mut cursor = region.va;
-    while cursor < end {
-        match space.page_table_mut().unmap_leaf(cursor) {
-            Ok(size) => cursor += size,
-            // A hole inside a tracked region means record/table divergence —
-            // constructively impossible for executor-created regions. Step a
-            // page and keep clearing rather than leaving live PTEs behind.
-            Err(_) => cursor += PAGE_SIZE,
-        }
-    }
-    // The tables the clear emptied (a level-0 table per 2 MiB span the region
-    // touched, the level-1 table above when nothing is left under it): left
-    // linked, a later superpage over the span was refused as `Overlap`.
-    let mut span = region.va & !(SUPERPAGE - 1);
-    while span < end {
-        space.page_table_mut().retire_empty(span, (region.va, region.len));
-        span += SUPERPAGE;
-    }
+    let mut clear = Clear::begin(space, va, len)?;
+    while !clear.step(space) {}
     Ok(())
+}
+
+/// The clear of one region, in steps short enough to hold the space for (TASK-0330 P10: an 8 MiB
+/// surface's 2048 leaves took 210-408 us in one hold). From `begin` on the region is `going`: no
+/// fault fills it, no second unmap takes it, so the space may be free between two steps.
+struct Clear {
+    region: (usize, usize),
+    /// The next leaf to clear; past the region's end: the spans' tables.
+    cursor: usize,
+    /// The next 2 MiB span whose emptied tables are retired.
+    span: usize,
+}
+
+impl Clear {
+    /// Leaves one step clears.
+    const LEAVES: usize = 256;
+    /// 2 MiB spans one step looks at for emptied tables.
+    const SPANS: usize = 8;
+
+    fn begin(space: &mut AddressSpace, va: usize, len: usize) -> Result<Self, VmOpError> {
+        let region = space_regions::begin_unmap(space, va, len).map_err(VmOpError::Va)?;
+        Ok(Self {
+            region: (region.va, region.len),
+            cursor: region.va,
+            span: region.va & !(SUPERPAGE - 1),
+        })
+    }
+
+    /// One step with the space held; whether the clear is done.
+    fn step(&mut self, space: &mut AddressSpace) -> bool {
+        let end = self.region.0 + self.region.1;
+        if self.cursor < end {
+            for _ in 0..Self::LEAVES {
+                if self.cursor >= end {
+                    break;
+                }
+                // A hole inside a tracked region means record/table divergence —
+                // constructively impossible for executor-created regions. Step a
+                // page and keep clearing rather than leaving live PTEs behind.
+                self.cursor += space.page_table_mut().unmap_leaf(self.cursor).unwrap_or(PAGE_SIZE);
+            }
+            return false;
+        }
+        // The tables the clear emptied (a level-0 table per 2 MiB span the region
+        // touched, the level-1 table above when nothing is left under it): left
+        // linked, a later superpage over the span was refused as `Overlap`.
+        for _ in 0..Self::SPANS {
+            if self.span >= end {
+                return true;
+            }
+            space.page_table_mut().retire_empty(self.span, self.region);
+            self.span += SUPERPAGE;
+        }
+        self.span >= end
+    }
 }
 
 /// Phase C: after the shootdown completed, free the tables phase A retired
@@ -215,8 +250,8 @@ pub fn forget_range(space: &mut AddressSpace, va: usize, len: usize) -> u32 {
 }
 
 /// Unmaps the exact region `(va, len)` of the space `handle`, previously returned by
-/// [`map_range`]: clear with the space held, ONE shootdown with nothing held — it reaches the
-/// harts that may hold this space — then forget. Between the steps the region is `going`
+/// [`map_range`]: clear with the space held, a step at a time, ONE shootdown with nothing held —
+/// it reaches the harts that may hold this space — then forget. Between the steps the region is `going`
 /// (`VaSpace::begin_unmap`). The `vm_unmap` syscall's body and the kernel's own callers.
 /// Answers the object the region mapped, as [`forget_range`].
 pub fn unmap_range(
@@ -227,11 +262,11 @@ pub fn unmap_range(
 ) -> Result<u32, VmOpError> {
     // A space that is gone has no such region.
     let gone = |_| VmOpError::Va(VaError::NotFound);
-    let raw = {
+    let (raw, mut clear) = {
         let mut space = spaces.get(handle).map_err(gone)?;
-        clear_range(&mut space, va, len)?;
-        space.raw()
+        (space.raw(), Clear::begin(&mut space, va, len)?)
     };
+    while !clear.step(&mut *spaces.get(handle).map_err(gone)?) {}
     // RFC-0102: no lock across a wait for another hart — a late acknowledgement is a whole
     // round, and every thread of the process would wait it out at the space.
     let _ = crate::smp::tlb::shootdown_of(raw);

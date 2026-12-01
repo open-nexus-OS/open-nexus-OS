@@ -21,7 +21,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::{frame_pool, with, Block, TableLock, VmoError, VmoId, VmoKind, Within, TABLE};
+use super::{frame_pool, with, Block, VmoError, VmoId, VmoKind, Within, TABLE};
 use crate::lazy::store::{PageMemory, Spare, HEADER, MAX_BLOCK};
 use crate::lazy::{SqueezeError, PAGE};
 use crate::vmo_lifetime::SqueezeFacts;
@@ -70,8 +70,15 @@ struct Scratch {
     block: [u8; MAX_BLOCK],
 }
 
-static SCRATCH: TableLock<Scratch> =
-    TableLock::new(Scratch { hash: nexus_compress::Table::new(), block: [0; MAX_BLOCK] });
+/// Not a ranked lock: it is taken before the object table and held across a codec call, which no
+/// class with interrupts off may be (RFC-0102). Its class is decided with the squeeze's park.
+#[cfg(debug_assertions)]
+type ScratchLock<T> = crate::sync::dbg_mutex::DbgMutex<T>;
+#[cfg(not(debug_assertions))]
+type ScratchLock<T> = spin::Mutex<T>;
+
+static SCRATCH: ScratchLock<Scratch> =
+    ScratchLock::new(Scratch { hash: nexus_compress::Table::new(), block: [0; MAX_BLOCK] });
 
 /// The facts the squeeze rule weighs of the live object `id`, with the ones its child's address
 /// space and the task table answer (`None`: no such object).

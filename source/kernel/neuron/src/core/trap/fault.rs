@@ -16,17 +16,21 @@ use super::*;
 // ——— diagnostics ———
 
 #[cfg(any(debug_assertions, feature = "trap_ring"))]
-static LAST_TRAP: Mutex<Option<TrapFrame>> = Mutex::new(None);
-#[cfg(any(debug_assertions, feature = "trap_ring"))]
-#[allow(dead_code)]
-static TRAP_DIAG_COUNT: Mutex<usize> = Mutex::new(0);
-
-#[cfg(any(debug_assertions, feature = "trap_ring"))]
 const TRAP_RING_LEN: usize = 64;
+
+/// The last traps of the machine, for a panic's text.
 #[cfg(any(debug_assertions, feature = "trap_ring"))]
-static TRAP_RING: Mutex<[Option<TrapFrame>; TRAP_RING_LEN]> = Mutex::new([None; TRAP_RING_LEN]);
+struct TrapLog {
+    ring: [Option<TrapFrame>; TRAP_RING_LEN],
+    /// Traps recorded: the next one's place.
+    count: usize,
+}
+
+/// Only ever tried, never waited for: a trap whose record meets another hart's is not recorded,
+/// and a hart that died inside a record still prints. So it has no lock class (RFC-0102).
 #[cfg(any(debug_assertions, feature = "trap_ring"))]
-static TRAP_RING_IDX: Mutex<usize> = Mutex::new(0);
+static TRAP_LOG: spin::Mutex<TrapLog> =
+    spin::Mutex::new(TrapLog { ring: [None; TRAP_RING_LEN], count: 0 });
 
 #[cfg_attr(not(all(target_arch = "riscv64", target_os = "none")), allow(dead_code))]
 #[inline]
@@ -51,46 +55,40 @@ pub(super) fn dump_user_stack_for_task(task: &task::Task, spaces: &AddressSpaceM
         Some(h) => h,
         None => return,
     };
-    let space = match spaces.get(handle) {
-        Ok(space) => space,
+    // The words are read with the space held — none of their pages goes meanwhile — and printed
+    // with it free (TASK-0330 P10: the print was 400-600 us of the space on the board).
+    let words: [Option<usize>; STACK_WORDS] = match spaces.get(handle) {
+        Ok(space) => core::array::from_fn(|index| {
+            let addr = sp.wrapping_add(index * core::mem::size_of::<usize>());
+            let word = |pa| crate::phys::phys_to_virt(pa) as *const usize;
+            // SAFETY: a frame the held space's page table maps, in the direct map; `sp` was
+            // the task's, so its alignment is checked before the read.
+            (addr % core::mem::size_of::<usize>() == 0)
+                .then(|| space.page_table().translate(addr))
+                .flatten()
+                .map(|pa| unsafe { core::ptr::read_volatile(word(pa)) })
+        }),
         Err(_) => return,
     };
-    let page_table = space.page_table();
-    unsafe {
-        // The console the tree named (RFC-0098 C3), lock-free: this runs inside a fault.
-        let write_byte = crate::hal::platform::console_write_byte;
-        for index in 0..STACK_WORDS {
-            for &b in b"[USER-PF] stack +" {
-                write_byte(b);
-            }
-            let offset = index * core::mem::size_of::<usize>();
-            write_byte(b'0');
-            write_byte(b'x');
-            for shift in (0..4).rev() {
-                let nibble = ((offset >> (shift * 4)) & 0xf) as u8;
-                let ch = if nibble < 10 { b'0' + nibble } else { b'a' + (nibble - 10) };
-                write_byte(ch);
-            }
-            for &b in b" = " {
-                write_byte(b);
-            }
-            let addr = sp.wrapping_add(offset);
-            if let Some(pa) = page_table.translate(addr) {
-                let value = core::ptr::read_volatile(crate::phys::phys_to_virt(pa) as *const usize);
-                write_byte(b'0');
-                write_byte(b'x');
-                for shift in (0..16).rev() {
-                    let nibble = ((value >> (shift * 4)) & 0xf) as u8;
-                    let ch = if nibble < 10 { b'0' + nibble } else { b'a' + (nibble - 10) };
-                    write_byte(ch);
-                }
-            } else {
-                for &b in b"<hole>" {
-                    write_byte(b);
-                }
-            }
-            write_byte(b'\n');
+    // The console the tree named (RFC-0098 C3), lock-free: this runs inside a fault.
+    let write_byte = crate::hal::platform::console_write_byte;
+    let write = |text: &[u8]| text.iter().for_each(|&b| write_byte(b));
+    let write_hex = |value: usize, digits: usize| {
+        write(b"0x");
+        for shift in (0..digits).rev() {
+            let nibble = ((value >> (shift * 4)) & 0xf) as u8;
+            write_byte(if nibble < 10 { b'0' + nibble } else { b'a' + (nibble - 10) });
         }
+    };
+    for (index, word) in words.into_iter().enumerate() {
+        write(b"[USER-PF] stack +");
+        write_hex(index * core::mem::size_of::<usize>(), 4);
+        write(b" = ");
+        match word {
+            Some(value) => write_hex(value, 16),
+            None => write(b"<hole>"),
+        }
+        write_byte(b'\n');
     }
 }
 
@@ -199,11 +197,11 @@ fn emulate_hpm_csr(frame: &mut TrapFrame, inst: u32) -> bool {
 
 #[cfg(any(debug_assertions, feature = "trap_ring"))]
 pub fn record(frame: &TrapFrame) {
-    *LAST_TRAP.lock() = Some(*frame);
-    let mut idx = TRAP_RING_IDX.lock();
-    let mut ring = TRAP_RING.lock();
-    ring[*idx % TRAP_RING_LEN] = Some(*frame);
-    *idx = (*idx + 1) % TRAP_RING_LEN;
+    if let Some(mut log) = TRAP_LOG.try_lock() {
+        let at = log.count % TRAP_RING_LEN;
+        log.ring[at] = Some(*frame);
+        log.count = log.count.wrapping_add(1);
+    }
 }
 
 #[cfg(not(any(debug_assertions, feature = "trap_ring")))]
@@ -211,7 +209,8 @@ pub fn record(_frame: &TrapFrame) {}
 
 #[cfg(any(debug_assertions, feature = "trap_ring"))]
 pub fn last_trap() -> Option<TrapFrame> {
-    *LAST_TRAP.lock()
+    let log = TRAP_LOG.try_lock()?;
+    log.ring[log.count.wrapping_sub(1) % TRAP_RING_LEN]
 }
 
 #[cfg(not(any(debug_assertions, feature = "trap_ring")))]
@@ -221,12 +220,10 @@ pub fn last_trap() -> Option<TrapFrame> {
 
 #[cfg(any(debug_assertions, feature = "trap_ring"))]
 pub fn visit_trap_ring(mut f: impl FnMut(usize, &TrapFrame)) {
-    let len = TRAP_RING_LEN;
-    let start = *TRAP_RING_IDX.lock();
-    let ring = TRAP_RING.lock();
-    for offset in 0..len {
-        let slot = (start + offset) % len;
-        if let Some(frame) = &ring[slot] {
+    let Some(log) = TRAP_LOG.try_lock() else { return };
+    for offset in 0..TRAP_RING_LEN {
+        let slot = log.count.wrapping_add(offset) % TRAP_RING_LEN;
+        if let Some(frame) = &log.ring[slot] {
             f(slot, frame);
         }
     }
@@ -422,11 +419,8 @@ pub(super) fn fill_user_fault(frame: &mut TrapFrame, exc: usize, stval: usize) -
     let Some(handle) = tasks.current_task().address_space() else { return false };
     let mut parked = false;
     let fill_t0 = crate::arch::riscv::read_time();
-    // The space is held for the fill alone: a park and the pressure line below take others.
-    let fill = match spaces.get(handle) {
-        Ok(mut space) => crate::mm::populate::fill(&mut space, stval, access),
-        Err(_) => return false,
-    };
+    // The space is held to look and to install, not while the page is made.
+    let fill = crate::mm::populate::fill_unheld(spaces, handle, stval, access);
     note_long_step("fill", fill_t0, pid.as_raw(), stval);
     let filled = match fill {
         Ok(()) => true,

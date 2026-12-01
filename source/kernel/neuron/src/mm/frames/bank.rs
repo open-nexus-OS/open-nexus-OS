@@ -209,25 +209,34 @@ impl Bank {
         None
     }
 
-    /// The first free block index at `order` in `from..=to`.
-    fn next_free(&self, order: u8, from: usize, to: usize) -> Option<usize> {
+    /// The first free block index at `order` in `from..=to`: the word `from` lies in, then the
+    /// summary. Word by word over the bitmap a single frame inside a device's window took
+    /// 26-64 us of the pool's lock on the board (TASK-0330 P10): the small orders of a 2 GiB bank
+    /// are long and mostly empty.
+    pub(super) fn next_free(&self, order: u8, from: usize, to: usize) -> Option<usize> {
         let level = self.levels[order as usize];
         let to = to.min(level.blocks.checked_sub(1)?);
         if from > to {
             return None;
         }
-        let mut word = from / 64;
-        let mut mask = !0u64 << (from % 64);
-        while word <= to / 64 {
+        let in_word = |word: usize, mask: u64| {
             let bits = self.bits[level.bits + word] & mask;
-            if bits != 0 {
-                let idx = word * 64 + bits.trailing_zeros() as usize;
-                return (idx <= to).then_some(idx);
+            (bits != 0).then(|| word * 64 + bits.trailing_zeros() as usize)
+        };
+        let first = from / 64;
+        let found = in_word(first, !0u64 << (from % 64)).or_else(|| {
+            let after = first + 1;
+            let mut mask = !0u64 << (after % 64);
+            for at in after / 64..level.sum_words {
+                let words = self.bits[level.sum + at] & mask;
+                if words != 0 {
+                    return in_word(at * 64 + words.trailing_zeros() as usize, !0);
+                }
+                mask = !0;
             }
-            word += 1;
-            mask = !0;
-        }
-        None
+            None
+        });
+        found.filter(|&idx| idx <= to)
     }
 
     /// Take the free block `idx` at order `o` apart down to the `order` block that
@@ -320,6 +329,13 @@ impl Bank {
         if self.bits[level.bits + word] == 0 {
             self.bits[level.sum + word / 64] &= !(1u64 << (word % 64));
         }
+    }
+
+    /// The answer [`Self::next_free`] must give, asked bit by bit.
+    #[cfg(test)]
+    pub(super) fn next_free_naive(&self, order: u8, from: usize, to: usize) -> Option<usize> {
+        (from..=to.min(self.levels[order as usize].blocks.checked_sub(1)?))
+            .find(|&idx| self.is_free(order, idx))
     }
 
     /// Lowest free block index at `order`: summary scan, one word, one `ctz`.

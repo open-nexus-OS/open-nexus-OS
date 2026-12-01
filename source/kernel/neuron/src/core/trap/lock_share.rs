@@ -40,6 +40,24 @@ pub const OTHER: usize = SYSCALLS + 5;
 pub const IDLE_DELIVER: usize = SYSCALLS + 7;
 const HOLDERS: usize = SYSCALLS + 8;
 
+/// What a trap with cause `scause` and syscall register `a7` is in the kernel for.
+pub const fn trap_id(scause: usize, a7: usize) -> usize {
+    const INTERRUPT: usize = 1 << (usize::BITS - 1);
+    if scause & INTERRUPT != 0 {
+        return match scause & !INTERRUPT {
+            1 => IPI,
+            5 => TIMER,
+            9 => EXTERNAL,
+            _ => OTHER,
+        };
+    }
+    match scause {
+        8 if a7 < SYSCALLS => a7,
+        12 | 13 | 15 => FAULT,
+        _ => OTHER,
+    }
+}
+
 /// The subsystems the lock's time is split by — the candidates of its decomposition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -209,6 +227,18 @@ mod tests {
         assert_eq!(group_of(SYSCALLS + 6), Group::Misc, "a retired id is no idle hold");
         assert_eq!(group_of(OTHER), Group::Misc);
         assert_eq!(group_of(usize::MAX), Group::Misc);
+    }
+
+    #[test]
+    fn a_trap_is_named_by_its_cause_and_a_syscall_by_its_number() {
+        let interrupt = 1usize << (usize::BITS - 1);
+        assert_eq!(trap_id(8, 58), 58);
+        assert_eq!(trap_id(8, SYSCALLS), OTHER, "no number reaches into the trap kinds");
+        assert_eq!(trap_id(13, 58), FAULT, "a fault's a7 is no syscall");
+        assert_eq!(trap_id(interrupt | 5, 58), TIMER);
+        assert_eq!(trap_id(interrupt | 1, 0), IPI);
+        assert_eq!(trap_id(interrupt | 9, 0), EXTERNAL);
+        assert_eq!(trap_id(2, 0), OTHER);
     }
 
     // One test for the statics: they are process-wide. A tick is a microsecond here.

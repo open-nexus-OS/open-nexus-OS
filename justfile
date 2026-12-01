@@ -698,7 +698,7 @@ structure-baseline:
 # -----------------------------------------------------------------------------
 
 # Fast pre-commit gate (~3-5 min): formatting, clippy, licenses, layering, structure.
-check: fmt-check lint deny-check arch-check structure-gate ledger-gate build-truth init-sync slot-ssot platform-literals fixed-windows display-ssot wait-not-poll ipc-bounds payload-vmo retired-names ci-parity board-goldens firmware-provenance
+check: fmt-check lint deny-check arch-check structure-gate ledger-gate build-truth init-sync slot-ssot platform-literals fixed-windows display-ssot wait-not-poll ipc-bounds payload-vmo retired-names cache-lines ci-parity board-goldens firmware-provenance
 
 # RFC-0115: every planning document (tasks, tracks, RFCs, milestones, sprints) is canonical
 # frontmatter that follows the rules; `nx ledger lint --fix` renders, `--notes` lists dangling ids.
@@ -779,6 +779,11 @@ wait-not-poll:
 # dated records (ledgers, changelog, ADRs, RFCs, measurements). See scripts/check-retired-names.sh.
 retired-names:
     @./scripts/check-retired-names.sh
+
+# TASK-0330 P10: every hot word that owns a cache line lies in the link section the linker
+# script asserts to be one line per word. See scripts/check-cache-lines.sh.
+cache-lines:
+    @./scripts/check-cache-lines.sh
 
 # CI/test-all COVERAGE parity: every `just` recipe the workflow invokes must
 # also be reachable from `test-all`. Mechanical guard against the drift that let

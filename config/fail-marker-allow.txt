@@ -19,3 +19,10 @@ apphost: input session FAIL
 # slot probe is deleted), so its single-VM session path now runs inside the lane
 # and reports the same known red by value.
 dsoftbusd: dual-node connect FAIL
+# TASK-0330 P10 (2026-12-01): the lock classes' verdict stands beside the kernel lock's until that
+# lock is deleted. Red with named causes: four holds of a space as long as what their caller names
+# (`KINIT: lock long hold class=space` by=69 squeeze 2.3 ms, by=63 exec 0.2 ms, by=83 fault, by=53
+# map; headless--2026-11-30T19-22-01, instruction-counted), and on a multi-hart lane the emulator's
+# clock. The line's presence is owed there (scripts/qemu-test.sh). Board cycle A sets the leaf,
+# object and console budgets; this entry goes with the kernel lock (P10 S5).
+KSELFTEST: lock budgets FAIL

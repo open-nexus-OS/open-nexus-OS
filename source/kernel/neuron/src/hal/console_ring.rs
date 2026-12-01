@@ -24,7 +24,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use nexus_console_ring::{header_fields, BYTES, DATA_AT, DATA_BYTES, OFF_HEAD};
 
-use crate::sync::spin_irq::SpinIrqLock;
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::{RankedGuard, RankedLock};
 
 /// The ring's pages: page-aligned and nothing else in them, since they are exposed as pages.
 #[repr(C, align(4096))]
@@ -37,8 +38,8 @@ unsafe impl Sync for Pages {}
 
 static RING: Pages = Pages(UnsafeCell::new([0; BYTES]));
 /// Orders the writers: a byte is recorded — and, before the serial line reads the ring, written
-/// to the transmitter — under one hold.
-static LOCK: SpinIrqLock<()> = SpinIrqLock::new(());
+/// to the transmitter — under one hold. Before the serial line's lock (the console's order).
+static LOCK: RankedLock<()> = RankedLock::with_key(Class::Console, 0, ());
 /// The bound on waiting for the lock: far longer than any hold (one byte on the wire), short
 /// enough that a hart stopped while holding it cannot silence the console for good.
 const LOCK_TRIES: usize = 1 << 20;
@@ -76,14 +77,8 @@ pub fn stamp(seq: u64) {
 }
 
 /// The ring's lock, waited for up to the bound; `None` when a hart holds it past that.
-fn lock_bounded() -> Option<crate::sync::spin_irq::SpinIrqGuard<'static, ()>> {
-    for _ in 0..LOCK_TRIES {
-        if let Some(held) = LOCK.try_lock() {
-            return Some(held);
-        }
-        core::hint::spin_loop();
-    }
-    None
+fn lock_bounded() -> Option<RankedGuard<'static, ()>> {
+    LOCK.lock_within(LOCK_TRIES)
 }
 
 /// Bytes ever written: the count of the next one.

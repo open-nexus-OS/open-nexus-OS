@@ -6,7 +6,7 @@ status: in_progress
 status_note: "recut 2026-10-06 to the end state; P0 seeded 2026-11-09 (W46), the phases after P0 are planned in the repo"
 owner: ["@kernel-team"]
 created: 2026-09-21
-updated: 2026-11-30
+updated: 2026-12-01
 subsystem: kernel
 kind: service
 novelty: variant
@@ -65,13 +65,13 @@ phases:
     evidence: build/logs/board--2026-11-27T08-56-11
     note: "queued behind the sprint's proving and building phases (operator, 2026-11-18). No longer blocked on TASK-0363 (done 2026-11-18: the run queues are off the kernel lock). On a multi-hart QEMU lane 'KSELFTEST: ipc call budget' fails (rt 821-952 us at 8 harts, smp--2026-11-18). 2026-11-20 back to the backlog (cleanup, operator: blocked and not worked on = backlog)."
   - id: P3
-    story: "a page fault and a mapping on one hart wait for no other process: a lock per address space and per memory object, frames from a per-hart magazine, and a shootdown reaches only the harts that ran the address space"
+    story: "a page fault and a mapping on one hart wait for no other process's address space: a lock per address space, frames from a per-hart magazine, and a shootdown reaches only the harts that ran the address space"
     state: done
     gate: "KSELFTEST: tlb shootdown targeted ok (harts reached <= harts that ran the ASID, counted); board: the fault path's longest hold below 100 us and 8 threads touching fresh pages reach >= 0.9x the memory's own scaling (SELFTEST: fault scale x10 >= 0.9 * SELFTEST: zero scale x10 — the board's DRAM writes scale 1.2x from one hart to eight, operator 2026-11-26)"
     started: 2026-11-24
     done: 2026-11-26
     evidence: build/logs/board--2026-11-26T12-59-10
-    note: "first step (ADR-0098): vmo_runs stops walking an object under the lock — on the board it holds 0.4-1.5 ms per call (234-795 ms per 10 s window) and every interactive wait above 50 ms falls in such a window; number: no hold above 100 us. Second (found 2026-11-11): a fault zeroes its frame under the kernel lock (mm/populate fill -> vmo::commit) — on QEMU a host page fault inside that zeroing made every other hart wait 44-155 ms (docs/board/measurements/2026-11-11-n-harts; 'KINIT: fault long step=fill'); the zeroing leaves the lock with the per-object lock"
+    note: "CORRECTED 2026-11-30 (operator): the story promised a lock per memory object too; it was never built. All memory objects share one unranked lock (mm/vmo.rs TABLE), not measured as a class; P10 measures it at 8 harts, a wait above 200 us makes the split per object part of P10. The gate does not test it. Older: first step (ADR-0098) vmo_runs stops walking an object under the lock (0.4-1.5 ms per call, 234-795 ms per 10 s window on the board; number: no hold above 100 us); second (2026-11-11) a fault zeroed its frame under the kernel lock (QEMU: 44-155 ms waits, docs/board/measurements/2026-11-11-n-harts; 'KINIT: fault long step=fill')"
   - id: P4
     story: "the hot kernel paths take no global lock: IPC, faults, mappings, timers, the console, a capability's clone and close, the interrupts from user mode, the deadline walk and the idle loops run under ranked per-object locks, a wrong lock order is refused by the rank check in debug builds, and a spinning waiter never starves a holder on the board"
     state: done
@@ -79,7 +79,7 @@ phases:
     started: 2026-11-25
     done: 2026-11-30
     evidence: build/logs/board--2026-11-30T09-42-36
-    note: "board cycle 6 (2026-11-30, dev-82e3bc7e): bkl budget ok max_wait=950us max_hold=0ms, no stall, ids 80/82 gone, 87 107us per window, ipc class max_hold 55-182us, idle delivery caps 2.7-5.9us per delivery, 10 window closes without a hang (operator). Cycle 5's hang was a livelock on the timer table (CW-A's compare-and-swap beside the kernel lock's line), fixed by RFC-0102's spin discipline"
+    note: "board cycle 6 (2026-11-30, dev-82e3bc7e): bkl budget ok max_wait=950us max_hold=0ms, no stall, ids 80/82 gone, 87 107us per window, ipc class max_hold 55-182us, idle delivery caps 2.7-5.9us. Windows: the operator's stress test, over 60 windows, no hang (operator 2026-11-30); the trace was full (983102 bytes, about 15 windows) and does not show it. Cause (inferred) and fix of cycle 5's hang: RFC-0102 spin discipline"
   - id: P5
     story: "a blocking receive and a capability close cost what they touch, not what the system holds: an endpoint and a memory object count the capabilities that name them (for an endpoint: send, receive, any) where one is installed, moved into a message, received or dropped, and no path walks another process's capability table — built right after P0, before the split order is decided, so the order is not read from a scan"
     state: done
@@ -118,12 +118,13 @@ phases:
     gate: "headless: KSELFTEST: ipc call budget ok with rt <= 56 us (budget 64) in three runs; board: KSELFTEST: ipc call budget ok and KINIT: ipc call rt by hart trivial_fastest_us <= 64 on every hart with trivial calls"
     started: 2026-11-27
     evidence: build/logs/headless--2026-11-27T11-38-40
-    note: "operator 2026-11-27: stopped at the time-box, QEMU probe re-baselined to 72 us (RFC-0096 amendment). Not hardware-limited (board 28-36 us before 2026-11-18, meets 64 today at 47-62), but no single cheap cut: parts measured on QEMU (fastest/mean): switch 4.7/4.9, re-entry 0.5, user before call/reply 0.5/1.0-4.1, call body with cap move 4.1/15.6, reply body 2.2/7.4; the server runs next after 96.4 % of calls; neither the TLB flush nor vector state costs it"
+    note: "operator 2026-11-27: stopped at the time-box, QEMU probe re-baselined to 72 us (RFC-0096). CORRECTED twice on 2026-11-30: the report 'nothing big hidden' had explained only 19 of 66 us, and 'TLB flush ruled out' was invalid — the one-hart lane counts instructions (icount, 1 us = 500), it cannot see a flush. A traced call burst of the same shape (server not identified): about 33 000 instructions a round over some fifteen kernel entries and scheduler passes and about fifty lock takes; the call body took 23 locks, now 15"
   - id: P10
     story: "no kernel path takes a global lock: a process's exit, the telemetry syscall and the task table leave the kernel lock, the kernel lock and its guard are deleted, and every lock class has a budget the boot gate judges"
-    state: planned
+    state: building
     gate: "retired-name gate for KERNEL_LOCK and KernelGuard; board: KSELFTEST: lock budgets ok for every class at 8 harts; the smp8 lane part of test-all and test-all green"
-    note: "split from P4 on 2026-11-30 (P4's proven slice is done). Found 2026-11-11 by 'KINIT: bkl long hold': the telemetry operation of the sched syscall (by=48) formats its report under the lock, 21-36 ms once in every two-hart boot with the other hart waiting as long; by=69 11-127 ms during bring-up; 'console off lock' 1.1-5.1 ms on a multi-hart QEMU lane is a rung there (config/fail-marker-allow-mttcg.txt) until the budgets per class are judged on the board; a process's exit (by=11) leads the lock's holders since 2026-11-27"
+    started: 2026-11-30
+    note: "split from P4 on 2026-11-30; built whole, two board cycles, estimate P50 7 d / P85 11 d (operator 2026-11-30, design build/agents/architect-p10-kernel-lock-deletion-2026-11-30.md). Memory objects share one unranked lock (mm/vmo.rs), although P3's story says one per object: measured as class Object at 8 harts, a wait above 200 us makes the split per object part of P10. Older findings: the telemetry operation (by=48) formats its report under the lock, 21-36 ms on a two-hart boot (2026-11-11); exit (by=11) leads the holders at boot since 2026-11-27"
 ---
 
 > Status (migrated 2026-11-02): Draft (recut 2026-10-06 to the end state — n harts from the FDT, not `MAX_CPUS` 4 → 8; no distributed kernel; seeded 2026-09-21 by the hardware fast track — `tasks/IMPLEMENTATION-ORDER.md`; starts after Block 3)

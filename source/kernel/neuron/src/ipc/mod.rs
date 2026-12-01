@@ -76,13 +76,14 @@ mod table; // TASK-0330 P2: the endpoints at fixed addresses, each under its own
 
 /// The kernel IPC message (header + tiered payload + moved cap).
 mod message;
+pub use eof::Outlook;
 pub use message::Message;
 
 /// Router managing all kernel endpoints.
 pub struct Router {
     /// Every endpoint ever created, each behind its own lock at a fixed address (ADR-0102).
     slots: BlockTable<table::Cell>,
-    /// The registry lock: creation and reuse of a slot, and the owners' byte counters.
+    /// The registry lock: the naming of a new slot, and the owners' books.
     owners: RankedLock<table::Owners>,
     queued_bytes_total: AtomicUsize,
     max_queued_bytes_total: usize,
@@ -294,24 +295,24 @@ impl Router {
     pub fn close_endpoints_for_owner(&self, owner: WaiterId) -> Vec<WaiterId> {
         let mut out: Vec<WaiterId> = Vec::new();
         let mut dropped = Vec::new();
-        {
-            // The registry lock across the walk: no endpoint of `owner` is created beside it.
-            let mut owners = self.owners.lock();
-            self.each(|id, ep| {
-                #[cfg(not(feature = "ipc_trace_ring"))]
-                let _ = id;
-                let queued = ep.queued_bytes;
-                if let Some((recv, send)) = ep.close_if_owned_by(owner, &mut dropped) {
-                    self.release(ep, queued);
-                    #[cfg(feature = "ipc_trace_ring")]
-                    crate::ipc::trace::record_ep_close(owner, id as u32);
-                    out.extend(recv);
-                    out.extend(send);
-                }
-            });
-            // The owner's counter goes with its last endpoint.
-            owners.remove(&owner);
+        // The book says the owner is gone before the walk: an endpoint born beside it is closed
+        // by the walk or sees the book and is not born.
+        let book = self.owners.lock().remove(&owner);
+        if !book.is_some_and(|book| book.leave()) {
+            return out;
         }
+        self.each(|id, ep| {
+            #[cfg(not(feature = "ipc_trace_ring"))]
+            let _ = id;
+            let queued = ep.queued_bytes;
+            if let Some((recv, send)) = ep.close_if_owned_by(owner, &mut dropped) {
+                self.release(ep, queued);
+                #[cfg(feature = "ipc_trace_ring")]
+                crate::ipc::trace::record_ep_close(owner, id as u32);
+                out.extend(recv);
+                out.extend(send);
+            }
+        });
         self.retire(dropped);
         out.sort_unstable();
         out.dedup();
@@ -327,7 +328,7 @@ impl Router {
             if !ep.alive {
                 return Err(IpcError::NoSuchEndpoint);
             }
-            ep.alive = false;
+            ep.die();
             self.release(&ep, ep.queued_bytes);
             ep.clear_queue_into(&mut dropped);
             out.extend(ep.recv_waiters.drain(..));
@@ -562,7 +563,7 @@ mod tests {
                 .owners
                 .lock()
                 .iter()
-                .map(|(owner, bytes)| (*owner, bytes.load(Ordering::Relaxed)))
+                .map(|(owner, book)| (*owner, book.bytes.load(Ordering::Relaxed)))
                 .filter(|(_owner, bytes)| *bytes != 0)
                 .collect();
             assert_eq!(expected_nz, actual_nz, "owner queued bytes mismatch");

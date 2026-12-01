@@ -8,7 +8,7 @@
 //! hart (the constant-bandwidth rule: a sleep brings back no time), and the meter's charges are
 //! booked here after the queue lock is dropped. The running holder's budget end is kept per hart
 //! so the timer fires there (`trap::timer_arm`, `arm_wakeup`): a budget is enforced to the
-//! clock, not to the tick. Lock order: this table, then a hart's queues — never the other way.
+//! clock, not to the tick. The table is never held together with a hart's queues.
 //! OWNERS: @kernel-sched-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -24,7 +24,8 @@ use nexus_sched::{ReservationId, RightId, TimeRightError, TimeRights};
 use super::*;
 use crate::hal::platform::{ns_to_ticks, ticks_to_ns};
 use crate::run_queue::{order::Charge, Res};
-use crate::sync::spin_irq::SpinIrqLock;
+use crate::sync::lock_rank::Class;
+use crate::sync::ranked::RankedLock;
 
 /// Rights the table holds (the share floor bounds what one holder can make: RFC-0120).
 pub const RIGHTS: usize = 64;
@@ -39,7 +40,7 @@ pub const CAPACITY_PPM: u32 = 800_000;
 
 type Table = TimeRights<RIGHTS, RESERVATIONS, HARTS>;
 
-static TABLE: SpinIrqLock<Table> = SpinIrqLock::new(Table::EMPTY);
+static TABLE: RankedLock<Table> = RankedLock::new(Class::Leaf, Table::EMPTY);
 /// The root is handed out once, to init (`claim_root`).
 static ROOT_CLAIMED: AtomicBool = AtomicBool::new(false);
 /// Per hart: when the running holder's budget ends (ns; 0: it runs no reservation).
