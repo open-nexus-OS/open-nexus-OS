@@ -10,6 +10,8 @@
   - RFCs: `docs/rfcs/RFC-0102-smp-lock-decomposition-lock-classes-ranks-and-budgets.md` (the classes)
   - Related ADRs: `docs/adr/0098-the-kernel-lock-is-split-in-the-order-the-desktop-in-use-holds-it.md` (the order: the idle loop and the run queues first), `docs/adr/0082-a-process-is-its-address-space-the-parent-orders-it-whole-freeze-thaw-kill-and-a-frozen-receiver-refuses-the-park.md` (pending orders)
 
+> **Amendment 2026-12-05 (TASK-0330 P10, ADR-0104):** the kernel lock is deleted, so no dispatch, steal or order can take it; a hart never dispatches a task whose order word is set (the check is in the pick).
+
 ## Context
 
 ADR-0098 put the idle loop first: a hart with nothing to run held the kernel lock 39 s of 100 s

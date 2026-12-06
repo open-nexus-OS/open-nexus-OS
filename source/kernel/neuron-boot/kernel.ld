@@ -116,6 +116,6 @@ SECTIONS
   __image_end = .;
 }
 
-/* One line per word of `.data.cache_line` (`sync::CacheLine`, ten of them): a word the compiler
+/* One line per word of `.data.cache_line` (`sync::CacheLine`, six of them): a word the compiler
  * split or shrank fails the link, here. */
-ASSERT(__cache_lines_end - __cache_lines_start == 64 * 10, "a word of .data.cache_line does not fill its cache line, or the count here is stale (scripts/check-cache-lines.sh)")
+ASSERT(__cache_lines_end - __cache_lines_start == 64 * 6, "a word of .data.cache_line does not fill its cache line, or the count here is stale (scripts/check-cache-lines.sh)")

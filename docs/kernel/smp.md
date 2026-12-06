@@ -3,9 +3,9 @@ schema: 1
 title: "SMP and IPIs"
 role: guide
 subsystem: kernel
-sources: [source/kernel/neuron/src/core/smp, source/kernel/neuron/src/sync, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/runtime.rs]
-contracts: [RFC-0021, RFC-0118, ADR-0049, ADR-0052]
-verified: 2026-11-30
+sources: [source/kernel/neuron/src/core/smp, source/kernel/neuron/src/sync, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/baseline.rs]
+contracts: [RFC-0021, RFC-0118, RFC-0102, ADR-0052]
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -15,8 +15,8 @@ verified: 2026-11-30
 
 > **Purpose** — how NEURON runs on several harts: bring-up, identity, the lock model, rescheduling and TLB shootdown, and which IPIs may be dropped.
 > **Owns** — `source/kernel/neuron/src/core/smp/`, `source/kernel/neuron/src/sync/`
-> **Contracts** — [RFC-0021](../rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md), [ADR-0049](../adr/0049-bkl-lockclass-and-softrt-cpu-placement.md), [ADR-0052](../adr/0052-per-hart-earliest-deadline-timer-and-affinity-respecting-steal.md)
-> **Invariants** — a correctness IPI is never dropped. No lock is held across a context switch. Never take the BKL while holding a lock below it. A hart without a task runs on the kernel's own space; a space a hart runs on is never freed.
+> **Contracts** — [RFC-0021](../rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md), [RFC-0102](../rfcs/RFC-0102-smp-lock-decomposition-lock-classes-ranks-and-budgets.md), [ADR-0052](../adr/0052-per-hart-earliest-deadline-timer-and-affinity-respecting-steal.md)
+> **Invariants** — a correctness IPI is never dropped. No lock is held across a context switch or past a syscall; locks are taken in ascending rank — there is no kernel lock. A hart without a task runs on the kernel's own space; a space a hart runs on is never freed.
 > **Read next** — [README.md](README.md), [topology.md](topology.md), [idle.md](idle.md), [hart-spaces.md](hart-spaces.md), [../architecture/concurrency.md](../architecture/concurrency.md)
 
 ## Shape
@@ -57,36 +57,33 @@ stay 0.
 
 | primitive | use |
 |---|---|
-| `SpinIrqLock` (`source/kernel/neuron/src/sync/spin_irq.rs`) | the only lock allowed on a trap-reachable path; clears SIE before spinning, restores on drop; a waiter reads before it takes (RFC-0102); same-hart re-lock panics in debug builds |
-| BKL (`KERNEL_LOCK` + `KernelGuard`, `source/kernel/neuron/src/core/trap/runtime.rs`) | what borrows the task table (lifecycle, orders, pressure), held for the whole borrow |
+| `RankedLock` (`source/kernel/neuron/src/sync/ranked.rs`) | the kernel's one lock type: a class (`sync/lock_rank.rs`), SIE cleared before the take and restored on drop, the rank rule asked on every take, hold and wait measured; a waiter reads before it takes (RFC-0102) |
+| `IrqOffGuard` (`source/kernel/neuron/src/sync/spin_irq.rs`) | a scope with the hart's interrupts masked, no lock |
 | `PerCpu` (`source/kernel/neuron/src/sync/percpu.rs`) | a slot reachable only from its own CPU, IRQs masked; host-tested, not yet used by a subsystem |
 | atomics | online/idle masks, resched flags, TLB mailboxes — leaf level |
 
-Hierarchy (normative): BKL → one hart's run-queue lock (`sched::RUN_QUEUES`; a second hart's
-only by try-lock, for a steal) → leaf atomics; the queue rules: `sched/run_queue.rs`.
-A task's frame is its scheduling record's (`sched/record.rs`, fixed address): written before its
-enqueue, read after its pick, by nobody between (a breach: `KINIT: FAIL frame owner`).
+There is no kernel lock (TASK-0330 P10, ADR-0104): every syscall, fault, interrupt and idle
+loop takes the ranked locks of the objects it touches. Classes, order and rules:
+[../architecture/concurrency.md](../architecture/concurrency.md). One hart's run queues sit
+behind that hart's lock (`sched::RUN_QUEUES`; a second hart's only by try-lock); the queue
+rules: `sched/run_queue.rs`. A task's frame is its scheduling record's (`sched/record.rs`):
+written before its enqueue, read after its pick, by nobody between (a breach:
+`KINIT: FAIL frame owner`).
 
-BKL rules (ADR-0049): IPC, waits, faults, mappings, timers, the console, capabilities, interrupts
-and idle loops take none (TASK-0330, ADR-0102); cpu0 (display and input) gets right of way while
-it waits, and a hart spinning on
-the BKL keeps servicing TLB shootdown requests. Hold and wait times are budgeted in
-`source/kernel/neuron/src/core/trap/budgets.rs`; a breach fails the boot gate.
+Each class's hold and wait are measured (`sync/class_stats.rs`) against one table of budgets
+(`sync/lock_budget.rs`); the boot-end fence judges them — `KSELFTEST: lock budgets ok|FAIL`,
+with `KINIT: lock classes`, `lock takes`, `lock long hold` and `lock stall` beside it
+([run-logs.md](../testing/run-logs.md)). A multi-hart QEMU lane's clock is the host's, so the
+verdict is the one-hart lanes' and the board's
+(`docs/board/measurements/2026-12-01-lrsc-and-lock-budgets/`).
 
-Every take names its holder (`KernelGuard::acquire_as`), and the boot-end fence prints where
-the lock's time went in the steady window (`source/kernel/neuron/src/core/trap/lock_share.rs`,
-`baseline.rs`): `KINIT: bkl held us (sched= ipc= mm= task= caps= misc= timer= ipi= ext= fault=
-idle=)`, `KINIT: bkl takes (…)`, `KINIT: bkl top sum` for the three largest holders and
-`KINIT: idle delivery` (the idle loops' delivery without the lock, by part, and their holds left);
 `KINIT: ready latency class=…` states how long a runnable task waited for a hart, per QoS class
 (`source/kernel/neuron/src/sched/ready_stats.rs`); a wait above one millisecond is attributed to
-what the task's hart ran when the task became runnable — `late_idle` (no task: the wake did not
-reach the hart in time), `late_lower` (a lower class it did not preempt), `late_peer` (its own
-class or a higher one: placement). `KINIT: yield top total= pid=<pid>:<service id>:<yields> …`
-names the three tasks that called `yield` most (`sched/yield_stats.rs`). The proof harness's
-observer prints the same lines again in 10 s windows from `SELFTEST: input window open` on
-(telemetry op 6). The lines are read in `docs/board/measurements/2026-11-10-smp-baseline/`. The
-lock's end: RFC-0102.
+what the task's hart ran when the task became runnable — `late_idle` (the wake did not reach
+the hart in time), `late_lower` (a lower class it did not preempt), `late_peer` (placement).
+`KINIT: yield top` names the three tasks that called `yield` most (`sched/yield_stats.rs`). The
+proof harness's observer prints the lines again in 10 s windows from
+`SELFTEST: input window open` on (telemetry op 6).
 
 ## Rescheduling
 
@@ -117,7 +114,7 @@ that leave a hart without a task and the proof: [hart-spaces.md](hart-spaces.md)
 4. The initiator waits up to 100 ms of timebase for all acks. A hart that does not ack is a lost-IPI
    kernel bug: `KPANIC: tlb shootdown ack timeout …`, never silent staleness.
 
-`vm_unmap` initiates with the BKL dropped. Markers: `KSELFTEST: tlb shootdown ok`,
+`vm_unmap` initiates with nothing held. Markers: `KSELFTEST: tlb shootdown ok`,
 `KSELFTEST: tlb shootdown counterfactual ok`, `KSELFTEST: tlb shootdown skipped (smp=1)`.
 
 ### One space, the harts that hold it

@@ -129,7 +129,7 @@ impl KernelState {
         }
 
         // Now proceed with task table and the rest of bring-up under the active SATP.
-        let mut tasks = TaskTable::new();
+        let tasks = TaskTable::new();
         // If an early trap occurred, print it once to aid bring-up debugging.
         if let Some(tf) = crate::trap::last_trap() {
             let mut u = crate::uart::raw_writer();
@@ -143,7 +143,7 @@ impl KernelState {
         // Slot 0: bootstrap endpoint loopback — minted at the endpoint, like every capability
         // to one (RFC-0102).
         {
-            let mut caps = tasks.bootstrap_mut().caps_mut();
+            let mut caps = tasks.bootstrap().caps();
             if let Ok(loopback) = router.mint(0, Rights::SEND | Rights::RECV) {
                 let _ = caps.set(0, loopback);
             }
@@ -156,7 +156,7 @@ impl KernelState {
             }
         }
         // Bind kernel AS handle to bootstrap task
-        tasks.bootstrap_mut().address_space = Some(kernel_as);
+        tasks.bootstrap().set_address_space(Some(kernel_as));
 
         let mut scheduler = Scheduler::new();
         if matches!(scheduler.enqueue(Pid::KERNEL, QosClass::Normal), EnqueueOutcome::Rejected(_)) {
@@ -239,17 +239,15 @@ pub fn kmain() -> ! {
         &*(t as *const dyn crate::hal::Timer)
     };
     let _default_trap_domain = crate::trap::install_runtime(
-        &mut kernel.scheduler,
-        &mut kernel.tasks,
-        &mut kernel.ipc,
-        &mut kernel.address_spaces,
+        &kernel.ipc,
+        &kernel.address_spaces,
         timer,
-        &mut kernel.hart_timers,
-        &mut kernel.waitsets,
-        &mut kernel.fences,
+        &kernel.hart_timers,
+        &kernel.waitsets,
+        &kernel.fences,
         &kernel.syscalls,
     );
-    kernel.tasks.bootstrap_mut().set_trap_domain(_default_trap_domain);
+    kernel.tasks.bootstrap().set_trap_domain(_default_trap_domain);
     // Milestone 4: the kernel state exists and the trap runtime is installed.
     crate::hal::boot_led::milestone(4);
 

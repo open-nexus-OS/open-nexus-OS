@@ -3,9 +3,9 @@ schema: 1
 title: "Concurrency model"
 role: guide
 subsystem: kernel
-sources: [source/kernel/neuron/src/sync, source/kernel/neuron/src/core/trap/runtime.rs, source/kernel/neuron/src/core/trap/budgets.rs, source/kernel/neuron/src/core/smp, source/libs/nexus-sync]
-contracts: [RFC-0021, ADR-0049]
-verified: 2026-12-01
+sources: [source/kernel/neuron/src/sync, source/kernel/neuron/src/core/trap/ipc_entry.rs, source/kernel/neuron/src/core/trap/budgets.rs, source/kernel/neuron/src/core/smp, source/libs/nexus-sync]
+contracts: [RFC-0021, RFC-0102, ADR-0102, ADR-0104]
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -14,30 +14,29 @@ verified: 2026-12-01
 # Concurrency model
 
 > **Purpose** — how the kernel shares state across harts, the rules every change must keep, and the anti-patterns that have cost real boots.
-> **Owns** — `source/kernel/neuron/src/sync/`, the BKL in `source/kernel/neuron/src/core/trap/runtime.rs`
-> **Contracts** — [RFC-0021](../rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md), [ADR-0049](../adr/0049-bkl-lockclass-and-softrt-cpu-placement.md)
-> **Invariants** — acquire locks strictly downward; no guard across a context switch; every wait ends in a decision on a path the missing signal cannot starve.
+> **Owns** — `source/kernel/neuron/src/sync/`
+> **Contracts** — [RFC-0021](../rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md), [RFC-0102](../rfcs/RFC-0102-smp-lock-decomposition-lock-classes-ranks-and-budgets.md), [ADR-0102](../adr/0102-a-thread-blocks-in-two-steps-and-a-waker-never-waits-ipc-leaves-the-kernel-lock.md); history: [ADR-0049](../adr/0049-bkl-lockclass-and-softrt-cpu-placement.md)
+> **Invariants** — there is no kernel lock; locks are taken in ascending rank and none is held past a syscall; no guard across a context switch; every wait ends in a decision on a path the missing signal cannot starve.
 > **Read next** — [../kernel/smp.md](../kernel/smp.md), [../standards/RUST_STANDARDS.md](../standards/RUST_STANDARDS.md)
 
 ## The model in one paragraph
 
-The **big kernel lock** (ADR-0049) is left for what borrows the task table: process lifecycle,
-orders, pressure. IPC, waits, faults, mappings, timers, the console, capabilities, interrupts and
-idle loops take ranked per-object locks (RFC-0102, ADR-0102). Each hart's run queues sit behind
-that hart's own lock; leaf state (online mask, resched flags, TLB mailboxes, counters) is
-atomics. Hold and wait times are budgeted in `source/kernel/neuron/src/core/trap/budgets.rs` and
-enforced by the boot gate (`KSELFTEST: bkl budget ok`). Every take names its holder and the
-boot-end fence prints the lock's time per subsystem ([../kernel/smp.md](../kernel/smp.md)); the
-lock's end — classes with one rank order, no global lock — is RFC-0102.
+The kernel has **no global lock** (ADR-0104). Shared state belongs to one of nine lock classes
+with one rank order (RFC-0102, `sync/lock_rank.rs`). Every lock is a `RankedLock`
+(`sync/ranked.rs`): it masks the hart's interrupts for the hold, asks the rank rule on every
+take and measures its hold and wait. A task is its record (`sched/record.rs`): a trap reaches
+the task it serves through the record its hart runs. Each class has a budget
+(`sync/lock_budget.rs`), judged at the boot-end fence (`KSELFTEST: lock budgets ok`;
+[../kernel/smp.md](../kernel/smp.md)).
 
 ## Ownership
 
 - Kernel subsystems are `!Send`/`!Sync` by assertion (`static_assertions::assert_not_impl_any!`):
   `Scheduler`, `TaskTable`, `Router`, `CapTable`, `AddressSpaceManager`, `AddressSpace`,
   `PageTable`. Moving one across harts is a compile error, not a convention.
-- `KernelHandles` (`source/kernel/neuron/src/core/trap/runtime.rs`) is the one `Send + Sync` door:
-  raw handles to scheduler, tasks, router, spaces, timers, waitsets and fences, materialized
-  mutably only through `KernelGuard`, which holds the BKL for the whole borrow.
+- The kernel's objects (router, spaces, timers, waitsets, fences) are installed once at boot
+  (`core/trap/ipc_entry.rs`) and reached by shared reference; `TaskTable::facade()` and
+  `Scheduler::unlocked()` are stateless handles — the state is in the records and the queues.
 - Hart-local state (`HartLocal`, `source/kernel/neuron/src/core/smp/mod.rs`) is written only by its
   own hart, or by the boot hart strictly before that hart starts.
 - Newtypes carry identity and construction authority (`source/kernel/neuron/src/types.rs`):
@@ -46,24 +45,27 @@ lock's end — classes with one rank order, no global lock — is RFC-0102.
 
 ## Lock hierarchy (normative)
 
-| tier | lock | guards |
-|---|---|---|
-| 1 | `KERNEL_LOCK` (BKL, a `SpinIrqLock`) via `KernelGuard` | the task table (lifecycle, orders, pressure); below it the ranked object locks (RFC-0102): router, spaces, timers, waitsets, fences |
-| 2 | one hart's run-queue lock (`sched::RUN_QUEUES`), held for one queue operation; a second hart's only by try-lock (a steal, its park) | that hart's queue per class and its running task (`sched/run_queue.rs`, host-tested), and the owner word of each task's scheduling record (`sched/record.rs`: its frame, touched only by its running hart or, while free, under tier 1) |
-| 3 | leaf atomics, the ranked leaves (device lines `irq::LINES`, the pool, the time rights) and the console's three locks (class 9, RFC-0102) | masks, counters, mailboxes, console bytes, each line's controller context and its enable writes |
+| rank | class | guards | hold / wait (µs) |
+|---|---|---|---|
+| 1 | registry | a table from an id to its object | 150 / 200 |
+| 2 | process | capability table, thread list, lifecycle | 50 / 200 |
+| 3 | space | an address space's regions and page-table edits | 100 / 200 |
+| 4 | object | a memory object's pages, commit state, seals | 100 / 200 |
+| 5 | IPC | an endpoint, a waitset, a fence, a timer | 200 / 200 |
+| 6 | thread | run state, block reason, wait links | 150 / 200 |
+| 7 | run queue | one hart's queues and its current task | 50 / 200 |
+| 8 | leaf | a frame magazine, a device line, small counts | 25 / 50 |
+| 9 | console | ring, serial line, half lines | 100 / 200 |
 
 Rules:
 
-- Acquire strictly downward. Never take the BKL while holding a lock below it.
-- `SpinIrqLock` (`source/kernel/neuron/src/sync/spin_irq.rs`) is the only lock allowed on a
-  trap-reachable path: SIE is cleared before the spin, so a trap on the holding hart cannot re-enter.
-  A waiter reads before it takes, and hot words own a cache line (RFC-0102).
-- No guard is held across a context switch: a pick is staged (from its record without the BKL,
-  ADR-0100; otherwise under it), the guard dropped, then the hart switches (`core/cpu_main.rs`).
-- Fault diagnostics before `panic!` read handles lock-free (`runtime_kernel_handles_diagnostic`),
-  never mutating — the faulting hart may hold a lock.
-- A hart spinning for the BKL keeps answering TLB shootdowns, so their initiator collects its acks
-  ([smp.md](../kernel/smp.md)).
+- Ascending rank; two of one class in the class's order (IPC objects by address, processes
+  by pid, a second run queue by try-lock).
+- SIE is cleared before a take. A waiter reads before it takes; hot words own a cache line
+  (`sync/cache_line.rs`, `just cache-lines`).
+- No lock past a syscall (`ranked::holds_none()`) or across a context switch: a blocking call
+  prepares, looks, then commits under the thread's lock (ADR-0102).
+- A shootdown waits with nothing held; a hart spinning for a lock answers them.
 
 ## Atomic orderings
 
@@ -86,8 +88,8 @@ VMOs, not shared mutable state. `parking_lot` is forbidden in the OS graph (RFC-
 
 ### 1. Unsynchronized global state
 
-`static mut` written from more than one hart is a data race. Use an atomic, a `SpinIrqLock`, or
-state behind the BKL.
+`static mut` written from more than one hart is a data race. Use an atomic or a `RankedLock` of
+the class the state belongs to.
 
 ### 2. Unbounded queues
 
@@ -99,13 +101,13 @@ IPC budgets). Growth or unbounded retry is a DoS vector.
 A lock that does not mask interrupts, taken on a path a trap can reach, deadlocks the hart the
 first time the trap lands while it is held.
 
-### 4. O(tasks) under the BKL on a per-transition path
+### 4. O(tasks) on a per-transition path
 
-The BKL is global, so work that is cheap per call becomes the machine's ceiling when it runs on every
-scheduling transition. The deadline walk (`syscall::api::expire_deadlines`; its decision
-`task/deadline_rule.rs`, host-tested; proof `SELFTEST: wait deadline ok`) once held the BKL for
+Work that is cheap per call becomes the machine's ceiling when it runs on every scheduling
+transition — under a global lock then, on every hart's own time now. The deadline walk (`syscall::api::expire_deadlines`; its decision
+`task/deadline_rule.rs`, host-tested; proof `SELFTEST: wait deadline ok`) once held the then kernel lock for
 seconds per 10 s. The fix: an O(1) gate (`trap::own_deadlines::blocked_gate`, lowered when a task
-blocks, recomputed by each walk) read without the lock. Publish such a bound
+blocks, recomputed by each walk) read without a lock. Publish such a bound
 ([idle](../kernel/idle.md)) — as two words when the party that lowers it and the walk that sets
 it share no lock (`sync/noted_bound.rs`).
 
@@ -145,5 +147,5 @@ on lost credits.
 | layer | proof |
 |---|---|
 | compile time | `assert_not_impl_any!` / `assert_impl_all!` on the types above |
-| host | `just test-kernel` — `PerCpu`, `SpinIrqLock` and the pure SMP logic |
-| QEMU | `KSELFTEST: kernel lock contention bounded ok` (lock ping: exact count across harts), `KSELFTEST: smp online ok`, `KSELFTEST: tlb shootdown ok`, `KSELFTEST: bkl budget ok (…)`; lanes `just test-os smp` and `just ci-os-smp` |
+| host | `just test-kernel` — `PerCpu`, `RankedLock`, the rank rule, the budgets' verdict and the pure SMP logic |
+| QEMU | `KSELFTEST: kernel lock contention bounded ok` (lock ping: exact count across harts), `KSELFTEST: smp online ok`, `KSELFTEST: tlb shootdown ok`, `KSELFTEST: lock budgets ok (…)` (judged on the one-hart lanes and the board); lanes `just test-os smp`, `just ci-os-smp` and `just ci-os-smp8` (the rank check at eight harts) |

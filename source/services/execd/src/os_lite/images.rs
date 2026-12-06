@@ -14,14 +14,31 @@
 //!   the second app-host on the visible lane
 //! ADR: docs/adr/0081-the-boot-image-is-one-verified-container-kernel-plus-bootfs-every-core-program-runs-from-it-no-program-embeds-another.md
 
-use super::{
-    emit_line, topo, State, IMG_APPHOST, IMG_CACHE, IMG_EXIT0, IMG_EXIT42, IMG_FAULT, IMG_HELLO,
-    IMG_VMO_HOLDER,
-};
+use super::{emit_line, topo, State};
 use demo_exit0::{
     DEMO_CACHE_ELF, DEMO_EXIT0_ELF, DEMO_FAULT_ELF, DEMO_MINIDUMP_ELF, DEMO_VMO_HOLDER_ELF,
 };
 use exec_payloads::HELLO_ELF;
+
+pub(crate) const IMG_HELLO: u8 = 1;
+pub(super) const IMG_EXIT0: u8 = 2;
+pub(super) const IMG_EXIT42: u8 = 3;
+/// ADR-0056 fault-truth proof child: prints its marker, then dereferences
+/// VA 0 — the kernel kills it with `ExitReason::Fault` (TASK-0049).
+pub(super) const IMG_FAULT: u8 = 5;
+/// TASK-0333 6a: the VMO holder — creates, maps and touches a VMO and exits holding it; the
+/// selftest's loop spawns it ten times and reads what the kernel took back.
+pub(super) const IMG_VMO_HOLDER: u8 = 6;
+/// TASK-0333 6c-1a (ADR-0079): runs `cbo.clean` without a device capability — the kernel
+/// refuses it and kills the child with `ExitReason::Fault` (IllegalInstruction).
+pub(super) const IMG_CACHE: u8 = 7;
+/// TASK-0080D R1: the app-host runtime (ADR-0042 transport probe). Its image is a bootfs
+/// file whose sealed object init hands into `topo::APPHOST_IMAGE` at execd's spawn
+/// (ADR-0081); an empty slot ⇒ UNSUPPORTED (fail-closed, never a fake payload).
+pub(crate) const IMG_APPHOST: u8 = 4;
+/// TASK-0330 P10: not an image — the order to run the exit storm (`exit_storm`), answered
+/// with its verdict and no pid.
+pub(super) const IMG_STORM: u8 = 8;
 
 /// Image ids are 1..=7: one sealed-image slot per id.
 pub(super) const IMAGE_IDS: usize = 8;

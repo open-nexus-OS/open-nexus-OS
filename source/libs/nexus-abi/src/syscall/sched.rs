@@ -125,19 +125,20 @@ pub fn set_shares(shares: usize) -> SysResult<usize> {
     }
 }
 
-/// Emit the kernel's BKL budget gate line (P0; late in the boot ladder
-/// so the report covers the bring-up contention window).
-pub fn bkl_budget_report() {
+/// Emit the kernel's verdict over its lock classes (`KSELFTEST: lock budgets`, RFC-0102
+/// "Budgets") and the measurements beside it, for the window since the reset — late in the
+/// boot ladder, so the report covers the whole ladder.
+pub fn lock_budget_report() {
     let _ = op(4, 0, 0);
 }
 
-/// Log the bring-up burst maxima and reset the accounting (P0 two-window:
-/// called once bring-up completes; the gate then judges steady state).
-pub fn bkl_budget_reset() {
+/// Begin the window the report judges (called once bring-up completes, so the verdict is
+/// about steady state).
+pub fn lock_budget_reset() {
     let _ = op(5, 0, 0);
 }
 
-/// Print the kernel's baseline lines (where the lock's time went, how long runnable tasks
+/// Print the kernel's baseline lines (what each lock class cost, how long runnable tasks
 /// waited per class, who yields) for the window ending now, and begin a new window.
 pub fn baseline_window() {
     let _ = op(6, 0, 0);

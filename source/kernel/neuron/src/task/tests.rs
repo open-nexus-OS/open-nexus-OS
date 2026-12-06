@@ -21,7 +21,7 @@ fn bootstrap_task_present() {
 fn transfer_capability_respects_rights() {
     let mut table = TaskTable::new();
     {
-        let caps = table.bootstrap_mut().caps_mut();
+        let caps = table.bootstrap().caps();
         caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -33,7 +33,7 @@ fn transfer_capability_respects_rights() {
     let mut spaces = AddressSpaceManager::new();
     let bootstrap_as = spaces.create().unwrap();
     spaces.attach(bootstrap_as, Pid::KERNEL).unwrap();
-    table.bootstrap_mut().address_space = Some(bootstrap_as);
+    table.bootstrap().set_address_space(Some(bootstrap_as));
     let entry = VirtAddr::instr_aligned(0).unwrap();
     let child = table
         .spawn(

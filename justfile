@@ -134,7 +134,7 @@ help:
     @echo "  just ci-os-many-windows  # twelve windows from the launcher in one frame, then the compositor's restart: all twelve back"
     @echo "  just ci-os-many-apps     # forty launches from the launcher: the apps' number is bounded by memory, not a table (ADR-0093)"
     @echo "  just ci-os-smp           # SMP=2 real-parallelism lane (MTTCG, bounded retry; CI coverage)"
-    @echo "  just ci-os-smp8          # eight harts with the lock rank check: the IPC paths off the kernel lock race (RFC-0102)"
+    @echo "  just ci-os-smp8          # eight harts with the lock rank check: every kernel path races without a kernel lock (RFC-0102)"
     @echo "  just test-mmio           # run QEMU until MMIO phase is complete"
     @echo "  just ci-os-dhcp           # QEMU smoke with DHCP requested (deterministic fallback allowed)"
     @echo "  just ci-os-dhcp-strict    # QEMU smoke with strict DHCP gate (requires net: dhcp bound)"
@@ -479,7 +479,7 @@ ci-os-smp8:
 # SMP=2 REAL-PARALLELISM lane (MTTCG, icount impossible — it forces
 # single-threaded round-robin vCPUs and would kill the cpu1/per-hart/IPI
 # proofs). MTTCG + host-scheduling variance make several of its timing proofs
-# (bkl/timer budget, service selftests) inherently non-deterministic, so this
+# (lock and timer budgets, service selftests) inherently non-deterministic, so this
 # lane is BOUNDED-RETRY and is NOT the hard test-all gate (that is the
 # deterministic ci-os-smp1). A real regression is deterministic and fails every
 # attempt; a scheduling flake passes on retry. Interleaved-UART marker
@@ -891,6 +891,7 @@ test-all:
     just lint-kernel
     just test-kernel
     just ci-os-smp1
+    just ci-os-smp8
     just ci-os-sdhci
     just ci-os-usb
     just ci-os-visible

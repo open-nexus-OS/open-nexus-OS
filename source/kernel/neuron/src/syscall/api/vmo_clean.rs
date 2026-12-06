@@ -5,7 +5,7 @@
 //! of an object made for a non-coherent device cleans the CPU caches over what it wrote, so the
 //! device reads memory that holds it. Only an object the caller may WRITE (`Vmo`, not a read-only
 //! alias, not sealed), only inside its capability; a coherent device's object is a no-op. The
-//! trap handler runs it phased (the clean with the BKL dropped); selftest tables run it whole.
+//! handler pins and plans (each object's lock for its step), then cleans with no lock held.
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -16,8 +16,8 @@ use super::*;
 use crate::clean_span::CleanRefusal;
 use crate::mm::vmo::clean::Job;
 
-/// A planned clean and the object's capability it runs under: the clean runs with the kernel
-/// lock dropped, and the frames it walks stay the object's while this is held.
+/// A planned clean and the object's capability it runs under: the clean runs with no lock
+/// held, and the frames it walks stay the object's while this is held.
 pub(crate) struct Clean {
     job: Job,
     _pinned: super::pinned::Pinned,
@@ -30,8 +30,8 @@ impl Clean {
     }
 }
 
-/// Phase A (BKL held): the clean `(vmo_slot, offset, len)` asks for — `None` when there is
-/// nothing to clean (a coherent device's object, an empty range).
+/// Phase A (each object's lock for its step): the clean `(vmo_slot, offset, len)` asks for —
+/// `None` when there is nothing to clean (a coherent device's object, an empty range).
 pub(crate) fn vmo_clean_plan(ctx: &mut Context<'_>, args: &Args) -> Result<Option<Clean>, Error> {
     let slot = SlotIndex::decode(args.get(0));
     let (offset, len) = (args.get(1), args.get(2));
@@ -50,7 +50,7 @@ pub(crate) fn vmo_clean_plan(ctx: &mut Context<'_>, args: &Args) -> Result<Optio
     Ok(job.map(|job| Clean { job, _pinned: pinned }))
 }
 
-/// The unphased `SYSCALL_VMO_CLEAN` (selftest-owned dispatch tables): the clean under the lock.
+/// `SYSCALL_VMO_CLEAN` (74): the plan, then the clean with no lock held.
 pub(super) fn sys_vmo_clean(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     if let Some(clean) = vmo_clean_plan(ctx, args)? {
         clean.run();

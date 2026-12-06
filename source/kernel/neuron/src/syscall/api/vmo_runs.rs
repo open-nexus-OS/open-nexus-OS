@@ -48,7 +48,7 @@ pub(crate) fn resolve_runs(
     runs_for(&ctx.ipc()?, vmo_slot, device_slot, offset, len, out)
 }
 
-/// [`resolve_runs`] over the caller's record: nothing here is the kernel lock's (TASK-0330
+/// [`resolve_runs`] over the caller's record: each object behind its own lock (TASK-0330
 /// P3). The object is the caller's for the whole call — the capability is held, counted,
 /// until the answer is made (a sibling thread closing the slot meanwhile frees nothing).
 ///
@@ -126,7 +126,7 @@ fn runs_of(
     Ok(count)
 }
 
-/// `SYSCALL_VMO_RUNS` (60) under the kernel lock (the syscall table: a selftest, a kernel-mode
+/// `SYSCALL_VMO_RUNS` (60) by the syscall table's handler (a selftest, a kernel-mode
 /// task, the re-run of a body that asked for it): the answer buffer is committed first.
 pub(super) fn sys_vmo_runs(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let max = args.get(5);
@@ -140,8 +140,8 @@ pub(super) fn sys_vmo_runs(ctx: &mut Context<'_>, args: &Args) -> SysResult<usiz
 
 /// `SYSCALL_VMO_RUNS` (60). Args: (vmo_slot, device_slot, offset, len, out_ptr, max). The body
 /// of both entries; the answer is written through the caller's page table, and a page of the
-/// buffer that is not ready asks for the lock — the call re-executes whole (a claim it made
-/// stands; the runs are the same).
+/// buffer that is not ready asks for the table's handler — the call re-executes whole (a claim
+/// it made stands; the runs are the same).
 pub(super) fn vmo_runs(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     let (vmo_slot, device_slot, offset, len, out_ptr, max) =
         (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5));

@@ -79,8 +79,9 @@ fn look(
     let region = space.va_space().find(page);
     let view = region.map(|r| RegionView {
         rights: rights(PageFlags::from_bits_truncate(r.flags)),
-        // A region an unmap is taking away is filled no more (`VaSpace::begin_unmap`).
-        lazy: r.lazy && !r.going,
+        // A region between two holds of an unmap or of a map is filled by no fault
+        // (`VaRegion::unsettled`).
+        lazy: r.lazy && !r.unsettled,
     });
     match classify(view, pte, access) {
         Verdict::Spurious => {
@@ -131,7 +132,7 @@ pub fn fill(space: &mut AddressSpace, va: usize, access: Access) -> Result<(), F
 /// on while the space was free, so the install believes nothing: the region is found again and
 /// must be the same, and the object is asked again which frame the page has (the one this hart
 /// committed, or the one another thread did first). `true`: the page is accessible. `false`:
-/// nothing the caller must undo — it takes the kernel lock and fills from the start, which is
+/// nothing the caller must undo — its whole path (table handler, fault) fills from the start,
 /// where a refusal is reported, a squeezed page inflated and a swapped one waited for.
 pub fn fill_free(
     spaces: &AddressSpaceManager,

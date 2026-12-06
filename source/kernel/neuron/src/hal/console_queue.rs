@@ -7,8 +7,8 @@
 //! kicks the line: an idle transmitter is filled at once (no wait — the FIFO is empty), and the
 //! UART's own transmitter-empty interrupt sends the rest in FIFO bursts, live only while the line
 //! owes bytes. No writer ever waits for the line: S2a's 8 KiB queue sent its oldest bytes polled
-//! when full, and every board bring-up filled it — the console syscalls held the kernel lock for
-//! the serial time of their lines again (20 ms), a crash report held its hart for about 134 ms
+//! when full, and every board bring-up filled it — the console syscalls held the then kernel
+//! lock for the serial time of their lines again (20 ms), a crash report held its hart for about 134 ms
 //! (S2b's measurement). The ring holds a whole boot's console, so the line falls behind and
 //! catches up without losing a byte; a line the writers lap (more than the ring behind) skips to
 //! the oldest byte kept and says so in one line. A panic stops the reading and sends what the
@@ -24,8 +24,8 @@
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: `KSELFTEST: console off lock ok (` on every lane and the board; the cursor's
-//!   order and lap rule on the host (`crate::console_tx`); the trace contract (every QEMU lane
+//! TEST_COVERAGE: the console class in `KSELFTEST: lock budgets` (its longest hold, every lane
+//!   and the board); the cursor's order and lap rule on the host (`crate::console_tx`); the trace contract (every QEMU lane
 //!   compares the ring with the UART log byte for byte)
 //! INVARIANTS: the line sends the ring's bytes in the ring's order; no console write waits for
 //!   the transmitter; the transmitter and the cursor are touched only under the line's lock; the

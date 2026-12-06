@@ -892,7 +892,7 @@ emit_when = { profile = "smp" }
 [marker."KSELFTEST: kernel lock contention bounded ok"]
 phase = "bringup"
 emit_when = { profile = "smp" }
-proves = "SpinIrqLock mutual exclusion across harts (exact-count two-hart lock ping)"
+proves = "the kernel's lock type (the ranked lock) excludes across harts (exact-count lock ping on every online hart)"
 
 [marker."KSELFTEST: smp exec cpu1 ok"]
 phase = "bringup"

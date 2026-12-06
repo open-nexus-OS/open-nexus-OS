@@ -3,52 +3,50 @@
 
 //! CONTEXT: the process model — a process is its address space (TASK-0333 6d, ADR-0082,
 //! RFC-0111). The task that created the space is its leader; a task spawned INTO the parent's
-//! own space is a thread of it. The parent controls the whole process: `task_suspend` freezes
-//! leader and threads, `task_resume` thaws them, `task_kill` ends them, and the leader's own
-//! exit takes its threads (`syscall::api::process_kill`).
+//! own space is a thread of it, in the leader's thread list. The parent controls the whole
+//! process: `task_suspend` freezes leader and threads, `task_resume` thaws them, `task_kill`
+//! ends them, and the leader's own exit takes its threads (`syscall::api::process_kill`).
 //!
-//! A frozen task is `Suspended` with `frozen` set: never enqueued, never dispatched, a wake
-//! only clears its block. An order for a task running on ANOTHER hart is a `Pending` mark plus
-//! a resched IPI; that hart executes it at its next trap entry (`trap::pending`), the way a
-//! signal is delivered on the return to user mode. Nothing here waits.
+//! A frozen task is suspended with `frozen` set (`Thread`): never enqueued, never dispatched, a
+//! wake only clears its block. An order for a task running on ANOTHER hart is a `Pending` mark
+//! plus a resched IPI; that hart executes it at its next trap entry (`trap::pending`), the way
+//! a signal is delivered on the return to user mode. Nothing here waits.
 //!
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: `KSELFTEST: task freeze ok`, `KSELFTEST: process exit takes threads ok`;
-//!   `syscall/api/tests_process.rs` (the refusals)
+//!   `syscall/api/tests_process.rs` (the refusals); the freeze a newborn inherits in
+//!   `task::life` (host)
+//! INVARIANTS: a process's members are read from its leader's list in one hold of its lock and
+//!   worked through outside it
 
 use super::affinity::clamp_home_to_affinity;
-use super::{Pid, ResumeOutcome, Scheduler, TaskState, TaskTable};
+use super::{Pending, Pid, ResumeOutcome, Scheduler, TaskTable};
+use crate::sched::record::Record;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// An order for a task that is running on another hart, executed at its next trap entry.
+/// Who starts a task (`TaskTable::resume_task`), read again in the hold that starts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pending {
-    /// The process is being frozen: park at the trap entry (the trap re-executes on thaw).
-    Freeze,
-    /// The process is being killed: run the exit funnel at the trap entry.
-    Kill,
+pub enum Start {
+    /// Its parent `by`, by `task_resume` of a process: started if it was not, and thawed.
+    Child { by: Pid },
+    /// A thaw of the process `of` leads reaches it as a member: frozen no more — but one its
+    /// spawner has not started stays for that start.
+    Member { of: Pid },
+    /// Its spawner `by` starts a thread of its own process; in a frozen process the thaw
+    /// queues it.
+    Thread { by: Pid },
 }
 
-impl Pending {
-    /// The order as the scheduling record's word holds it (0: none).
-    pub const fn raw(self) -> u8 {
-        match self {
-            Self::Freeze => 1,
-            Self::Kill => 2,
-        }
-    }
-
-    /// The order a record's word holds.
-    pub const fn from_raw(raw: u8) -> Option<Self> {
-        match raw {
-            1 => Some(Self::Freeze),
-            2 => Some(Self::Kill),
-            _ => None,
-        }
-    }
+/// Whether `pid` is, in this hold of its process lock, a live task of the process `leader`
+/// leads: the leader, or a thread of it. A list of a process's tasks is a copy — one of them
+/// may have exited and been reaped since (an exit and a reap take no kernel lock, TASK-0330
+/// P10) — so whoever acts on a listed pid asks this in the hold that acts. A reaped pid is not
+/// handed out again today (`task::pids`); the rule does not lean on that.
+pub(crate) fn member(held: &crate::sched::record::Process, pid: Pid, leader: Pid) -> bool {
+    held.life.is_live() && (pid == leader || held.life.leader() == Some(leader.as_raw()))
 }
 
 /// What a freeze order did: how many tasks parked here, how many were handed to their hart.
@@ -86,76 +84,69 @@ impl TaskTable {
     /// Whether `pid` is a live child of `parent` (the authority check of every process order).
     pub fn is_live_child_of(&self, pid: Pid, parent: Pid) -> bool {
         pid != parent
-            && self
-                .task(pid)
-                .is_some_and(|t| t.parent == Some(parent) && t.state != TaskState::Zombie)
+            && self.task(pid).is_some_and(|t| t.process().life.authority(parent.as_raw()).is_ok())
     }
 
-    /// Whether every live task of `leader`'s process is frozen and off every hart — parked, so a
+    /// Whether every live task of `pid`'s process is frozen and off every hart — parked, so a
     /// squeeze may take its pages (ADR-0087). A freeze still on its way to another hart
     /// (`Pending::Freeze`) is not parked yet.
-    pub fn process_parked(&self, leader: Pid, scheduler: &Scheduler) -> bool {
-        let mut members = self.members_of(leader);
-        members.push(leader);
-        members.iter().all(|&pid| {
+    pub fn process_parked(&self, pid: Pid, scheduler: &Scheduler) -> bool {
+        self.process_of(pid).into_iter().all(|pid| {
             self.task(pid).is_some_and(|t| {
-                t.is_frozen()
-                    && t.state == TaskState::Suspended
-                    && t.pending().is_none()
-                    && scheduler.running_on(pid).is_none()
+                t.is_parked() && t.pending().is_none() && scheduler.running_on(pid).is_none()
             })
         })
     }
 
-    /// Whether a capability to the VMO `id` is held outside the process of `space` — by
-    /// another task, or travelling in a message: its memory is then not that process's alone
-    /// (ADR-0087). The object counts every capability held to it (RFC-0102); what the
-    /// process's own tables hold is its own.
-    pub fn vmo_named_outside(&self, space: crate::mm::AsHandle, id: u32) -> bool {
+    /// Whether a capability to the VMO `id` is held outside `pid`'s process — by another task,
+    /// or travelling in a message: its memory is then not that process's alone (ADR-0087). The
+    /// object counts every capability held to it (RFC-0102); what the process's own tables
+    /// hold — each in its turn — is its own.
+    pub fn vmo_named_outside(&self, pid: Pid, id: u32) -> bool {
         let own: usize = self
-            .tasks
-            .iter()
-            .filter(|t| t.address_space == Some(space))
-            .map(|t| t.caps().vmo_ref_count(id))
+            .process_of(pid)
+            .into_iter()
+            .filter_map(|pid| self.caps_of(pid).map(|caps| caps.vmo_ref_count(id)))
             .sum();
         crate::mm::vmo::held(id) > own
     }
 
-    /// Every live task sharing `leader`'s address space other than `leader` itself — the
-    /// threads of its process (and, for a thread, its leader and siblings).
-    pub fn members_of(&self, leader: Pid) -> Vec<Pid> {
-        let Some(space) = self.task(leader).and_then(|t| t.address_space) else {
-            return Vec::new();
-        };
-        self.tasks
-            .iter()
-            .filter(|t| {
-                t.pid != leader && t.address_space == Some(space) && t.state != TaskState::Zombie
-            })
-            .map(|t| t.pid)
-            .collect()
+    /// The leader of the process `pid` is a task of: itself, unless it is a thread.
+    fn leader_of(&self, pid: Pid) -> Option<(Pid, &'static Record)> {
+        let leader = self.task(pid)?.leader().unwrap_or(pid);
+        Some((leader, self.task(leader)?))
     }
 
-    /// Whether the process `pid` belongs to still has a live leader (the task that created the
-    /// space). A thread whose leader is gone has nobody to wait for it: its exit releases it.
-    pub fn leader_alive_for(&self, pid: Pid) -> bool {
-        let Some(space) = self.task(pid).and_then(|t| t.address_space) else {
-            return false;
-        };
-        self.tasks
-            .iter()
-            .any(|t| !t.is_thread && t.address_space == Some(space) && t.state != TaskState::Zombie)
+    /// The live tasks of `pid`'s process: its leader, the leader's threads as they joined, and
+    /// — last — `pid`, asked for whether it lives or not.
+    pub fn process_of(&self, pid: Pid) -> Vec<Pid> {
+        let mut members = Vec::new();
+        if let Some((leader, rec)) = self.leader_of(pid) {
+            if rec.is_live() {
+                members.push(leader);
+            }
+            members.extend(rec.threads());
+        }
+        members.retain(|member| *member != pid);
+        members.push(pid);
+        members
+    }
+
+    /// Says whether `pid`'s process is frozen: the flag a thread that joins from now on reads
+    /// in its leader's hold. A dying leader refuses it — its threads are killed.
+    fn set_process_frozen(&self, pid: Pid, frozen: bool) {
+        if let Some((_, leader)) = self.leader_of(pid) {
+            let _ = leader.process().life.set_frozen(frozen);
+        }
     }
 
     /// Leaves an order for a task running on another hart — and wakes it: a task that is
     /// going to sleep in a syscall off the kernel lock (TASK-0330 P2) either reads the order
     /// after its `prepare`, or finds this wake at its commit (or after it) and traps again.
     pub fn mark_pending(&mut self, pid: Pid, order: Pending, scheduler: &mut Scheduler) {
-        let Some(rec) = self.task(pid).map(|task| task.rec) else { return };
-        // A kill is never downgraded to a freeze.
-        if rec.pending() != Some(Pending::Kill) {
-            rec.set_pending(Some(order));
-        }
+        let Some(rec) = self.task(pid) else { return };
+        // One AMO beside whatever is there: a kill is never lost to a freeze, nor downgraded.
+        rec.orders().leave(order);
         if rec.thread().wait != crate::sync::wait_word::Wait::Running {
             let _ = super::wake::wake(pid, scheduler);
         }
@@ -163,38 +154,14 @@ impl TaskTable {
 
     /// Takes the current task's pending order, if any (the trap entry's question).
     pub fn take_pending(&mut self, pid: Pid) -> Option<Pending> {
-        self.task(pid).and_then(|task| task.rec.take_pending())
+        self.task(pid).and_then(|task| task.orders().take())
     }
 
     /// Records how many threads a leader's exit took (the reap's proof line).
     pub fn note_threads_taken(&mut self, pid: Pid, taken: usize) {
-        if let Some(task) = self.task_mut(pid) {
-            task.threads_taken = taken.min(u8::MAX as usize) as u8;
+        if let Some(task) = self.task(pid) {
+            task.process().life.estate.threads_taken = taken.min(u8::MAX as usize) as u8;
         }
-    }
-
-    /// Takes a task that is not running on any hart out of its block (a fence waiter is
-    /// removed; IPC and waitset waiters go with the exit funnel's `remove_waiter_from_all`).
-    pub fn detach_blocked(&mut self, pid: Pid, fences: &crate::fence::FenceTable) {
-        let Some(task) = self.task_mut(pid) else { return };
-        // The reason is read in one hold and the fence left in none: a fence's lock ranks
-        // below the thread's (RFC-0102).
-        let reason = task.rec.thread().reason;
-        if let Some(super::BlockReason::Fence { fence_id, .. }) = reason {
-            fences.remove_waiter(crate::fence::FenceId(fence_id), pid.as_raw());
-        }
-        task.clear_blocked();
-    }
-
-    /// Freezes one task that is not running on any hart: `Suspended` + `frozen`, out of every
-    /// run queue; a block it holds stays (its wake only clears it).
-    fn freeze_parked(&mut self, pid: Pid, scheduler: &mut Scheduler) {
-        if let Some(task) = self.task_mut(pid) {
-            task.state = TaskState::Suspended;
-            task.rec.thread().frozen = true;
-            task.frozen_at = now_ns();
-        }
-        scheduler.purge(pid);
     }
 
     /// Takes `pid` out of the order for an order another task gives it (a kill, a freeze) — or
@@ -224,71 +191,105 @@ impl TaskTable {
         None
     }
 
-    /// Freezes the process `leader` belongs to: the leader and every thread. A task running on
+    /// Freezes the process `target` belongs to: the leader and every thread. A task running on
     /// another hart gets a `Pending::Freeze` and a resched IPI. The receive endpoints of every
     /// member are marked frozen in `router` (a send that would park on them is refused).
     pub fn freeze_process(
         &mut self,
-        leader: Pid,
+        target: Pid,
         scheduler: &mut Scheduler,
         router: &crate::ipc::Router,
     ) -> FreezeOutcome {
         let mut out = FreezeOutcome::default();
-        let mut members = self.members_of(leader);
-        members.push(leader);
-        for pid in members {
+        let Some((leader, _)) = self.leader_of(target) else { return out };
+        self.set_process_frozen(target, true);
+        for pid in self.process_of(target) {
             let Some(task) = self.task(pid) else { continue };
-            if task.state == TaskState::Zombie || task.pending() == Some(Pending::Kill) {
-                continue;
-            }
-            let mut recv = Vec::new();
-            task.caps().endpoint_ids_with(crate::cap::Rights::RECV, &mut recv);
-            for endpoint in recv {
-                router.set_endpoint_frozen(endpoint, true);
-            }
-            if task.is_frozen() {
-                continue;
-            }
-            if let Some(cpu) = Self::park(pid, scheduler) {
-                self.mark_pending(pid, Pending::Freeze, scheduler);
-                let _ = crate::smp::request_resched(cpu);
-                out.deferred += 1;
-            } else {
-                self.freeze_parked(pid, scheduler);
-                out.frozen += 1;
+            // One hold of the task's process lock, its thread's under it: still this process's
+            // task, its receive endpoints marked, and — no hart runs it — parked for good: out
+            // of every run queue, a block it holds kept (its wake only ends it).
+            let running = {
+                let mut held = task.process();
+                if !member(&held, pid, leader) || task.pending() == Some(Pending::Kill) {
+                    continue;
+                }
+                let recv = crate::cap::Rights::RECV;
+                held.caps.each_endpoint_with(recv, |id| router.set_endpoint_frozen(id, true));
+                if task.is_frozen() {
+                    continue;
+                }
+                let running = Self::park(pid, scheduler);
+                if running.is_none() {
+                    held.life.estate.frozen_at = now_ns();
+                    {
+                        let mut thread = task.thread();
+                        (thread.suspended, thread.frozen) = (true, true);
+                    }
+                    scheduler.purge(pid);
+                }
+                running
+            };
+            match running {
+                // The order and its wake outside the hold; a stray order is void by its
+                // executor's own look (`freeze_current`).
+                Some(cpu) => {
+                    self.mark_pending(pid, Pending::Freeze, scheduler);
+                    let _ = crate::smp::request_resched(cpu);
+                    out.deferred += 1;
+                }
+                None => out.frozen += 1,
             }
         }
         out
     }
 
     /// A pending freeze arrived at its hart: the current task parks (the trap re-executes on
-    /// thaw, like `Reschedule`).
-    pub fn freeze_current(&mut self, scheduler: &mut Scheduler) {
+    /// thaw, like `Reschedule`) — if its process is still frozen. The order's take and this
+    /// park are two steps, and a thaw between them found nothing to start: so the look is
+    /// under the leader's lock, in the hold that parks. `false`: thawed, the task runs on.
+    /// `left` runs in the thread's hold once the record is free — where a hart under no kernel
+    /// lock leaves the task's address space, before a thaw or a kill can find it parked.
+    pub fn freeze_current(&mut self, scheduler: &mut Scheduler, left: impl FnOnce()) -> bool {
         let pid = self.current_pid();
-        self.freeze_parked(pid, scheduler);
+        let (Some(rec), Some((_, leader))) = (self.task(pid), self.leader_of(pid)) else {
+            return false;
+        };
+        rec.process().life.estate.frozen_at = now_ns();
+        let held = leader.process();
+        if !held.life.process_frozen() {
+            return false;
+        }
+        let mut thread = rec.thread();
+        (thread.suspended, thread.frozen) = (true, true);
+        scheduler.purge(pid);
         scheduler.finish_current();
+        left();
+        true
     }
 
-    /// Thaws the process `leader` belongs to: the leader and every thread, their receive
+    /// Thaws the process `target` belongs to: the leader and every thread, their receive
     /// endpoints unmarked. Returns how many tasks were resumed.
     pub fn thaw_process(
         &mut self,
-        leader: Pid,
+        target: Pid,
         scheduler: &mut Scheduler,
         router: &crate::ipc::Router,
     ) -> Result<usize, ResumeOutcome> {
-        let mut members = self.members_of(leader);
-        members.push(leader);
+        // A thread of the caller's own process is started, alone: whether that process is
+        // frozen is its parent's to say, never one of its own threads'.
+        let by = self.current_pid();
+        if self.task(target).is_some_and(|task| task.leader().is_some()) {
+            return match self.resume_task(target, Start::Thread { by }, scheduler, router) {
+                ResumeOutcome::Resumed => Ok(1),
+                refused => Err(refused),
+            };
+        }
+        self.set_process_frozen(target, false);
         let mut resumed = 0usize;
-        for pid in members {
-            if let Some(task) = self.task(pid) {
-                let mut recv = Vec::new();
-                task.caps().endpoint_ids_with(crate::cap::Rights::RECV, &mut recv);
-                for endpoint in recv {
-                    router.set_endpoint_frozen(endpoint, false);
-                }
-            }
-            match self.resume_task(pid, scheduler) {
+        for pid in self.process_of(target) {
+            let start =
+                if pid == target { Start::Child { by } } else { Start::Member { of: target } };
+            match self.resume_task(pid, start, scheduler, router) {
                 ResumeOutcome::Resumed => resumed += 1,
                 ResumeOutcome::NotSuspended | ResumeOutcome::TaskNotFound => {}
                 ResumeOutcome::EnqueueRejected => return Err(ResumeOutcome::EnqueueRejected),
@@ -303,24 +304,56 @@ impl TaskTable {
     /// Transitions a suspended task to Running and enqueues it (unless it is still blocked: its
     /// wake enqueues it). Idempotent: if already Running, returns NotSuspended. A pending
     /// freeze that never reached its hart is withdrawn here.
-    pub fn resume_task(&mut self, pid: Pid, scheduler: &mut Scheduler) -> ResumeOutcome {
-        let idx = pid.as_index();
-        let Some(task) = self.tasks.get_mut(idx) else {
+    pub fn resume_task(
+        &mut self,
+        pid: Pid,
+        start: Start,
+        scheduler: &mut Scheduler,
+        router: &crate::ipc::Router,
+    ) -> ResumeOutcome {
+        let Some(rec) = self.task(pid) else {
             return ResumeOutcome::TaskNotFound;
         };
-        if task.pending() == Some(Pending::Freeze) {
-            task.rec.set_pending(None);
-            return ResumeOutcome::Resumed;
+        // A start reads the task `Live` — and its starter's — under its process lock, around
+        // its thread hold: a kill claims in a hold of that lock, so nothing starts a task a
+        // funnel has; and a task that is no longer the caller's, or the process's, since the
+        // caller's look (an exit and a reap take no kernel lock) is not started or thawed.
+        let held = rec.process();
+        let (owned, thaws, starts) = match start {
+            Start::Child { by } => (held.life.authority(by.as_raw()).is_ok(), true, true),
+            Start::Member { of } => (member(&held, pid, of), true, false),
+            Start::Thread { by } => (held.life.authority(by.as_raw()).is_ok(), false, true),
+        };
+        if !owned {
+            return ResumeOutcome::TaskNotFound;
         }
-        if task.state != TaskState::Suspended {
-            return ResumeOutcome::NotSuspended;
+        if thaws {
+            let recv = crate::cap::Rights::RECV;
+            held.caps.each_endpoint_with(recv, |id| router.set_endpoint_frozen(id, false));
+            // One AMO: a freeze alone is withdrawn; a kill left beside it stays.
+            if rec.orders().withdraw_freeze() {
+                return ResumeOutcome::Resumed;
+            }
         }
-        let (rec, frozen_at) = (task.rec, task.frozen_at);
-        task.state = TaskState::Running;
+        let frozen_at = held.life.estate.frozen_at;
         // One hold of the thread lock (ADR-0102): thawed, and either still waiting — its wake
         // enqueues it — or enqueued here; a wake cannot fall between the two.
         let mut thread = rec.thread();
-        let was_frozen = core::mem::replace(&mut thread.frozen, false);
+        if starts {
+            thread.unstarted = false;
+        }
+        let was_frozen = thread.frozen;
+        if thaws {
+            thread.frozen = false;
+        }
+        if thread.frozen {
+            // Started in a frozen process: the thaw queues it.
+            return ResumeOutcome::Resumed;
+        }
+        if thread.unstarted || !thread.suspended {
+            return ResumeOutcome::NotSuspended;
+        }
+        thread.suspended = false;
         let mut kick = None;
         if !thread.is_blocked() {
             // A4/B: keep resume consistent with home CPU, affinity and online set.
@@ -330,13 +363,13 @@ impl TaskTable {
                 scheduler.enqueue_on_cpu(home_cpu, pid, thread.qos)
             {
                 thread.frozen = was_frozen;
-                drop(thread);
-                task.state = TaskState::Suspended;
+                thread.suspended = true;
                 return ResumeOutcome::EnqueueRejected;
             }
             kick = Some(home_cpu).filter(|cpu| *cpu != crate::smp::cpu_current_id());
         }
         drop(thread);
+        drop(held);
         if was_frozen {
             prove_freeze(pid, frozen_at);
         }

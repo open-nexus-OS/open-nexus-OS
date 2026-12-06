@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/core/idle.rs, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/own_deadlines.rs, source/kernel/neuron/src/core/trap/runtime.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/kernel/neuron/src/core/smp/runtime.rs, source/kernel/neuron/src/task/deadline_rule.rs, source/kernel/neuron/src/timer.rs, source/kernel/neuron/src/mm/pressure_endpoint.rs, source/kernel/neuron/src/task/wake.rs]
 contracts: [ADR-0052, RFC-0021]
-verified: 2026-12-01
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -41,12 +41,12 @@ A deadline belongs to the hart it was armed on: the hart that blocked the task, 
 `timer_set` (`Task::blocked_on`, `TimerState::arm_cpu`), armed its timer for it (`arm_wakeup`,
 ADR-0052) — wherever the task runs later. `trap/own_deadlines.rs` keeps each hart's floor: the
 earliest deadline of its blocked tasks and of its timer caps, a lower bound lowered by the block
-or the arm and set exact by the deadline walk and every timer pop or cancel. A thread blocks under
-no kernel lock, beside a walk, so each bound is two words (`sync/noted_bound.rs`): what waiters
+or the arm and set exact by the deadline walk and every timer pop or cancel. A thread blocks
+beside a walk, under no common lock, so each bound is two words (`sync/noted_bound.rs`): what waiters
 noted since the last walk began, and that walk's result — read as their minimum, a read beside a
 walk made again after it. A walk counts a wait still being prepared, and the block lowers its
 bound in the hold that makes the wait visible: no deadline is in neither word. Every idle hart
-delivers what is due on it without the kernel lock (`idle::deliver` → `trap::deliver_idle`,
+delivers what is due on it (`idle::deliver` → `trap::deliver_idle`,
 TASK-0330 P4): the deadline walk (one at a time; a hart that finds a walk running leaves the
 expiries to it), the fired timer caps, its device lines, interrupts masked; it looks again only
 if that delivered something, else it sleeps on its own floor (the gates are global lower bounds). The lock is left for a pick the record cannot start and, on the boot hart, a

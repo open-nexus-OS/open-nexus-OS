@@ -6,7 +6,7 @@ status: in_progress
 status_note: "recut 2026-10-06 to the end state; P0 seeded 2026-11-09 (W46), the phases after P0 are planned in the repo"
 owner: ["@kernel-team"]
 created: 2026-09-21
-updated: 2026-12-01
+updated: 2026-12-06
 subsystem: kernel
 kind: service
 novelty: variant
@@ -121,7 +121,7 @@ phases:
     note: "operator 2026-11-27: stopped at the time-box, QEMU probe re-baselined to 72 us (RFC-0096). CORRECTED twice on 2026-11-30: the report 'nothing big hidden' had explained only 19 of 66 us, and 'TLB flush ruled out' was invalid — the one-hart lane counts instructions (icount, 1 us = 500), it cannot see a flush. A traced call burst of the same shape (server not identified): about 33 000 instructions a round over some fifteen kernel entries and scheduler passes and about fifty lock takes; the call body took 23 locks, now 15"
   - id: P10
     story: "no kernel path takes a global lock: a process's exit, the telemetry syscall and the task table leave the kernel lock, the kernel lock and its guard are deleted, and every lock class has a budget the boot gate judges"
-    state: building
+    state: proving
     gate: "retired-name gate for KERNEL_LOCK and KernelGuard; board: KSELFTEST: lock budgets ok for every class at 8 harts; the smp8 lane part of test-all and test-all green"
     started: 2026-11-30
     note: "split from P4 on 2026-11-30; built whole, two board cycles, estimate P50 7 d / P85 11 d (operator 2026-11-30, design build/agents/architect-p10-kernel-lock-deletion-2026-11-30.md). Memory objects share one unranked lock (mm/vmo.rs), although P3's story says one per object: measured as class Object at 8 harts, a wait above 200 us makes the split per object part of P10. Older findings: the telemetry operation (by=48) formats its report under the lock, 21-36 ms on a two-hart boot (2026-11-11); exit (by=11) leads the holders at boot since 2026-11-27"

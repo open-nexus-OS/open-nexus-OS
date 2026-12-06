@@ -16,14 +16,14 @@
 //!     load one, and leaves it only by its own full flush while it runs on another space.
 //!   - Correctness-class IPIs: never throttled, never dropped (docs/
 //!     architecture/smp-ipi-rate-limiting.md §0).
-//!   - Responders ack lock-free from the S_SOFT trap (mailbox atomics +
-//!     sfence, no BKL). The vm_unmap SYSCALL initiates with the BKL DROPPED
-//!     (phased; a BKL-held ack wait tripped the 10ms budget gate at SMP≥2);
-//!     concurrent initiators are safe by construction — the epoch fetch_add
-//!     plus per-mailbox `fetch_max` coalesce, and an ack for a later epoch
+//!   - Responders ack lock-free from the S_SOFT trap (mailbox atomics + sfence). An initiator
+//!     waits for the acks with no lock held (RFC-0102: an unmap, the squeeze, the ASID
+//!     recycle; a lock held across the wait tripped the 10ms budget gate at SMP≥2).
+//!     Concurrent initiators are safe by construction — the
+//!     epoch fetch_add plus per-mailbox `fetch_max` coalesce, and an ack for a later epoch
 //!     satisfies every earlier one.
-//!   - A responder spinning to ACQUIRE the BKL keeps interrupt windows open
-//!     (sync::spin_irq acquisition contract), so it always acks.
+//!   - A hart spinning for a ranked lock answers its mailbox on every turn (`sync::ranked`),
+//!     so it always acks, whatever the lock's holder waits for.
 //!   - Fail-closed: a hart not acking within the time budget is a lost-IPI
 //!     kernel bug → panic (deterministic, never silent staleness).
 //!     ADR: docs/rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md
@@ -79,21 +79,17 @@ pub const ACT_TRAP: usize = 1;
 pub const ACT_PHASE_B_ZERO: usize = 2;
 pub const ACT_PHASE_B_COPY: usize = 3;
 pub const ACT_IDLE_LOOP: usize = 4;
-/// User-fault kill path stages: 0 dumped, 1 BKL acquired, 2 task released.
+/// The user-fault kill path, from its dump on (detail 0).
 pub const ACT_FAULT_KILL: usize = 5;
 
 /// Spinning for a lock (detail: the lock's address without its top byte) — until the take.
 pub const ACT_SPIN_WAIT: usize = 6;
 /// Waiting for shootdown acks (detail: the epoch) — until every waited hart acked.
 pub const ACT_TLB_WAIT: usize = 7;
-/// Waiting for the kernel lock (detail: what for — `lock_share`'s holder id) — until the take.
-pub const ACT_LOCK_WAIT: usize = 8;
-/// The idle loop under the kernel lock (detail: 1 taken, 2 picked or stolen, 3 dispatch,
-/// 4 deadline walk, 5 events, 6 witness, 7 a stashed line, 8 its own deadline).
-pub const ACT_IDLE_LOCKED: usize = 9;
+// 8 was the wait for the kernel lock, 9 the idle loop under it; there is none (TASK-0330 P10).
 /// Arming the timer (the firmware's call where the hart has no `stimecmp`).
 pub const ACT_TIMER_ARM: usize = 10;
-/// An unmap under the kernel lock (detail: 1 clear, 2 forget, 3 the object's reclaim).
+/// An unmap (detail: 1 the clear, shootdown and forget, 3 the object's reclaim).
 pub const ACT_UNMAP: usize = 11;
 /// Holding the timer table (detail: the operation, `timer.rs` `Op`: 1 alloc, 2 arm, 3 disarm,
 /// 4 free, 5 deliver, 6 owned, 7 free a process's, 8 forget an endpoint's, 9 count).
@@ -107,7 +103,7 @@ pub fn note_activity(cpu: CpuId, class: usize, detail: usize) {
 }
 
 /// This hart's tag for the length of a wait: set here, the tag before handed back for
-/// [`restore_activity`] when the wait ends — so a stall line (`KINIT: bkl stall`) reads what a
+/// [`restore_activity`] when the wait ends — so a stall line (`KINIT: lock stall`) reads what a
 /// hart waits for, and the tag it had is not lost to the wait.
 #[inline]
 pub fn swap_activity(class: usize, detail: usize) -> usize {
@@ -132,7 +128,7 @@ pub fn activity_of(cpu: usize) -> usize {
 /// under TCG, so a shootdown request waits at most that long per chunk.
 const UNLOCKED_CHUNK: usize = 64 * 1024;
 
-/// Phase-B `write_bytes` (BKL dropped, SIE=0 in trap context): a shootdown
+/// Phase-B `write_bytes` (no lock held, SIE=0 in trap context): a shootdown
 /// IPI cannot interrupt the memset, so a large VMO (a 4 MiB framebuffer)
 /// parked the requester for its whole duration and, with TCG scheduling
 /// jitter, past the ack budget — `tlb shootdown ack timeout` with the
@@ -206,8 +202,8 @@ impl Drop for NoAck {
     }
 }
 
-/// Responder side, called from the S_SOFT trap (LOCK-FREE — the initiator
-/// may hold the BKL while waiting). Flushes and acks any pending epoch.
+/// Responder side, called from the S_SOFT trap and from every lock spin (LOCK-FREE — it
+/// takes nothing an initiator could hold). Flushes and acks any pending epoch.
 pub fn poll_mailbox(cpu: CpuId) -> TlbPollOutcome {
     let Some(hart) = hart_state::of(cpu) else {
         return TlbPollOutcome::NoPending;
@@ -251,8 +247,7 @@ pub fn counts() -> (u64, u64, u64) {
 
 /// Initiator side: flushes locally, advances the epoch, requests a flush from
 /// every OTHER online hart (correctness IPI, unthrottled) and waits (bounded)
-/// for all acks. Callers typically hold the BKL (mm paths) — see the module
-/// invariants for why that is sanctioned.
+/// for all acks. Callers hold no lock (RFC-0102) — see the module invariants.
 pub fn shootdown_all() {
     ALL.fetch_add(1, Ordering::Relaxed);
     let _ = shootdown(None);
@@ -307,9 +302,9 @@ fn shootdown(space: Option<u32>) -> CpuSet {
             Some(if pending == 0 || pending == names { names } else { MIXED })
         });
         // Monotonic max: coalesce with a concurrent request. Concurrent
-        // initiators ARE possible: `vm_unmap` shoots down in phase B with the
-        // BKL dropped while a task exit (AS destroy / ASID recycle) shoots
-        // down under the BKL on another hart.
+        // initiators ARE possible: an unmap shoots down on one hart while a
+        // task exit (AS destroy / ASID recycle) shoots down on another — no
+        // lock orders them.
         hart.tlb_requested.fetch_max(epoch, Ordering::AcqRel);
     }
     if targets.is_empty() {
@@ -353,7 +348,7 @@ fn shootdown(space: Option<u32>) -> CpuSet {
                 // A waiting initiator is also a responder: with two
                 // concurrent initiators (see above) each waits for the
                 // other's ack, and neither takes a trap while spinning
-                // (BKL-held caller, or SIE=0 in a phase-B trap context) —
+                // (SIE=0 in every trap context) —
                 // the `hart=2 … activity=class1:0xd10` timeout: hart 2 in
                 // the fault-probe kill path (AS destroy shootdown) vs cpu0
                 // in a phase-B `vm_unmap` shootdown (2026-09-08).

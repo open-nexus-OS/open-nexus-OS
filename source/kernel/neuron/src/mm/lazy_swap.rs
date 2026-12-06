@@ -34,7 +34,7 @@ pub const EXPORT_VERSION: u32 = 1;
 pub const EXPORT_HEADER: usize = 8;
 /// An entry's head: `token: u64`, `ctr: u64`, `len: u16`, `pad: u16`.
 pub const ENTRY_HEAD: usize = 20;
-/// Records one export seals at most (the kernel lock is held for the batch).
+/// Records one export seals at most (one syscall's worth: its hart takes no interrupt meanwhile).
 pub const EXPORT_BATCH: usize = 16;
 /// The smallest buffer an export takes: the header and the largest entry.
 pub const EXPORT_MIN_BUF: usize = EXPORT_HEADER + entry_len(super::seal::MAX_SEALED);

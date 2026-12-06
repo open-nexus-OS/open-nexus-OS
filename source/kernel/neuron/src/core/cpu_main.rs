@@ -1,17 +1,17 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Per-CPU scheduler main loop (A3); how a picked task starts — the dispatch without
-//! the kernel lock (TASK-0363 P2 S3) and the context switch — is `dispatch.rs`
+//! CONTEXT: Per-CPU scheduler main loop (A3); how a picked task starts — the dispatch from its
+//! record (TASK-0363 P2 S3) and the context switch — is `dispatch.rs`
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: QEMU SMP proofs (smp exec cpuN ok, per-hart ticks, KGATE)
 //! PUBLIC API: cpu_main(), kmain_secondary(), stage_idle_reentry_frame()
-//! DEPENDS_ON: trap::KernelGuard (BKL), smp::HartLocal (resume staging), sched
+//! DEPENDS_ON: smp::HartLocal (resume staging), sched (the hart's own queues and their lock)
 //! INVARIANTS: no lock is ever held across a context switch (A2b: the frame is staged into
-//!   HartLocal — from the task's record without the BKL for a task picked from the own queue,
-//!   under the BKL otherwise — then the sret path reads only hart-local state); secondaries park
+//!   HartLocal from the picked task's record, then the sret path reads only hart-local
+//!   state); the loop takes no lock but its hart's queues' (ADR-0100); secondaries park
 //!   in WFI until smp::runtime_ready().
 //! ADR: docs/rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md,
 //!   docs/adr/0100-a-queued-task-is-the-hart-s-that-takes-it-the-dispatch-takes-no-kernel-lock.md
@@ -23,8 +23,8 @@ use crate::{sched::QosClass, types::CpuId};
 #[path = "dispatch.rs"]
 mod dispatch;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-use dispatch::{context_switch_to_task, dispatch_unlocked, note_first_user_dispatch};
-// A hart without a task: when its idle path takes the lock, how it sleeps, its timer's wakes.
+use dispatch::{context_switch_to_task, dispatch_unlocked, Dispatch};
+// A hart without a task: what it delivers, how it sleeps, its timer's wakes.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 #[path = "idle.rs"]
 pub(crate) mod idle;
@@ -79,13 +79,13 @@ pub(crate) fn stage_idle_reentry_frame(frame: &mut crate::trap::TrapFrame) {
     frame.sstatus = sstatus | SSTATUS_SPP | SSTATUS_SPIE;
 }
 
-/// Per-CPU scheduler main loop (A3): every schedule decision runs under the
-/// kernel BKL (`trap::KernelGuard`); the chosen task's frame is staged into
-/// this hart's `HartLocal` slot and the guard is dropped BEFORE the sret
-/// path runs. No lock is ever held across a context switch.
+/// Per-CPU scheduler main loop (A3): every schedule decision is one hold of this hart's run
+/// queues; the chosen task's frame is staged into this hart's `HartLocal` slot from its
+/// record, with nothing held, BEFORE the sret path runs. No lock is ever held across a
+/// context switch.
 ///
 /// Every hart delivers what is due on it while idle — the deadline walk, the timer caps, the
-/// lines — without the kernel lock (TASK-0330 P4, `idle::deliver`); the boot hart also carries
+/// lines (TASK-0330 P4, `idle::deliver`); the boot hart also carries
 /// the heartbeat, the watchdog, the liveness witness and memory pressure. WFI idle; woken by
 /// resched IPIs, its lines and its own timer.
 /// Iterations of the hart-speed loop: two instructions each, a few milliseconds once per hart.
@@ -200,9 +200,9 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
     loop {
         crate::sync::class_stats::mine().note_by(crate::lock_share::IDLE);
         if cpu.is_boot() {
-            // Watchdog backstop (~20ms): only fires if we can't even ACQUIRE the
-            // kernel lock to snapshot (e.g. a wedged BKL holder). The primary
-            // watchdog runs INSIDE the guard below at ~10ms and dumps the blocked
+            // Watchdog backstop (~20ms): only fires if the primary one never gets
+            // to snapshot (e.g. a lock holder wedged on this hart). The primary
+            // watchdog runs in `idle::watch` below at ~10ms and dumps the blocked
             // task set first, so a normal fleet-collapse gets a labeled snapshot.
             crate::liveness::check(crate::trap::default_tick_cycles() * 6);
         }
@@ -214,14 +214,23 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
             log_debug!(target: "kmain", "KMAIN: idle_loop iteration {}", count);
         }
 
+        // ADR-0085: a memory level or a swap notice this hart left pending — a reap's frees, a
+        // dead object's slots — goes out on its next turn here, before the pick, which may find
+        // the sink. Any hart's (TASK-0330 P10): one delivers at a time, and none is woken for it.
+        if crate::mm::pressure_endpoint::pending() {
+            if let Some((router, _)) = crate::trap::exit_objects() {
+                crate::mm::pressure_endpoint::dispatch(router);
+            }
+        }
+
         // TASK-0363 P2 S3: this hart's own queue first, without the kernel lock — the picked
         // task's frame, floating-point states and space come from its scheduling record, which
-        // this hart holds from the pick on. A task the record cannot dispatch goes to the locked
-        // path below, already picked (nothing is lost, nothing is picked twice).
+        // this hart holds from the pick on. A task the record cannot dispatch — no space, a frame
+        // that is not a user one — is put aside by the dispatch itself (`Dispatch::Skipped`).
         let fast = crate::trap::runtime_installed()
             .then(crate::sched::Scheduler::pick_here)
             .flatten()
-            .map(|pid| dispatch_unlocked(cpu, pid).ok_or(pid));
+            .map(|pid| (pid, dispatch_unlocked(cpu, pid)));
         // A8 steal, bounded and rate-gated per hart, with nothing of its own to run: under the
         // queue locks alone (TASK-0330 P4) — the stolen task is this hart's running task as a
         // picked one is, and is dispatched the same way.
@@ -231,13 +240,15 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
                 && crate::smp::steal_rate_gate(cpu, idle::now_ns(), STEAL_MIN_INTERVAL_NS))
             .then(|| crate::sched::Scheduler::steal_here(QosClass::PerfBurst))
             .flatten()
-            .map(|pid| dispatch_unlocked(cpu, pid).ok_or(pid))
+            .map(|pid| (pid, dispatch_unlocked(cpu, pid)))
         });
-        // The task the unlocked path picked or stole and its record could not start.
-        let pre_picked = fast.and_then(Result::err);
-        let attempt = if let Some(Ok(staged)) = fast {
+        let attempt = if let Some((_, Dispatch::Staged(staged))) = fast {
             Attempt::Switch(staged)
-        } else if pre_picked.is_none() && idle::deliver_due(cpu) && idle::deliver(cpu) {
+        } else if fast.is_some() {
+            // An order left for the picked task ran instead of it, or its record cannot start
+            // it and it was put aside: look again.
+            Attempt::Retry
+        } else if idle::deliver_due(cpu) && idle::deliver(cpu) {
             // TASK-0330 P4 (ADR-0102): nothing picked, something due — a deadline, a timer cap,
             // a stashed line, the boot hart's heartbeat — delivered without the kernel lock, each
             // part under its objects' own locks, interrupts masked; and it delivered something.
@@ -246,175 +257,12 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
             // 2 -> 859, board 2026-11-16T14-46-46). A delivery that found nothing falls through
             // to the sleep, whose arm is this hart's own floor (`idle::deliver`).
             Attempt::Retry
-        } else if !idle::lock_due(cpu, pre_picked.is_some()) {
-            // TASK-0363 P6/P4: nothing picked, nothing stolen, nothing due, and on the boot hart
-            // no pressure, no witness look, no stall — so no kernel lock: sleep.
-            Attempt::Idle
         } else {
-            // The idle loop's residual holds by what they are for (`KINIT: idle delivery`): the
-            // pick the record cannot dispatch, else the boot hart's stall, witness or pressure.
-            let holder = if pre_picked.is_some() {
-                crate::lock_share::IDLE
-            } else {
-                crate::lock_share::IDLE_DELIVER
-            };
-            let Ok(mut kernel) = crate::trap::KernelGuard::acquire_as(holder) else {
-                // Runtime not installed yet — nothing to schedule.
-                core::hint::spin_loop();
-                continue;
-            };
-            let (scheduler, tasks, router, spaces, timer, _, _, _) = kernel.parts();
-            // Where this hold stands, for a stall line (`KINIT: bkl stall`, `smp::tlb`'s tags).
-            let stage =
-                |n| crate::smp::tlb::note_activity(cpu, crate::smp::tlb::ACT_IDLE_LOCKED, n);
-            stage(1);
-
-            // Primary liveness watchdog (~10ms): we hold the guard, so name the
-            // blocked task set (who is parked on which endpoint/waitset/fence)
-            // before panicking — a fleet-collapse leaves a labeled snapshot for
-            // root-causing the lost-wakeup instead of a bare "no progress".
-            #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-            if cpu.is_boot() && crate::liveness::is_stalled(crate::trap::default_tick_cycles() * 3)
-            {
-                crate::liveness::dump_snapshot(tasks, timer.now());
-                panic!("watchdog: no progress");
-            }
-
-            // ADR-0085: a memory level or a swap notice for its sink — under the lock, which the
-            // idle loop takes for it alone (rare); before the pick, which may find the sink.
-            if cpu.is_boot() && crate::mm::pressure_endpoint::pending() {
-                crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
-            }
-
-            // The task the unlocked path picked or stole and could not start, else the own
-            // queue (a task that arrived since the look above).
-            let picked = pre_picked.or_else(|| scheduler.schedule_next());
-            stage(2);
-
-            // Bounded anomaly probe (A3 bring-up): a non-empty queue that
-            // schedule_next does not pick would prove an indexing mismatch.
-            #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-            if !cpu.is_boot() && picked.is_none() {
-                let qlen: usize =
-                    [QosClass::Idle, QosClass::Normal, QosClass::Interactive, QosClass::PerfBurst]
-                        .iter()
-                        .map(|q| scheduler.selftest_queue_len(cpu, *q))
-                        .sum();
-                if qlen > 0 {
-                    static PICK_MISS_LOGGED: core::sync::atomic::AtomicUsize =
-                        core::sync::atomic::AtomicUsize::new(0);
-                    if PICK_MISS_LOGGED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 3 {
-                        log_error!(
-                            target: "smp",
-                            "KINIT: cpu{} pick-miss qlen={} (tp_cpu={})",
-                            cpu.as_index(),
-                            qlen,
-                            crate::smp::cpu_current_id().as_index()
-                        );
-                    }
-                }
-            }
-
-            if let Some(next_pid) = picked {
-                tasks.set_current(next_pid);
-
-                // Bounded bring-up diagnostic: first picks on a secondary,
-                // with every validation input visible.
-                #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-                if !cpu.is_boot() {
-                    static SEC_PICK_LOGGED: core::sync::atomic::AtomicUsize =
-                        core::sync::atomic::AtomicUsize::new(0);
-                    if SEC_PICK_LOGGED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 3 {
-                        let (has_as, sstatus, sepc) = tasks
-                            .task(next_pid)
-                            .map(|t| {
-                                (t.address_space().is_some(), t.frame().sstatus, t.frame().sepc)
-                            })
-                            .unwrap_or((false, 0, 0));
-                        log_info!(
-                            target: "smp",
-                            "KINIT: cpu{} pick pid={} as={} sstatus=0x{:x} sepc=0x{:x}",
-                            cpu.as_index(),
-                            next_pid,
-                            has_as,
-                            sstatus,
-                            sepc
-                        );
-                    }
-                }
-
-                match tasks.task(next_pid) {
-                    None => Attempt::Retry,
-                    Some(task) => {
-                        const SSTATUS_SPP: usize = 1 << 8;
-                        let frame = task.frame();
-                        let is_umode = (frame.sstatus & SSTATUS_SPP) == 0;
-                        let is_user_addr = !crate::phys::is_kernel_va(frame.sepc);
-                        match task.address_space() {
-                            Some(handle) if is_umode && is_user_addr => {
-                                if count < 10 {
-                                    log_debug!(
-                                        target: "kmain",
-                                        "KMAIN: switch to U-mode pid={} sepc=0x{:x} sp=0x{:x}",
-                                        next_pid,
-                                        frame.sepc,
-                                        frame.x[2]
-                                    );
-                                }
-                                stage(3);
-                                let staged = crate::smp::hart_local_stage_resume(cpu, frame);
-                                if spaces.activate(handle).is_err() {
-                                    log_error!(
-                                        target: "kmain",
-                                        "KMAIN: AS activate failed pid={}",
-                                        next_pid
-                                    );
-                                    Attempt::Retry
-                                } else {
-                                    crate::smp::record_user_dispatch(cpu);
-                                    note_first_user_dispatch(cpu);
-                                    Attempt::Switch(staged)
-                                }
-                            }
-                            Some(_) => {
-                                if count < 10 {
-                                    log_debug!(
-                                        target: "kmain",
-                                        "KMAIN: skip non-user task pid={} (SPP/sepc)",
-                                        next_pid
-                                    );
-                                }
-                                Attempt::Retry
-                            }
-                            None => {
-                                if count < 10 {
-                                    log_debug!(
-                                        target: "kmain",
-                                        "KMAIN: skip kernel task pid={} (no AS)",
-                                        next_pid
-                                    );
-                                }
-                                Attempt::Retry
-                            }
-                        }
-                    }
-                }
-            } else {
-                // Nothing picked: only the boot hart's own reasons took the lock (a pre-pick is
-                // always picked). TASK-0324 P5-a liveness witness (ADR-0062): the watchdog above
-                // measures the PROGRESS EPOCH, which every trap bumps — a timer tick included — so
-                // it cannot tell a wedged fleet from one that waits quietly. This check names the
-                // wedge: no task dispatched since the last sample, every online hart idle, and at
-                // least one task blocked. Asked for by the delivery's atomic sample
-                // (`idle::deliver`); once per boot, FAIL-shaped so the harness gate fails the lane.
-                stage(4);
-                if idle::take_witness() {
-                    crate::liveness::quiet_stall_witness(cpu, tasks, timer.now());
-                }
-                // Look again: the pressure dispatch may have woken a task homed here.
-                Attempt::Retry
-            }
-        }; // BKL guard drops HERE — before any context switch (A2b invariant).
+            // TASK-0363 P6/P4: nothing picked, nothing stolen, nothing due: sleep — after the
+            // boot hart's own looks, which take no lock either (TASK-0330 P10).
+            idle::watch(cpu);
+            Attempt::Idle
+        };
 
         match attempt {
             Attempt::Switch(frame_ptr) => {
@@ -446,7 +294,7 @@ pub(crate) fn cpu_main(cpu: CpuId) -> ! {
             Attempt::Idle => {
                 crate::smp::tlb::note_activity(cpu, crate::smp::tlb::ACT_IDLE_LOOP, 0);
                 // WFI, not spinning: also what keeps QEMU vCPUs parked instead of burning quanta
-                // on the BKL. The boot hart sleeps like the others (TASK-0363 P4).
+                // on a lock. The boot hart sleeps like the others (TASK-0363 P4).
                 idle::sleep(cpu);
             }
         }
@@ -476,7 +324,7 @@ pub(crate) fn kmain_secondary(cpu: CpuId, stack_top: usize) -> ! {
     }
 
     // Parked until the boot hart finishes selftests + init spawn: that phase
-    // mutates kernel state through kmain's direct borrows (not the BKL), so
+    // mutates kernel state through kmain's direct borrows (no lock), so
     // secondaries must not schedule yet. S_SOFT resched evidence and the A2
     // lock-ping selftest stay serviceable while parked. Park in WFI (not a
     // hot spin): under icount/TCG a spinning vCPU steals whole scheduler

@@ -16,7 +16,7 @@
 //! TEST_COVERAGE: QEMU lanes: `SELFTEST: wait deadline ok`, `KSELFTEST: timer cap …`,
 //!   `SELFTEST: timed coalesce ok`, `KSELFTEST: irq off boot hart ok`, the input chain, the
 //!   rank-check lane; the walk's rules on the host (`sync::noted_bound`)
-//! INVARIANTS: interrupts stay masked throughout, as inside the kernel lock, since an S-mode
+//! INVARIANTS: interrupts stay masked throughout, as in every trap context, since an S-mode
 //!   interrupt on this hart would find its own walk or stash take half done; no ranked lock is
 //!   held at the entry or left held at the return
 //! ADR: docs/adr/0102-a-thread-blocks-in-two-steps-and-a-waker-never-waits-ipc-leaves-the-kernel-lock.md

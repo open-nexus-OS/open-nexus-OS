@@ -46,7 +46,11 @@ pub(super) fn uart_print_exc(scause: usize, sepc: usize, stval: usize) {
 }
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-pub(super) fn dump_user_stack_for_task(task: &task::Task, spaces: &AddressSpaceManager, sp: usize) {
+pub(super) fn dump_user_stack_for_task(
+    task: &crate::sched::record::Record,
+    spaces: &AddressSpaceManager,
+    sp: usize,
+) {
     const STACK_WORDS: usize = 8;
     if sp == 0 {
         return;
@@ -101,35 +105,31 @@ const INTERRUPT_FLAG: usize = usize::MAX - (usize::MAX >> 1);
 /// The saved-frame + user-stack snapshot of the faulting task (moved out of
 /// the handler for the module-size ratchet; folded in interactive boots).
 pub(super) fn dump_task_frame_snapshot(sp: usize) {
-    if let Ok(handles) = runtime_kernel_handles_diagnostic() {
-        unsafe {
-            let tasks = handles.tasks.as_ref();
-            let spaces = handles.spaces.as_ref();
-            let current_pid = tasks.current_pid();
-            if let Some(task) = tasks.task(current_pid) {
-                dump_user_stack_for_task(task, spaces, sp);
-                let tf = task.frame();
-                let write_field = |label: &[u8], value: usize| {
-                    let write_byte = crate::hal::platform::console_write_byte;
-                    for &b in b"[USER-PF] task " {
-                        write_byte(b);
-                    }
-                    for &b in label {
-                        write_byte(b);
-                    }
-                    for &b in b"=0x" {
-                        write_byte(b);
-                    }
-                    for shift in (0..16).rev() {
-                        let nibble = ((value >> (shift * 4)) & 0xf) as u8;
-                        let ch = if nibble < 10 { b'0' + nibble } else { b'a' + (nibble - 10) };
-                        write_byte(ch);
-                    }
-                    write_byte(b'\n');
-                };
-                write_field(b"sepc", tf.sepc);
-                write_field(b"sp", tf.x[2]);
-            }
+    if let Some((_, tables)) = super::ipc_entry::exit_objects() {
+        let tasks = task::TaskTable::facade();
+        if let Some(task) = tasks.task(tasks.current_pid()) {
+            dump_user_stack_for_task(task, tables.address_spaces, sp);
+            let tf = task.frame();
+            let write_field = |label: &[u8], value: usize| {
+                let write_byte = crate::hal::platform::console_write_byte;
+                for &b in b"[USER-PF] task " {
+                    write_byte(b);
+                }
+                for &b in label {
+                    write_byte(b);
+                }
+                for &b in b"=0x" {
+                    write_byte(b);
+                }
+                for shift in (0..16).rev() {
+                    let nibble = ((value >> (shift * 4)) & 0xf) as u8;
+                    let ch = if nibble < 10 { b'0' + nibble } else { b'a' + (nibble - 10) };
+                    write_byte(ch);
+                }
+                write_byte(b'\n');
+            };
+            write_field(b"sepc", tf.sepc);
+            write_field(b"sp", tf.x[2]);
         }
     }
 }
@@ -366,10 +366,10 @@ pub fn user_fault_report() -> (u32, u64, u64) {
     )
 }
 
-/// A step of the fault path that held the kernel lock for more than 10 ms names itself (the
-/// first few): `KINIT: fault long step=<fill|pressure|exit> us= pid= va=` — which part of a
-/// fault a `KINIT: bkl long hold … by=83` was.
-fn note_long_step(step: &str, t0: u64, pid: u32, va: usize) {
+/// A step of the fault path that ran for more than 10 ms names itself (the first few):
+/// `KINIT: fault long step=<fill|pressure|exit> us= pid= va=` — which part of a fault held
+/// its hart that long (a lock it held past its budget is `KINIT: lock long hold … by=83`).
+pub(super) fn note_long_step(step: &str, t0: u64, pid: u32, va: usize) {
     let ticks = crate::arch::riscv::read_time().wrapping_sub(t0);
     if ticks <= crate::hal::platform::ns_to_ticks(10_000_000) {
         return;
@@ -388,88 +388,23 @@ fn note_long_step(step: &str, t0: u64, pid: u32, va: usize) {
 }
 
 /// A U-mode page fault (`exc` 12/13/15 at `stval`) on a lazy page is a missing page, not an
-/// error (ADR-0077): commit and map it — without the kernel lock when it is only that
-/// (`fault_entry`), under it otherwise — and resume the instruction. `true`
-/// = filled (or spurious) — the trap returns to the same `sepc`; `false` = a real fault, the
-/// caller reports and kills as before. No frame for the page is named here, then killed.
+/// error (ADR-0077): commit and map it, with the thread's own space held and no kernel lock
+/// (`fault_entry`), and resume the instruction. `true` = `frame` is what the trap returns to
+/// (the same `sepc`, or the hart's loop when the thread parked on a swapped page); `false` = a
+/// real fault, the caller reports and kills as before.
 pub(super) fn fill_user_fault(frame: &mut TrapFrame, exc: usize, stval: usize) -> bool {
     use crate::lazy::Access;
-    use crate::mm::populate::FillError;
     let access = match exc {
         12 => Access::Execute,
         13 => Access::Read,
         15 => Access::Write,
         _ => return false,
     };
-    // TASK-0330 P3: a missing lazy page is filled with the thread's own space held and nothing
-    // else. A watermark that fill crossed is delivered by a holder of the kernel lock (ADR-0085).
-    if super::fault_entry::serve(stval, access) {
-        if crate::mm::pressure_endpoint::pending() {
-            if let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::FAULT) {
-                let (scheduler, tasks, router, ..) = kernel.parts();
-                crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
-            }
-        }
-        return true;
-    }
-    // U-mode fault → this hart holds no BKL; safe to acquire.
-    let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::FAULT) else { return false };
-    let (scheduler, tasks, router, spaces, _timer, hart_timers, waitsets, fences) = kernel.parts();
-    let pid = tasks.current_pid();
-    let Some(handle) = tasks.current_task().address_space() else { return false };
-    let mut parked = false;
-    let fill_t0 = crate::arch::riscv::read_time();
-    // The space is held to look and to install, not while the page is made.
-    let fill = crate::mm::populate::fill_unheld(spaces, handle, stval, access);
-    note_long_step("fill", fill_t0, pid.as_raw(), stval);
-    let filled = match fill {
-        Ok(()) => true,
-        Err(FillError::Exhausted) => {
-            log_error!(target: "mm", "KINIT: vm commit exhausted (pid={} va=0x{:x})", pid.as_raw(), stval);
-            false
-        }
-        Err(FillError::Violation(_)) => false,
-        // ADR-0087: `MM: FAIL inflate (…)` named it; the page is never mapped with wrong bytes.
-        Err(FillError::Damaged) => false,
-        // ADR-0088: the page is on the pager's disk — the thread parks until it is back (its
-        // instruction re-executes then); without a pager it can never come back: a real fault.
-        Err(FillError::PageIn { token, slot }) => {
-            parked = crate::mm::swap::ask(token, slot);
-            if parked {
-                if let Some(task) = tasks.task_mut(pid) {
-                    *task.frame_mut() = *frame;
-                }
-                tasks.block_current(crate::task::BlockReason::PageIn { token }, scheduler);
-            }
-            parked
-        }
-    };
-    // ADR-0085: the page this fill committed may have crossed a watermark — the sink hears it
-    // on this trap, with the trap's exclusive borrows (and the pager its page-in request).
-    if crate::mm::pressure_endpoint::pending() {
-        let t0 = crate::arch::riscv::read_time();
-        crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
-        note_long_step("pressure", t0, pid.as_raw(), stval);
-    }
-    if parked {
-        super::pending::switch_to_next(
-            frame,
-            tasks,
-            router,
-            scheduler,
-            spaces,
-            hart_timers,
-            waitsets,
-            fences,
-        );
-    }
-    filled
+    super::fault_entry::serve(frame, stval, access)
 }
 
-/// Fail-fast for a U-mode fault: kill the offending task (leaving it alive
-/// would be an infinite fault storm that blocks boot markers), then pick the
-/// next runnable task for the trap epilogue — or, with nothing runnable on
-/// this hart, stage the hart's own idle re-entry frame.
+/// Fail-fast for a U-mode fault: kill the offending task (leaving it alive would be an
+/// infinite fault storm that blocks boot markers) and send this hart into its scheduler loop.
 pub(super) fn kill_faulting_user_task(frame: &mut TrapFrame) {
     // Fail-fast: kill the offending user task (leaving it alive = an
     // infinite fault storm that blocks boot markers) → back to sched.
@@ -478,100 +413,25 @@ pub(super) fn kill_faulting_user_task(frame: &mut TrapFrame) {
         crate::smp::tlb::ACT_FAULT_KILL,
         0,
     );
-    if let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::FAULT) {
-        crate::smp::tlb::note_activity(
-            crate::smp::cpu_current_id(),
-            crate::smp::tlb::ACT_FAULT_KILL,
-            1,
-        );
-        // U-mode fault → this hart holds no BKL; safe to acquire.
-        {
-            let (scheduler, tasks, router, spaces, _timer, hart_timers, waitsets, fences) =
-                kernel.parts();
-
-            // Kill the faulting task (never scheduled again). RFC-0005
-            // lifecycle: close its endpoints + wake any blocked peers.
-            let doomed = tasks.current_pid();
-            let exit_t0 = crate::arch::riscv::read_time();
-            let waiters = router.close_endpoints_for_owner(doomed.as_raw());
-            for pid in waiters {
-                match tasks.wake(crate::types::Pid::from_raw(pid), scheduler) {
-                    crate::task::WakeOutcome::Woken
-                    | crate::task::WakeOutcome::WokenNoopSelftest
-                    | crate::task::WakeOutcome::TaskNotBlocked
-                    | crate::task::WakeOutcome::TaskNotFound
-                    | crate::task::WakeOutcome::EnqueueRejected => {}
-                }
-            }
-            router.remove_waiter_from_all(doomed.as_raw());
-            // The exit funnel also wakes a parent parked in `wait` for this child (a kernel
-            // kill must wake it like `sys_exit` does; masked until blocking syscalls stopped
-            // self-waking — init in `wait` for the supervised fault-probe stayed parked
-            // forever, 2026-09-08).
-            crate::syscall::api::exit_current_faulted(
-                tasks,
-                router,
-                scheduler,
-                crate::syscall::api::ExitTables {
-                    hart_timers,
-                    waitsets,
-                    fences,
-                    address_spaces: spaces,
-                },
-                frame.scause as u8,
-            );
-            crate::smp::tlb::note_activity(
-                crate::smp::cpu_current_id(),
-                crate::smp::tlb::ACT_FAULT_KILL,
-                2,
-            );
-            scheduler.purge(doomed);
-            scheduler.finish_current();
-            note_long_step("exit", exit_t0, doomed.as_raw(), frame.sepc);
-
-            // Select a runnable task and switch to it (bounded attempts to avoid loops).
-            for _ in 0..8 {
-                let Some(next) = scheduler.schedule_next() else {
-                    break;
-                };
-                let next_pid = next;
-                tasks.set_current(next_pid);
-
-                #[cfg(not(feature = "selftest_no_satp"))]
-                {
-                    let as_handle = tasks.task(next_pid).and_then(|t| t.address_space());
-                    if let Some(handle) = as_handle {
-                        if spaces.activate(handle).is_err() {
-                            // Fail-fast: this task cannot be resumed.
-                            let doomed = tasks.current_pid();
-                            crate::syscall::api::exit_current_killed(
-                                tasks,
-                                router,
-                                scheduler,
-                                crate::syscall::api::ExitTables {
-                                    hart_timers,
-                                    waitsets,
-                                    fences,
-                                    address_spaces: spaces,
-                                },
-                            );
-                            scheduler.purge(doomed);
-                            scheduler.finish_current();
-                            continue;
-                        }
-                    }
-                }
-
-                if let Some(task) = tasks.task(next_pid) {
-                    *frame = *task.frame();
-                    return;
-                }
-            }
-
-            // Nothing runnable on this hart: it leaves the dead task's space and re-enters
-            // its own scheduler loop.
-            super::pending::park_hart(frame, tasks, spaces);
-        }
-    }
-    // Otherwise: runtime handles unavailable — stop here.
+    // TASK-0330 P10: a task its record carries dies with no kernel lock — the one exit funnel
+    // (endpoints closed, peers and the parent woken, each object under its own lock), and
+    // this hart, off the dead task's space, returns into its loop. Nothing of the task is
+    // touched after the funnel: its exit is published, and its parent may have reaped it.
+    let (Some(_), Some((router, tables))) =
+        (super::leave::interrupted(), super::ipc_entry::exit_objects())
+    else {
+        // User mode is entered from a hart's scheduler loop alone, with its task current: a
+        // user fault that finds neither would return into the same fault for ever.
+        panic!("user fault on a hart that runs no task");
+    };
+    let (doomed, exit_t0) = (crate::sched::runs_here(), crate::arch::riscv::read_time());
+    crate::syscall::api::exit_current_faulted(
+        &mut crate::task::TaskTable::facade(),
+        router,
+        &mut Scheduler::unlocked(),
+        tables,
+        frame.scause as u8,
+    );
+    note_long_step("exit", exit_t0, doomed.as_raw(), frame.sepc);
+    super::leave::leave(frame);
 }

@@ -73,10 +73,15 @@ pub fn record_lazy(
     })
 }
 
-/// Marks the exact region `(va, len)` as going (`VaSpace::begin_unmap`): still recorded, still
-/// counted at its object — its frames stay until the forget.
+/// Marks the exact region `(va, len)` as unsettled (`VaSpace::begin_unmap`): still recorded,
+/// still counted at its object — its frames stay until the forget.
 pub fn begin_unmap(space: &mut AddressSpace, va: usize, len: usize) -> Result<VaRegion, VaError> {
     space.regions_mut().0.begin_unmap(va, len)
+}
+
+/// The region `(va, len)` a map recorded unsettled has all its leaves (`VaSpace::settle`).
+pub fn settle(space: &mut AddressSpace, va: usize, len: usize) -> Result<(), VaError> {
+    space.regions_mut().0.settle(va, len)
 }
 
 /// Forgets the exact region `(va, len)` and gives its object's count back.

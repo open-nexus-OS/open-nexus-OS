@@ -5,7 +5,7 @@
 //! structure ratchet, TASK-0330 P3). `commit` is the whole answer — a committed page's frame, an
 //! absent page zeroed and entered, a squeezed page inflated, a swapped one refused with what to
 //! wait for. `commit_fresh` is the part a fault runs with no lock held at all: an absent page
-//! becomes a zeroed frame, anything else is left to the locked path. The frame is taken and
+//! becomes a zeroed frame, anything else is left to the whole path. The frame is taken and
 //! zeroed outside the table lock in both; the entry under it decides between two harts that
 //! commit the same page — the second frees its frame and uses the first's.
 //! OWNERS: @kernel-mm-team
@@ -54,7 +54,7 @@ pub fn commit(id: VmoId, index: usize) -> Result<usize, VmoError> {
 
 /// Page `index` of `id` has a frame, or gets a zeroed one now — for a caller that holds no
 /// lock at all (`populate::fill_free`). `false`: the page is a record or swapped, the object
-/// is gone, or no frame was to be had — all of them the locked path's to act on.
+/// is gone, or no frame was to be had — all of them the whole path's to act on (`commit`).
 pub fn commit_fresh(id: VmoId, index: usize) -> bool {
     let looked = with(id, |o| {
         let pages = o.lazy.as_ref()?;

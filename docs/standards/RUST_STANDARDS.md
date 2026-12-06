@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [config/rustfmt.toml, rust-toolchain.toml, justfile, tools/arch-check, config/loc-baseline.txt]
 contracts: [RFC-0009, ADR-0017, ADR-0051]
-verified: 2026-11-27
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -75,8 +75,8 @@ changed feature path or an unfinished refactor.
   glue. Keep the block small, convert to safe types at once.
 - Every `unsafe` block carries a `// SAFETY:` comment naming the invariant.
 - No `unsafe impl Send/Sync` without a written argument: what is shared, why it is safe, what
-  enforces it. Real example: `KernelHandles` in `source/kernel/neuron/src/core/trap/runtime.rs`
-  (every mutable use goes through the BKL guard) with `static_assertions::assert_impl_all!`.
+  enforces it. Real example: `Objects` in `source/kernel/neuron/src/core/trap/ipc_entry.rs`
+  (the kernel's tables, installed once at boot; each guards its own state with ranked locks).
 
 ## 6. Errors and panics
 

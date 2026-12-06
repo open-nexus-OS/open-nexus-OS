@@ -15,6 +15,8 @@
     (death is an event: the parent's death endpoint carries an ordered kill like any exit),
     `docs/adr/0080-…` (a process runs from a sealed image: where `killable` is set)
 
+> **Amendment 2026-12-05 (TASK-0330 P10, ADR-0104):** an order is a bit in the task's order word, set by one atomic instruction — a kill is never lost and never downgraded by a freeze — and is run by the task's own hart at its next entry into the kernel, on the task's record and its objects' locks; the parent's authority is checked under the process locks (parent before child).
+
 ## Context
 
 Before 6d a task was the only unit the kernel knew. `task_resume` enqueued ANY pid (no parent

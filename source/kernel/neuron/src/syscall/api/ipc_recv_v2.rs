@@ -5,8 +5,8 @@
 //! returns the sender's kernel-derived service identity, via a versioned
 //! descriptor that dodges the a0-a5 register limit. Split out of `ipc_msg.rs`
 //! (RFC-0079, module-size ratchet). One body over `ipc_ctx::Ipc` (TASK-0330 P2,
-//! ADR-0102): the trap's entry runs it before the kernel lock, the table's entry
-//! under it after committing the pages the descriptor names.
+//! ADR-0102): the trap's entry runs it, the table's handler runs it after
+//! committing the pages the descriptor names.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable

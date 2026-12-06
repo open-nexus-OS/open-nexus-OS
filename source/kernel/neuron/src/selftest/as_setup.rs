@@ -38,7 +38,7 @@ pub(super) fn map_slot_at(
     len: usize,
     flags: PageFlags,
 ) {
-    let cap = ctx.tasks.bootstrap_mut().caps_mut().get(slot).expect("selftest vmo cap");
+    let cap = ctx.tasks.bootstrap().caps().get(slot).expect("selftest vmo cap");
     let CapabilityKind::Vmo { id, .. } = cap.kind else {
         panic!("selftest slot {} holds no VMO", slot);
     };
@@ -97,6 +97,7 @@ pub(super) fn spawn_kernel_task(ctx: &mut api::Context<'_>, entry: usize) -> Opt
             ctx.address_spaces,
         )
         .ok()?;
-    let _ = ctx.tasks.resume_task(pid, ctx.scheduler);
+    let start = crate::task::process::Start::Child { by: parent };
+    let _ = ctx.tasks.resume_task(pid, start, ctx.scheduler, ctx.router);
     Some(pid.as_index())
 }

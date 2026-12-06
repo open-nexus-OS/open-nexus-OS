@@ -102,7 +102,7 @@ struct AlignedPage([u8; PAGE_SIZE]);
 static mut CHILD_DATA_PAGE: AlignedPage = AlignedPage([0; PAGE_SIZE]);
 
 // Must match the boot-stack budget (kernel.ld note): the selftest phase runs
-// deep kernel paths (spawn/exit, KernelGuard frames) on this stack, and the
+// deep kernel paths (spawn/exit, the syscall table's handlers) on this stack, and the
 // "guard" below it is symbolically reserved but MAPPED .bss — an overflow
 // silently corrupts .sbss statics (locks/atomics) and hangs without output,
 // flipping with unrelated code-size changes. 32 KiB was measured too small.
@@ -208,7 +208,7 @@ fn ensure_data_cap(tasks: &mut TaskTable) {
     // its high alias, the object carries the frame, the pool never sees it.
     let base = crate::phys::virt_to_phys(ptr);
     let (_, cap) = crate::mm::vmo::adopt_fixed(base, PAGE_SIZE).expect("data page object");
-    let mut caps = tasks.bootstrap_mut().caps_mut();
+    let mut caps = tasks.bootstrap().caps();
     // Reserve bootstrap cap slots:
     // - slot 0: bootstrap endpoint
     // - slot 1: free for PID 0 (init-lite receives the EndpointFactory there)
@@ -253,8 +253,7 @@ fn run_address_space_selftests(ctx: &mut Context<'_>) {
             table
                 .dispatch(SYSCALL_VMO_CREATE, &mut sys_ctx, &vmo_create_args)
                 .expect("vmo_create syscall");
-            let cap =
-                sys_ctx.tasks.bootstrap_mut().caps_mut().get(VMO_SLOT).expect("vmo cap present");
+            let cap = sys_ctx.tasks.bootstrap().caps().get(VMO_SLOT).expect("vmo cap present");
             let (id, len) = match cap.kind {
                 CapabilityKind::Vmo { id, len } => (id, len),
                 _ => panic!("unexpected cap kind"),
@@ -424,7 +423,7 @@ fn run_address_space_selftests(ctx: &mut Context<'_>) {
                 unsafe {
                     sstatus::clear_sum();
                 }
-                if let Some(khandle) = ctx.tasks.bootstrap_mut().address_space {
+                if let Some(khandle) = ctx.tasks.bootstrap().address_space() {
                     let _ = ctx.address_spaces.activate(khandle);
                 }
                 // Mark spawn success and run W^X negative test early, then return
@@ -454,7 +453,7 @@ fn run_address_space_selftests(ctx: &mut Context<'_>) {
                     sstatus::clear_sum();
                 }
                 // Reactivate the kernel/bootstrap address space for further tests.
-                if let Some(khandle) = ctx.tasks.bootstrap_mut().address_space {
+                if let Some(khandle) = ctx.tasks.bootstrap().address_space() {
                     let _ = ctx.address_spaces.activate(khandle);
                 }
             }
@@ -1459,7 +1458,7 @@ fn run_smp_selftests(ctx: &mut Context<'_>) {
         crate::topology::clusters()
     );
 
-    // A2: two-hart lock ping — proves SpinIrqLock mutual exclusion across
+    // A2: two-hart lock ping — proves the ranked lock's mutual exclusion across
     // real harts with an exact-count result (no timing assertion).
     {
         const PING_ROUNDS: usize = 1000;
@@ -1676,7 +1675,8 @@ fn spawn_init_process(ctx: &mut Context<'_>) {
     }
     // Init-lite must run immediately (it's the OS entry point, not a service).
     // (init-lite QoS stays Normal until boot P1 raises the display path to Interactive.)
-    let _ = sys_ctx.tasks.resume_task(init_pid_typed, sys_ctx.scheduler);
+    let start = crate::task::process::Start::Child { by: sys_ctx.tasks.current_pid() };
+    let _ = sys_ctx.tasks.resume_task(init_pid_typed, start, sys_ctx.scheduler, sys_ctx.router);
 
     log_info!(target: "selftest", "KSELFTEST: init spawned successfully");
     log_info!(target: "selftest", "KSELFTEST: returning to idle loop for scheduling");

@@ -1,77 +1,24 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Declarative soft-realtime kernel latency budgets + the per-boot
-//! accounting the `KSELFTEST: bkl budget` gate reads. THE SSOT for "how long
-//! may anything wait for / hold the BKL": the values are asserted by the
-//! boot gate, so a regression fails the marker instead of surfacing as mouse
-//! lag. Tightened as the lock split lands (P2).
+//! CONTEXT: the kernel's latency instruments that are no lock class's own: a syscall that ran
+//! long names itself (`KINIT: long call`), a ranked lock that stalls names its holder
+//! (`KINIT: lock stall`, counted for the window's line), and the attribution of the deadline
+//! walk, the wake's enqueue and the cross-hart wake IPI. What a lock may cost is judged per
+//! class (`sync::lock_budget`, `KSELFTEST: lock budgets`); there is no kernel lock to budget
+//! (TASK-0330 P10). `reset` begins a window for every windowed instrument at once.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: QEMU marker `KSELFTEST: bkl budget ok` (smp gate); the accounting itself
-//!   (window rule, units, report) on the host in `crate::lock_stats`
+//! TEST_COVERAGE: the lines on every QEMU lane's console; the window rule and the units on the
+//!   host in the instruments' own modules (`sched::ready_stats`, `sync::class_stats`)
 //! ADR: docs/adr/0046-deterministic-parallel-compute-workpool.md
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// Max time any hart may SPIN waiting for the BKL (µs), measured under
-/// MTTCG emulation. Post-P2 calibration: phased vmo/exec + the lock-free
-/// syscall class + cpu0 right-of-way brought the boot maximum from 90.8ms to
-/// ~6ms; 8ms is that plus margin. Under the ~50x MTTCG cost factor this
-/// corresponds to roughly <=160µs on target hardware — well inside a 16ms
-/// frame budget. Any regression toward a >10ms convoy fails the gate.
-/// Calibrated against run-to-run MTTCG + host jitter (healthy steady-state
-/// runs scatter 3-22ms max across boots; the pre-P2 regression class sat at
-/// 82-106ms with 4-5 >10ms convoys EVERY run). The gate targets the CLASS.
-pub const BKL_WAIT_BUDGET_US: u64 = 40_000;
-
-/// Convoy-frequency bound: healthy boots show 0-3 waits >10ms; the
-/// regression class showed 4-5 EVERY run on top of a 90ms max.
-pub const BKL_GT10MS_BUDGET: usize = 4;
-
-/// Max time a single ecall may HOLD the BKL (ms) under MTTCG. Post-P2: the
-/// worst holders (vmo_create zeroing 90ms, exec ELF copy 22ms, debug_write
-/// 3ms) are phased/lock-free; remaining scheduler/teardown ops peak at ~3ms.
-pub const ECALL_HOLD_BUDGET_MS: u64 = 10;
-
 /// Timer ticks per µs, from the tree's timebase (10 on QEMU virt, 24 on the board).
 pub fn ticks_per_us() -> u64 {
     crate::hal::platform::ticks_per_us()
-}
-
-/// One wait for the lock that began at `t0` (the accounting lives in `crate::lock_stats`:
-/// written on EVERY acquire and ecall with relaxed atomics, read by the boot-end gate).
-#[inline]
-pub fn record_bkl_wait(t0: u64, ticks: u64) {
-    crate::lock_stats::record_wait(t0, ticks, ticks_per_us());
-}
-
-/// A wait of the convoy class (above 10 ms) names its hart, what it wanted the lock for, how
-/// long it stood back for CPU 0's right of way and how often the lock changed hands meanwhile:
-/// passed over many times is a lock that is not fair, passed over by one holder is that
-/// holder's hold (`bkl long hold`), by none is a hart that did not run (the first few; the
-/// gate judges the maximum).
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-/// The long waits and holds named so far in this window (the first twelve of each get a
-/// line): a window that goes red names its own, whatever the bring-up burst before it used.
-static LONG_WAIT_LOGGED: AtomicUsize = AtomicUsize::new(0);
-static LONG_HOLD_LOGGED: AtomicUsize = AtomicUsize::new(0);
-
-pub fn note_long_wait(waited: u64, holder: usize, deferred: u32, passed_over: u64) {
-    if waited > crate::hal::platform::ns_to_ticks(10_000_000)
-        && LONG_WAIT_LOGGED.fetch_add(1, Ordering::Relaxed) < 12
-    {
-        log_info!(
-            target: "smp",
-            "KINIT: bkl long wait {}us cpu{} for={} deferred={} passed_over={}",
-            waited / ticks_per_us(),
-            crate::smp::cpu_current_id().as_index(),
-            holder,
-            deferred,
-            passed_over
-        );
-    }
 }
 
 /// When a stall was last named (timer ticks) and how many lines this boot has spent on stalls.
@@ -80,51 +27,14 @@ static STALL_NAMED_AT: AtomicU64 = AtomicU64::new(0);
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 static STALL_LINES: AtomicUsize = AtomicUsize::new(0);
 
-/// A hold named while it lasts: a hart that has waited for the kernel lock since `t0` for 50 ms
-/// prints who holds it and every hart's activity tag (`smp::tlb`: what the holder waits for — a
-/// lock by its address, shootdown acks — or the stage it stands in; what the others do), once
-/// per 50 ms of the stall, whoever waits. The long-hold line names a hold only after it ended,
-/// and not what it stood on. 24 lines a boot; the first eight CPUs' tags.
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-pub fn watch_stall(t0: u64) {
-    let now = riscv::register::time::read() as u64;
-    let step = crate::hal::platform::ns_to_ticks(50_000_000);
-    let last = STALL_NAMED_AT.load(Ordering::Relaxed);
-    if now.saturating_sub(t0) < step
-        || now.saturating_sub(last) < step
-        || STALL_LINES.load(Ordering::Relaxed) >= 24
-        || STALL_NAMED_AT.compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed).is_err()
-    {
-        return;
-    }
-    STALL_LINES.fetch_add(1, Ordering::Relaxed);
-    let (cpu, by) = super::runtime::lock_holder();
-    let act = crate::smp::tlb::activity_of;
-    log_info!(
-        target: "smp",
-        "KINIT: bkl stall {}ms holder=cpu{} by={} idle=0x{:x} act=[{:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x}]",
-        now.saturating_sub(t0) / (ticks_per_us().max(1) * 1_000),
-        cpu,
-        by,
-        crate::smp::cpu_idle().bits(),
-        act(0),
-        act(1),
-        act(2),
-        act(3),
-        act(4),
-        act(5),
-        act(6),
-        act(7)
-    );
-}
-
 /// Stalls of a ranked lock since boot, one per 50 ms.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub static RANKED_STALLS: AtomicUsize = AtomicUsize::new(0);
 
 /// The ranked locks' stall line (TASK-0330 P10): a hart that has waited since `t0` for 50 ms for
 /// the lock at `at` names its class, who took it last and what for, and every hart's activity
-/// tag, once per 50 ms whoever waits. It shares the line budget of [`watch_stall`].
+/// tag (`smp::tlb`: what the holder waits for or the stage it stands in; what the others do),
+/// once per 50 ms whoever waits. 24 lines a boot; the first eight CPUs' tags.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub fn watch_ranked_stall(t0: u64, class: &str, at: usize, cpu: usize, by: usize) {
     let now = riscv::register::time::read() as u64;
@@ -161,26 +71,8 @@ pub fn watch_ranked_stall(t0: u64, class: &str, at: usize, cpu: usize, by: usize
     );
 }
 
-/// A hold of the convoy class names its holder — a syscall or a trap kind; the ecall budget
-/// sees syscalls only (the first few).
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-pub fn note_long_hold(held: u64, holder: usize) {
-    if held > crate::hal::platform::ns_to_ticks(10_000_000)
-        && LONG_HOLD_LOGGED.fetch_add(1, Ordering::Relaxed) < 12
-    {
-        log_info!(
-            target: "smp",
-            "KINIT: bkl long hold {}us cpu{} by={}",
-            held / ticks_per_us(),
-            crate::smp::cpu_current_id().as_index(),
-            holder
-        );
-    }
-}
-
-/// A syscall served before the kernel lock (`ipc_entry`) that ran above 10 ms names itself
-/// (the first few): no other hart waited for the kernel lock through it, but whoever shares
-/// the locks it held did.
+/// A syscall that ran above 10 ms names itself (the first twelve): it held its hart that
+/// long with interrupts off, whatever locks it took meanwhile (those are judged per class).
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub fn note_long_call(t0: u64, nr: usize) {
     static LOGGED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -190,7 +82,7 @@ pub fn note_long_call(t0: u64, nr: usize) {
     {
         log_info!(
             target: "smp",
-            "KINIT: long call {}us cpu{} nr={} (before the kernel lock)",
+            "KINIT: long call {}us cpu{} nr={}",
             ran / ticks_per_us(),
             crate::smp::cpu_current_id().as_index(),
             nr
@@ -198,38 +90,13 @@ pub fn note_long_call(t0: u64, nr: usize) {
     }
 }
 
-/// Closes an ecall that began at `t0`: records its hold and names the first few above 10 ms.
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-pub fn record_ecall(t0: u64, nr: u64) {
-    let held = (riscv::register::time::read() as u64).saturating_sub(t0);
-    crate::lock_stats::record_hold(t0, held, nr, ticks_per_us());
-    if held > crate::hal::platform::ns_to_ticks(10_000_000) {
-        static LONG_ECALL_LOGGED: AtomicUsize = AtomicUsize::new(0);
-        if LONG_ECALL_LOGGED.fetch_add(1, Ordering::Relaxed) < 8 {
-            log_info!(
-                target: "smp",
-                "KINIT: long ecall nr={} {}ms cpu{}",
-                nr,
-                held / (ticks_per_us() * 1_000),
-                crate::smp::cpu_current_id().as_index()
-            );
-        }
-    }
-}
-
-/// The hold histogram and the three longest holders `(nr, µs)` of the window, longest first.
-pub fn hold_report() -> ([usize; 4], [(usize, u64); 3]) {
-    crate::lock_stats::holds(ticks_per_us())
-}
-
 /// Two-window measurement (the boot bring-up burst is DENSE by design — 24
 /// services exec in ~2s; soft-realtime matters for the state AFTER it).
 /// `reset()` is invoked by the selftest once bring-up completes; the boot-end
-/// gate then judges the steady-state window (the ladder itself is a
+/// lines then show the steady-state window (the ladder itself is a
 /// representative load: IPC storms, exec children, compute jobs). `now` is the
 /// tick the new window begins at.
 pub fn reset(now: u64) {
-    crate::lock_stats::reset(now);
     crate::lock_share::reset(now);
     crate::ready_stats::reset(now);
     crate::yield_stats::reset();
@@ -239,8 +106,6 @@ pub fn reset(now: u64) {
     SWEEP_TICKS_TOTAL.store(0, Ordering::Relaxed);
     SWEEP_SKIPPED.store(0, Ordering::Relaxed);
     SWEEP_BUSY.store(0, Ordering::Relaxed);
-    LONG_WAIT_LOGGED.store(0, Ordering::Relaxed);
-    LONG_HOLD_LOGGED.store(0, Ordering::Relaxed);
     // The walk's gate (`own_deadlines::blocked_gate`) is live state, not accounting.
 }
 
@@ -266,11 +131,10 @@ pub fn sweep_busy() -> usize {
     SWEEP_BUSY.load(Ordering::Relaxed)
 }
 
-/// Deadline-sweep attribution (`syscall::api::wake_expired_blocked`): the one
-/// body shared by every >10 ms BKL holder observed so far (`yield`,
-/// `ipc_recv_v1/v2`, `waitset_wait`). Diagnostic only — it answers "is the
-/// hold the O(tasks) sweep, or something else in the syscall?" before anyone
-/// optimises the wrong half.
+/// Deadline-sweep attribution (`syscall::api::expire_deadlines`): the one body shared by
+/// `yield`, a blocking receive and a waitset's wait, and by the tick. Diagnostic only — it
+/// answers "is a long call the walk over the timed waiters, or something else in the
+/// syscall?" before anyone optimises the wrong half.
 pub static SWEEP_MAX_TICKS: AtomicU64 = AtomicU64::new(0);
 pub static SWEEP_MAX_TASKS: AtomicUsize = AtomicUsize::new(0);
 pub static SWEEP_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -285,9 +149,8 @@ pub static SWEEP_TICKS_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// Only splitting scan from wake tells you which half to fix.
 pub static SWEEP_MAX_WAKES: AtomicUsize = AtomicUsize::new(0);
 pub static SWEEP_MAX_WAKE_TICKS: AtomicU64 = AtomicU64::new(0);
-/// Cross-core wake IPI cost (`smp::request_resched` -> `sbi::send_ipi`), which
-/// today runs INSIDE the held BKL from `Tasks::wake`. Split out because the
-/// two candidates for an expensive wake — `Scheduler::purge` (a scan of 4 CPUs
+/// Cross-core wake IPI cost (`smp::request_resched` -> `sbi::send_ipi`), paid by
+/// the waker inside its syscall. Split out because the two candidates for an expensive wake — `Scheduler::purge` (a scan of 4 CPUs
 /// x 4 short queues over an 8-byte element) and a firmware-mediated IPI — have
 /// opposite fixes, and only the second justifies restructuring the wake path.
 pub static WAKE_IPI_MAX_TICKS: AtomicU64 = AtomicU64::new(0);
@@ -389,16 +252,4 @@ pub fn sweep_report() -> (u64, usize, usize, u64, usize, usize, u64) {
         SWEEP_MAX_WAKES.load(Ordering::Relaxed),
         SWEEP_MAX_WAKE_TICKS.load(Ordering::Relaxed) / ticks_per_us(),
     )
-}
-
-/// Gate evaluation: `(ok, max_wait_us, max_hold_ms, max_hold_nr, buckets)`.
-pub fn budget_report() -> (bool, u64, u64, u64, [usize; 4]) {
-    let (wait_ticks, buckets) = crate::lock_stats::waits();
-    let (hold_ticks, nr) = crate::lock_stats::longest_hold();
-    let wait_us = wait_ticks / ticks_per_us();
-    let hold_ms = hold_ticks / (ticks_per_us() * 1_000);
-    let ok = wait_us <= BKL_WAIT_BUDGET_US
-        && hold_ms <= ECALL_HOLD_BUDGET_MS
-        && buckets[3] <= BKL_GT10MS_BUDGET;
-    (ok, wait_us, hold_ms, nr, buckets)
 }

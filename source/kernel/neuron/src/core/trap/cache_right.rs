@@ -3,8 +3,8 @@
 
 //! CONTEXT: user-mode cache maintenance is a right, not every task's (ADR-0079) — the trap side.
 //! Every hart runs user mode with Zicbom off; a `cbo.clean`/`cbo.flush`/`cbo.inval` from user
-//! mode then traps as an illegal instruction, and this module decides it under the kernel lock:
-//! a process holding a non-coherent device's capability gets the right for its address space and
+//! mode then traps as an illegal instruction, and this module decides it (the thread's own
+//! capability table, then its own space — no kernel lock): a process holding a non-coherent device's capability gets the right for its address space and
 //! the instruction is retried with the hart's bits on (the lazy pattern of an FPU); anything else
 //! is the process's fault. The rule itself is pure and host-tested (`crate::cbo_rule`).
 //! OWNERS: @kernel-team
@@ -23,23 +23,31 @@ use crate::cbo_rule::{decide, Verdict};
 /// to the same instruction; `false` = the caller reports and kills as for any illegal instruction.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub(super) fn try_grant(frame: &TrapFrame, stval: usize) -> bool {
-    // U-mode trap → this hart holds no BKL; safe to acquire (as `fill_user_fault`).
-    let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::FAULT) else { return false };
-    let (_, tasks, _, spaces, ..) = kernel.parts();
+    // No kernel lock (TASK-0330 P10): the thread's own capability table and its own space, each
+    // behind its own lock, one after the other.
+    let Some((_, tables)) = super::ipc_entry::exit_objects() else { return false };
+    let (tasks, spaces) = (crate::task::TaskTable::facade(), tables.address_spaces);
     let pid = tasks.current_pid();
     let Some(handle) = tasks.current_task().address_space() else { return false };
     let holds_right = tasks.caps_of(pid).is_some_and(|caps| caps.holds_noncoherent_device());
-    let Ok(mut space) = spaces.get(handle) else { return false };
-    let inst = if stval != 0 { stval as u32 } else { fetch_instruction(&space, frame.sepc) };
-    match decide(
-        inst,
-        crate::hal::platform::user_cache_maintenance_supported(),
-        holds_right,
-        crate::hal::platform::user_cache_maintenance_on(),
-    ) {
-        Verdict::Grant => {
+    // The verdict in the space's hold, its line after (a console line is no part of a hold).
+    let (verdict, inst) = {
+        let Ok(mut space) = spaces.get(handle) else { return false };
+        let inst = if stval != 0 { stval as u32 } else { fetch_instruction(&space, frame.sepc) };
+        let verdict = decide(
+            inst,
+            crate::hal::platform::user_cache_maintenance_supported(),
+            holds_right,
+            crate::hal::platform::user_cache_maintenance_on(),
+        );
+        if matches!(verdict, Verdict::Grant) {
             space.grant_cache_maintenance();
             crate::hal::platform::apply_user_cache_maintenance(true);
+        }
+        (verdict, inst)
+    };
+    match verdict {
+        Verdict::Grant => {
             log_info!(target: "mm", "KINIT: cache maintenance granted (pid={})", pid.as_raw());
             true
         }

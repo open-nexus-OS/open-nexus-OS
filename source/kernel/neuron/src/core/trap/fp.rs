@@ -29,7 +29,7 @@ use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use super::{fp_regs, KernelGuard, TrapFrame};
+use super::{fp_regs, TrapFrame};
 use crate::fp_rule::{asks_for, keeps_vector_bytes, HartUnit, Kind, Step, Unit};
 use crate::sync::hart_table::{HartTable, SizeError};
 
@@ -380,11 +380,11 @@ pub(super) fn first_use(frame: &mut TrapFrame, stval: usize) -> bool {
     let Some(kind) = asks_for(stval as u32, frame.sstatus, offered) else { return false };
     let cpu = crate::smp::cpu_current_id().as_index();
     let Some(hart) = HARTS[kind as usize].get(cpu) else { return false };
-    // U-mode trap → this hart holds no kernel lock (as `cache_right::try_grant`).
-    let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::FAULT) else { return false };
-    let (_, tasks, ..) = kernel.parts();
+    // No kernel lock (TASK-0330 P10): the states are the record's, and the hart that runs the
+    // thread holds its record.
+    let tasks = crate::task::TaskTable::facade();
     let pid = tasks.current_pid();
-    let task = tasks.current_task_mut();
+    let task = tasks.current_task();
     if task.fp_mut().0[kind as usize].is_some() {
         return false;
     }

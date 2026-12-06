@@ -487,8 +487,8 @@ pub fn first_pa(id: VmoId) -> Option<usize> {
     with(id, VmoObject::first_pa).flatten()
 }
 
-/// Zero every run through the direct map. Called with the BKL dropped and
-/// no table lock held — the runs are copied first.
+/// Zero every run through the direct map. Called with no lock held — the runs are copied
+/// first — and the shootdown mailbox read between stretches (the hart's interrupts are off).
 pub fn zero(id: VmoId) {
     let Some(runs) = runs(id) else { return };
     let clean = clean::block(id);

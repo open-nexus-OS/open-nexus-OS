@@ -12,7 +12,6 @@
 616	source/kernel/neuron/src/sched/mod.rs
 1759	source/kernel/neuron/src/selftest/mod.rs
 1562	source/kernel/neuron/src/syscall/api/tests.rs
-1083	source/kernel/neuron/src/task/mod.rs
 604	source/libs/nexus-display-proto/src/client_surface.rs
 655	source/libs/nexus-event/src/lib.rs
 651	source/libs/nexus-evidence/src/lib.rs

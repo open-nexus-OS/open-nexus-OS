@@ -71,7 +71,7 @@ pub struct HartLocal {
     /// This hart's lock statistics (`class_stats`); null before the sizing.
     pub(crate) cells: *const crate::sync::class_stats::HartCells,
     /// Staging slot for the next context switch (A2b): the schedule decision
-    /// copies the task frame here UNDER the BKL, the guard drops, then the
+    /// copies the task frame here while this hart holds its record, then the
     /// sret path reads only this hart-local copy — no lock is ever held
     /// across a context switch.
     pub(crate) resume_frame: crate::trap::TrapFrame,
@@ -149,7 +149,7 @@ pub fn size_for_machine() {
         .and_then(|()| crate::trap::own_deadlines::size(harts))
         .and_then(|()| crate::sync::class_stats::size(harts))
         .and_then(|()| crate::sched::size(harts))
-        .and_then(|()| crate::mm::frame_pool::size(harts));
+        .and_then(|()| crate::mm::size(harts));
     if let Err(error) = sized {
         log_error!(target: "smp", "KPANIC: smp slab harts={} ({:?})", harts, error);
         panic!("smp slab: per-hart state not sized");
@@ -260,8 +260,8 @@ pub fn hart_stack_top(cpu: CpuId) -> usize {
     unsafe { (*hart_local_ptr(cpu)).trap_stack_top }
 }
 
-/// Stages a task frame into this hart's resume slot (A2b contract: written
-/// under the BKL, consumed lock-free by the sret path). The pointer stays
+/// Stages a task frame into this hart's resume slot (A2b contract: written by
+/// the dispatch, consumed lock-free by the sret path). The pointer stays
 /// valid until the same hart stages again.
 pub fn hart_local_stage_resume(
     cpu: CpuId,
@@ -422,7 +422,7 @@ pub fn request_resched(target: CpuId) -> bool {
     // observes this enqueue. If we are the one who set it (prev == 0), we send.
     //
     // Worth doing because the IPI is not cheap: measured at ~50-60 us mean and
-    // up to 6.3 ms, and it runs inside the held BKL (TASK-0306 Phase 3).
+    // up to 6.3 ms, and it ran inside the old kernel lock (TASK-0306 Phase 3).
     let already_pending = hart.resched_pending.swap(1, Ordering::AcqRel) != 0;
     hart.wake_hint.store(1, Ordering::Release);
 

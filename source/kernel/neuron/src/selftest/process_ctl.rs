@@ -15,16 +15,18 @@
 //! TEST_COVERAGE: `KSELFTEST: process ctl ok (…)`, every QEMU lane and the board ladder
 
 use super::Context;
-use crate::cap::{CapError, Rights};
+use crate::cap::{CapError, Capability, CapabilityKind, Held, Rights};
 use crate::ipc::{header::MessageHeader, IpcError, Message, Payload};
 use crate::syscall::{
-    api, Args, Error as SysError, SyscallTable, SYSCALL_TASK_KILL, SYSCALL_TASK_RESUME,
-    SYSCALL_TASK_SUSPEND,
+    api, Args, Error as SysError, SyscallTable, SYSCALL_IPC_ENDPOINT_CREATE_FOR, SYSCALL_TASK_KILL,
+    SYSCALL_TASK_RESUME, SYSCALL_TASK_SUSPEND,
 };
-use crate::task::{Pid, TaskState};
+use crate::task::Pid;
 
 /// Bootstrap cap slot above the lifetime selftests' (52..54).
 const RECV_SLOT: usize = 55;
+/// Where the caller holds the endpoint factory.
+const FACTORY_SLOT: usize = 56;
 
 fn frame(ep: u32) -> Message {
     let payload = [0x6du8; 4];
@@ -52,7 +54,13 @@ pub(super) fn run_process_ctl_selftests(ctx: &mut Context<'_>) {
         return;
     };
     let cap = ctx.router.mint(ep, Rights::RECV).ok();
-    if cap.and_then(|cap| ctx.tasks.caps_of_mut(child)?.set(RECV_SLOT, cap).ok()).is_none() {
+    let factory = Capability { kind: CapabilityKind::EndpointFactory, rights: Rights::MANAGE };
+    let factory = Held::plain(factory)
+        .ok()
+        .and_then(|held| ctx.tasks.caps_of_mut(caller)?.set(FACTORY_SLOT, held).ok());
+    if cap.and_then(|cap| ctx.tasks.caps_of_mut(child)?.set(RECV_SLOT, cap).ok()).is_none()
+        || factory.is_none()
+    {
         log_error!(target: "selftest", "KSELFTEST: process ctl FAIL (caps)");
         return;
     }
@@ -84,36 +92,50 @@ pub(super) fn run_process_ctl_selftests(ctx: &mut Context<'_>) {
     // The freeze: one task parked, the receiver marked, the queue's room taken, the park refused.
     let suspended = order(&table, ctx, SYSCALL_TASK_SUSPEND, child) == Ok(1);
     let frozen = suspended
-        && ctx
-            .tasks
-            .task(child)
-            .is_some_and(|t| t.is_frozen() && t.state() == TaskState::Suspended)
+        && ctx.tasks.task(child).is_some_and(|t| t.is_parked())
         && ctx.router.endpoint_frozen(ep);
     let fits = ctx.router.send(ep, frame(ep)).is_ok();
     let refused = ctx.router.send(ep, frame(ep)) == Err(IpcError::Frozen);
     let frozen_send = fits && refused;
 
+    // An endpoint for the caller's live child is made (the child's death closes it).
+    let for_child = Args::new([FACTORY_SLOT, child.as_raw() as usize, 1, 0, 0, 0]);
+    let for_live = match table.dispatch(SYSCALL_IPC_ENDPOINT_CREATE_FOR, ctx, &for_child) {
+        Ok(slot) => ctx.tasks.caps_of_mut(caller).is_some_and(|mut caps| caps.take(slot).is_ok()),
+        Err(_) => false,
+    };
+
     // The kill of a frozen, killable child: a zombie, no hart involved.
-    if let Some(task) = ctx.tasks.task_mut(child) {
-        task.set_killable(true);
+    let marked = ctx.tasks.task(child).is_some_and(|task| task.set_killable(true).is_ok());
+    let killed = marked
+        && order(&table, ctx, SYSCALL_TASK_KILL, child) == Ok(0)
+        && ctx.tasks.task(child).is_some_and(|t| !t.is_live() && !t.is_frozen());
+    // No endpoint for a dead child: its exit closed its endpoints and would never close this.
+    let endpoints = ctx.router.live_endpoint_count();
+    let for_dead = for_live
+        && table.dispatch(SYSCALL_IPC_ENDPOINT_CREATE_FOR, ctx, &for_child)
+            == Err(SysError::Capability(CapError::PermissionDenied))
+        && ctx.router.live_endpoint_count() == endpoints;
+    if let Some(mut caps) = ctx.tasks.caps_of_mut(caller) {
+        let _ = caps.take(FACTORY_SLOT);
     }
-    let killed = order(&table, ctx, SYSCALL_TASK_KILL, child) == Ok(0)
-        && ctx.tasks.task(child).is_some_and(|t| t.state() == TaskState::Zombie && !t.is_frozen());
     ctx.tasks.set_current(Pid::KERNEL);
 
-    if reject == 4 && frozen && frozen_send && killed {
+    if reject == 4 && frozen && frozen_send && killed && for_dead {
         log_info!(
             target: "selftest",
-            "KSELFTEST: process ctl ok (reject=4 frozen=1 frozen_send=1 killed=1)"
+            "KSELFTEST: process ctl ok (reject=4 frozen=1 frozen_send=1 killed=1 for_dead=1)"
         );
     } else {
         log_error!(
             target: "selftest",
-            "KSELFTEST: process ctl FAIL (reject={} frozen={} frozen_send={} killed={})",
+            "KSELFTEST: process ctl FAIL (reject={} frozen={} frozen_send={} killed={} for_live={} for_dead={})",
             reject,
             frozen,
             frozen_send,
-            killed
+            killed,
+            for_live,
+            for_dead
         );
     }
 }

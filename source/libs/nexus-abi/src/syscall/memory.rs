@@ -319,6 +319,10 @@ pub struct MmStats {
     pub parked_faults: u64,
     /// 1 when the boot has its swap key (the RNG service seeded it), 0 when swap is off (v6).
     pub swap_key: u64,
+    /// Address spaces alive now (v7): a storm of exits brings it back to where it began.
+    pub spaces: u64,
+    /// Tasks born and not yet released — live, dying, or a zombie nobody has reaped (v7).
+    pub tasks: u64,
 }
 
 // The pressure levels, the kernel's frame and its decoder, and the purgeable lock/unlock live
@@ -343,10 +347,11 @@ impl MmStats {
 /// The record layout this ABI speaks (v4: shared/purgeable bytes, the pressure level and its
 /// watermarks, the purged pages — ADR-0085; v5: the pages held compressed, their stores' bytes
 /// and frames, the pages brought back — ADR-0087; v6: the swapped pages, the page-ins, the
-/// parked threads, the swap key's presence — ADR-0088).
-pub const MM_STATS_VERSION: u32 = 6;
+/// parked threads, the swap key's presence — ADR-0088; v7: the address spaces alive and the
+/// tasks not yet released — TASK-0330 P10).
+pub const MM_STATS_VERSION: u32 = 7;
 /// 64-bit fields after the 8-byte header.
-pub const MM_STATS_FIELDS: u32 = 35;
+pub const MM_STATS_FIELDS: u32 = 37;
 const _: () = assert!(core::mem::size_of::<MmStats>() == 8 + MM_STATS_FIELDS as usize * 8);
 
 /// Frame size of the pool (`MmStats::total` / `free` count these).

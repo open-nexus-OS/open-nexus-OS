@@ -280,8 +280,9 @@ cd /home/jenning/open-nexus-OS && just ci-os-usb-visible            # 6d-2: the 
 
 ### Deterministic markers
 
-- `KSELFTEST: process ctl ok (reject=4 frozen=1 frozen_send=1 killed=1)` — the refusal matrix
-  and the frozen queue rule against the real syscall table.
+- `KSELFTEST: process ctl ok (reject=4 frozen=1 frozen_send=1 killed=1 for_dead=1)` — the refusal
+  matrix and the frozen queue rule against the real syscall table; `for_dead`: an endpoint made
+  for a child that is dead is refused and leaves no endpoint behind (TASK-0330 P10).
 - `KSELFTEST: process exit takes threads ok (pid= threads= space=freed)` — the compute
   broker's crash takes its workers; the reap frees the space.
 - `KSELFTEST: task freeze ok (pid= resumed=1 frozen_ns= ran=0)` — a RUNNING child frozen, no

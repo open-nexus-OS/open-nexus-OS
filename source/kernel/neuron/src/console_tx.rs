@@ -19,6 +19,8 @@
 //!   than the ring less [`LAP_MARGIN`] behind skips to the oldest byte still kept and counts what
 //!   it skipped; a burst the writers reached while it was read is not sent.
 
+pub mod burst;
+
 /// Bytes a burst carries at most: the 16550's FIFO, the smallest in the family.
 pub const FIFO_BURST: usize = 16;
 

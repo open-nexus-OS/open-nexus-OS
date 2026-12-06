@@ -60,11 +60,7 @@ pub(super) fn handle(frame: &mut TrapFrame) {
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 fn report_user(frame: &TrapFrame, inst: u32) {
     use core::fmt::Write as _;
-    let pid = super::runtime::runtime_kernel_handles_diagnostic()
-        // SAFETY: the diagnostic handles point at the live task table (as the user page-fault
-        // line reads them); a read of the current pid only.
-        .map(|handles| unsafe { handles.tasks.as_ref() }.current_pid().as_index())
-        .unwrap_or(usize::MAX);
+    let pid = crate::sched::runs_here().as_index();
     let mut u = crate::uart::raw_writer();
     let _ = writeln!(u, "[USER-ILL] sepc=0x{:x} inst=0x{:08x} pid=0x{:04x}", frame.sepc, inst, pid);
 }

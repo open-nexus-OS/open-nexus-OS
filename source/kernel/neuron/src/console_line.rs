@@ -139,7 +139,7 @@ impl Default for LineOwner {
 /// A hart's line in the making. Bytes gather here and leave as ONE unit at `\n` (or when the
 /// buffer is full — a longer line goes out in whole 256-byte pieces), so the gate above is
 /// held only while pure UART bytes go out and never while a hart is doing anything else: a
-/// waiter can never be waiting on a hart that is itself waiting on a kernel lock. The price is
+/// waiter can never be waiting on a hart that is itself waiting on another lock. The price is
 /// one partial line per hart between its last `\n` and a silent death — the panic path flushes
 /// its own hart's line, so a trapped death still ends at its last byte.
 pub struct LineBuf {

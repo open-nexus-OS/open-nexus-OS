@@ -130,7 +130,7 @@ pub(super) fn sys_irq_bind(ctx: &mut Context<'_>, args: &Args) -> SysResult<usiz
     }
     let endpoint = pin_bound_endpoint(ctx, endpoint_slot)?;
     let owner = ctx.tasks.current_pid();
-    let home = ctx.tasks.current_task().home_cpu();
+    let home = ctx.tasks.current_task().home();
     let refused = || Error::AddressSpace(AddressSpaceError::InvalidArgs);
     crate::irq::bind(irq, endpoint.id(), owner, home).ok_or_else(refused)?;
     // A dead endpoint's line is released by its death, as if the bind had been refused.
@@ -155,7 +155,8 @@ pub(super) fn sys_child_exit_bind(ctx: &mut Context<'_>, args: &Args) -> SysResu
     } else {
         Some(ctx.tasks.current_caps_mut().pin_endpoint(endpoint_slot, Rights::SEND)?)
     };
-    ctx.tasks.current_task_mut().set_exit_notify(endpoint);
+    // Its own: a task that runs this syscall lives.
+    ctx.tasks.current_task().set_exit_notify(endpoint).map_err(|_| Error::InvalidTarget)?;
     Ok(0)
 }
 

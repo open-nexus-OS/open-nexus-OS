@@ -151,12 +151,66 @@ pub const fn periodic_rearm(deadline: u64, interval: u64, now: u64) -> (u64, u64
     (deadline.saturating_add(interval.saturating_mul(behind.saturating_add(1))), behind)
 }
 
+/// The next id due at `now` out of `queue` — a deadline to the ids armed for it, in arming
+/// order: the earliest deadline's first id, the deadline's entry gone with its last. `None`:
+/// nothing is due. One id a call, so a delivery holds the timer table for one send and one
+/// wake however many timers fire together (TASK-0330 P10); an id its caller re-arms ahead of
+/// `now` ([`periodic_rearm`]) is not met again at the same `now`.
+pub fn pop_due<T>(
+    queue: &mut alloc::collections::BTreeMap<u64, alloc::vec::Vec<T>>,
+    now: u64,
+) -> Option<T> {
+    loop {
+        let mut first = queue.first_entry().filter(|entry| *entry.key() <= now)?;
+        let ids = first.get_mut();
+        let id = if ids.is_empty() { None } else { Some(ids.remove(0)) };
+        if ids.is_empty() {
+            first.remove();
+        }
+        if id.is_some() {
+            return id;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        deadline_verdict, dispatch_arm, periodic_rearm, rearm, sleep_arm, wakeup_arm, Arm,
+        deadline_verdict, dispatch_arm, periodic_rearm, pop_due, rearm, sleep_arm, wakeup_arm, Arm,
         DeadlineVerdict, SleepArm,
     };
+
+    /// TASK-0330 P10: timers due together are taken one a call — earliest deadline first, a
+    /// deadline's ids as they were armed — and a periodic one, re-armed ahead of `now`, once.
+    #[test]
+    fn due_timers_are_taken_one_a_call_in_deadline_then_arming_order() {
+        let mut queue = alloc::collections::BTreeMap::new();
+        queue.insert(300u64, alloc::vec![7u32]);
+        queue.insert(100, alloc::vec![3, 1]);
+        queue.insert(9_000, alloc::vec![5]);
+        queue.insert(50, alloc::vec::Vec::new());
+        let now = 5_000;
+        let mut order = alloc::vec::Vec::new();
+        while let Some(id) = pop_due(&mut queue, now) {
+            order.push(id);
+            if id == 3 {
+                // A periodic timer's re-arm, on its own phase ahead of `now`.
+                let (next, _) = periodic_rearm(100, 1_000, now);
+                queue.entry(next).or_default().push(id);
+            }
+        }
+        assert_eq!(order, [3, 1, 7]);
+        assert_eq!(queue.keys().copied().collect::<alloc::vec::Vec<_>>(), [5_100, 9_000]);
+    }
+
+    #[test]
+    fn test_reject_a_timer_not_yet_due() {
+        let mut queue = alloc::collections::BTreeMap::new();
+        queue.insert(100u64, alloc::vec![1u32]);
+        assert_eq!(pop_due(&mut queue, 99), None);
+        assert_eq!(pop_due(&mut queue, 100), Some(1));
+        assert_eq!(pop_due(&mut queue, u64::MAX), None);
+    }
 
     /// ADR-0052: an arm programs the timer, a later one is spared, an earlier one moves it.
     #[test]

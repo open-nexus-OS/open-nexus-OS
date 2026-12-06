@@ -28,9 +28,9 @@ use crate::os_lite::ipc::routing::route_with_retry;
 use crate::os_lite::{probes, services};
 
 pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
-    // P0 two-window: bring-up is complete — log the burst maxima and reset
-    // so the boot-end `bkl budget` gate judges STEADY STATE (this ladder).
-    nexus_abi::sched::bkl_budget_reset();
+    // Two windows: bring-up is complete — the kernel's measurements begin again here, so the
+    // boot-end `lock budgets` verdict judges STEADY STATE (this ladder).
+    nexus_abi::sched::lock_budget_reset();
 
     // Task #14 (SMP track): register-soak — seed every callee/caller-saved
     // GPR with a pattern, spin across several timer preemptions, verify. A
@@ -354,6 +354,12 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     // kernel's memory record read before the loop and after every reap — the series is the
     // measurement, the verdict compares the record after the loop with the one before.
     vmo_holder_loop(&execd_client);
+    // TASK-0330 P10: the exit storm — two hundred processes of three tasks die in execd's
+    // hands, which prints the verdict (`SELFTEST: exit storm ok (…)`); an order execd did not
+    // answer with "nothing left" is named here as well.
+    if !services::execd::execd_exit_storm(&execd_client, "selftest-client") {
+        emit_line(crate::markers::M_SELFTEST_EXIT_STORM_FAIL_ORDER);
+    }
 
     let _ = (logd, execd_client, statefsd);
     Ok(())

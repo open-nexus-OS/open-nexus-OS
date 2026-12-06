@@ -16,8 +16,8 @@
 //!   drivers and `KSELFTEST: irq off boot hart ok` on a lane with more than one hart
 //! INVARIANTS: no allocation beyond a small notification Vec; a claimed IRQ stays
 //!   masked until completed (level-triggered storm-safe); delivery runs only with
-//!   exclusive borrows (U-mode S_EXT trap, a syscall, or the idle loop under the
-//!   BKL) — an S-mode-interrupted hart claims into its per-hart stash instead and
+//!   exclusive borrows (U-mode S_EXT trap, a syscall, or the idle loop) — an
+//!   S-mode-interrupted hart claims into its per-hart stash instead and
 //!   its next `dispatch_external` delivers (`stash_undelivered`); a claim and its record,
 //!   a route's change and its controller writes each happen under `LINES` (taken with
 //!   interrupts off, nothing is taken inside it).
@@ -221,7 +221,7 @@ fn irq_payload(irq: IrqId) -> [u8; 4] {
 }
 
 /// Per-hart stash of sources claimed by an S-mode-interrupted hart (its
-/// scheduler idle loop, where this very hart may hold the BKL, so delivery
+/// scheduler idle loop, where this very hart may hold a lock, so delivery
 /// cannot run inside the trap). A claimed source stays MASKED at the PLIC —
 /// no level storm — and this hart's next `dispatch_external` (idle loop /
 /// timer backstop / U-mode S_EXT) delivers it. Bitmask over the source ids

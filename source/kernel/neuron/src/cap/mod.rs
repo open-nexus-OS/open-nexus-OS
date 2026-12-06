@@ -362,10 +362,21 @@ impl CapTable {
     /// The distinct endpoints this table names with every right in `rights`, each once
     /// (`Rights::empty()` = every endpoint it names) — what a dying task's exit must judge.
     pub fn endpoint_ids_with(&self, rights: Rights, out: &mut alloc::vec::Vec<EndpointId>) {
+        self.each_endpoint_with(rights, |id| {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        });
+    }
+
+    /// Every endpoint this table names with every right in `rights`, once per capability —
+    /// for a caller inside the process lock's hold, which allocates nothing there (a freeze's
+    /// and a thaw's mark: set twice is set).
+    pub fn each_endpoint_with(&self, rights: Rights, mut f: impl FnMut(EndpointId)) {
         for cap in self.caps() {
             if let CapabilityKind::Endpoint(id) = cap.kind {
-                if cap.rights.contains(rights) && !out.contains(&id) {
-                    out.push(id);
+                if cap.rights.contains(rights) {
+                    f(id);
                 }
             }
         }

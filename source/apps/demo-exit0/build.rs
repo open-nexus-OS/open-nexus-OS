@@ -57,6 +57,13 @@ fn main() {
     let holder = build_elf(&build_vmo_holder_text(b"child: vmo holder start\n\0"));
     let out_path = out_dir.join("demo-vmo-holder.elf");
     fs::write(&out_path, holder).expect("write demo-vmo-holder");
+
+    // TASK-0330 P10: the exit storm's two processes — a leader that exits under its running
+    // threads, and one that runs until it is killed with them.
+    for (name, leader_exits) in [("demo-storm-exit.elf", true), ("demo-storm-spin.elf", false)] {
+        let storm = build_elf(&build_storm_text(leader_exits));
+        fs::write(out_dir.join(name), storm).expect("write demo-storm");
+    }
 }
 
 /// The bytes the VMO holder keeps at exit (one holder a cycle in the selftest's loop).
@@ -150,6 +157,109 @@ fn build_vmo_holder_text(msg: &[u8]) -> Vec<u8> {
         push(&mut text, w);
     }
     text.extend_from_slice(msg);
+    text
+}
+
+/// What a storm process's leader exits with when its own setup failed (`as_self`, a thread's
+/// spawn or resume): never 0, so a clean exit proves both threads were started.
+const STORM_SETUP_FAILED: i32 = 9;
+
+/// A process of the exit storm (TASK-0330 P10): its leader starts two threads in its own
+/// address space — one yields for ever, one yields three times and exits — and then exits
+/// itself (`leader_exits`) or yields for ever until it is killed. Either way the process dies
+/// with a thread running or a thread's exit unreaped. It prints nothing: a storm is hundreds.
+///
+/// Syscalls as `nexus_abi::syscall::task` makes them: as_self = 49 → the space's handle;
+/// spawn = 7 (a0 = entry, a1 = stack, a2 = the handle, a3 = 0, a4 = gp) → the thread's pid,
+/// suspended; task_resume = 32 (a0 = pid). The threads use no stack — registers only.
+fn build_storm_text(leader_exits: bool) -> Vec<u8> {
+    const SYSCALL_YIELD: i32 = 0;
+    const SYSCALL_SPAWN: i32 = 7;
+    const SYSCALL_EXIT: i32 = 11;
+    const SYSCALL_TASK_RESUME: i32 = 32;
+    const SYSCALL_AS_SELF: i32 = 49;
+    const ECALL: u32 = 0x0000_0073;
+    const SHORT_YIELDS: i32 = 3;
+    // Registers: x0, sp, gp, s0 (the space's handle), s1 (the short thread's count), a0–a4, a7.
+    const ZERO: u8 = 0;
+    const SP: u8 = 2;
+    const GP: u8 = 3;
+    const S0: u8 = 8;
+    const S1: u8 = 9;
+    const A0: u8 = 10;
+    const A1: u8 = 11;
+    const A2: u8 = 12;
+    const A3: u8 = 13;
+    const A4: u8 = 14;
+    const A7: u8 = 17;
+
+    let mut ins: Vec<u32> = Vec::new();
+    // `blt a0, x0, fail` slots and each thread's `auipc`/`addi` pair, patched below.
+    let mut fails: Vec<usize> = Vec::new();
+    let mut entries: Vec<usize> = Vec::new();
+    let exit = |ins: &mut Vec<u32>, code: i32| {
+        ins.push(encode_addi(A0, ZERO, code));
+        ins.push(encode_addi(A7, ZERO, SYSCALL_EXIT));
+        ins.push(ECALL);
+        ins.push(0x0000_006f); // jal x0, 0
+    };
+
+    // s0 = as_self()
+    ins.push(encode_addi(A7, ZERO, SYSCALL_AS_SELF));
+    ins.push(ECALL);
+    fails.push(ins.len());
+    ins.push(0);
+    ins.push(encode_addi(S0, A0, 0));
+    // Two threads: spawn(entry, a stack address below the leader's, s0, 0, gp), then resume.
+    for below_sp in [1024, 2032] {
+        entries.push(ins.len());
+        ins.push(encode_auipc(A0, 0));
+        ins.push(0);
+        ins.push(encode_addi(A1, SP, -below_sp));
+        ins.push(encode_addi(A2, S0, 0));
+        ins.push(encode_addi(A3, ZERO, 0));
+        ins.push(encode_addi(A4, GP, 0));
+        ins.push(encode_addi(A7, ZERO, SYSCALL_SPAWN));
+        ins.push(ECALL);
+        fails.push(ins.len());
+        ins.push(0);
+        ins.push(encode_addi(A7, ZERO, SYSCALL_TASK_RESUME));
+        ins.push(ECALL);
+        fails.push(ins.len());
+        ins.push(0);
+    }
+    // The leader: exits now, or falls into the spinner's loop.
+    if leader_exits {
+        exit(&mut ins, 0);
+    }
+    // spin: yield for ever.
+    let spin = ins.len();
+    ins.push(encode_addi(A7, ZERO, SYSCALL_YIELD));
+    ins.push(ECALL);
+    ins.push(encode_jal(0, -8));
+    // short: yield SHORT_YIELDS times, then exit(0).
+    let short = ins.len();
+    ins.push(encode_addi(S1, ZERO, SHORT_YIELDS));
+    ins.push(encode_addi(A7, ZERO, SYSCALL_YIELD));
+    ins.push(ECALL);
+    ins.push(encode_addi(S1, S1, -1));
+    ins.push(encode_bne(S1, ZERO, -12));
+    exit(&mut ins, 0);
+    // fail: the leader's setup failed.
+    let fail = ins.len();
+    exit(&mut ins, STORM_SETUP_FAILED);
+
+    let at = |idx: usize| (idx * 4) as i32;
+    for slot in fails {
+        ins[slot] = encode_blt(A0, ZERO, at(fail) - at(slot));
+    }
+    for (slot, entry) in entries.into_iter().zip([spin, short]) {
+        ins[slot + 1] = encode_addi(A0, A0, at(entry) - at(slot));
+    }
+    let mut text = Vec::with_capacity(ins.len() * 4);
+    for w in ins {
+        push(&mut text, w);
+    }
     text
 }
 

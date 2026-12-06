@@ -170,7 +170,7 @@ fn tables_grow(_ctx: &mut Context<'_>) {
             vmo: 1,
             offset: 0,
             lazy: false,
-            going: false,
+            unsettled: false,
         };
         if space.insert(region).is_err() {
             return fail("regions", i);

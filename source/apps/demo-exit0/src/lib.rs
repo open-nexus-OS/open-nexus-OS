@@ -33,6 +33,15 @@ pub const DEMO_CACHE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/demo
 pub const DEMO_VMO_HOLDER_ELF: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/demo-vmo-holder.elf"));
 
+/// Prebuilt ELF payload of the exit storm (TASK-0330 P10): its leader starts two threads —
+/// one yields for ever, one exits after three yields — and exits 0 under them.
+pub const DEMO_STORM_EXIT_ELF: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/demo-storm-exit.elf"));
+
+/// The same process with a leader that yields for ever: it dies when its parent kills it.
+pub const DEMO_STORM_SPIN_ELF: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/demo-storm-spin.elf"));
+
 /// Manifest used by selftests when staging `demo.exit0` through bundlemgrd.
 pub const DEMO_EXIT0_MANIFEST_TOML: &str = r#"name = \"demo.exit0\"
 version = \"0.0.1\"

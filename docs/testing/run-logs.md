@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [scripts/qemu-test.sh, scripts/qemu-launcher.sh, scripts/build.sh, scripts/hypothesis-log.sh, tools/os2vm.sh, tools/uart-filter.py]
 contracts: [RFC-0107, ADR-0063]
-verified: 2026-12-01
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -140,7 +140,7 @@ are normal: each process prints only the frames it judged slow.
 | `INIT_LITE_LOG_TOPICS=general,svc-meta,probe` | extra init diagnostics (build-time, baked via `option_env!`) |
 | `INIT_LITE_WATCHDOG_TICKS=<n>` | init panics after n cooperative yields (catch a silent spin) |
 | `UART_LOG_MAX`, `QEMU_LOG_MAX` | raise the post-run trim caps |
-| `QEMU_MEM_PREALLOC=0` | leave the machine's memory lazy on the host (default: preallocated — a first touch that faults on the HOST stalls a hart inside the kernel lock for tens of ms) |
+| `QEMU_MEM_PREALLOC=0` | leave the machine's memory lazy on the host (default: preallocated — a first touch that faults on the HOST stalls a hart inside whatever it holds for tens of ms) |
 | `tools/uart-filter.py --strip-escape --grep <s> uart.log` | decode `E`-prefixed probe lines, filter lines |
 | `just check-markers <uart.log>` | run the chain-marker contract against any log |
 
@@ -153,10 +153,11 @@ are normal: each process prints only the frames it judged slow.
 | `KPGF hart=0x<n> sepc= stval= scause= ra= sp= a7= a0= a1= a2= sstatus= satp= pid=`, then `PANIC: <file>:<line hex>: <text>`, `PANIC hart=0x<n> ra=`, `PANIC: end` | a kernel page fault (`KEXC`: another exception, `KILL`: illegal instruction): `sepc` where, `stval` the address, `a7` the syscall, `satp` the space. One hart speaks; `PANIC: end` closes. No fault line: a `panic!`. Board: reset without a power cut, the next boot keeps the words (`nxboot: rescue ok (seq=<dead boot>`, `trace-all.log`). Proof: `just ci-os-kfault` |
 | `KSELFTEST: kernel fault fixture armed (seq=1 in_ms=)` | the fixture (`selftest_kernel_fault`) faults on a trace's first boot; an ordinary OS build before `just board-image` |
 | `KINIT: ipc call rt by hart (… trivial_fastest_us= trivial_n=)` | per calling hart; trivial = served in 16 us: P2's 64 us budget |
-| `KINIT: bkl long wait <us> cpuN for=<id> deferred=<n> passed_over=<n>` | a hart waited above 10 ms for the kernel lock: what it wanted it for (`diag/lock_share` id: a syscall number, 80 timer, 81 IPI, 82 external, 83 fault, 84 idle, 87 boot-hart idle), how many turns it stood back for CPU 0, how often the lock changed hands meanwhile — `passed_over=0` means ONE long holder |
-| `KINIT: bkl long hold <us> cpuN by=<id>` | that holder: any hold above 10 ms, also a fault, the timer or the scheduling loop (the ecall budget sees syscalls only) |
-| `KINIT: bkl stall <ms>ms holder=cpuN by=<id> idle=0x<mask> act=[…]` | a hold named while it lasts: a hart that waited 50 ms for the kernel lock prints the holder and the first eight CPUs' activity tags, once per 50 ms. A tag is hex, low byte the class, above it the detail: `1` in a trap (syscall number or cause), `2`/`3` a create's zero or copy, `4` idle, `6` spinning for a lock (detail: its address without the top byte), `7` waiting for shootdown acks (epoch), `8` waiting for the kernel lock (what for), `9` the idle loop under the lock (1 taken, 2 picked, 3 dispatch, 4 witness), `a` arming the timer, `b` an unmap (1 clear, 2 forget, 3 reclaim), `c` holding the timer table (detail: its operation). Read the holder's tag first: what it waits for, or the stage it stands in; then the tag of the hart it waits on |
-| `KINIT: fault long step=<fill\|pressure\|exit> us= pid= va=` | which step of a page fault held the lock above 10 ms; `fill` on a multi-hart QEMU lane with `QEMU_MEM_PREALLOC=0` is the host's page fault ([measurement](../board/measurements/2026-11-11-n-harts/README.md)) |
+| `KSELFTEST: lock budgets ok\|FAIL (harts= windows= registry=<hold>/<wait> … us hold/wait)` | the kernel's one lock verdict (RFC-0102 "Budgets"): every class's longest hold and wait since the first user dispatch; a class over is printed with its budget (`space=235/0>100/200`). A multi-hart QEMU lane's clock cannot judge it (`config/fail-marker-allow-mttcg.txt`); the one-hart lanes and the board do |
+| `KINIT: lock classes (w= over= stalls= …)`, `KINIT: lock takes (…)` | the same per window: `over` the windows a class was over so far, `stalls` the stall lines |
+| `KINIT: lock long hold class= us= cpu= by=<id>` | the holder of a hold over its class's budget, by what its hart was serving (`core/trap/lock_share.rs`: a syscall number, 80 timer, 81 IPI, 82 external, 83 fault, 84 idle) |
+| `KINIT: lock stall class= at=0x<lock> waited_ms= holder=cpuN by=<id> act=[…]` | a wait named while it lasts: the lock, its holder and the first eight CPUs' activity tags. A tag is hex, low byte the class, above it the detail: `1` in a trap (syscall number or cause), `2`/`3` a create's zero or copy, `4` idle, `6` spinning for a lock (detail: its address without the top byte), `7` waiting for shootdown acks (epoch), `a` arming the timer, `b` an unmap (1 clear, shootdown and forget, 3 reclaim), `c` holding the timer table (detail: its operation). Read the holder's tag first: what it waits for, or the stage it stands in; then the tag of the hart it waits on |
+| `KINIT: fault long step=<fill\|pressure\|exit> us= pid= va=` | which step of a page fault ran above 10 ms; `fill` on a multi-hart QEMU lane with `QEMU_MEM_PREALLOC=0` is the host's page fault ([measurement](../board/measurements/2026-11-11-n-harts/README.md)) |
 | `KINIT: boot stack (used= left= of=)`, then a panic `boot stack: <n> bytes left` | the boot hart entered its first idle turn with less than 32 KiB of its stack: a frame in `kmain` grew (a large value built on the stack — find it with `llvm-objdump -d` on an unstripped kernel, the functions whose prologue subtracts a `lui` constant). Without the check the symptom was a `KPGF` with `stval=0x10` right after `KINIT: cpuN sched loop`: the kernel's statics below the stack overwritten |
 | `virtio-blk: device failed (needs reset)` | the device reported failure; a slow device only delays requests |
 | `windowd: gpud reply foreign frame …` / `windowd: FAIL gpud reply ate client frame …` | something drained client-surface traffic off windowd's own inbox (`0x49` = `b'I'`, the client envelope's first byte); the desktop then shows at the probe size without input — seen only at 4 harts + virgl (`just start`) |

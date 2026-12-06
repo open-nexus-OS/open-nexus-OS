@@ -3,10 +3,10 @@
 
 //! CONTEXT: Trap dispatch split out of the former single-file trap.rs:
 //! __trap_rust (interrupt dispatch S_SOFT/S_TIMER/S_EXT + exception/page-fault
-//! paths), handle_ecall syscall dispatch, -errno encoding. A user-mode interrupt
-//! delivers (`deliver`) and gives its task up (`leave`) without the kernel lock
-//! (TASK-0330 P4); an order still runs under it. Safety invariants (lock scope,
-//! sret discipline, lock-free S_SOFT ack) are documented inline.
+//! paths). A user thread's syscall is served by `ipc_entry::serve`; a user-mode
+//! interrupt delivers (`deliver`) and gives its task up (`leave`). No path here
+//! takes a kernel lock (TASK-0330 P10): each object guards itself. Safety
+//! invariants (sret discipline, the S_SOFT ack) are documented inline.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -17,207 +17,6 @@ use super::*;
 
 use super::errno::*;
 use crate::syscall::api;
-
-// ——— syscall path (unchanged API) ———
-
-pub fn handle_ecall(frame: &mut TrapFrame, table: &SyscallTable, ctx: &mut api::Context<'_>) {
-    // Save current frame into the current task before handling the syscall.
-    let old_pid = ctx.tasks.current_pid();
-    // a7 = syscall number; a0..a5 = args
-    let number = frame.x[17]; // a7
-    let log_syscall = false;
-    if log_syscall {
-        uart_dbg_block!({
-            let mut u = crate::uart::raw_writer();
-            let _ = u.write_str("HECALL start old=0x");
-            uart_write_hex(&mut u, old_pid as usize);
-            let _ = u.write_str("\n");
-        });
-    }
-    if let Some(task) = ctx.tasks.task_mut(old_pid) {
-        if log_syscall {
-            uart_dbg_block!({
-                let mut u = crate::uart::raw_writer();
-                let _ = u.write_str("HECALL save frame pid=0x");
-                uart_write_hex(&mut u, old_pid as usize);
-                let _ = u.write_str("\n");
-            });
-        }
-        *task.frame_mut() = *frame;
-    } else if log_syscall {
-        uart_dbg_block!({
-            let mut u = crate::uart::raw_writer();
-            let _ = u.write_str("HECALL missing task pid=0x");
-            uart_write_hex(&mut u, old_pid as usize);
-            let _ = u.write_str("\n");
-        });
-    }
-    record(frame);
-    // ADR-0082: an order another hart left for this task (kill, freeze) runs before its
-    // syscall does — the frozen task re-executes the ecall on the thaw.
-    if super::pending::run_pending_in(frame, ctx) {
-        return;
-    }
-    let args =
-        Args::new([frame.x[10], frame.x[11], frame.x[12], frame.x[13], frame.x[14], frame.x[15]]);
-    // NOTE: keep trap-side UART logging minimal; use trap_ring/trap_symbols for post-mortem triage.
-    if log_syscall {
-        uart_dbg_block!({
-            let mut u = crate::uart::raw_writer();
-            let _ = u.write_str("HECALL dispatch num=0x");
-            uart_write_hex(&mut u, number);
-            let _ = u.write_str("\n");
-        });
-    }
-    uart_dbg_block!({
-        let mut u = crate::uart::raw_writer();
-        let _ = u.write_str("HECALL table ptr=0x");
-        uart_write_hex(&mut u, table as *const SyscallTable as usize);
-        let _ = u.write_str(" handler=0x");
-        if let Some(addr) = table.debug_handler_addr(number) {
-            uart_write_hex(&mut u, addr);
-        } else {
-            let _ = u.write_str("none");
-        }
-        let _ = u.write_str("\n");
-    });
-    let mut maybe_ret = None;
-    // ADR-0088: a syscall that touched a swapped page parks its caller until the pager brings
-    // the page back — the syscall re-executes then, the way `Reschedule` does.
-    let result = match table.dispatch(number, ctx, &args) {
-        Err(SysError::PageIn { token, slot }) => Err(api::swap::park_caller(ctx, token, slot)),
-        result => result,
-    };
-    match result {
-        Ok(ret) => maybe_ret = Some(ret),
-        Err(SysError::TaskExit) => {}
-        // Reschedule means: do not advance SEPC and do not write a return value. Trap-exit will
-        // pick up the next task (SATP switch happens there); when this task runs again it will
-        // retry the same syscall instruction.
-        Err(SysError::Reschedule) => {}
-        Err(err) => {
-            let _errno_val = encode_error(err);
-            uart_dbg_block!({
-                let mut u = crate::uart::raw_writer();
-                let _ = u.write_str("HECALL dispatch err num=0x");
-                uart_write_hex(&mut u, number);
-                let _ = u.write_str(" sepc=0x");
-                uart_write_hex(&mut u, frame.sepc);
-                let _ = u.write_str(" err=");
-                uart_write_hex(&mut u, _errno_val);
-                let _ = u.write_str("\n");
-            });
-            // ABI: return -errno in a0; do not terminate the calling task for expected syscall errors.
-            // (See RFC-0005 and docs/kernel/README.md.)
-            maybe_ret = Some(_errno_val);
-        }
-    }
-
-    // ADR-0085: a level the syscall's allocations or frees crossed is delivered now, with the
-    // syscall's own exclusive borrows — never from inside the pool.
-    if crate::mm::pressure_endpoint::pending() {
-        crate::mm::pressure_endpoint::dispatch(ctx.router, ctx.tasks, ctx.scheduler);
-    }
-    uart_dbg_block!({
-        let mut u = crate::uart::raw_writer();
-        let _ = u.write_str("HECALL dispatch done maybe=");
-        match maybe_ret {
-            Some(ret) => uart_write_hex(&mut u, ret),
-            None => {
-                let _ = u.write_str("none");
-            }
-        }
-        let _ = u.write_str("\n");
-    });
-    uart_dbg_block!({
-        let mut u = crate::uart::raw_writer();
-        let _ = u.write_str("handle_ecall before advance sepc=0x");
-        uart_write_hex(&mut u, frame.sepc);
-        let _ = u.write_str("\n");
-    });
-    // Advance caller PC and store return in its saved frame (a0).
-    if let Some(ret) = maybe_ret {
-        if let Some(task) = ctx.tasks.task_mut(old_pid) {
-            let f = task.frame_mut();
-            uart_dbg_block!({
-                ecall_log(|u| {
-                    use core::fmt::Write as _;
-                    let _ = write!(
-                        u,
-                        "ECALL pre-advance pid=0x{:x} sepc=0x{:x}\n",
-                        old_pid as usize, f.sepc
-                    );
-                });
-            });
-            f.sepc = f.sepc.wrapping_add(4);
-            f.x[10] = ret;
-            uart_dbg_block!({
-                let mut u = crate::uart::raw_writer();
-                let _ = u.write_str("HECALL ret store pid=0x");
-                uart_write_hex(&mut u, old_pid as usize);
-                let _ = u.write_str(" sepc=0x");
-                uart_write_hex(&mut u, f.sepc);
-                let _ = u.write_str(" a0=0x");
-                uart_write_hex(&mut u, ret);
-                let _ = u.write_str("\n");
-            });
-            uart_dbg_block!({
-                let mut u = crate::uart::raw_writer();
-                let _ = u.write_str("task.frame_mut after sepc=0x");
-                uart_write_hex(&mut u, f.sepc);
-                let _ = u.write_str("\n");
-            });
-            uart_dbg_block!({
-                ecall_log(|u| {
-                    use core::fmt::Write as _;
-                    let _ = write!(
-                        u,
-                        "ECALL post-advance pid=0x{:x} sepc=0x{:x}\n",
-                        old_pid as usize, f.sepc
-                    );
-                });
-            });
-        }
-    }
-    super::pending::stage_wake(ctx, old_pid);
-    // Load the next task's frame into the live trap frame.
-    let new_pid = ctx.tasks.current_pid();
-    uart_dbg_block!({
-        let mut u = crate::uart::raw_writer();
-        let _ = u.write_str("HECALL load next pid=0x");
-        uart_write_hex(&mut u, new_pid as usize);
-        let _ = u.write_str("\n");
-    });
-    if let Some(task) = ctx.tasks.task_mut(new_pid) {
-        *frame = *task.frame();
-        // If the syscall path switched `current_pid` (e.g. SYSCALL_YIELD), ensure we
-        // also switch SATP + SSCRATCH before returning to U-mode. Do NOT do this for
-        // non-switching syscalls (debug_putc etc) or we will spam the UART and slow
-        // boot to a crawl.
-        if new_pid != old_pid {
-            #[cfg(not(feature = "selftest_no_satp"))]
-            if let Some(handle) = task.address_space() {
-                if ctx.address_spaces.activate(handle).is_err() {
-                    // Fail-fast: returning with a mismatched SATP is unsafe.
-                    api::exit_current_killed_in(ctx);
-                }
-            }
-        }
-        uart_dbg_block!({
-            let mut u = crate::uart::raw_writer();
-            let _ = u.write_str("HECALL frame updated sepc=0x");
-            uart_write_hex(&mut u, frame.sepc);
-            let _ = u.write_str("\n");
-        });
-        uart_dbg_block!({
-            ecall_log(|u| {
-                use core::fmt::Write as _;
-                let _ =
-                    write!(u, "ECALL load pid=0x{:x} sepc=0x{:x}\n", new_pid as usize, frame.sepc);
-            });
-        });
-    }
-}
 
 // ——— Rust trap handler called from assembly ———
 
@@ -274,7 +73,7 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
             {
                 let task = super::leave::interrupted();
                 // ADR-0082: the IPI may carry an order for the interrupted task.
-                if super::pending::run_order(frame, crate::lock_share::IPI, task) {
+                if super::pending::run_order(frame, task) {
                     return;
                 }
                 if let Some(rec) = task {
@@ -346,21 +145,19 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
             }
             if interrupted_user {
                 let task = super::leave::interrupted();
-                // ADR-0082: an order left for the interrupted task runs first, under the lock.
-                if super::pending::run_order(frame, crate::lock_share::TIMER, task) {
+                // ADR-0082: an order left for the interrupted task runs first.
+                if super::pending::run_order(frame, task) {
                     return;
                 }
                 // TASK-0363 P6: the one gated deadline walk, then the fired timer caps (their
                 // re-arm reads the walk's exact gate and keeps the tick armed), then the device
                 // lines. The lines are the backstop for a line that asserted in an S-mode window.
                 if super::deliver::deliver_here().is_some() {
-                    // ADR-0085: a memory level crossed by a reap or a fault since the last
-                    // syscall epilogue is delivered within one tick, under the kernel lock,
-                    // which is taken only for it.
+                    // ADR-0085: a memory level or a swap notice that no trap's end delivered
+                    // goes out within one tick, with no kernel lock.
                     if crate::mm::pressure_endpoint::pending() {
-                        if let Ok(mut kernel) = KernelGuard::acquire_as(crate::lock_share::TIMER) {
-                            let (scheduler, tasks, router, ..) = kernel.parts();
-                            crate::mm::pressure_endpoint::dispatch(router, tasks, scheduler);
+                        if let Some((router, _)) = super::ipc_entry::exit_objects() {
+                            crate::mm::pressure_endpoint::dispatch(router);
                         }
                     }
                     // Preemptive (TASK-0363 P3, ADR-0101): every timer interrupt of a user task
@@ -410,14 +207,14 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
 
     // Exception path (print limited diagnostics only for exceptions)
     const ILLEGAL_INSTRUCTION: usize = 2;
+    // An `ecall` from S-mode goes to the firmware and never arrives here.
     const ECALL_UMODE: usize = 8;
-    const ECALL_SMODE: usize = 9;
     const LOAD_PAGE_FAULT: usize = 13;
     const STORE_PAGE_FAULT: usize = 15;
     const INST_PAGE_FAULT: usize = 12;
     let exc = frame.scause & (usize::MAX >> 1);
     // Quiet exception banner during bring-up to avoid fmt/alloc paths
-    if exc == ECALL_UMODE || exc == ECALL_SMODE {
+    if exc == ECALL_UMODE {
         // Debug: Log FIRST ecall only using safe UART (no heap allocation)
         static ECALL_COUNT: core::sync::atomic::AtomicUsize =
             core::sync::atomic::AtomicUsize::new(0);
@@ -467,9 +264,8 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
             return;
         }
 
-        // P2 lock-free class: pure UART/time syscalls never touch the BKL —
-        // served here and returned directly (no task switch is possible, so
-        // writing the live frame is correct, mirroring the ENOSYS fallback).
+        // The clock's read touches no object: served here and returned directly (no task
+        // switch is possible, so writing the live frame is correct).
         {
             use crate::syscall::Args;
             let args = Args::new([
@@ -491,206 +287,11 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
             }
         }
 
-        // TASK-0330 P2 (ADR-0102): an IPC syscall runs on its objects' own locks.
+        // Every other syscall, on its objects' own locks (TASK-0330 P10, ADR-0102): a body of
+        // its own or the syscall table's handler, and the exit that gives the thread up or
+        // returns to it.
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        if super::ipc_entry::serve(frame) {
-            return;
-        }
-
-        // Acquire the BKL for the full syscall dispatch (A2a).
-        let mut kernel = match KernelGuard::acquire_as(frame.x[17]) {
-            Ok(kernel) => kernel,
-            Err(reason) => {
-                // RFC-0003: keep logs unified and deterministic; avoid ad-hoc debug spam.
-                // Use raw UART to avoid mutex recursion in trap context, but keep the same
-                // `[LEVEL target]` prefix as the centralized logger.
-                static WARN_COUNT: core::sync::atomic::AtomicUsize =
-                    core::sync::atomic::AtomicUsize::new(0);
-                if WARN_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 4 {
-                    let mut u = crate::uart::raw_writer();
-                    let msg = match reason {
-                        RuntimeKernelAccessFailure::NotInstalled => {
-                            "[WARN trap] trap runtime not installed\n"
-                        }
-                    };
-                    let _ = u.write_str(msg);
-                }
-                frame.x[10] = errno(ENOSYS);
-                frame.sepc = frame.sepc.wrapping_add(4);
-                return;
-            }
-        };
-
-        // P2: declaratively phased syscall — SYSCALL_VMO_CREATE's zeroing
-        // runs with the BKL DROPPED (phase B). Runs BEFORE parts(): the
-        // guard is moved in and the RE-ACQUIRED one comes back, so the
-        // epilogue below borrows from a guard that owns the BKL again. Safe:
-        // the reserved range is unreachable until phase C installs the cap,
-        // and this hart cannot be preempted (SIE off in trap context), so
-        // `current` is stable across the phases.
-        if super::phased::is_phased(frame.x[17]) {
-            kernel = super::phased::phased_syscall(frame, kernel);
-        }
-
-        static LOGGED_ENV_PTRS: core::sync::atomic::AtomicBool =
-            core::sync::atomic::AtomicBool::new(false);
-        if !LOGGED_ENV_PTRS.swap(true, core::sync::atomic::Ordering::SeqCst) {
-            uart_dbg_block!({
-                let mut u = crate::uart::raw_writer();
-                let _ = u.write_str("TRAPENV sched=0x");
-                uart_write_hex(&mut u, kernel.handles.scheduler.as_ptr() as usize);
-                let _ = u.write_str(" tasks=0x");
-                uart_write_hex(&mut u, kernel.handles.tasks.as_ptr() as usize);
-                let _ = u.write_str(" router=0x");
-                uart_write_hex(&mut u, kernel.handles.router.as_ptr() as usize);
-                let _ = u.write_str(" spaces=0x");
-                uart_write_hex(&mut u, kernel.handles.spaces.as_ptr() as usize);
-                let _ = u.write_str("\n");
-            });
-        }
-
-        let (scheduler, tasks, router, spaces, timer, hart_timers, waitsets, fences) =
-            kernel.parts();
-
-        // User-mode sanity: verify sepc is mapped in current AS and looks executable.
-        // This is diagnostic-only and protects against jumping into rodata.
-        const SSTATUS_SPP: usize = 1 << 8;
-        let from_user = (frame.sstatus & SSTATUS_SPP) == 0;
-        if from_user {
-            let pid = tasks.current_pid();
-            if let Some(task) = tasks.task(pid) {
-                if let Some(as_handle) = task.address_space() {
-                    // The space is held for the one look: the exit below takes it itself.
-                    let looked =
-                        spaces.get(as_handle).ok().map(|s| s.page_table().translate(frame.sepc));
-                    if let Some(maybe_sepc) = looked {
-                        if let Some(_pa) = maybe_sepc {
-                            uart_dbg_block!({
-                                let mut u = crate::uart::raw_writer();
-                                let _ = u.write_str("ECALL-BOUNDS sepc ok pa=0x");
-                                uart_write_hex(&mut u, _pa);
-                                let _ = u.write_str("\n");
-                            });
-                        } else {
-                            uart_dbg_block!({
-                                let mut u = crate::uart::raw_writer();
-                                let _ = u.write_str("ECALL-BOUNDS unmapped sepc=0x");
-                                uart_write_hex(&mut u, frame.sepc);
-                                let _ = u.write_str(" ra=0x");
-                                uart_write_hex(&mut u, frame.x[1]);
-                                let _ = u.write_str(" sp=0x");
-                                uart_write_hex(&mut u, frame.x[2]);
-                                let _ = u.write_str("\n");
-                            });
-                            frame.x[10] = errno(EINVAL);
-                            api::exit_current_faulted(
-                                tasks,
-                                router,
-                                scheduler,
-                                api::ExitTables {
-                                    hart_timers,
-                                    waitsets,
-                                    fences,
-                                    address_spaces: spaces,
-                                },
-                                0xF1,
-                            );
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-
-        let current_pid = tasks.current_pid();
-        let domain_id = tasks
-            .task(current_pid)
-            .map(|task| task.trap_domain())
-            .unwrap_or_else(runtime_default_domain);
-        let syscalls_ptr = runtime_domain(domain_id)
-            .or_else(|| runtime_domain(runtime_default_domain()))
-            .expect("trap domain not available");
-        let table = unsafe { syscalls_ptr.as_ref() };
-
-        #[allow(unused_variables)]
-        let old_pid = tasks.current_pid();
-        // P2: declaratively phased syscall — SYSCALL_VMO_CREATE's zeroing runs
-        // with the BKL DROPPED. Safe: the reserved range is unreachable until
-        // phase C installs the capability, and this hart cannot be preempted
-        // (SIE off in trap context) so `current` stays stable across phases.
-        let mut ctx = api::Context::new(
-            scheduler,
-            tasks,
-            router,
-            spaces,
-            timer,
-            hart_timers,
-            waitsets,
-            fences,
-        );
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        let ecall_t0 = riscv::register::time::read() as u64;
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        let ecall_nr = frame.x[17];
-        if !super::phased::is_phased(frame.x[17]) {
-            handle_ecall(frame, table, &mut ctx);
-        }
-        // Bounded probe: syscalls holding the BKL >10ms are the source of the
-        // cross-hart contention stalls (A3 diagnosis).
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        super::budgets::record_ecall(ecall_t0, ecall_nr as u64);
-
-        let current_pid = ctx.tasks.current_pid();
-        uart_dbg_block!({
-            let mut u = crate::uart::raw_writer();
-            let _ = u.write_str("CTX PID old=0x");
-            uart_write_hex(&mut u, old_pid as usize);
-            let _ = u.write_str(" new=0x");
-            uart_write_hex(&mut u, current_pid as usize);
-            let _ = u.write_str("\n");
-        });
-        // A3: once the runtime is released, a hart whose syscall left no valid
-        // USER task to resume must sret back into ITS OWN cpu_main — the
-        // legacy fallback (PID 0's stale frame = the boot hart's S-mode
-        // context) is catastrophically wrong on a secondary hart.
-        let valid_user_target = match ctx.tasks.task(current_pid) {
-            None => false,
-            Some(task) => {
-                const SSTATUS_SPP: usize = 1 << 8;
-                let tf = task.frame();
-                task.address_space().is_some()
-                    && tf.sstatus & SSTATUS_SPP == 0
-                    && !crate::phys::is_kernel_va(tf.sepc)
-            }
-        };
-        if !valid_user_target && crate::cpu_main::sched_loop_entered(crate::smp::cpu_current_id()) {
-            #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-            {
-                crate::cpu_main::stage_idle_reentry_frame(frame);
-                return;
-            }
-        }
-        if let Some(task) = ctx.tasks.task(current_pid) {
-            let tf = task.frame();
-            uart_dbg_block!({
-                let mut u = crate::uart::raw_writer();
-                let _ = u.write_str("TASK FRAME sepc=0x");
-                uart_write_hex(&mut u, tf.sepc);
-                let _ = u.write_str("\n");
-            });
-            frame.x.copy_from_slice(&tf.x);
-            frame.sepc = tf.sepc;
-            frame.sstatus = tf.sstatus;
-            frame.scause = tf.scause;
-            frame.stval = tf.stval;
-        } else {
-            uart_dbg_block!({
-                let mut u = crate::uart::raw_writer();
-                let _ = u.write_str("TASK FRAME missing for pid=0x");
-                uart_write_hex(&mut u, current_pid as usize);
-                let _ = u.write_str("\n");
-            });
-        }
+        super::ipc_entry::serve(frame);
         return;
     }
     if exc == ILLEGAL_INSTRUCTION {
@@ -723,7 +324,7 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
                 // cost ~180 raw lines. Proof boots and `NEXUS_LOG_EXPAND=trap`
                 // print the full dump.
                 let expand_dump = !crate::boot_mode::fold_verdicts() || trap_dump_expanded();
-                unsafe {
+                {
                     // The console the tree named (RFC-0098 C3), lock-free inside a trap.
                     let write_byte = crate::hal::platform::console_write_byte;
 
@@ -764,8 +365,8 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
                     for &b in b" pid=0x" {
                         write_byte(b);
                     }
-                    if let Ok(handles) = runtime_kernel_handles_diagnostic() {
-                        let pid = handles.tasks.as_ref().current_pid().as_index();
+                    {
+                        let pid = crate::sched::runs_here().as_index();
                         for shift in (0..4).rev() {
                             let nibble = ((pid >> (shift * 4)) & 0xf) as u8;
                             let ch = if nibble < 10 { b'0' + nibble } else { b'a' + (nibble - 10) };
@@ -775,8 +376,8 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
                     write_byte(b'\n');
 
                     // RFC-0004 Phase 1 diagnostics: if this fault hits a known guard page, emit a tag.
-                    if let Ok(handles) = runtime_kernel_handles_diagnostic() {
-                        let tasks = handles.tasks.as_ref();
+                    {
+                        let tasks = task::TaskTable::facade();
                         let current_pid = tasks.current_pid();
                         if let Some(task) = tasks.task(current_pid) {
                             if let Some(info) = task.user_guard_info() {

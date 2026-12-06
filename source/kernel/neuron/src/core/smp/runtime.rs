@@ -22,7 +22,7 @@ use super::{cpu_current_id, cpu_online, hart_state};
 
 /// Set by the boot hart once kernel selftests + init spawn are complete;
 /// secondaries must not touch the scheduler before this (the selftest phase
-/// mutates kernel state through kmain's direct borrows, not the BKL).
+/// mutates kernel state through kmain's direct borrows, not under a lock).
 static RUNTIME_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 pub fn mark_runtime_ready() {

@@ -3,8 +3,8 @@
 
 //! CONTEXT: which address space each hart's `satp` names, and the one place a hart's `satp`
 //! changes. A hart runs on the space of the task current on it, or — with no task — on the
-//! kernel's own space (`trap::pending::park_hart`, `handle_ecall`; off the kernel lock
-//! `enter_kernel_space`, in the hold that gives the task up). A space a hart still runs
+//! kernel's own space (`enter_kernel_space`, in the hold that gives the task up — a block, a
+//! requeue, a freeze, an exit). A space a hart still runs
 //! on is never freed: its page-table frames would return to the pool under that hart, and the
 //! next translation the hart misses walks whatever the frames hold by then — a kernel page
 //! fault at best, a stray write at worst (the 4-hart panics and board freezes of 2026-11-11:
@@ -18,9 +18,10 @@
 //! TEST_COVERAGE: `tests` below (host); `KSELFTEST: address space held by hart ok` at every
 //!   boot (the manager refuses, then frees); a refused free in a running system prints
 //!   `KSELFTEST: address space free FAIL`
-//! INVARIANTS: a hart writes only its own entry; `destroy` reads them under the kernel lock and
-//!   a space's last task is withdrawn from every hart before its reap; a hart that gives a task
-//!   up is off its space before another hart can find the task free; an entry names a live
+//! INVARIANTS: a hart writes only its own entry; `destroy` reads them in one hold of the
+//!   space's slot and a space's last task is withdrawn from every hart before its reap; a hart
+//!   that gives a task up is off its space in that hold, before another hart can find the task
+//!   free — no lock but the task's own makes it so (TASK-0330 P10); an entry names a live
 //!   space or none; a hart that may hold a translation of a space is in that space's set
 //!   (TASK-0330 P3: what a shootdown for one space reaches)
 //! ADR: docs/adr/0082-a-process-is-its-address-space-the-parent-orders-it-whole-freeze-thaw-kill-and-a-frozen-receiver-refuses-the-park.md
@@ -151,8 +152,8 @@ pub fn installed() -> Option<&'static HartSpaces> {
     unsafe { INSTALLED.load(Ordering::Acquire).as_ref() }
 }
 
-/// This hart gives up the task it runs under no kernel lock (a block or a requeue in a syscall
-/// that entered before the lock, TASK-0330 P2): it leaves that task's space for the kernel's
+/// This hart gives up the task it runs (a block or a requeue in a syscall, TASK-0330 P2):
+/// it leaves that task's space for the kernel's
 /// own — in the hold that makes the task another hart's to wake, take or reap (its thread's
 /// lock, its queue's lock), so no reap finds this hart on the space of a task it has given up.
 ///
@@ -176,6 +177,15 @@ pub fn enter_kernel_space() {
             }
         }
     }
+}
+
+/// Whether this hart is off the space `raw`: it left it in a hold that gave a task up
+/// ([`enter_kernel_space`]) and enters it again before it returns to a task of that space — the
+/// task it gave up included, when a wake handed it straight back.
+#[cfg(target_os = "none")]
+#[must_use]
+pub fn left(raw: u32) -> bool {
+    installed().is_some_and(|harts| !harts.is_on(crate::smp::cpu_current_id().as_index(), raw))
 }
 
 /// Switches this hart to the space `view` names: its `satp`, the machine's table of which hart is

@@ -111,16 +111,11 @@ pub fn purged_pages() -> u64 {
     PURGED_PAGES.load(Ordering::Relaxed)
 }
 
-/// Committed bytes of the unlocked objects among those `names` says the caller names
-/// (`MmStats::own_purgeable_bytes`: what a purge may take from this caller at `warn`).
-pub fn unlocked_bytes_named(names: impl Fn(VmoId) -> bool) -> u64 {
-    let table = TABLE.lock();
-    table
-        .objects
-        .iter()
-        .enumerate()
-        .filter_map(|(i, slot)| slot.as_ref().map(|o| (i as VmoId + 1, o)))
-        .filter(|(id, o)| o.purgeable && names(*id))
-        .map(|(_, o)| o.committed() as u64)
+/// Committed bytes of the unlocked objects among `ids`, the objects the caller names
+/// (`MmStats::own_purgeable_bytes`: what a purge may take from this caller at `warn`). One
+/// short hold of the table per object: a report never holds it for a walk of every object.
+pub fn unlocked_bytes(ids: &[VmoId]) -> u64 {
+    ids.iter()
+        .filter_map(|&id| super::with(id, |o| if o.purgeable { o.committed() as u64 } else { 0 }))
         .sum()
 }

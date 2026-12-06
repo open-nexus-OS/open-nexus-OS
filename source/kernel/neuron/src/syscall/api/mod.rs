@@ -63,7 +63,6 @@ mod user_copy;
 mod vm_map;
 mod vmo;
 mod vmo_clean;
-pub(crate) use vmo_clean::vmo_clean_plan;
 mod vmo_copy;
 mod vmo_runs;
 mod vmo_seal;
@@ -78,7 +77,7 @@ mod tests_exec;
 
 use caps::*;
 use exec::*;
-pub(crate) use exec::{exec_vmo_phase_a, load_image, spawn_sealed, CopyPlan, LoadedImage};
+pub(crate) use exec::{load_image, spawn_sealed, CopyPlan, LoadedImage};
 pub(crate) use exec_copy::run_copy_plan;
 use ipc_msg::*;
 use ipc_recv_v2::*;
@@ -86,16 +85,11 @@ use sched_task::*;
 pub(crate) use sync_objects::wake_after_recv;
 use sync_objects::*;
 pub(crate) use task_image::{
-    exit_current_and_release, exit_current_faulted, exit_current_killed, exit_current_killed_in,
-    exit_task_and_release, release_image, ExitTables, OP_CHILD_EXITED,
+    exit_current_and_release, exit_current_faulted, release_image, ExitTables, OP_CHILD_EXITED,
 };
 use vm_map::*;
-pub(crate) use vm_map::{vm_unmap_clear, vm_unmap_finish};
 use vmo::*;
-pub(crate) use vmo::{
-    vmo_create_finish, vmo_create_reserve, VMO_CREATE_CONTIGUOUS, VMO_CREATE_LAZY,
-    VMO_CREATE_NO_DEVICE,
-};
+pub(crate) use vmo::{VMO_CREATE_CONTIGUOUS, VMO_CREATE_LAZY, VMO_CREATE_NO_DEVICE};
 use vmo_seal::*;
 
 pub(crate) use sched_task::{selftest_sched_op, service_id_from_name};
@@ -116,7 +110,7 @@ pub struct Context<'a> {
     pub scheduler: &'a mut Scheduler,
     pub tasks: &'a mut task::TaskTable,
     pub router: &'a ipc::Router,
-    pub address_spaces: &'a mut AddressSpaceManager,
+    pub address_spaces: &'a AddressSpaceManager,
     pub timer: &'a dyn Timer,
     pub hart_timers: &'a crate::timer::HartTimers,
     pub waitsets: &'a crate::waitset::WaitsetTable,
@@ -134,7 +128,7 @@ impl<'a> Context<'a> {
         scheduler: &'a mut Scheduler,
         tasks: &'a mut task::TaskTable,
         router: &'a ipc::Router,
-        address_spaces: &'a mut AddressSpaceManager,
+        address_spaces: &'a AddressSpaceManager,
         timer: &'a dyn Timer,
         hart_timers: &'a crate::timer::HartTimers,
         waitsets: &'a crate::waitset::WaitsetTable,
@@ -196,54 +190,6 @@ fn observe_wake_outcome(outcome: task::WakeOutcome) {
             }
         }
     }
-}
-
-/// Post-`block_current` fallback when this hart's run queues are empty.
-///
-/// The blocked task must never be re-enqueued AND resumed at the same
-/// time. The old "self-wake" fallback enqueued `cur` on its home queue and
-/// then sret'd back into `cur` at the ecall so it would retry — leaving the
-/// task in a run queue WHILE it kept executing on this hart. Any idle hart
-/// could steal that queue entry (`Scheduler::steal_here`) and run
-/// the same task on the same user stack: the init double-run during the
-/// volume spawn pass (two identical `[USER-PF] INST @ sepc=<stack VA>`
-/// dumps for one pid, 2026-09-08). Once THIS hart runs its scheduler loop
-/// (`cpu_main::sched_loop_entered` — not the global `runtime_ready`: the boot
-/// hart may still be in kmain bring-up while secondaries schedule) the hart
-/// parks instead: `current` becomes PID 0, so the trap epilogue stages
-/// `cpu_main::stage_idle_reentry_frame` and this hart re-enters its own
-/// scheduler loop. The waiter registration stays in place; the eventual
-/// `wake` (sender, deadline sweep, IRQ) enqueues the task exactly once.
-///
-/// Before the runtime is released (single-hart bring-up, where PID 0's frame
-/// is the live selftest context and no other hart can steal) the legacy
-/// self-wake is kept; `undo` deregisters the caller's waiter for that path.
-///
-/// Kernel-mode tasks (`sstatus.SPP` set in the saved frame — the S-mode
-/// tasks the kernel selftest spawns in `interactive-full` boots) keep the
-/// self-wake as well: `cpu_main` dispatches U-mode frames only ("skip
-/// non-user task"), so a parked kernel-mode task would be popped by the
-/// idle loop after its wake and silently dropped — the boot hart then hit
-/// `watchdog: no progress` with those tasks "runnable" on every snapshot
-/// (2026-09-08). They are resumed through trap epilogues alone, exactly as
-/// before this change.
-fn park_hart_or_self_wake(
-    ctx: &mut Context<'_>,
-    cur: task::Pid,
-    undo: impl FnOnce(&mut Context<'_>),
-) -> Error {
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    {
-        const SSTATUS_SPP: usize = 1 << 8;
-        let kernel_mode = ctx.tasks.task(cur).is_some_and(|t| t.frame().sstatus & SSTATUS_SPP != 0);
-        if crate::cpu_main::sched_loop_entered(crate::smp::cpu_current_id()) && !kernel_mode {
-            ctx.tasks.set_current(task::Pid::KERNEL);
-            return Error::Reschedule;
-        }
-    }
-    undo(ctx);
-    observe_wake_outcome(ctx.tasks.wake(cur, ctx.scheduler));
-    Error::Reschedule
 }
 
 /// The deadline walk at a scheduling transition (`yield`, a blocking receive, a waitset's
@@ -377,15 +323,15 @@ fn read_u64_le(bytes: &[u8], off: usize) -> Result<u64, Error> {
 /// for early bring-up. It does not perform permission checks.
 // CRITICAL: Debug only. No permission checks; avoid locks; do not expand scope.
 /// P2: the declarative LOCK-FREE syscall class — pure UART/time operations
-/// that touch NO kernel state. Served by the trap handler BEFORE acquiring
-/// the BKL (they were measured holding it for milliseconds under MTTCG:
-/// nr=44 debug_write up to 3ms, nr=1 nsec convoys).
+/// that touch NO kernel state. Served by the trap handler BEFORE the syscall
+/// entry (they were measured holding the old kernel lock for milliseconds under
+/// MTTCG: nr=44 debug_write up to 3ms, nr=1 nsec convoys).
 pub(crate) fn lockfree_syscall(nr: usize, _args: &Args) -> Option<SysResult<usize>> {
     match nr {
-        // debug_putc/debug_write went BACK to the BKL class: running them
-        // lock-free let user UART writes interleave with kernel log lines
-        // emitted under the BKL (`SELFTEST:` markers shredded byte-wise on
-        // the SMP gate) — the BKL was the de-facto log-channel serializer.
+        // debug_putc/debug_write went BACK to the syscall table: running them
+        // here let user UART writes interleave with kernel log lines (`SELFTEST:`
+        // markers shredded byte-wise on the SMP gate) — the old kernel lock was
+        // the log channel's serializer then; the console's critical section is now.
         // Only nsec (writes nothing) stays lock-free.
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
         SYSCALL_NSEC => {
@@ -450,9 +396,8 @@ fn sys_boot_handoff(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
         return Err(crate::syscall::Error::AddressSpace(crate::mm::AddressSpaceError::InvalidArgs));
     }
     ensure_user_range(ctx, ptr, raw.len(), UserAccess::Write)?;
-    unsafe {
-        core::ptr::copy_nonoverlapping(raw.as_ptr(), ptr as *mut u8, raw.len());
-    }
+    // Through the caller's page table: a sibling thread may unmap the page since the check.
+    user_copy::write_user(ctx, ptr, &raw)?;
     Ok(raw.len())
 }
 
@@ -462,8 +407,8 @@ fn sys_boot_handoff(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
 /// for the byte-level interleave corruption that `sys_debug_putc`'s lock-free path produced.
 /// Args: (ptr, len). Over-long lines are clamped, not rejected.
 fn sys_debug_write(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    // The pages committed first (a lazy page, a swapped one), then the body of the entry before
-    // the lock (`ipc_ctx::console_write`): whole lines per task, like `debug_putc`.
+    // The pages committed first (a lazy page, a swapped one), then the trap entry's body
+    // (`ipc_ctx::console_write`): whole lines per task, like `debug_putc`.
     let len = core::cmp::min(args.get(1), ipc_ctx::MAX_DEBUG_WRITE);
     if len != 0 {
         ensure_user_range(ctx, args.get(0), len, UserAccess::Read)?;

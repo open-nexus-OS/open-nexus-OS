@@ -363,7 +363,7 @@ pub(super) fn reply_recv(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     // straight to the receive.
     if !committed(ipc) {
         // Phase 1 — re-entrant: the reply, on the moved capability's slot. A page of it not
-        // ready: nothing is sent yet, the body asks for the lock.
+        // ready: nothing is sent yet, the body asks for the table's handler.
         if matches!(send_v1(ipc, &reply_args(args)), Ok(Outcome::Locked)) {
             return Ok(Outcome::Locked);
         }

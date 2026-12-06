@@ -135,8 +135,8 @@ pub(in crate::selftest) fn run_squeeze_selftest(ctx: &mut Context<'_>) {
     // Named by their regions from here: the capabilities they were born with go.
     drop((f0, f1, f2, f3));
     for (pid, handle) in [(child, child_as), (parent, parent_as)] {
-        if let Some(task) = ctx.tasks.task_mut(pid) {
-            task.address_space = Some(handle);
+        if let Some(task) = ctx.tasks.task(pid) {
+            task.set_address_space(Some(handle));
         }
     }
     let _ = vmo::name_for_device(device);
@@ -246,8 +246,8 @@ pub(in crate::selftest) fn run_squeeze_selftest(ctx: &mut Context<'_>) {
     for (handle, pid) in [(child_as, Some(child)), (parent_as, Some(parent)), (other_as, None)] {
         if let Some(pid) = pid {
             let _ = sys.address_spaces.detach(handle, pid);
-            if let Some(task) = sys.tasks.task_mut(pid) {
-                task.address_space = None;
+            if let Some(task) = sys.tasks.task(pid) {
+                task.set_address_space(None);
             }
         }
         let _ = sys.address_spaces.destroy(handle);

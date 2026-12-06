@@ -113,7 +113,7 @@ pub fn page_index(region_va: usize, offset: usize, va: usize) -> usize {
 }
 
 /// Pages of a lazy object one `vmo_runs` may name (ADR-0078): naming commits — a device cannot
-/// fault — and the commits run under the kernel lock, so one call commits a bounded number.
+/// fault — and the commits run inside the syscall, so one call commits a bounded number.
 pub const MAX_NAMED_PAGES: usize = 64;
 
 /// Whether `[offset, offset + len)` of a lazy object may be named to a device in one call: not
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(merge_runs([(0x8000_0000, PAGE)]), [(0x8000_0000, PAGE)]);
     }
 
-    /// Naming commits under the kernel lock: one call names at most `MAX_NAMED_PAGES` pages,
+    /// Naming commits inside the syscall: one call names at most `MAX_NAMED_PAGES` pages,
     /// counted as the pages the range spans, and never an empty or overflowing range.
     #[test]
     fn test_reject_naming_more_pages_at_once_than_the_bound() {

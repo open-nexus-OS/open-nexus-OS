@@ -33,11 +33,14 @@ use nexus_metrics::{DeterministicIdSource, SpanId};
 use nexus_service_topology::slots::execd as topo;
 
 mod compositor_back;
+mod exit_storm;
 mod grants;
 mod images;
 mod lifecycle;
 mod reaper;
 mod recv_wake_probe;
+pub(crate) use images::{IMG_APPHOST, IMG_HELLO};
+use images::{IMG_CACHE, IMG_EXIT0, IMG_EXIT42, IMG_FAULT, IMG_STORM, IMG_VMO_HOLDER};
 use reaper::{Death, Reaper};
 use recv_wake_probe::run_recv_wake_probe;
 
@@ -119,23 +122,6 @@ const OP_REPORT_EXIT: u8 = 2;
 const OP_WAIT_PID: u8 = 3;
 
 use crate::sched_recipe::apply_sched_recipe;
-
-pub(crate) const IMG_HELLO: u8 = 1;
-const IMG_EXIT0: u8 = 2;
-const IMG_EXIT42: u8 = 3;
-/// ADR-0056 fault-truth proof child: prints its marker, then dereferences
-/// VA 0 — the kernel kills it with `ExitReason::Fault` (TASK-0049).
-const IMG_FAULT: u8 = 5;
-/// TASK-0333 6a: the VMO holder — creates, maps and touches a VMO and exits holding it; the
-/// selftest's loop spawns it ten times and reads what the kernel took back.
-const IMG_VMO_HOLDER: u8 = 6;
-/// TASK-0333 6c-1a (ADR-0079): runs `cbo.clean` without a device capability — the kernel
-/// refuses it and kills the child with `ExitReason::Fault` (IllegalInstruction).
-const IMG_CACHE: u8 = 7;
-/// TASK-0080D R1: the app-host runtime (ADR-0042 transport probe). Its image is a bootfs
-/// file whose sealed object init hands into `topo::APPHOST_IMAGE` at execd's spawn
-/// (ADR-0081); an empty slot ⇒ UNSUPPORTED (fail-closed, never a fake payload).
-pub(crate) const IMG_APPHOST: u8 = 4;
 
 /// GET_PAYLOAD (TASK-0080D): execd's own slot holding the bundlemgrd request
 /// SEND cap. Init PINS it here (TASK-0324 P4e-2); the boot line
@@ -911,6 +897,15 @@ fn handle_frame(state: &mut State, sender_service_id: u64, frame: &[u8]) -> Vec<
         return rsp(op, STATUS_DENIED, 0).to_vec();
     }
 
+    // TASK-0330 P10: not an image to run — the exit storm, on the selftest's order.
+    if image_id == IMG_STORM {
+        let selftest = [service_id_from_name(b"selftest-client"), SID_SELFTEST_CLIENT_ALT];
+        if !crate::identity::may_order_storm(sender_service_id, selftest) {
+            emit_line("execd: exit storm denied (not the selftest)");
+            return rsp(op, STATUS_DENIED, 0).to_vec();
+        }
+        return rsp(op, if exit_storm::run() { STATUS_OK } else { STATUS_FAILED }, 0).to_vec();
+    }
     // ADR-0080: every process of an image runs from execd's ONE sealed object of it.
     let Some(image) = state.sealed_image(image_id) else {
         return rsp(op, STATUS_UNSUPPORTED, 0).to_vec();

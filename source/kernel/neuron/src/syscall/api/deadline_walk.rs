@@ -45,8 +45,7 @@ use super::{observe_wake_outcome, sync_objects};
 /// the gate stays due and the next walk wakes it. One index word's worth, on the stack.
 const WAKES_PER_WALK: usize = 64;
 
-/// The walk. Returns how many tasks it woke. Any hart, under the kernel lock or not, holding no
-/// ranked lock.
+/// The walk. Returns how many tasks it woke. Any hart, holding no ranked lock.
 pub(crate) fn expire_deadlines(
     router: &ipc::Router,
     waitsets: &crate::waitset::WaitsetTable,

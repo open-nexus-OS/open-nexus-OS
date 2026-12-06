@@ -374,3 +374,18 @@ macro_rules! log_trace {
         $crate::log::emit($crate::log::Level::Trace, module_path!(), format_args!($($arg)+));
     }};
 }
+
+/// Whether a line behind `burst` is printed now, with what was skipped since the last printed
+/// one: a storm stays bounded on the console (`console_tx::burst`, TASK-0330 P10).
+pub fn admit(burst: &crate::console_tx::burst::Burst) -> Option<crate::console_tx::burst::Skipped> {
+    burst.admit_at(now_ns())
+}
+
+/// [`admit`] for a line that names a thing (`key`): one about another thing than the line
+/// before it is always printed.
+pub fn admit_keyed(
+    burst: &crate::console_tx::burst::Burst,
+    key: u64,
+) -> Option<crate::console_tx::burst::Skipped> {
+    burst.admit_keyed_at(now_ns(), key)
+}

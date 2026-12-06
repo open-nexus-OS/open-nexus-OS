@@ -38,7 +38,7 @@ fn cap_query_reports_the_device_irq_and_ro_aliases() {
     let mut as_manager = AddressSpaceManager::new();
     let timer = MockTimer::default();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -58,7 +58,7 @@ fn cap_query_reports_the_device_irq_and_ro_aliases() {
     }
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
     install_handlers(&mut table);

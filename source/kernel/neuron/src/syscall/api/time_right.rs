@@ -109,7 +109,7 @@ fn run(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
             let task = ctx.tasks.task(target).ok_or(AddressSpaceError::InvalidArgs)?;
             let online = crate::smp::cpu_online();
             let allowed = task.affinity().intersection(online);
-            let home = task.home_cpu().as_index();
+            let home = task.home().as_index();
             // Its home first, then the other harts it may run on.
             let harts = core::iter::once(home)
                 .filter(|&h| allowed.contains(h))

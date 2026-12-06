@@ -5,17 +5,16 @@
 //! OWNERS: @kernel-team
 //! STATUS: In Progress
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: host unit tests via cargo test -p neuron (percpu, spin_irq)
-//! PUBLIC API: PerCpu, SpinIrqLock, dbg_mutex (debug builds)
+//! TEST_COVERAGE: host unit tests via cargo test -p neuron (percpu, ranked, lock_rank, …)
+//! PUBLIC API: PerCpu, ranked::RankedLock, spin_irq::IrqOffGuard
 //! DEPENDS_ON: spin::Mutex, sstatus CSR (OS target only)
-//! INVARIANTS: SpinIrqLock is the only lock type permitted in trap-reachable
-//!             paths (lock acquisition implies SIE off for the hold duration);
-//!             PerCpu slots are only reachable for the executing CPU.
+//! INVARIANTS: `RankedLock` is the kernel's one lock type (a take implies SIE off for the
+//!             hold); PerCpu slots are only reachable for the executing CPU.
 //! ADR: docs/rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md
 //!
-//! Lock hierarchy (normative, RFC-0102): the kernel lock (until TASK-0330 P4) -> the ranked
-//! classes in ascending rank (`lock_rank::Class`; `ranked::RankedLock` asks the rule on every
-//! take) -> leaf atomics. Never acquire the kernel lock while holding a ranked lock.
+//! Lock hierarchy (normative, RFC-0102): the ranked classes in ascending rank
+//! (`lock_rank::Class`; `ranked::RankedLock` asks the rule on every take) -> leaf atomics.
+//! There is no kernel lock above them (TASK-0330 P10).
 
 pub mod block_table;
 pub mod cache_line;

@@ -167,20 +167,15 @@ pub(super) fn sys_ipc_endpoint_create_for(ctx: &mut Context<'_>, args: &Args) ->
     let current = ctx.tasks.current_pid();
     factory_authority(ctx, factory_slot)?;
 
-    // Validate the target owner exists.
-    if ctx.tasks.task(owner_pid).is_none() {
+    // Even with an EndpointFactory, a task creates endpoints owned by itself or by one of its
+    // own live children only (`Life::authority`, read under the child's process lock): never
+    // on behalf of an unrelated pid, and never for a child that is dying or dead — whose exit
+    // has closed its endpoints already and would never close this one.
+    let owner_lives = |tasks: &task::TaskTable| {
+        owner_pid == current || tasks.is_live_child_of(owner_pid, current)
+    };
+    if !owner_lives(ctx.tasks) {
         return Err(Error::Capability(CapError::PermissionDenied));
-    }
-
-    // Phase-2 hardening (authority tightening):
-    // Even with an EndpointFactory, a task may only create endpoints owned by itself or by one of
-    // its direct children. This prevents a compromised factory-holder from minting endpoints on
-    // behalf of unrelated PIDs.
-    if owner_pid != current {
-        let parent = ctx.tasks.task(owner_pid).and_then(|t| t.parent());
-        if parent != Some(current) {
-            return Err(Error::Capability(CapError::PermissionDenied));
-        }
     }
 
     let id = super::ipc_reclaim::create_endpoint(ctx, depth, Some(owner_pid.as_raw()))?;
@@ -194,6 +189,14 @@ pub(super) fn sys_ipc_endpoint_create_for(ctx: &mut Context<'_>, args: &Args) ->
         );
     }
     let ep_cap = ctx.router.mint(id, Rights::SEND | Rights::RECV | Rights::MANAGE)?;
+    // The child may have died since the look above: an exit takes no kernel lock. It claims
+    // the process first and closes its endpoints after — so a child read live here has this
+    // endpoint closed by its exit, and for one that is not, it is closed here.
+    if !owner_lives(ctx.tasks) {
+        let _ = ctx.router.close_endpoint(id);
+        super::ipc_reclaim::forget_dead(ctx.waitsets, ctx.hart_timers, id);
+        return Err(Error::Capability(CapError::PermissionDenied));
+    }
     let slot = ctx.tasks.current_caps_mut().allocate(ep_cap)?;
     Ok(slot)
 }
@@ -264,7 +267,7 @@ fn clone_in(mut caps: task::Caps, slot: usize) -> Result<usize, CapError> {
     caps.allocate(clone)
 }
 
-/// `SYSCALL_CAP_CLONE` (24) before the kernel lock (TASK-0330 P4).
+/// `SYSCALL_CAP_CLONE` (24), the trap entry's body (TASK-0330 P4).
 pub(super) fn cap_clone(ipc: &ipc_ctx::Ipc<'_>, args: &Args) -> ipc_ctx::IpcResult {
     Ok(ipc_ctx::Outcome::Done(clone_in(ipc.caps(), args.get(0))?))
 }
@@ -334,9 +337,8 @@ pub(super) fn sys_cap_query(ctx: &mut Context<'_>, args: &Args) -> SysResult<usi
     out[16..24].copy_from_slice(&len.to_le_bytes());
     out[24..28].copy_from_slice(&flags.to_le_bytes());
     out[28..32].copy_from_slice(&cache_block.to_le_bytes());
-    unsafe {
-        core::ptr::copy_nonoverlapping(out.as_ptr(), out_ptr as *mut u8, OUT_LEN);
-    }
+    // Through the caller's page table: a sibling thread may unmap the page since the check.
+    super::user_copy::write_user(ctx, out_ptr, &out)?;
     Ok(0)
 }
 

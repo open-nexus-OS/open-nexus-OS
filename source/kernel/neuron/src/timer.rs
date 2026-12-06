@@ -39,8 +39,12 @@ use crate::sync::ranked::RankedLock;
 /// Maximum number of concurrent timers per hart.
 pub(crate) const MAX_TIMERS: usize = 64;
 
+/// Timers one delivery pass fires: every timer once — a periodic one is re-armed ahead of the
+/// pass's `now`, so no pass needs more.
+const DELIVER_A_PASS: usize = MAX_TIMERS;
+
 /// The earliest armed timer-cap deadline (ns; `u64::MAX`: none) — a lower bound read without
-/// the kernel lock by the idle hart deciding whether its delivery is due (TASK-0363 P6/P4).
+/// a lock by the idle hart deciding whether its delivery is due (TASK-0363 P6/P4).
 /// Lowered by every arm, set exactly by every expiry pass; a bound too low costs one locked
 /// look, a bound too high would lose an expiry, which these two rules prevent.
 static NEXT_CAP_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
@@ -167,17 +171,22 @@ impl HartTimers {
         self.inner.lock().free(timer_id)
     }
 
-    /// Pops every timer whose deadline <= now and hands each to `send`, in one hold of the
-    /// table: `send` takes the timer's endpoint and what a wake takes (a thread, a run queue),
-    /// never a waitset, a fence or a timer. Returns how many fired.
+    /// Pops the timers whose deadline <= now, earliest first, and hands each to `send` in the
+    /// hold of the table that popped it — one timer a hold, so the table is held for one send
+    /// and one wake however many fire together (the board: 290 us for a tick's timers in one
+    /// hold). `send` takes the timer's endpoint and what a wake takes (a thread, a run
+    /// queue), never a waitset, a fence or a timer. Returns how many fired: at most
+    /// [`DELIVER_A_PASS`], the rest at the hart's next pass (it re-arms for the earliest).
     pub fn deliver(&self, now: u64, mut send: impl FnMut(TimerId, &TimerState)) -> usize {
-        let _op = Op::Deliver.tag();
-        let mut timers = self.inner.lock();
-        let fired = timers.pop_expired(now);
-        for (id, state) in &fired {
-            send(*id, state);
+        let mut fired = 0;
+        while fired < DELIVER_A_PASS {
+            let _op = Op::Deliver.tag();
+            let mut timers = self.inner.lock();
+            let Some((id, state)) = timers.pop_expired(now) else { break };
+            send(id, &state);
+            fired += 1;
         }
-        fired.len()
+        fired
     }
 
     #[cfg(test)]
@@ -348,43 +357,42 @@ impl Timers {
     }
 
     /// Pop all timers whose deadline <= now. Returns (timer_id, TimerState clone) pairs.
-    pub fn pop_expired(&mut self, now: u64) -> Vec<(TimerId, TimerState)> {
-        let mut expired = Vec::new();
-        // Collect deadline keys that are <= now
-        let keys: Vec<u64> = self.queue.keys().copied().filter(|&d| d <= now).collect();
-        for deadline in keys {
-            if let Some(entries) = self.queue.remove(&deadline) {
-                for timer_id in entries {
-                    if let Some(t) = self.table.get_mut(&timer_id.0) {
-                        if t.armed && t.deadline_ns <= now {
-                            // The frame says how many periods it stands for (`missed`): a
-                            // periodic timer delivered late skips them, ahead of `now` on its own
-                            // phase (`deadline_rule::periodic_rearm`, host-tested).
-                            let (next, behind) = crate::deadline_rule::periodic_rearm(
-                                t.deadline_ns,
-                                t.interval_ns,
-                                now,
-                            );
-                            t.missed = u32::try_from(behind).unwrap_or(u32::MAX);
-                            expired.push((timer_id, t.clone()));
-                            if t.interval_ns > 0 {
-                                // Periodic: drift-free rearm.
-                                t.deadline_ns = next;
-                                t.seq = t.seq.wrapping_add(1).wrapping_add(t.missed);
-                                // Re-insert into queue
-                                self.queue.entry(t.deadline_ns).or_default().push(timer_id);
-                            } else {
-                                // One-shot: disarm
-                                t.armed = false;
-                                t.seq = t.seq.wrapping_add(1);
-                            }
-                        }
-                    }
-                }
+    /// Pops one timer whose deadline <= now — the earliest, timers of one deadline in the
+    /// order they were armed — and re-arms it if it is periodic. `None`: nothing is due.
+    pub fn pop_expired(&mut self, now: u64) -> Option<(TimerId, TimerState)> {
+        let mut dropped = false;
+        let fired = loop {
+            let Some(timer_id) = crate::deadline_rule::pop_due(&mut self.queue, now) else {
+                break None;
+            };
+            dropped = true;
+            let Some(t) = self.table.get_mut(&timer_id.0) else { continue };
+            if !t.armed || t.deadline_ns > now {
+                continue;
             }
+            // The frame says how many periods it stands for (`missed`): a periodic timer
+            // delivered late skips them, ahead of `now` on its own phase
+            // (`deadline_rule::periodic_rearm`, host-tested).
+            let (next, behind) =
+                crate::deadline_rule::periodic_rearm(t.deadline_ns, t.interval_ns, now);
+            t.missed = u32::try_from(behind).unwrap_or(u32::MAX);
+            let state = t.clone();
+            if t.interval_ns > 0 {
+                // Periodic: drift-free rearm, back into the queue.
+                t.deadline_ns = next;
+                t.seq = t.seq.wrapping_add(1).wrapping_add(t.missed);
+                self.queue.entry(next).or_default().push(timer_id);
+            } else {
+                // One-shot: disarm
+                t.armed = false;
+                t.seq = t.seq.wrapping_add(1);
+            }
+            break Some((timer_id, state));
+        };
+        if dropped {
+            self.publish_gates();
         }
-        self.publish_gates();
-        expired
+        fired
     }
 
     /// Get the earliest deadline in the queue.

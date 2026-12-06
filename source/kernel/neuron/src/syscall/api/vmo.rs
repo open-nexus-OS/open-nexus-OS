@@ -130,10 +130,8 @@ pub(super) fn sys_device_cap_create(ctx: &mut Context<'_>, args: &Args) -> SysRe
 
     let mut bytes = [0u8; crate::dma_reach::DEVICE_DESC_BYTES];
     ensure_user_range(ctx, typed.desc_ptr, bytes.len(), UserAccess::Read)?;
-    // SAFETY: `ensure_user_range` proved `desc_ptr .. desc_ptr + DEVICE_DESC_BYTES` readable.
-    unsafe {
-        ptr::copy_nonoverlapping(typed.desc_ptr as *const u8, bytes.as_mut_ptr(), bytes.len());
-    }
+    // Through the caller's page table: a sibling thread may unmap the page since the check.
+    super::user_copy::read_user(ctx, typed.desc_ptr, &mut bytes)?;
     // Deny-by-default: an unknown version or flag, a line the PLIC cannot have, a
     // malformed or overlapping DMA window — each refuses the whole device.
     // The IRQ bound is the platform's source count from the tree (RFC-0098), not the
@@ -166,7 +164,7 @@ pub(super) fn sys_device_cap_create(ctx: &mut Context<'_>, args: &Args) -> SysRe
     Ok(slot)
 }
 
-/// Phase A (under the BKL): decode + take the frames for `SYSCALL_VMO_CREATE`
+/// Phase A (each object's lock for its step): decode + take the frames for `SYSCALL_VMO_CREATE`
 /// — inside the named device's DMA reach when there is one.
 /// Returns `(id, slot_raw)`; the frames are NOT zeroed yet.
 pub(crate) fn vmo_create_reserve(
@@ -208,7 +206,7 @@ fn create_error(err: crate::mm::vmo::VmoError) -> Error {
     }
 }
 
-/// Phase C (BKL re-acquired): the object's first capability (its length is the object's own,
+/// Phase C (the process's lock): the object's first capability (its length is the object's own,
 /// RFC-0102) is installed. On failure the (now zeroed) object goes back to the pool.
 pub(crate) fn vmo_create_finish(
     ctx: &mut Context<'_>,
@@ -227,8 +225,8 @@ pub(crate) fn vmo_create_finish(
     result.map_err(Into::into)
 }
 
-/// Unphased `SYSCALL_VMO_CREATE` (selftest-owned dispatch tables): the three
-/// phases back to back, the zeroing under the BKL.
+/// `SYSCALL_VMO_CREATE`, one handler in three steps: the reserve, the zeroing with no lock
+/// held (phase B), the first capability installed.
 pub(super) fn sys_vmo_create(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let (born, slot_raw) = vmo_create_reserve(ctx, args)?;
     crate::mm::vmo::zero(born.0);

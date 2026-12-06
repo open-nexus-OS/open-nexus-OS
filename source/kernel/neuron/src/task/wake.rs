@@ -40,9 +40,9 @@ impl TaskTable {
 
     /// The second step ([`commit_block`]) for the current task.
     pub fn commit_block(&mut self, scheduler: &mut Scheduler) -> Commit {
-        // Under the kernel lock the trap's exit moves the hart to its next space, and a reap
-        // waits for that lock.
-        commit_block(self.current_pid(), scheduler, || ())
+        // The hart leaves the task's space in the hold that blocks it: an exit and a kill take
+        // no kernel lock, so nothing else keeps a reap from a space this hart is still on.
+        commit_block(self.current_pid(), scheduler, crate::sched::class::off_space)
     }
 
     /// The current task found its answer after `prepare_block`: it does not wait.
@@ -155,8 +155,8 @@ fn log_wake_anomaly(pid: Pid, what: &str) {
 
 /// Wakes a waiting task: a blocked one is enqueued on the hart where it runs soonest, one that
 /// is still preparing its block keeps the wake for its commit. Everything it reads and changes
-/// is the task's scheduling record and the run queues — neither the task table nor the kernel
-/// lock (ADR-0102): an IPC path off the lock wakes with this.
+/// is the task's scheduling record and the run queues — not the task table (ADR-0102): an IPC
+/// path wakes with this.
 ///
 /// Uses per-CPU runqueues to prevent cross-CPU migration during IPC wakeups,
 /// which would otherwise cause starvation under SMP.

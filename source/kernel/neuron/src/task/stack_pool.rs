@@ -25,7 +25,7 @@ const STACK_PAGES: usize = 4;
 /// are returned when the task's image is released: the block rides on the
 /// task's `ImageAllocs` like every other page of its image.
 pub(super) fn allocate_guarded_stack(
-    address_spaces: &mut AddressSpaceManager,
+    address_spaces: &AddressSpaceManager,
     handle: AsHandle,
 ) -> Result<(VirtAddr, Block), SpawnError> {
     const STACK_ORDER: u8 = STACK_PAGES.trailing_zeros() as u8;

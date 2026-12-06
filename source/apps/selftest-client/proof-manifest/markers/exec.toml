@@ -179,6 +179,18 @@ proves = "TASK-0333 6a: ten VMO-holding children exited and no cycle's step of t
 [marker."SELFTEST: rss loop FAIL ("]
 phase = "exec"
 
+# TASK-0330 P10: exits, kills and reaps take no kernel lock — the storm is where they meet.
+# Printed by execd (the launcher runs it on the selftest's order).
+[marker."SELFTEST: exit storm ok (procs=200 threads=600 spaces_left=0 zombies_left=0)"]
+phase = "exec"
+proves = "TASK-0330 P10: two hundred processes of three tasks each died in waves — half by their leader's exit under its running threads, half killed — and the kernel's record counts no address space and no task more than before: nothing is left by an exit, a kill or a reap off the kernel lock (ADR-0082, RFC-0102)"
+
+[marker."SELFTEST: exit storm FAIL ("]
+phase = "exec"
+
+[marker."SELFTEST: exit storm FAIL (order)"]
+phase = "exec"
+
 [marker."SELFTEST: execd malformed ok"]
 phase = "exec"
 

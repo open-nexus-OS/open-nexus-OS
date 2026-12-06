@@ -3,8 +3,8 @@
 
 //! CONTEXT: a hart without a task (TASK-0363 P4/P8, TASK-0330 P4): what is due on it and its
 //! delivery without the kernel lock (the walk, the timer caps, the lines; the boot hart's
-//! heartbeat and the witness's sample), the few cases that still need the lock (read without
-//! it), how it sleeps — its timer at its own next deadline or the safety net, never the last
+//! heartbeat and the witness's sample), the boot hart's own looks (`watch`, the task facade),
+//! how it sleeps — its timer at its own next deadline or the safety net, never the last
 //! task's preemption tick, never another hart's deadline — and the timer interrupt that wakes it
 //! in the kernel, counted (`KINIT: idle timer wakes`). The loop around it is `cpu_main`.
 //! OWNERS: @kernel-team
@@ -35,8 +35,8 @@ static LAST_DELIVERY_NS: AtomicU64 = AtomicU64::new(0);
 /// heartbeat interval.
 static LAST_WITNESS_NS: AtomicU64 = AtomicU64::new(0);
 
-/// The boot hart's delivery saw what the liveness witness needs a look at under the kernel lock:
-/// the runtime up and every other online hart idle. The idle loop's next locked turn takes it.
+/// The boot hart's delivery saw what the liveness witness needs a look at: the runtime up and
+/// every other online hart idle. The boot hart's next turn before a sleep takes it ([`watch`]).
 static WITNESS_DUE: AtomicBool = AtomicBool::new(false);
 
 /// The boot hart runs its idle delivery at `now`.
@@ -45,7 +45,7 @@ fn note_delivery(now: u64) {
 }
 
 /// The liveness witness's sample, atomics only (ADR-0062): the witness counts the blocked tasks
-/// in the task table, so it runs under the kernel lock — asked for here only when it could
+/// in the task table, so it runs in `watch`, not here — asked for here only when it could
 /// report (the runtime up, every other online hart idle), at most once per heartbeat interval.
 fn sample_witness(cpu: CpuId, now: u64) {
     let others_idle =
@@ -57,12 +57,6 @@ fn sample_witness(cpu: CpuId, now: u64) {
         LAST_WITNESS_NS.store(now, Ordering::Relaxed);
         WITNESS_DUE.store(true, Ordering::Relaxed);
     }
-}
-
-/// Whether the liveness witness asked for its look, taken (cleared) by the caller that runs it
-/// under the kernel lock.
-pub(crate) fn take_witness() -> bool {
-    WITNESS_DUE.swap(false, Ordering::Relaxed)
 }
 
 /// The monotonic clock, read without the kernel lock (the platform timer is stateless).
@@ -109,15 +103,29 @@ pub(crate) fn deliver(cpu: CpuId) -> bool {
     delivered > 0
 }
 
-/// Whether this hart's idle path needs the kernel lock now — read without it (TASK-0330 P4): a
-/// task picked or stolen that its record cannot dispatch (`pre_picked`); on the boot hart also
-/// memory pressure, the liveness witness's look, and a stall the watchdog must name.
-pub(crate) fn lock_due(cpu: CpuId, pre_picked: bool) -> bool {
-    pre_picked
-        || (cpu.is_boot()
-            && (crate::mm::pressure_endpoint::pending()
-                || WITNESS_DUE.load(Ordering::Relaxed)
-                || crate::liveness::is_stalled(crate::trap::default_tick_cycles() * 3)))
+/// The boot hart's own looks before it sleeps, with no kernel lock (TASK-0330 P10) — each reads
+/// the records one at a time, by `try_lock` or one short hold. The primary liveness watchdog
+/// (~10 ms): a stall names the blocked task set — who is parked on which endpoint, waitset or
+/// fence — before it panics, so a fleet collapse leaves a labeled snapshot instead of a bare
+/// "no progress". And the liveness witness (TASK-0324 P5-a, ADR-0062) when the delivery's
+/// sample asked for it: the watchdog measures the progress epoch, which every trap bumps, so
+/// it cannot tell a wedged fleet from one that waits quietly; the witness names the wedge — no
+/// task dispatched since the last sample, every online hart idle, at least one task blocked.
+pub(crate) fn watch(cpu: CpuId) {
+    if !cpu.is_boot() {
+        return;
+    }
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    {
+        let tasks = crate::task::TaskTable::facade();
+        if crate::liveness::is_stalled(crate::trap::default_tick_cycles() * 3) {
+            crate::liveness::dump_snapshot(&tasks, now_ns());
+            panic!("watchdog: no progress");
+        }
+        if WITNESS_DUE.swap(false, Ordering::Relaxed) {
+            crate::liveness::quiet_stall_witness(cpu, &tasks, now_ns());
+        }
+    }
 }
 
 /// A walk of the idle path woke `woke` tasks while a deadline read as due: none is a dry look

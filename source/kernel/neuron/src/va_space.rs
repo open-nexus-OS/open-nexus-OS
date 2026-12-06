@@ -73,9 +73,11 @@ pub struct VaRegion {
     /// The VMO is lazy (ADR-0077): its pages are committed and mapped on first touch, so the
     /// region has no physical base (`pa` is 0) and a fault inside it may be a missing page.
     pub lazy: bool,
-    /// An unmap cleared it and has not forgotten it yet (`begin_unmap`): recorded so its va is
-    /// not reused before the shootdown landed, filled no more, and nobody else's to unmap.
-    pub going: bool,
+    /// Its leaves are not what the record says, between two holds of the space: an unmap
+    /// cleared it and has not forgotten it yet (`begin_unmap`), or a map recorded it and is
+    /// still writing it (`settle` ends that). Recorded so its va is nobody else's, filled by no
+    /// fault, and not to be unmapped by anyone but the path that made it so.
+    pub unsettled: bool,
 }
 
 /// Why an operation was refused. Every variant maps to exactly one errno at
@@ -140,6 +142,14 @@ impl VaSpace {
     #[must_use]
     pub fn regions(&self) -> &[VaRegion] {
         &self.regions
+    }
+
+    /// The regions at or above `va`, in va-order: where a reader in steps resumes — behind
+    /// the end of the last region it read, so each region that stays is read exactly once
+    /// whatever is mapped or unmapped between two of its steps.
+    #[must_use]
+    pub fn regions_from(&self, va: usize) -> &[VaRegion] {
+        &self.regions[self.regions.partition_point(|r| r.va < va)..]
     }
 
     #[must_use]
@@ -287,7 +297,7 @@ impl VaSpace {
             vmo: 0,
             offset: 0,
             lazy: false,
-            going: false,
+            unsettled: false,
         };
         if self.insert(region).is_err() {
             self.untracked = self.untracked.saturating_add(1);
@@ -319,7 +329,7 @@ impl VaSpace {
             vmo,
             offset: 0,
             lazy: true,
-            going: false,
+            unsettled: false,
         })
     }
 
@@ -354,7 +364,7 @@ impl VaSpace {
     }
 
     /// The first step of an unmap: the region at exactly `(va, len)` stays recorded — its va
-    /// is not free before the shootdown landed — and is `going`. A fault of another thread
+    /// is not free before the shootdown landed — and is unsettled. A fault of another thread
     /// between the clear and the forget finds no missing page to commit there (it is a touch
     /// of memory being unmapped: a fault), so no page table entry is written into a region
     /// that is going away; and a second unmap of it is refused (`NotFound`) — its forget would
@@ -362,14 +372,28 @@ impl VaSpace {
     /// space is free between the steps). Answers the region as it was.
     pub fn begin_unmap(&mut self, va: usize, len: usize) -> Result<VaRegion, VaError> {
         let region = self.peek_exact(va, len)?;
-        if region.going {
+        if region.unsettled {
             return Err(VaError::NotFound);
         }
         let at = self.regions.partition_point(|r| r.va < va);
         if let Some(recorded) = self.regions.get_mut(at) {
-            recorded.going = true;
+            recorded.unsettled = true;
         }
         Ok(region)
+    }
+
+    /// The last step of a map in steps: the region recorded unsettled at exactly `(va, len)`
+    /// has all its leaves. Until here no unmap takes it (`begin_unmap` answers `NotFound`, as
+    /// for an address nobody was handed yet), so it is still the region the map recorded.
+    pub fn settle(&mut self, va: usize, len: usize) -> Result<(), VaError> {
+        let at = self.regions.partition_point(|r| r.va < va);
+        match self.regions.get_mut(at) {
+            Some(region) if region.va == va && region.len == len && region.unsettled => {
+                region.unsettled = false;
+                Ok(())
+            }
+            _ => Err(VaError::NotFound),
+        }
     }
 
     /// Unmap bookkeeping: removes the region at exactly `(va, len)`.
@@ -444,6 +468,26 @@ pub struct MapChunk {
     pub pa: usize,
     pub len: usize,
     pub superpage: bool,
+}
+
+/// The next step of a map written in steps (TASK-0330 P10: no hold of a space as long as the
+/// range its caller names): the bytes to map from `va`/`pa` with `rest` bytes of the run left
+/// — at most `leaves` 4K pages, or one whole 2 MiB span (what it costs is the page table's to
+/// say: one leaf, or 512 where a table already sits under it). Every cut is where
+/// [`superpage_plan`] of the whole run cuts or inside a stretch of 4K pages, so the steps
+/// write the leaves the one plan would.
+#[must_use]
+pub fn map_step(va: usize, pa: usize, rest: usize, leaves: usize) -> usize {
+    let pages = rest.min(leaves.max(1) * PAGE);
+    if (va ^ pa) & (SUPERPAGE - 1) != 0 {
+        return pages;
+    }
+    match va & (SUPERPAGE - 1) {
+        0 if rest >= SUPERPAGE => SUPERPAGE,
+        0 => pages,
+        // Up to the boundary a superpage may begin at.
+        into => pages.min(SUPERPAGE - into),
+    }
 }
 
 /// Tiles `[va, va+len)` into head 4K pages, interior 2 MiB superpages, and

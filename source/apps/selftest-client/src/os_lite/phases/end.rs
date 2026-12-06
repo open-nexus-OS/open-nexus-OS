@@ -42,9 +42,9 @@ const V2A_INPUT_OFF_MARKER: &str = "windowd: v2a input off";
 const V2A_CLICK_OFF_MARKER: &str = "windowd: v2a click off";
 
 pub(crate) fn run(_ctx: &mut PhaseCtx) -> ! {
-    // P0: pull the kernel's BKL budget gate line NOW — the ladder is done, so
-    // the report covers the full bring-up contention window.
-    nexus_abi::sched::bkl_budget_report();
+    // Pull the kernel's verdict over its lock classes NOW — the ladder is done, so the report
+    // covers it whole.
+    nexus_abi::sched::lock_budget_report();
     // TASK-0049B PR-B3b: real-service supervised-restart E2E (standing
     // detector) — LAST in the ladder so every ordinary pinched consumer ran
     // against the original instance first.
@@ -162,7 +162,7 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> ! {
     }
 
     // TASK-0333 6f-3: the harness's own work is behind it — the timing gates (the IPC budget in
-    // its phase, the console and BKL budgets above) and its last probe, the UI smoke — so host
+    // its phase, the lock classes' budgets above) and its last probe, the UI smoke — so host
     // input is welcome from here: the visible lanes' scenario runner sends nothing before this
     // line, and from here on the harness only OBSERVES (and fires the declared memory drill).
     emit_line(crate::markers::M_SELFTEST_INPUT_WINDOW_OPEN);

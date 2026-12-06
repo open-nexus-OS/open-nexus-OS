@@ -90,8 +90,8 @@ pub struct Router {
     max_queued_bytes_per_owner: usize,
     /// RFC-0112: caps in flight in closed endpoints, each released like a `cap_close`.
     in_flight_dropped: RankedLock<Vec<crate::cap::Held>>,
-    // Until the IPC syscalls leave the kernel lock (TASK-0330 P2) the router is reached
-    // through the kernel guard only.
+    // `kmain` owns the router; harts reach it through the shared reference
+    // `trap::ipc_entry::install` names, and each part of it takes its own lock.
     _not_send_sync: PhantomData<*mut ()>,
 }
 static_assertions::assert_not_impl_any!(Router: Send, Sync);

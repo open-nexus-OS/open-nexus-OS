@@ -402,15 +402,17 @@ mod selftest;
 #[cfg(target_os = "none")]
 #[path = "core/smp/mod.rs"]
 mod smp;
-// TASK-0283/TASK-0277: SMP sync primitives (PerCpu, SpinIrqLock) — host-tested; only the SIE CSR is target-specific.
+// TASK-0283/TASK-0277: SMP sync primitives (PerCpu, RankedLock) — host-tested; only the SIE CSR is target-specific.
 pub mod sync;
 #[cfg(target_os = "none")]
 mod syscall;
 #[cfg(target_os = "none")]
 mod task;
-// TASK-0363 P7: the deadline walk's decision — pure, host-tested; `pub` like `fp_rule`.
+// The deadline walk's decision (TASK-0363 P7) and a process's lifecycle (TASK-0330 P10): pure.
 #[path = "task/deadline_rule.rs"]
 pub mod deadline_rule;
+#[path = "task/life.rs"]
+pub mod life;
 #[cfg(target_os = "none")]
 mod timer;
 // RFC-0033: the waitset table — its pure logic host-tested; only its id mapping is gated.
@@ -425,7 +427,9 @@ mod image_allocs;
 // TASK-0286 M1 P1 (RFC-0098 C4): the page-frame allocator's pure index logic, host-tested.
 #[path = "mm/frames/mod.rs"]
 pub mod frames;
-// TASK-0330 P2 (ADR-0102): the lock-free walk a user copy translates with — pure, host-tested.
+// TASK-0330 P2, P10: a user copy's lock-free walk, the ASID pool's recycle — pure, host-tested.
+#[path = "mm/asid_pool.rs"]
+mod asid_pool;
 #[path = "mm/user_walk.rs"]
 mod user_walk;
 // Which space each hart's `satp` names (a space a hart runs on is never freed) — a pure table,
@@ -481,10 +485,8 @@ mod ipc_stats;
 // TASK-0330 P8 (RFC-0118): where a line's interrupt is enabled — pure, host-tested.
 #[path = "core/irq_route.rs"]
 pub mod irq_route;
-// TASK-0330 S0: the kernel lock's wait/hold accounting, host-tested; fed by `trap::budgets`.
-#[path = "core/trap/lock_stats.rs"]
-mod lock_stats;
-// TASK-0330 P0: where the kernel lock's time goes, per holder — host-tested; fed by `KernelGuard`.
+// TASK-0330 P0, P10: what a hart is in the kernel for, as one id, and the idle delivery's
+// parts — host-tested.
 #[path = "core/trap/lock_share.rs"]
 mod lock_share;
 #[path = "sched/ready_stats.rs"]
@@ -516,9 +518,7 @@ mod types;
 #[cfg(target_os = "none")]
 #[path = "diag/uart.rs"]
 mod uart;
-// RFC-0085: `pub` until Phase 2/3 wire the in-kernel consumers — a private
-// unused module would trip the target build's deny(warnings), and a blanket
-// allow(dead_code) is forbidden (CLAUDE.md).
+// RFC-0085: `pub` — its pure rules are host-tested.
 pub mod va_space;
 #[cfg(test)]
 mod va_space_tests;

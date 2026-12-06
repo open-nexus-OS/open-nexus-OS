@@ -1,17 +1,17 @@
 ---
 schema: 1
-title: "Memory without the kernel lock"
+title: "Memory and its locks"
 role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/mm/populate.rs, source/kernel/neuron/src/core/trap/fault_entry.rs, source/kernel/neuron/src/mm/frames/magazine.rs, source/kernel/neuron/src/mm/space_regions.rs, source/kernel/neuron/src/mm/vmo/mapping.rs, source/kernel/neuron/src/cap/space_maps.rs, source/kernel/neuron/src/mm/hart_spaces.rs, source/kernel/neuron/src/core/smp/tlb.rs, source/kernel/neuron/src/syscall/api/vm_map.rs, source/kernel/neuron/src/syscall/api/vmo_runs.rs, source/kernel/neuron/src/syscall/api/vmo_copy.rs, source/kernel/neuron/src/syscall/api/pinned.rs, source/kernel/neuron/src/mm/reclaim.rs]
 contracts: [ADR-0103, RFC-0102, RFC-0100]
-verified: 2026-12-01
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# Memory without the kernel lock
+# Memory and its locks
 
 > **Purpose** — which lock a page fault, a mapping, an unmap, a device's runs and a copy through an object hold, what keeps an object alive under them, and which harts an unmap reaches.
 > **Read first** — [README.md](README.md) (how a syscall enters), [hart-spaces.md](hart-spaces.md).
@@ -21,11 +21,14 @@ verified: 2026-12-01
 
 | path | holds | never |
 |---|---|---|
-| a user page fault (`populate::fill_free`, asked first by `trap/fault_entry.rs`) | its own space for the look, **nothing** while it takes and zeroes the frame, its own space for the install — which happens only if the region is still what the look saw | a second space; the kernel lock (a violation, a squeezed or swapped page, an empty pool go to the locked path, which redoes the fault whole — `fill_unheld`, with the space held to look and to install only; a syscall's buffer check the same, page by page) |
-| `vm_map`, `vmo_runs` | the object's capability for the call (`pinned::pin`: a second, counted one), then the caller's space | the kernel lock |
-| `vmo_write`, `vmo_read` (`vmo_copy`) | the object's capability and its count for the copy's length; **no lock** while bytes move — the caller's buffer is translated (`mm::user_copy`), a page of it not ready is filled as its fault would (`Ipc::fill`); four pages a stretch, the shootdown mailbox read between | the kernel lock (only what the free fill refuses re-runs under it) |
+| a user page fault (`populate::fill_free`, asked first by `trap/fault_entry.rs`) | its own space for the look, **nothing** while it takes and zeroes the frame, its own space for the install — which happens only if the region is still what the look saw | a second space, or a lock across the zeroing (a violation, a squeezed or swapped page, an empty pool start the fault from the beginning — `fault_entry::whole`, `fill_unheld`: the space held to look and to install only, a swapped page parks the thread in the two steps of a block; a syscall's buffer check the same, page by page) |
+| `vm_map`, `vmo_runs`, an image's segments (`vm_ops::map_runs`, `map_runs_at`) | the object's capability for the call (`pinned::pin`: a second, counted one), then the caller's space: the region recorded unsettled, its leaves written 128 to a hold, the last hold settles it | a second space, or a hold as long as the mapping (a failure between steps takes the region down as an unmap would) |
+| `vmo_write`, `vmo_read` (`vmo_copy`) | the object's capability and its count for the copy's length; **no lock** while bytes move — the caller's buffer is translated (`mm::user_copy`), a page of it not ready is filled as its fault would (`Ipc::fill`); four pages a stretch, the shootdown mailbox read between | a lock while bytes move (what the free fill refuses is filled as the fault's second pass would) |
 | `vm_unmap` (`vm_ops::unmap_range`) | the space for the clear, 256 leaves at a time, **nothing** across the shootdown, the space for the forget | a lock across the wait for another hart |
-| a squeeze batch (`squeeze::run`) | the child's space for one page (or 64 looks) at a time; one shootdown and the frees after the batch | the same |
+| a squeeze batch (`squeeze::run`) | the child's space to copy a page out (or for 64 looks), **nothing** for the codec, the space again to enter the record if the page still has its frame; one shootdown and the frees after the batch | the same, and a codec call under a space |
+| a swap export batch (`swap::export`) | the exported process's space to find a record and copy it out (or for 64 looks), **nothing** for the cipher and the write to the pager | a cipher call under a space |
+| a new space's ASID (`asid::name`) | the registry of names to take one; an exhausted pool is recycled with the registry **free** across the flush of every hart, then exactly the names parked before it are released (`asid_pool`) | a lock across the wait for another hart |
+| a usage read (`usage::each_region`: the stats syscall, the growth report at a reap, the boot-end record, a reap's orphan list) | the space to copy 16 regions out, **nothing** for the count of an object's pages or the list's growth; it resumes behind the last region copied | an object's lock waited for under a space |
 
 The object table (class object), the frame pool and the magazines (leaf) are ranked locks since
 TASK-0330 P10; the device table is a registry and is never asked under a process's lock. A space's
@@ -36,8 +39,9 @@ goes straight to the pool, so a double free is refused where it happens.
 
 ## A region and its object
 
-- **Going.** An unmap marks its region (`VaSpace::begin_unmap`): still recorded, filled by no
-  fault, refused to a second unmap, its address not reused before the shootdown landed.
+- **Unsettled.** An unmap marks its region (`VaSpace::begin_unmap`), a map records its own
+  so (`settle` ends it): still recorded, filled by no fault, refused to an unmap, its address
+  nobody else's until the shootdown landed or the last leaf is written.
 - **Counted.** A memory object counts the address spaces that map it, and those that hold a
   writable region of it, in its header. A space holds one token per object (`cap::SpaceMaps`);
   every write to a region table goes through `mm/space_regions.rs` — count, then record;
@@ -84,10 +88,9 @@ The boot-end fence's lines (twice: the boot window, the steady window):
 
 | line | reads as |
 |---|---|
-| `KINIT: mm faults (free= locked= longest_free_us=)` | faults filled with the thread's own space held, those handed to the kernel lock, the longest fill without it |
+| `KINIT: mm faults (served= longest_us=)` | user page faults served in the window and the longest first fill |
 | `KINIT: mm magazines (harts= held= served= refills= flushed=)` | frames served from the magazines against the refills; `flushed`: a dry pool took them back |
 | `KINIT: tlb shootdowns (all= space= reached=)` | shootdowns of every hart, for one space, and the harts the latter reached |
-| `KINIT: bkl mm calls (map=us/n unmap=us/n runs=us/n)` | what the three calls still took of the kernel lock: zero in a boot with no order pending |
 | `KINIT: tlb slow ack hart= … sent= soft_traps= in_loop= activity=` | a shootdown's round (100 ms) ended without that hart's acknowledgement (the first few) |
-| `KINIT: long call <us> cpu<n> nr=<syscall>` | a syscall served before the kernel lock ran above 10 ms (the first few) |
+| `KINIT: long call <us> cpu<n> nr=<syscall>` | a syscall ran above 10 ms from its entry to its end (the first few) |
 | `SELFTEST: fault scale (threads= pages= one_us= all_us= x10=)` | fresh pages touched by one thread, then by one per CPU; `x10` the rates' factor in tenths — the board's number (gate: ≥ 60 with eight), an emulation shares host cores |

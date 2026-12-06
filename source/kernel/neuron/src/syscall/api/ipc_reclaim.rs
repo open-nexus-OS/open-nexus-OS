@@ -46,7 +46,7 @@ pub(super) fn forget_dead(
     crate::mm::pressure_endpoint::forget_endpoint(id);
 }
 
-/// A locked path stored the id of `pin`'s endpoint — a waitset member, a timer's notify
+/// Another path stored the id of `pin`'s endpoint — a waitset member, a timer's notify
 /// endpoint, an interrupt line, the pressure sink — while a closer off the kernel lock may kill
 /// it (TASK-0330 P4). Read after the store, with the pin still held: a closer marks the
 /// endpoint dead before it forgets it (`destroy`), both under locks this store and this read

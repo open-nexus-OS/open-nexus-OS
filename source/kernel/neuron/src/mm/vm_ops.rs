@@ -21,7 +21,7 @@ use super::address_space::{AddressSpace, AddressSpaceManager};
 use super::page_table::{MapError, PageFlags, PAGE_SIZE};
 use super::space_regions::{self, RecordError};
 use super::vmo::mapping::MapRefusal;
-use crate::va_space::{superpage_plan, RegionKind, VaError, VaRegion, SUPERPAGE};
+use crate::va_space::{map_step, superpage_plan, RegionKind, VaError, VaRegion, SUPERPAGE};
 
 /// Executor failure: either the policy refused (errno keeps VaError identity
 /// per ADR-0054) or the page table did (impossible for a kernel-chosen hole
@@ -49,30 +49,18 @@ impl From<RecordError> for VmOpError {
 /// security floor; ≥2 MiB requests get a pa-phase-congruent VA so interior
 /// spans promote to 2 MiB leaves.
 pub fn map_range(
-    space: &mut AddressSpace,
-    pa: usize,
-    len: usize,
+    spaces: &AddressSpaceManager,
+    handle: super::AsHandle,
+    (pa, len): (usize, usize),
     flags: PageFlags,
     kind: RegionKind,
     vmo: u32,
 ) -> Result<usize, VmOpError> {
-    map_runs(space, &[(pa, len)], flags, kind, vmo, 0)
+    map_runs(spaces, handle, &[(pa, len)], flags, kind, vmo, 0)
 }
 
-/// Map physically contiguous runs `(pa, len)` back to back at ONE
-/// kernel-chosen va (TASK-0286 P3a: a page-backed VMO is its runs). The va
-/// is chosen so the first run keeps its 2 MiB phase; later runs of a
-/// largest-first object are superpage-aligned by construction, so every
-/// eligible run promotes. One region records the whole span, from the object's byte `offset`.
-pub fn map_runs(
-    space: &mut AddressSpace,
-    runs: &[(usize, usize)],
-    flags: PageFlags,
-    kind: RegionKind,
-    vmo: u32,
-    offset: usize,
-) -> Result<usize, VmOpError> {
-    let Some(&(pa, _)) = runs.first() else { return Err(VmOpError::Va(VaError::BadInput)) };
+/// The bytes `runs` span, each run whole pages.
+fn total(runs: &[(usize, usize)]) -> Result<usize, VmOpError> {
     let mut len = 0usize;
     for &(run_pa, run_len) in runs {
         if run_len == 0 || run_len % PAGE_SIZE != 0 || run_pa % PAGE_SIZE != 0 {
@@ -80,54 +68,156 @@ pub fn map_runs(
         }
         len = len.checked_add(run_len).ok_or(VmOpError::Va(VaError::BadInput))?;
     }
-    let (align, phase) =
-        if len >= SUPERPAGE { (SUPERPAGE, pa & (SUPERPAGE - 1)) } else { (PAGE_SIZE, 0) };
-    let Some(va) = space.va_space().find_hole(len, align, phase) else {
-        log_error!(
-            target: "vm",
-            "VM-MAP-FAIL reason=window-exhausted want=0x{:x} free_max=0x{:x} regions={}",
-            len,
-            space.va_space().largest_free_hole(),
-            space.va_space().region_count()
-        );
-        return Err(VmOpError::Va(VaError::WindowExhausted));
-    };
-    // RECORD-THEN-MAP: reserve the bookkeeping slot before touching the page
-    // table, so "mapped but unrecorded" cannot exist even across a failure.
-    let (lazy, going) = (false, false);
-    let region = VaRegion { va, len, pa, flags: flags.bits(), kind, vmo, offset, lazy, going };
-    space_regions::record(space, region).map_err(|err| {
-        if err == RecordError::Va(VaError::TableFull) {
+    Ok(len)
+}
+
+/// A recorded region's leaves, written in steps short enough to hold the space for (TASK-0330
+/// P10: an image's text took 235 us in one hold, a surface's mapping 116 us). The region is
+/// recorded unsettled before the first leaf: its va is nobody else's, no fault fills it and no
+/// unmap takes it, so the space may be free between two steps.
+struct Fill<'a> {
+    runs: &'a [(usize, usize)],
+    flags: PageFlags,
+    /// The run being written and the bytes of it that are.
+    run: usize,
+    done: usize,
+    /// Where the next leaf goes.
+    at: usize,
+}
+
+impl Fill<'_> {
+    /// Leaves one step writes; a 2 MiB span that fell to 512 of them ends its step.
+    const LEAVES: usize = 128;
+
+    /// One step with the space held; whether every run is written.
+    fn step(&mut self, space: &mut AddressSpace) -> Result<bool, MapError> {
+        let mut left = Self::LEAVES;
+        loop {
+            let Some(&(pa, len)) = self.runs.get(self.run) else { return Ok(true) };
+            if self.done == len {
+                (self.run, self.done) = (self.run + 1, 0);
+                continue;
+            }
+            if left == 0 {
+                return Ok(false);
+            }
+            let bytes = map_step(self.at, pa + self.done, len - self.done, left);
+            let wrote = execute_plan(space, self.at, pa + self.done, bytes, self.flags)?;
+            self.at += bytes;
+            self.done += bytes;
+            left = left.saturating_sub(wrote);
+        }
+    }
+}
+
+/// How a map in steps ended short.
+enum Short {
+    /// Nothing is recorded.
+    Refused(VmOpError),
+    /// The region `(va, len)` is recorded unsettled with its leaves written up to `at`.
+    Partial { raw: u32, region: (usize, usize), at: usize, err: MapError },
+}
+
+/// RECORD-THEN-MAP in steps: `place` records the region for `len` bytes of `runs`, unsettled;
+/// its leaves are written a step to a hold — the first in the hold that recorded it, so a
+/// mapping of one step is whole in one hold — and the last step's hold settles it.
+fn fill_recorded(
+    spaces: &AddressSpaceManager,
+    handle: super::AsHandle,
+    runs: &[(usize, usize)],
+    flags: PageFlags,
+    place: impl FnOnce(&mut AddressSpace, usize) -> Result<VaRegion, VmOpError>,
+) -> Result<usize, Short> {
+    // A space that is gone took the region with it.
+    let gone = |_| Short::Refused(VmOpError::Va(VaError::NotFound));
+    let len = total(runs).map_err(Short::Refused)?;
+    let mut space = spaces.get(handle).map_err(gone)?;
+    let raw = space.raw();
+    let region = place(&mut space, len).map_err(Short::Refused)?;
+    let mut fill = Fill { runs, flags, run: 0, done: 0, at: region.va };
+    loop {
+        match fill.step(&mut space) {
+            Ok(true) => break,
+            Ok(false) => {
+                drop(space);
+                space = spaces.get(handle).map_err(gone)?;
+            }
+            Err(err) => {
+                return Err(Short::Partial { raw, region: (region.va, len), at: fill.at, err })
+            }
+        }
+    }
+    // Nobody could take the region meanwhile (`VaSpace::settle`).
+    let _ = space_regions::settle(&mut space, region.va, len);
+    fence_asid(space.asid());
+    Ok(region.va)
+}
+
+/// Map physically contiguous runs `(pa, len)` back to back at ONE
+/// kernel-chosen va (TASK-0286 P3a: a page-backed VMO is its runs). The va
+/// is chosen so the first run keeps its 2 MiB phase; later runs of a
+/// largest-first object are superpage-aligned by construction, so every
+/// eligible run promotes. One region records the whole span, from the object's byte `offset`.
+/// The leaves are written in steps ([`fill_recorded`]); a failure between them takes the
+/// region down as an unmap would — clear, one shootdown, forget.
+pub fn map_runs(
+    spaces: &AddressSpaceManager,
+    handle: super::AsHandle,
+    runs: &[(usize, usize)],
+    flags: PageFlags,
+    kind: RegionKind,
+    vmo: u32,
+    offset: usize,
+) -> Result<usize, VmOpError> {
+    let Some(&(pa, _)) = runs.first() else { return Err(VmOpError::Va(VaError::BadInput)) };
+    let place = |space: &mut AddressSpace, len: usize| {
+        let (align, phase) =
+            if len >= SUPERPAGE { (SUPERPAGE, pa & (SUPERPAGE - 1)) } else { (PAGE_SIZE, 0) };
+        let Some(va) = space.va_space().find_hole(len, align, phase) else {
             log_error!(
                 target: "vm",
-                "VM-MAP-FAIL reason=table-full regions={} peak={}",
-                space.va_space().region_count(),
-                space.va_space().peak_regions()
+                "VM-MAP-FAIL reason=window-exhausted want=0x{:x} free_max=0x{:x} regions={}",
+                len,
+                space.va_space().largest_free_hole(),
+                space.va_space().region_count()
             );
+            return Err(VmOpError::Va(VaError::WindowExhausted));
+        };
+        // RECORD-THEN-MAP: reserve the bookkeeping slot before touching the page
+        // table, so "mapped but unrecorded" cannot exist even across a failure.
+        let (lazy, unsettled) = (false, true);
+        let bits = flags.bits();
+        let region = VaRegion { va, len, pa, flags: bits, kind, vmo, offset, lazy, unsettled };
+        space_regions::record(space, region).map_err(|err| {
+            if err == RecordError::Va(VaError::TableFull) {
+                log_error!(
+                    target: "vm",
+                    "VM-MAP-FAIL reason=table-full regions={} peak={}",
+                    space.va_space().region_count(),
+                    space.va_space().peak_regions()
+                );
+            }
+            VmOpError::from(err)
+        })?;
+        Ok(region)
+    };
+    match fill_recorded(spaces, handle, runs, flags, place) {
+        Ok(va) => Ok(va),
+        Err(Short::Refused(err)) => Err(err),
+        Err(Short::Partial { raw, region: (va, len), at, err }) => {
+            log_error!(
+                target: "vm",
+                "VM-MAP-FAIL reason=pte va=0x{:x} mapped_to=0x{:x} err={:?}",
+                va,
+                at,
+                err
+            );
+            // Another thread may have touched a leaf written so far: the region goes as an
+            // unmapped one does, and a mid-plan failure still leaves nothing.
+            let _ = take_down(spaces, handle, raw, Clear::of(va, len));
+            Err(VmOpError::Map(err))
         }
-        VmOpError::from(err)
-    })?;
-    let mut mapped_end = va;
-    let mut at = va;
-    let planned = runs.iter().try_for_each(|&(run_pa, run_len)| {
-        let r = execute_plan(space, at, run_pa, run_len, flags, &mut mapped_end);
-        at += run_len;
-        r
-    });
-    if let Err(err) = planned {
-        rollback(space, va, mapped_end);
-        let _ = space_regions::forget(space, va, len);
-        log_error!(
-            target: "vm",
-            "VM-MAP-FAIL reason=pte va=0x{:x} mapped_to=0x{:x} err={:?}",
-            va,
-            mapped_end,
-            err
-        );
-        return Err(VmOpError::Map(err));
     }
-    fence_asid(space.asid());
-    Ok(va)
 }
 
 /// Maps `len` bytes of the lazy object `vmo` from its byte `offset` at a kernel-chosen va
@@ -148,8 +238,9 @@ pub fn map_lazy(
         .va_space()
         .find_hole(len, PAGE_SIZE, 0)
         .ok_or(VmOpError::Va(VaError::WindowExhausted))?;
-    let (pa, lazy, going) = (0, true, false);
-    let region = VaRegion { va, len, pa, flags: flags.bits(), kind, vmo, offset, lazy, going };
+    let (pa, lazy, unsettled) = (0, true, false);
+    let bits = flags.bits();
+    let region = VaRegion { va, len, pa, flags: bits, kind, vmo, offset, lazy, unsettled };
     space_regions::record(space, region)?;
     Ok(va)
 }
@@ -171,22 +262,13 @@ pub(crate) fn fence_asid(asid: crate::types::Asid) {
 #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
 pub(crate) fn fence_asid(_asid: crate::types::Asid) {}
 
-/// Phase A of an unmap: validate `(va, len)` and clear its PTEs; each
-/// intermediate table that emptied is unlinked and retired with the region.
-/// The region STAYS recorded and the retired tables stay allocated — neither
-/// its va nor a table page may be reused before the TLB shootdown lands
-/// (CLEAR-SHOOTDOWN-FORGET). The syscall shell runs the shootdown with the
-/// BKL DROPPED (phased like VMO_CREATE; a BKL-held shootdown wait tripped the
-/// 10ms `bkl budget ok` gate at SMP≥2), then calls [`forget_range`].
-pub fn clear_range(space: &mut AddressSpace, va: usize, len: usize) -> Result<(), VmOpError> {
-    let mut clear = Clear::begin(space, va, len)?;
-    while !clear.step(space) {}
-    Ok(())
-}
-
-/// The clear of one region, in steps short enough to hold the space for (TASK-0330 P10: an 8 MiB
-/// surface's 2048 leaves took 210-408 us in one hold). From `begin` on the region is `going`: no
-/// fault fills it, no second unmap takes it, so the space may be free between two steps.
+/// The clear of one region — the first of an unmap's three steps (CLEAR-SHOOTDOWN-FORGET,
+/// [`unmap_range`]): its PTEs are cleared and each intermediate table that emptied is unlinked
+/// and retired with the region. The region STAYS recorded and the retired tables stay
+/// allocated — neither its va nor a table page may be reused before the TLB shootdown lands.
+/// In steps short enough to hold the space for (TASK-0330 P10: an 8 MiB
+/// surface's 2048 leaves took 210-408 us in one hold). From `begin` on the region is unsettled:
+/// no fault fills it, no second unmap takes it, so the space may be free between two steps.
 struct Clear {
     region: (usize, usize),
     /// The next leaf to clear; past the region's end: the spans' tables.
@@ -203,11 +285,13 @@ impl Clear {
 
     fn begin(space: &mut AddressSpace, va: usize, len: usize) -> Result<Self, VmOpError> {
         let region = space_regions::begin_unmap(space, va, len).map_err(VmOpError::Va)?;
-        Ok(Self {
-            region: (region.va, region.len),
-            cursor: region.va,
-            span: region.va & !(SUPERPAGE - 1),
-        })
+        Ok(Self::of(region.va, region.len))
+    }
+
+    /// The clear of a region that is unsettled already: an unmap's after its `begin`, or a
+    /// map's that failed between its steps.
+    fn of(va: usize, len: usize) -> Self {
+        Self { region: (va, len), cursor: va, span: va & !(SUPERPAGE - 1) }
     }
 
     /// One step with the space held; whether the clear is done.
@@ -239,49 +323,60 @@ impl Clear {
     }
 }
 
-/// Phase C: after the shootdown completed, free the tables phase A retired
-/// and forget the region. Idempotent-ish by construction: phase A peeked the
-/// same arguments. Answers the object the region mapped (0: none) — its life
-/// is the caller's to re-check (RFC-0100 §1: an object nobody names dies at
-/// its last unmap).
-pub fn forget_range(space: &mut AddressSpace, va: usize, len: usize) -> u32 {
+/// The third step: after the shootdown completed, free the tables the clear retired and
+/// forget the region. Answers the object the region mapped (0: none) — its life is the
+/// caller's to re-check (RFC-0100 §1: an object nobody names dies at its last unmap).
+fn forget_range(space: &mut AddressSpace, va: usize, len: usize) -> u32 {
     space.page_table_mut().free_retired((va, len));
     space_regions::forget(space, va, len).map_or(0, |region| region.vmo)
 }
 
 /// Unmaps the exact region `(va, len)` of the space `handle`, previously returned by
 /// [`map_range`]: clear with the space held, a step at a time, ONE shootdown with nothing held —
-/// it reaches the harts that may hold this space — then forget. Between the steps the region is `going`
-/// (`VaSpace::begin_unmap`). The `vm_unmap` syscall's body and the kernel's own callers.
-/// Answers the object the region mapped, as [`forget_range`].
+/// it reaches the harts that may hold this space — then forget. Between the steps the region is
+/// unsettled (`VaSpace::begin_unmap`). The `vm_unmap` syscall's body and the kernel's own
+/// callers. Answers the object the region mapped, as [`forget_range`].
 pub fn unmap_range(
     spaces: &AddressSpaceManager,
     handle: super::AsHandle,
     va: usize,
     len: usize,
 ) -> Result<u32, VmOpError> {
-    // A space that is gone has no such region.
-    let gone = |_| VmOpError::Va(VaError::NotFound);
-    let (raw, mut clear) = {
-        let mut space = spaces.get(handle).map_err(gone)?;
+    let (raw, clear) = {
+        // A space that is gone has no such region.
+        let mut space = spaces.get(handle).map_err(|_| VmOpError::Va(VaError::NotFound))?;
         (space.raw(), Clear::begin(&mut space, va, len)?)
     };
+    take_down(spaces, handle, raw, clear)
+}
+
+/// An unsettled region's way out: its leaves cleared a step to a hold, one shootdown with
+/// nothing held, then the forget.
+fn take_down(
+    spaces: &AddressSpaceManager,
+    handle: super::AsHandle,
+    raw: u32,
+    mut clear: Clear,
+) -> Result<u32, VmOpError> {
+    let gone = |_| VmOpError::Va(VaError::NotFound);
     while !clear.step(&mut *spaces.get(handle).map_err(gone)?) {}
     // RFC-0102: no lock across a wait for another hart — a late acknowledgement is a whole
     // round, and every thread of the process would wait it out at the space.
     let _ = crate::smp::tlb::shootdown_of(raw);
     let mut space = spaces.get(handle).map_err(gone)?;
-    Ok(forget_range(&mut space, va, len))
+    Ok(forget_range(&mut space, clear.region.0, clear.region.1))
 }
 
 /// Map physically contiguous runs `(pa, len)` back to back at the CALLER-chosen `va` — an exec
 /// segment's link address (ADR-0080): the frames of a sealed image, recorded as one `Fixed`
 /// region naming the object from its byte `offset`, so the object outlives its capabilities
 /// while the process runs and dies at the reap (RFC-0100 §1). The va must lie outside the
-/// managed window and over no tracked region. RECORD-THEN-MAP as `map_runs`.
+/// managed window and over no tracked region. RECORD-THEN-MAP in steps as `map_runs`; a
+/// failure between them leaves the region unsettled in a space no task runs in yet — its
+/// caller's to destroy (`exec::load_image`).
 pub fn map_runs_at(
-    space: &mut AddressSpace,
-    va: usize,
+    spaces: &AddressSpaceManager,
+    (handle, va): (super::AsHandle, usize),
     runs: &[(usize, usize)],
     flags: PageFlags,
     vmo: u32,
@@ -291,47 +386,28 @@ pub fn map_runs_at(
     if vmo == 0 || va % PAGE_SIZE != 0 {
         return Err(VmOpError::Va(VaError::BadInput));
     }
-    let mut len = 0usize;
-    for &(run_pa, run_len) in runs {
-        if run_len == 0 || run_len % PAGE_SIZE != 0 || run_pa % PAGE_SIZE != 0 {
-            return Err(VmOpError::Va(VaError::BadInput));
-        }
-        len = len.checked_add(run_len).ok_or(VmOpError::Va(VaError::BadInput))?;
-    }
-    space.va_space().admits_fixed(va, len).map_err(VmOpError::Va)?;
-    let region = VaRegion {
-        va,
-        len,
-        pa,
-        flags: flags.bits(),
-        kind: RegionKind::Fixed,
-        vmo,
-        offset,
-        lazy: false,
-        going: false,
+    let place = |space: &mut AddressSpace, len: usize| {
+        space.va_space().admits_fixed(va, len).map_err(VmOpError::Va)?;
+        let (kind, lazy, unsettled) = (RegionKind::Fixed, false, true);
+        let bits = flags.bits();
+        let region = VaRegion { va, len, pa, flags: bits, kind, vmo, offset, lazy, unsettled };
+        space_regions::record(space, region)?;
+        Ok(region)
     };
-    space_regions::record(space, region)?;
-    let mut mapped_end = va;
-    let mut at = va;
-    let planned = runs.iter().try_for_each(|&(run_pa, run_len)| {
-        let r = execute_plan(space, at, run_pa, run_len, flags, &mut mapped_end);
-        at += run_len;
-        r
-    });
-    if let Err(err) = planned {
-        rollback(space, va, mapped_end);
-        let _ = space_regions::forget(space, va, len);
-        log_error!(
-            target: "vm",
-            "VM-MAP-FAIL reason=pte-fixed va=0x{:x} mapped_to=0x{:x} err={:?}",
-            va,
-            mapped_end,
-            err
-        );
-        return Err(VmOpError::Map(err));
+    match fill_recorded(spaces, handle, runs, flags, place) {
+        Ok(_) => Ok(()),
+        Err(Short::Refused(err)) => Err(err),
+        Err(Short::Partial { at, err, .. }) => {
+            log_error!(
+                target: "vm",
+                "VM-MAP-FAIL reason=pte-fixed va=0x{:x} mapped_to=0x{:x} err={:?}",
+                va,
+                at,
+                err
+            );
+            Err(VmOpError::Map(err))
+        }
     }
-    fence_asid(space.asid());
-    Ok(())
 }
 
 /// Leaf span (4 KiB or 2 MiB) mapped at `va`, or `None`. The selftest oracle
@@ -394,7 +470,7 @@ pub fn table_reclaim_probe(
         && retired >= 1
         && pt.allocated_pages() == before
         && pt.retired_tables() == 0;
-    // A table left behind under the span, as a failed map's rollback leaves it.
+    // A table left behind under the span: a 4 KiB leaf mapped there and cleared again.
     let left = pt.map(span, pa, flags).is_ok() && pt.unmap_leaf(span).is_ok();
     let paged = pt.map_span(span, pa_2m, flags) == Ok(PAGE_SIZE);
     let translates = pt.translate(span + 5 * PAGE_SIZE + 8) == Some(pa_2m + 5 * PAGE_SIZE + 8);
@@ -417,14 +493,16 @@ pub fn table_reclaim_probe(
     (reclaimed, fallback)
 }
 
+/// Maps `[va, va + len)` to `[pa, pa + len)` as the superpage plan tiles it; answers the leaves
+/// written.
 fn execute_plan(
     space: &mut AddressSpace,
     va: usize,
     pa: usize,
     len: usize,
     flags: PageFlags,
-    mapped_end: &mut usize,
-) -> Result<(), MapError> {
+) -> Result<usize, MapError> {
+    let mut wrote = 0;
     for chunk in superpage_plan(va, pa, len).into_iter().flatten() {
         let step = if chunk.superpage { SUPERPAGE } else { PAGE_SIZE };
         let mut off = 0;
@@ -432,23 +510,13 @@ fn execute_plan(
             let (cva, cpa) = (chunk.va + off, chunk.pa + off);
             if chunk.superpage {
                 // One leaf, or 4 KiB leaves where a table already sits under the span.
-                space.page_table_mut().map_span(cva, cpa, flags)?;
+                wrote += SUPERPAGE / space.page_table_mut().map_span(cva, cpa, flags)?;
             } else {
                 space.page_table_mut().map(cva, cpa, flags)?;
+                wrote += 1;
             }
             off += step;
-            *mapped_end = cva + step;
         }
     }
-    Ok(())
-}
-
-fn rollback(space: &mut AddressSpace, va: usize, mapped_end: usize) {
-    let mut cursor = va;
-    while cursor < mapped_end {
-        match space.page_table_mut().unmap_leaf(cursor) {
-            Ok(size) => cursor += size,
-            Err(_) => cursor += PAGE_SIZE,
-        }
-    }
+    Ok(wrote)
 }

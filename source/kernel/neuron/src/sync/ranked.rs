@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: the kernel's lock with a class (TASK-0330 P2, RFC-0102). A `RankedLock` is a spin
-//! lock that masks the hart's interrupts for the hold, like `SpinIrqLock`, and three things
-//! more: it asks the rank rule before every take (debug builds and the `lock_rank_check`
+//! lock that masks the hart's interrupts for the hold (`spin_irq::IrqOffGuard`), and three
+//! things more: it asks the rank rule before every take (debug builds and the `lock_rank_check`
 //! feature — the check is the lock's, no caller can skip it), it books its class's waits and
 //! holds (`class_stats`), and a hart that spins for it keeps answering shootdown requests, so a
 //! holder may wait for acknowledgements.

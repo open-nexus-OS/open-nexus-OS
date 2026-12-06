@@ -26,7 +26,7 @@
 //!   level is one byte (the latest wins — a service that missed a step reads `free` and
 //!   `total` in the frame it does get)
 
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::ipc::{self, EndpointId};
 use crate::pressure::{self, Level, Tracker, Watermarks};
@@ -38,15 +38,21 @@ use crate::task;
 /// The rule over the booted pool; `None` until the pool exists.
 static TRACKER: RankedLock<Option<Tracker>> = RankedLock::new(Class::Leaf, None);
 
-/// The level to deliver next, plus one; 0 = nothing pending.
-static PENDING: AtomicU8 = AtomicU8::new(0);
+/// The level to deliver next, plus one; 0 = nothing pending. A whole word: its swap is one
+/// atomic instruction (a byte's is a retry loop on this machine).
+static PENDING: AtomicU32 = AtomicU32::new(0);
+
+/// Who delivers (TASK-0330 P10): 0 = nobody, 1 = one hart, 2 = one hart and another asked
+/// meanwhile. One delivery at a time — two would send an older level after a newer one — and
+/// no kernel lock to make it so.
+static FLIGHT: AtomicU32 = AtomicU32::new(0);
 
 /// The bound endpoint (0 = none) and the pid that bound it, plus one (0 = none).
 static BINDING: AtomicU32 = AtomicU32::new(0);
 static BINDER: AtomicU32 = AtomicU32::new(0);
 
 /// A bind, a clear and an endpoint's death change the two words one at a time (TASK-0330 P4:
-/// a death runs off the kernel lock, beside a bind under it) — so none of them looks and
+/// a death and a bind may run at once on two harts) — so none of them looks and
 /// writes between another's look and writes. Readers take the words as they are.
 static WRITERS: RankedLock<()> = RankedLock::new(Class::Leaf, ());
 
@@ -64,28 +70,14 @@ pub fn init(boot_free_per_bank: impl IntoIterator<Item = u64>, free: u64) {
 }
 
 /// The pool's free frames changed. Leaf: called with the pool lock dropped, takes only its own.
+/// The level it leaves pending is delivered by the hart that crossed it, where that hart next
+/// holds no lock ([`dispatch`]): no hart is woken to do it.
 pub fn observe(free: u64) {
-    let changed = {
-        let mut guard = TRACKER.lock();
-        let level = guard.as_mut().and_then(|tracker| tracker.observe(free));
-        // Under the lock: of two levels the later one stays.
-        if let Some(level) = level {
-            PENDING.store(level as u8 + 1, Ordering::Release);
-        }
-        level.is_some()
-    };
-    if changed {
-        kick();
-    }
-}
-
-/// A level or a swap notice now waits: wake the boot hart, which delivers it — it sleeps until
-/// an event instead of polling every 10 ms (TASK-0363 P4). Rare (a level change, a swap request
-/// or drop), so the IPI is cheap; on the boot hart itself its idle loop finds it before sleeping.
-pub fn kick() {
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    if !crate::smp::cpu_current_id().is_boot() {
-        let _ = crate::smp::request_resched(crate::types::CpuId::BOOT);
+    let mut guard = TRACKER.lock();
+    let level = guard.as_mut().and_then(|tracker| tracker.observe(free));
+    // Under the lock: of two levels the later one stays.
+    if let Some(level) = level {
+        PENDING.store(level as u32 + 1, Ordering::SeqCst);
     }
 }
 
@@ -106,9 +98,8 @@ pub fn bind(endpoint: EndpointId, pid: task::Pid) -> Result<(), BindError> {
         }
         BINDING.store(endpoint, Ordering::Release);
         BINDER.store(pid.as_raw() + 1, Ordering::Release);
-        PENDING.store(level as u8 + 1, Ordering::Release);
+        PENDING.store(level as u32 + 1, Ordering::SeqCst);
     }
-    kick();
     Ok(())
 }
 
@@ -156,8 +147,23 @@ pub fn pending() -> bool {
 
 /// The boot proof's injector: leave `level` pending as a change would.
 pub fn selftest_inject(level: Level) {
-    PENDING.store(level as u8 + 1, Ordering::Release);
+    PENDING.store(level as u32 + 1, Ordering::SeqCst);
 }
+
+/// [`dispatch`], and what another hart was delivering is out as well when this returns: a boot
+/// proof reads the sink right after. Bounded — a delivery ends.
+pub fn selftest_dispatch(router: &ipc::Router) {
+    dispatch(router);
+    for _ in 0..SETTLE_SPINS {
+        if FLIGHT.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Turns a boot proof waits for another hart's delivery at most.
+const SETTLE_SPINS: u32 = 10_000_000;
 
 /// One frame (its first byte the op) into the sink `endpoint`, its waiter woken. `false`: the
 /// sink is full (or gone) — the caller keeps what it could not send.
@@ -182,20 +188,39 @@ pub(super) fn send_frame(
 }
 
 /// Delivers the pending level and the swap stage's notices (ADR-0088) to the sink and wakes its
-/// waiter. Caller contract: exclusive borrows (a syscall, a user trap, the idle loop under the
-/// kernel lock), no pool lock held.
-pub fn dispatch(router: &ipc::Router, tasks: &mut task::TaskTable, scheduler: &mut Scheduler) {
-    if PENDING.load(Ordering::Acquire) != 0 {
-        deliver_level(router, tasks, scheduler);
+/// waiter — by whichever hart finds something pending where it holds no lock: a syscall's entry
+/// or epilogue, a user fault's end, a tick, a scheduler loop's turn. No kernel lock (TASK-0330
+/// P10) and no hart of its own.
+///
+/// One delivery at a time, and nothing pending is lost: a hart that finds another delivering
+/// leaves its ask in the word, and the one delivering goes round again after its round — what
+/// was left pending before the ask is read by that round. A sink that is full ends the round
+/// with its notices still pending; the next caller tries again, nobody spins on it.
+pub fn dispatch(router: &ipc::Router) {
+    if FLIGHT.swap(2, Ordering::SeqCst) != 0 {
+        return;
     }
-    // After the level: a purge the level ran may have dropped swapped pages.
-    super::swap::deliver(router, tasks, scheduler);
+    let (mut tasks, mut scheduler) = (task::TaskTable::facade(), Scheduler::unlocked());
+    loop {
+        // An ask from here on is seen at this round's end; one before it is read by the round.
+        FLIGHT.store(1, Ordering::SeqCst);
+        if PENDING.load(Ordering::SeqCst) != 0 {
+            deliver_level(router, &mut tasks, &mut scheduler);
+        }
+        // After the level: a purge the level ran may have dropped swapped pages.
+        super::swap::deliver(router, &mut tasks, &mut scheduler);
+        // 1 → 0: nobody asked, done. 2 → 1: another hart asked meanwhile, once more.
+        if FLIGHT.fetch_sub(1, Ordering::SeqCst) == 1 {
+            return;
+        }
+    }
 }
 
 /// The pending level, delivered.
 fn deliver_level(router: &ipc::Router, tasks: &mut task::TaskTable, scheduler: &mut Scheduler) {
-    let raw = PENDING.swap(0, Ordering::AcqRel);
-    let Some(level) = raw.checked_sub(1).and_then(Level::from_raw) else { return };
+    let raw = PENDING.swap(0, Ordering::SeqCst);
+    let level = raw.checked_sub(1).and_then(|raw| u8::try_from(raw).ok()).and_then(Level::from_raw);
+    let Some(level) = level else { return };
     // RFC-0100 §4: at `warn` and above the objects their owners unlocked go first — here, where
     // the change is delivered and no pool lock is held — so the frame carries what came back.
     // With or without a listener: the purge is the kernel's own answer to its level; a listener

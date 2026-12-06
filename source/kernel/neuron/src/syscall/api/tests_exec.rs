@@ -36,8 +36,8 @@ fn exec_vmo_refuses_an_unsealed_object_before_any_address_space() {
     let mut router = ipc::Router::new(1);
     let endpoint = router.create_endpoint(1, None).unwrap();
     tasks
-        .bootstrap_mut()
-        .caps_mut()
+        .bootstrap()
+        .caps()
         .set(0, Capability { kind: CapabilityKind::Endpoint(endpoint), rights: Rights::SEND })
         .unwrap();
     let mut as_manager = AddressSpaceManager::new();
@@ -46,8 +46,8 @@ fn exec_vmo_refuses_an_unsealed_object_before_any_address_space() {
     // A `Vmo` capability of an object that is not sealed (here: one the table does not hold
     // at all) is refused before a space is created — and a non-VMO capability too.
     ctx.tasks
-        .bootstrap_mut()
-        .caps_mut()
+        .bootstrap()
+        .caps()
         .set(
             5,
             Capability { kind: CapabilityKind::Vmo { id: 7, len: 0x2000 }, rights: Rights::MAP },

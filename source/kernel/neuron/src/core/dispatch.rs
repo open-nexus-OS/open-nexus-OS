@@ -17,16 +17,25 @@ use crate::{task::Pid, types::CpuId};
 /// Dispatches `pid`, just picked from this hart's queue, without the kernel lock. Its frame,
 /// floating-point states and space are its scheduling record's, which this hart holds from the
 /// pick on (`run_queue::Owner::Running`): nobody else touches them, and a kill or a freeze finds
-/// it running here and leaves a pending order (`Scheduler::withdraw`). `None`: the record cannot
-/// dispatch it — no space recorded, or a frame that is not a user one — and the locked path
-/// takes it, already picked.
-pub(super) fn dispatch_unlocked(cpu: CpuId, pid: Pid) -> Option<*const crate::trap::TrapFrame> {
+/// it running here and leaves a pending order (`Scheduler::withdraw`).
+///
+/// Every way back to user mode passes the order word (TASK-0330 P10): an order left while the
+/// task sat on a queue is run here, before the task is, as its trap entry and its sleep run
+/// one — with no kernel lock (`trap::run_free`).
+pub(super) fn dispatch_unlocked(cpu: CpuId, pid: Pid) -> Dispatch {
     const SSTATUS_SPP: usize = 1 << 8;
-    let record = crate::sched::record::get(pid)?;
-    let view = record.space()?;
+    let Some(record) = crate::sched::record::get(pid) else { return skip(cpu, pid) };
+    if record.pending().is_some() {
+        // The order's executor is the hart that runs the task: this one, from the pick on.
+        crate::task::set_current_here(pid);
+        if crate::trap::run_free(record) {
+            return Dispatch::Gone;
+        }
+    }
+    let Some(view) = record.space() else { return skip(cpu, pid) };
     let frame = record.frame();
     if frame.sstatus & SSTATUS_SPP != 0 || crate::phys::is_kernel_va(frame.sepc) {
-        return None;
+        return skip(cpu, pid);
     }
     crate::sched::set_runs_here(pid);
     crate::trap::fp::now_runs(Some(record.fp()));
@@ -38,7 +47,36 @@ pub(super) fn dispatch_unlocked(cpu: CpuId, pid: Pid) -> Option<*const crate::tr
         crate::sync::lock_budget::begin(crate::trap::budgets::ticks_per_us());
     }
     note_first_user_dispatch(cpu);
-    Some(staged)
+    Dispatch::Staged(staged)
+}
+
+/// What became of a task the loop picked ([`dispatch_unlocked`]).
+#[derive(Clone, Copy)]
+pub(super) enum Dispatch {
+    /// Its frame is staged and its space entered: the hart switches to it.
+    Staged(*const crate::trap::TrapFrame),
+    /// An order left for it ran instead — killed, or parked by a freeze: the loop looks again.
+    Gone,
+    /// The record cannot dispatch it — no space recorded, or a frame that is not a user one
+    /// (the scheduler loop runs user frames only): it is off this hart's queue, not run.
+    Skipped,
+}
+
+/// Puts aside the picked task `pid`, which this loop cannot start: off the hart's queue and
+/// its record free, as a blocked task's is. Named a few times per boot — a task queued that
+/// no loop can run is a fault of whoever queued it.
+fn skip(cpu: CpuId, pid: Pid) -> Dispatch {
+    crate::sched::Scheduler::unlocked().finish_current();
+    static NAMED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if NAMED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 4 {
+        log_info!(
+            target: "kmain",
+            "KINIT: cpu{} skip task pid={} (no space or no user frame)",
+            cpu.as_index(),
+            pid.as_raw()
+        );
+    }
+    Dispatch::Skipped
 }
 
 /// A3 proof: emitted by a secondary hart itself on its FIRST user dispatch (event-anchored; a

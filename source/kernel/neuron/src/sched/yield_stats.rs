@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: who yields — the `yield` syscalls of the measurement window per task, so a loop
-//! that polls by yielding is named instead of showing up as the scheduler's share of the
-//! kernel lock (TASK-0363 P0: 70 000 yields a second on the board, 149 000 on one emulated
+//! that polls by yielding is named instead of showing up as the scheduler's anonymous share of
+//! the harts (TASK-0363 P0: 70 000 yields a second on the board, 149 000 on one emulated
 //! hart, their task unknown). Pure atomics, NOT target-gated; the yield syscall feeds it, the
 //! boot-end fence prints the three largest (`KINIT: yield top`).
 //! OWNERS: @kernel-sched-team

@@ -5,7 +5,7 @@
 //! segment's file pages (ADR-0080: the read-only and executable ones are the sealed image's own
 //! frames, mapped by `vm_ops::map_runs_at`), the meta/info pages — are pool blocks, largest
 //! first, allocated and recorded on the task's `ImageAllocs`, zeroed and filled by the staged
-//! copy plan (phase B, BKL dropped), mapped back to back into the child; `.bss` and the stack
+//! copy plan (phase B, no lock held), mapped back to back into the child; `.bss` and the stack
 //! are lazy objects. Split out of `exec.rs` (module-size ratchet).
 //! OWNERS: @kernel-team
 //! STATUS: Functional
@@ -65,7 +65,7 @@ pub(super) fn plan_payload(
 
 /// Map the blocks back to back from `va`, page by page (tracked as Fixed).
 pub(super) fn map_blocks(
-    address_spaces: &mut crate::mm::AddressSpaceManager,
+    address_spaces: &crate::mm::AddressSpaceManager,
     as_handle: crate::mm::AsHandle,
     va: usize,
     blocks: &[crate::frames::Block],
@@ -86,7 +86,7 @@ pub(super) fn map_blocks(
 /// object the child owns: recorded, no frame taken (ADR-0077). Nothing names the object but the
 /// child's region; it dies with the space at reap (RFC-0100 §1).
 pub(super) fn map_lazy_fixed(
-    address_spaces: &mut crate::mm::AddressSpaceManager,
+    address_spaces: &crate::mm::AddressSpaceManager,
     as_handle: crate::mm::AsHandle,
     va: usize,
     len: usize,

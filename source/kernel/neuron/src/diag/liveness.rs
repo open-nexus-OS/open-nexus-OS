@@ -74,17 +74,26 @@ pub fn is_stalled(deadline_ticks: u64) -> bool {
 /// snapshot for root-causing the lost-wakeup. Bounded — one line per task.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub fn dump_snapshot(tasks: &crate::task::TaskTable, now_ns: u64) {
-    let n = tasks.len();
+    let n = tasks.all().count();
     log_error!(target: "watchdog", "liveness snapshot: now_ns={} tasks={}", now_ns, n);
-    for i in 0..n {
-        let Some(t) = tasks.task(crate::task::Pid::from_raw(i as u32)) else {
-            continue;
+    for (pid, t) in tasks.all() {
+        let i = pid.as_raw();
+        // One lock at a time, and none waited for: a lock another hart holds now is `held`.
+        let live = t.try_process().map(|held| held.life.is_live());
+        let thread = t
+            .try_thread()
+            .map(|thread| (thread.suspended, thread.reason.filter(|_| thread.is_blocked())));
+        let state = match (live, thread) {
+            (Some(false), _) => "Zombie",
+            (Some(true), Some((true, _))) => "Suspended",
+            (Some(true), Some((false, _))) => "Running",
+            (None, _) | (_, None) => "held",
         };
-        match t.block_reason() {
+        match thread.and_then(|(_, reason)| reason) {
             Some(r) => {
-                log_error!(target: "watchdog", "  pid={} state={:?} BLOCKED {:?}", i, t.state(), r)
+                log_error!(target: "watchdog", "  pid={} state={} BLOCKED {:?}", i, state, r)
             }
-            None => log_error!(target: "watchdog", "  pid={} state={:?} runnable", i, t.state()),
+            None => log_error!(target: "watchdog", "  pid={} state={} runnable", i, state),
         }
     }
 }
@@ -124,11 +133,7 @@ pub fn quiet_stall_witness(cpu: crate::types::CpuId, tasks: &crate::task::TaskTa
     if !online.without(crate::smp::cpu_idle().with(cpu.as_index())).is_empty() {
         return;
     }
-    let blocked = (0..tasks.len())
-        .filter(|i| {
-            tasks.task(crate::task::Pid::from_raw(*i as u32)).is_some_and(|t| t.is_blocked())
-        })
-        .count();
+    let blocked = tasks.all().filter(|(_, t)| t.is_blocked()).count();
     if blocked == 0 || REPORTED.swap(true, Ordering::AcqRel) {
         return;
     }

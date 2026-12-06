@@ -4,8 +4,8 @@ title: "NEURON kernel"
 role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src, source/kernel/neuron-boot/src]
-contracts: [RFC-0005, RFC-0021, RFC-0085, RFC-0098, RFC-0100, RFC-0119, ADR-0049, ADR-0073, ADR-0077, ADR-0080, ADR-0082, ADR-0091]
-verified: 2026-11-30
+contracts: [RFC-0005, RFC-0021, RFC-0085, RFC-0098, RFC-0100, RFC-0119, ADR-0049, ADR-0104, ADR-0073, ADR-0077, ADR-0080, ADR-0082, ADR-0091]
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -45,17 +45,12 @@ Full chain: [boot.md](../boot-init/boot.md).
 1. `ecall` traps into `source/kernel/neuron/src/arch/riscv/trap.S`, which saves the frame on the
    hart's trap stack (through `sscratch`).
 2. `__trap_rust` in `source/kernel/neuron/src/core/trap/handler.rs` dispatches by cause: S_SOFT
-   (IPI), S_TIMER (tick, preemption), S_EXT (PLIC), page fault, or `ecall` → `handle_ecall`.
-3. `handle_ecall` reads the number from `a7`, arguments from `a0..a5`; a pending order from
-   another hart (kill, freeze; ADR-0082) runs first.
-4. Four ways through (ADR-0049, ADR-0102):
-   - lock-free — only `nsec` (`lockfree_syscall`);
-   - on its objects' own locks, before the kernel lock
-     (`source/kernel/neuron/src/core/trap/ipc_entry.rs`): every syscall `ipc_ctx::body` lists,
-     IPC first; a body that needs the kernel lock re-executes under it;
-   - phased (`source/kernel/neuron/src/core/trap/phased.rs`) — the expensive middle with the
-     kernel lock dropped;
-   - everything else under the kernel lock (`KernelGuard`).
+   (IPI), S_TIMER (tick, preemption), S_EXT (PLIC), page fault, or `ecall` → `ipc_entry::serve`.
+3. `serve` (`source/kernel/neuron/src/core/trap/ipc_entry.rs`) is the one syscall entry: number
+   in `a7`, arguments in `a0..a5`; a pending order (kill, freeze; ADR-0082) runs first.
+4. No kernel lock (ADR-0104): `nsec` is lock-free; a body (`ipc_ctx::body`) or the table's
+   handler runs on its objects' ranked locks. The entry returns the value, leaves for the
+   scheduling loop, or lets the caller execute its `ecall` again.
 5. `SyscallTable::dispatch` (`source/kernel/neuron/src/syscall/mod.rs`) calls the handler in
    `source/kernel/neuron/src/syscall/api/`; the window is 128 numbers.
 6. The result goes back in `a0`: a value, or `-errno` (`source/kernel/neuron/src/core/trap/errno.rs`).
@@ -85,7 +80,7 @@ retired numbers stay retired.
 | 16 | `debug_putc` | Debug UART putc for userspace (best-effort, no permissions required). |
 | 18 | `ipc_recv_v1` | IPC v1 (payload copy-out): see RFC-0005. |
 | 19 | `ipc_endpoint_create` | Create a new kernel IPC endpoint and return a capability slot for it (privileged; RFC-0005). |
-| 20 | `cap_close` | Drops a capability slot and judges its object (RFC-0100 §1); no kernel lock. |
+| 20 | `cap_close` | Drops a capability slot and judges its object (RFC-0100 §1). |
 | 21 | `ipc_endpoint_close` | Closes a kernel IPC endpoint referenced by a capability slot with `Rights::MANAGE`. |
 | 22 | `ipc_endpoint_create_v2` | Creates a new IPC endpoint using an explicit endpoint-factory capability (Phase-2 hardening). |
 | 23 | `ipc_endpoint_create_for` | Creates a new IPC endpoint on behalf of `owner_pid` (init-lite bootstrap helper). |
@@ -167,8 +162,8 @@ retired numbers stay retired.
   its first touch (ADR-0077). An object dies with its last capability and mapping (RFC-0100);
   `vmo_seal` makes it read-only for life; `vmo_share_readonly` mints a read-only alias.
   Userspace view: [vmo.md](../storage/vmo.md).
-- **Locks** (ADR-0103). A page fault, a mapping and an unmap hold the caller's space, no
-  kernel lock: [memory-locks.md](memory-locks.md).
+- **Locks** (ADR-0103). A page fault, a mapping and an unmap hold the caller's space and
+  nothing above it: [memory-locks.md](memory-locks.md).
 - **Kernel-chosen addresses** (RFC-0085). `vm_map` and `mmio_map_auto` place a mapping inside the
   managed window — the whole user half (`source/kernel/neuron/src/mm/mod.rs`).
   Placement is host-tested in `source/kernel/neuron/src/va_space.rs`.
@@ -221,7 +216,7 @@ read-only in a fixed slot and mints device capabilities from it. `scripts/check-
 | warnings gate | `just diag-kernel` |
 | in-kernel selftests (`KSELFTEST: …`) | `source/kernel/neuron/src/selftest/` |
 | trap diagnostics, fault paths | `source/kernel/neuron/src/core/trap/fault.rs`, `source/kernel/neuron/src/core/trap/illegal.rs` |
-| BKL budgets and contention | `source/kernel/neuron/src/core/trap/budgets.rs`, `source/kernel/neuron/src/core/trap/lock_stats.rs` |
+| lock classes: rank rule, budgets, what each cost | `source/kernel/neuron/src/sync/lock_rank.rs`, `source/kernel/neuron/src/sync/lock_budget.rs`, `source/kernel/neuron/src/sync/class_stats.rs`, `source/kernel/neuron/src/core/trap/baseline.rs` |
 | logging, UART, liveness | `source/kernel/neuron/src/diag/` |
 | debug-only mutex | `source/kernel/neuron/src/sync/dbg_mutex.rs` |
 

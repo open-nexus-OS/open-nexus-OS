@@ -5,8 +5,8 @@
 //! api.rs: legacy sys_send/sys_recv, the v1 send (incl. the CAP_MOVE
 //! take/rollback path) and the v1 receive, plus their typed decoders. Each v1
 //! syscall is one body over `ipc_ctx::Ipc` (TASK-0330 P2, ADR-0102) — run by the
-//! trap's entry before the kernel lock, and by the table's entry under it,
-//! which commits the caller's pages first.
+//! trap's entry, and by the table's handler, which commits the caller's pages
+//! first.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -99,7 +99,7 @@ impl IpcSendV1ArgsTyped {
         Ok(())
     }
 
-    /// Commits the pages the send reads (the locked entry, ADR-0077).
+    /// Commits the pages the send reads (the table's handler, ADR-0077).
     #[inline]
     fn check(&self, ctx: &mut Context<'_>) -> Result<(), Error> {
         ensure_user_range(ctx, self.header_ptr, 16, UserAccess::Read)?;
@@ -134,7 +134,7 @@ impl IpcRecvV1ArgsTyped {
         })
     }
 
-    /// Commits the pages the receive writes (the locked entry, ADR-0077).
+    /// Commits the pages the receive writes (the table's handler, ADR-0077).
     #[inline]
     fn check(&self, ctx: &mut Context<'_>) -> Result<(), Error> {
         ensure_user_range(ctx, self.header_out_ptr, 16, UserAccess::Write)?;

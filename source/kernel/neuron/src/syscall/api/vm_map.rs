@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: The MAP surface of the syscall API — RFC-0085's
-//! kernel-chosen-VA syscalls (`sys_vm_map`/`sys_vm_unmap` incl. the phased
-//! twins/`sys_mmio_map_auto`). The fixed-VA ancestors (`sys_map` 4,
+//! kernel-chosen-VA syscalls (`sys_vm_map`/`sys_vm_unmap`, their bodies
+//! `vm_map`/`vm_unmap`, `sys_mmio_map_auto`). The fixed-VA ancestors (`sys_map` 4,
 //! `sys_mmio_map` 27) are DELETED — numbers retired, never reused.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
@@ -15,7 +15,7 @@
 use super::ipc_ctx::{locked, Ipc, IpcResult, Outcome};
 use super::*;
 
-/// `SYSCALL_VM_MAP` (53) under the kernel lock (the syscall table).
+/// `SYSCALL_VM_MAP` (53) by the syscall table's handler.
 pub(super) fn sys_vm_map(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let out = vm_map(&ctx.ipc()?, args);
     locked(ctx, out)
@@ -92,8 +92,8 @@ fn map_object(
         return Ok(va);
     }
     let runs = vmo_runs_in(id, offset, len)?;
-    let mut space = ipc.spaces.get(handle)?;
-    let va = crate::mm::vm_ops::map_runs(&mut space, &runs, flags, kind, id, offset)
+    // Its leaves are written in steps, the space free between them (`vm_ops::map_runs`).
+    let va = crate::mm::vm_ops::map_runs(ipc.spaces, handle, &runs, flags, kind, id, offset)
         .map_err(Error::from)?;
     Ok(va)
 }
@@ -122,9 +122,8 @@ pub(super) fn vmo_runs_in(
     Ok(out)
 }
 
-/// `SYSCALL_VM_UNMAP` (54) under the kernel lock, in one piece: the syscall table's (a
-/// selftest's dispatch). A live syscall that needs the lock goes through the phased twins
-/// below, so the shootdown's wait never holds it.
+/// `SYSCALL_VM_UNMAP` (54) through the syscall table: the same body (a selftest's dispatch, or
+/// the body asked for its handler).
 pub(super) fn sys_vm_unmap(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let out = vm_unmap(&ctx.ipc()?, args);
     locked(ctx, out)
@@ -146,43 +145,8 @@ pub(super) fn vm_unmap(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     Ok(Outcome::Done(0))
 }
 
-/// RFC-0100 §1 (TASK-0333 6b-3): the unmap is the lifetime rule's third caller — an object whose
-/// last capability closed while a space mapped it dies at its last unmap.
-fn reclaim_unmapped(vmo: u32) {
-    if vmo != 0 {
-        crate::mm::reclaim::orphans(&[vmo], "unmap");
-    }
-}
-
-/// Phase A of the phased vm_unmap (BKL held): validate + clear PTEs; the
-/// region stays recorded so its va cannot be reused before the shootdown.
-pub(crate) fn vm_unmap_clear(ctx: &mut Context<'_>, args: &Args) -> SysResult<()> {
-    let handle =
-        ctx.tasks.current_task().address_space().ok_or(AddressSpaceError::InvalidHandle)?;
-    let mut space = ctx.address_spaces.get(handle)?;
-    unmap_stage(1);
-    crate::mm::vm_ops::clear_range(&mut space, args.get(0), args.get(1)).map_err(Error::from)?;
-    Ok(())
-}
-
-/// Phase C of the phased vm_unmap (BKL re-acquired, shootdown done):
-/// forget the region.
-pub(crate) fn vm_unmap_finish(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    let handle =
-        ctx.tasks.current_task().address_space().ok_or(AddressSpaceError::InvalidHandle)?;
-    unmap_stage(2);
-    let vmo = crate::mm::vm_ops::forget_range(
-        &mut *ctx.address_spaces.get(handle)?,
-        args.get(0),
-        args.get(1),
-    );
-    unmap_stage(3);
-    reclaim_unmapped(vmo);
-    Ok(0)
-}
-
-/// Where an unmap's hold stands, for a stall line (`KINIT: bkl stall`): 1 clear, 2 forget,
-/// 3 the object's reclaim.
+/// Where an unmap stands, for a stall line (`KINIT: lock stall`): 1 the clear, shootdown and
+/// forget, 3 the object's reclaim.
 fn unmap_stage(stage: usize) {
     crate::smp::tlb::note_activity(crate::smp::cpu_current_id(), crate::smp::tlb::ACT_UNMAP, stage);
 }
@@ -209,11 +173,10 @@ pub(super) fn sys_mmio_map_auto(ctx: &mut Context<'_>, args: &Args) -> SysResult
     let flags = PageFlags::VALID | PageFlags::USER | PageFlags::READ | PageFlags::WRITE;
     let handle =
         ctx.tasks.current_task().address_space().ok_or(AddressSpaceError::InvalidHandle)?;
-    let mut space = ctx.address_spaces.get(handle)?;
     let va = crate::mm::vm_ops::map_range(
-        &mut space,
-        base + offset,
-        len,
+        ctx.address_spaces,
+        handle,
+        (base + offset, len),
         flags,
         crate::va_space::RegionKind::Mmio,
         0,

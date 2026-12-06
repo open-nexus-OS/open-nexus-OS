@@ -141,14 +141,14 @@ impl TrapFrame {
 pub mod baseline;
 pub mod budgets;
 mod cache_right;
-/// TASK-0330 P4: the walk, the timer caps and the lines, delivered without the kernel lock.
+/// TASK-0330 P4: the walk, the timer caps and the lines, delivered under their own locks.
 mod deliver;
 mod errno;
 /// TASK-0330 P7: a dying kernel's first act — one hart speaks, on the kernel's own space.
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub(crate) mod fatal;
 mod fault;
-/// TASK-0330 P3: the user page fault's entry before the kernel lock.
+/// TASK-0330 P3: the user page fault's entry.
 mod fault_entry;
 /// TASK-0330 P7: the proof lane's forced kernel page fault — in no shipped kernel.
 #[cfg(all(target_arch = "riscv64", target_os = "none", feature = "selftest_kernel_fault"))]
@@ -157,20 +157,19 @@ pub mod fp;
 mod fp_regs;
 mod handler;
 mod illegal;
-/// TASK-0330 P2: the IPC syscalls' entry before the kernel lock.
+/// TASK-0330 P2, P10: the one syscall entry.
 mod ipc_entry;
-/// TASK-0330 P4: the one exit of a trap that gives its task up without the kernel lock.
+/// TASK-0330 P4: the one exit of a trap that gives its task up.
 mod leave;
 /// TASK-0363 P8: each hart's own deadlines — what it, and only it, wakes for.
 pub mod own_deadlines;
 /// ADR-0082: the kill / freeze orders a hart executes for its current task at a trap entry.
 mod pending;
-mod phased;
 mod runtime;
 /// TASK-0330 P4: fired timer caps delivered under their own locks.
 mod timer_events;
 
-/// Names the objects the two entries before the kernel lock work on (`ipc_entry`,
+/// Names the objects the syscall's and the fault's entry work on (`ipc_entry`,
 /// `fault_entry`), once, when the trap runtime is installed.
 fn install_entries(
     router: &ipc::Router,
@@ -181,11 +180,12 @@ fn install_entries(
     timers: &crate::timer::HartTimers,
 ) {
     ipc_entry::install(router, waitsets, fences, timer, spaces, timers);
-    fault_entry::install(spaces);
 }
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub(crate) use deliver::deliver_idle;
+pub(crate) use ipc_entry::exit_objects;
+pub(crate) use pending::run_free;
 pub(crate) use timer_events::{process_expired_timers, OP_TIMER_FIRED};
 
 pub use fault::*;

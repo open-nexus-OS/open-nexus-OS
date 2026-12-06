@@ -46,7 +46,7 @@ pub(super) fn run_vm_alloc_selftests(
     let created = table.dispatch(SYSCALL_VMO_CREATE, sys_ctx, &Args::new(args));
     super::vmo_runs::drop_synthetic_device(sys_ctx, dev_slot, dev);
     created.expect("vmo_create for vm_map");
-    let cap = sys_ctx.tasks.bootstrap_mut().caps_mut().get(VM_VMO_SLOT).expect("vm vmo cap");
+    let cap = sys_ctx.tasks.bootstrap().caps().get(VM_VMO_SLOT).expect("vm vmo cap");
     let (vm_id, vm_base) = match cap.kind {
         CapabilityKind::Vmo { id, .. } => (id, crate::mm::vmo::first_pa(id).expect("one run")),
         _ => panic!("unexpected cap kind"),
@@ -58,9 +58,10 @@ pub(super) fn run_vm_alloc_selftests(
     // backing pa, and the eligible interior really is a 2 MiB leaf
     // (promotion PROVEN, not assumed).
     // Each hold of the space ends before the next syscall: a destroy asks every space.
-    let mut space = sys_ctx.address_spaces.get(handle).expect("as space");
-    let va = vm_ops::map_range(&mut space, vm_base, vm_len, flags, RegionKind::Vmo, vm_id)
+    let run = (vm_base, vm_len);
+    let va = vm_ops::map_range(sys_ctx.address_spaces, handle, run, flags, RegionKind::Vmo, vm_id)
         .expect("vm map");
+    let space = sys_ctx.address_spaces.get(handle).expect("as space");
     let window_end = crate::mm::USER_VM_WINDOW_BASE + crate::mm::USER_VM_WINDOW_LEN;
     let in_window = va >= crate::mm::USER_VM_WINDOW_BASE && va + vm_len <= window_end;
     let translates = space.page_table().translate(va) == Some(vm_base)
@@ -96,12 +97,12 @@ pub(super) fn run_vm_alloc_selftests(
     // superpage over a span a table still holds maps as pages (TASK-0215
     // 5c-3 P2: left linked, that table refused every later large map there).
     vm_ops::unmap_range(sys_ctx.address_spaces, handle, va, vm_len).expect("vm unmap");
-    let mut space = sys_ctx.address_spaces.get(handle).expect("as space");
+    let space = sys_ctx.address_spaces.get(handle).expect("as space");
     let gone = space.page_table().translate(va).is_none()
         && space.page_table().translate(interior).is_none();
-    let va2 = vm_ops::map_range(&mut space, vm_base, vm_len, flags, RegionKind::Vmo, vm_id)
-        .expect("vm re-map");
     drop(space);
+    let va2 = vm_ops::map_range(sys_ctx.address_spaces, handle, run, flags, RegionKind::Vmo, vm_id)
+        .expect("vm re-map");
     let (reclaimed, fallback) =
         vm_ops::table_reclaim_probe(sys_ctx.address_spaces, handle, vm_base, flags);
     if gone && va2 == va && reclaimed && fallback {
@@ -130,7 +131,7 @@ pub(super) fn run_vm_alloc_selftests(
         ),
         Err(crate::mm::AddressSpaceError::Mapping(crate::mm::MapError::Overlap))
     );
-    let spaces = &*sys_ctx.address_spaces;
+    let spaces = sys_ctx.address_spaces;
     let unknown_refused = matches!(
         vm_ops::unmap_range(spaces, handle, crate::mm::USER_VM_WINDOW_BASE + 0x200_0000, PAGE_SIZE),
         Err(vm_ops::VmOpError::Va(crate::va_space::VaError::NotFound))

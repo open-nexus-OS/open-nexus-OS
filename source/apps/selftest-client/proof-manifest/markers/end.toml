@@ -17,8 +17,8 @@ phase = "end"
 
 # TASK-0054C P1 (RFC-0096 Phase 1): the kernel's IPC path over the steady-state
 # window as numbers (sends, heap allocations, payload copies + bytes, wake
-# IPIs, handoff hit/miss) — emitted by `sched_telemetry` OP 4 next to the BKL
-# budget line; prefix marker, no verdict, the values calibrate RFC-0096's budgets.
+# IPIs, handoff hit/miss) — emitted by `sched_telemetry` OP 4 next to the lock
+# classes' verdict; prefix marker, no verdict, the values calibrate RFC-0096's budgets.
 [marker."KSELFTEST: ipc stats ("]
 phase = "end"
 
@@ -127,7 +127,7 @@ phase = "end"
 proves = "memd did not answer, or answered that the kernel refused its bind — the pressure sink has no listener"
 
 # TASK-0333 6f-3: the harness's timing gates are behind it — the IPC budget in its phase, the
-# console and BKL budgets at the end phase's start — and its end-phase probes ran: host input is
+# lock classes' budgets at the end phase's start — and its end-phase probes ran: host input is
 # welcome from here. The visible lanes' scenario runner sends nothing before this line (a pointer
 # burst during the IPC benchmarks failed the budget once, test-all 2026-10-29); the guest decides
 # when, the host no longer guesses.
@@ -142,16 +142,10 @@ proves = "the guest's timing-sensitive steps are over; the injector's first even
 [marker."KSELFTEST: vm reclaim ("]
 phase = "end"
 
-# TASK-0330 S2a: the console syscalls hold the kernel lock for a copy into the ring and the
-# transmit queue, never for the UART's serial time — the longest hold of either in the steady
-# window against a 1 ms budget (the board's layer-0 holds were 10.5 ms and 5.0 ms).
-[marker."KSELFTEST: console off lock ok ("]
-phase = "end"
-proves = "TASK-0330 S2a: no console syscall held the kernel lock longer than the budget in the steady-state window — the UART's own interrupt sends the bytes (RFC-0107's ring keeps them first, in order)"
-
 # TASK-0330 P10 (RFC-0102 "Budgets"): every lock class's longest hold and wait from the first user
 # dispatch to this fence, against the one table (`sync::lock_budget`). A class nobody took is
-# unmeasured and red. Printed beside the kernel lock's verdict until that lock is deleted.
+# unmeasured and red. The kernel's one lock verdict: the kernel lock, its budget line and the
+# console's hold line (`console off lock`; its class is judged here) are deleted.
 [marker."KSELFTEST: lock budgets ok ("]
 phase = "end"
 proves = "TASK-0330 P10: no lock class was held or waited for past its budget, on every hart, from the first user dispatch on"

@@ -5,7 +5,7 @@
 //! A record lives at a fixed address for the life of the kernel: the first 64 in a static block,
 //! the rest in blocks of 64 allocated as pids are handed out and never moved or freed (pids are
 //! never reused). So the hart that takes a task off its queue reaches the task's frame without
-//! the kernel lock and without the task table, which moves when it grows (S3's dispatch).
+//! a lock and without the task table, which moves when it grows (S3's dispatch).
 //! The frame is guarded by its owner word, not by a lock: written before the enqueue, read after
 //! the pick, touched by nobody in between (`run_queue::Owner`). Every access checks that rule and
 //! names the call site that broke it — the tripwire S3 needs before the lock goes.
@@ -23,10 +23,9 @@
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use core::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
 
-use crate::cap::CapTable;
 use crate::run_queue::Owner;
 use crate::sched::QosClass;
 use crate::sync::loan_word::Loan;
@@ -34,18 +33,27 @@ use crate::sync::lock_rank::Class;
 use crate::sync::ranked::{RankedGuard, RankedLock};
 use crate::sync::wait_word::Wait;
 use crate::task::completion::CallState;
+use crate::task::life::Orders;
 use crate::task::{BlockReason, Pending};
 use crate::trap::fp::Held;
 use crate::trap::TrapFrame;
 use crate::types::{CpuId, Pid};
 use nexus_sched::CpuSet;
 
+mod process;
+mod view;
+
+pub use process::{Caps, Estate, Life, Process};
+pub use view::{born, held, note_released};
+
 /// Records a block holds.
 const BLOCK: usize = 64;
 /// Blocks the directory holds: 65 536 tasks — a spawn past it is refused (`claim`).
 const BLOCKS: usize = 1024;
 
-/// One task's scheduling record.
+/// One task's scheduling record, on cache lines of its own: `owner` is passed by a
+/// compare-and-swap and shared its line with the NEXT pid's frame, which another hart writes.
+#[repr(align(64))]
 pub struct Record {
     owner: AtomicU32,
     frame: UnsafeCell<TrapFrame>,
@@ -65,8 +73,7 @@ pub struct Record {
     /// next wake is placed by (`run_queue::Task::lag`).
     lag: AtomicI64,
     /// Its shares (TASK-0042, 1–1000; 100 by default): its weight in the fair class with its
-    /// class (`run_queue::weight_of`). Mirrors the task table's, so a wake without the kernel
-    /// lock reads it.
+    /// class (`run_queue::weight_of`).
     shares: AtomicU32,
     /// The reservation it holds (a raw `nexus_sched::ReservationId`; 0: none).
     reservation: AtomicU64,
@@ -84,19 +91,26 @@ pub struct Record {
     /// When the task last took a message from a queue (ns; TASK-0330 P2): its reply reads how
     /// long it worked on the request (`ipc_stats::record_call_round_trip`).
     received_ns: AtomicU64,
-    /// An order another hart left while the task ran elsewhere (ADR-0082: a kill, a freeze;
-    /// 0: none) — a word, so the task's own trap entry asks without a lock.
-    pending: AtomicU8,
+    /// The orders other harts left while the task ran elsewhere (ADR-0082: a kill, a freeze) —
+    /// a word changed by single AMOs, so the task's own trap entry asks without a lock.
+    pending: Orders,
+    /// The pid is a task's (`view::is_born`): a lookup's whole question. Set once, at the birth.
+    born: AtomicBool,
+    /// Written before the task runs, read by the hart that runs it: its trap domain, and its
+    /// guard pages for a fault report (0: none).
+    trap_domain: AtomicUsize,
+    stack_guard: AtomicUsize,
+    info_guard: AtomicUsize,
     /// The thread lock (RFC-0102 rank 6) and what a block and a wake decide in one hold of it.
     thread: RankedLock<Thread>,
-    /// The task's capability table behind the process lock (rank 2, keyed by pid: a parent's
-    /// before its child's): an IPC path finds what a slot names without the task table.
-    caps: RankedLock<CapTable>,
+    /// The process lock (rank 2, keyed by pid: a parent's before its child's, a leader's
+    /// before its thread's) and what it guards: its table, its lifecycle, its estate.
+    process: RankedLock<Process>,
 }
 
 /// What a block and a wake read and change together (TASK-0330 P2, ADR-0102): whether the
 /// thread waits and for what, and where a wake puts it. At the record's fixed address, so a
-/// waker needs neither the task table nor the kernel lock.
+/// waker needs neither the task table nor any lock but this one.
 pub struct Thread {
     /// Where it is between running and waiting (`sync::wait_word`).
     pub wait: Wait,
@@ -108,6 +122,11 @@ pub struct Thread {
     pub qos: QosClass,
     /// ADR-0082: frozen by its parent — a wake only ends its wait, the thaw enqueues it.
     pub frozen: bool,
+    /// On no queue until a resume: not started yet by its parent, or parked by a freeze.
+    pub suspended: bool,
+    /// Its parent has not started it: only the parent's own resume does — a thaw of its
+    /// process leaves it for that.
+    pub unstarted: bool,
     /// The call it committed and waits to be answered (TASK-0054C P4a): the peer that answers
     /// finishes it in this record's frame, under this lock, while the thread is blocked.
     pub call: Option<CallState>,
@@ -124,6 +143,8 @@ impl Thread {
             blocked_on: CpuId::BOOT,
             qos: QosClass::Normal,
             frozen: false,
+            suspended: false,
+            unstarted: false,
             call: None,
             dummy: false,
         }
@@ -170,9 +191,9 @@ pub struct TimedWait {
 }
 
 // SAFETY: the frame and the floating-point states are reached only through their accessors,
-// whose callers hold them by the owner protocol: the kernel lock for a free task's, the running
-// hart for its own — never two harts at once (`Owner::may_touch`, checked on every access). The
-// rest are atomics.
+// whose callers hold them by the owner protocol: the running hart its task's; a free task's its
+// spawn before the birth, its thread lock's holder while it waits, its exit and reap after the
+// death — never two harts at once (`Owner::may_touch`, checked). The rest are atomics or locks.
 unsafe impl Sync for Record {}
 
 /// A task's address space as a dispatch switches to it.
@@ -201,16 +222,14 @@ impl Record {
             affinity: AtomicU64::new(0),
             service_id: AtomicU64::new(0),
             received_ns: AtomicU64::new(0),
-            pending: AtomicU8::new(0),
+            pending: Orders::new(),
+            born: AtomicBool::new(false),
+            trap_domain: AtomicUsize::new(0),
+            stack_guard: AtomicUsize::new(0),
+            info_guard: AtomicUsize::new(0),
             thread: RankedLock::new(Class::Thread, Thread::new()),
-            caps: RankedLock::new(Class::Process, CapTable::empty()),
+            process: RankedLock::new(Class::Process, Process::new()),
         }
-    }
-
-    /// The task's capability table, under its process lock. Held for one look or one change:
-    /// never across a block, and never while a second table's is taken out of pid order.
-    pub fn caps(&self) -> RankedGuard<'_, CapTable> {
-        self.caps.lock()
     }
 
     /// The identity its messages carry.
@@ -233,19 +252,14 @@ impl Record {
         self.received_ns.load(Ordering::Relaxed)
     }
 
-    /// The order left for the task, if any.
+    /// The order left for the task, if any (a kill before a freeze).
     pub fn pending(&self) -> Option<Pending> {
-        Pending::from_raw(self.pending.load(Ordering::Acquire))
+        self.pending.peek()
     }
 
-    /// Leaves an order for the task, or withdraws it.
-    pub fn set_pending(&self, order: Option<Pending>) {
-        self.pending.store(order.map_or(0, Pending::raw), Ordering::Release);
-    }
-
-    /// Takes the order left for the task (its trap entry's question).
-    pub fn take_pending(&self) -> Option<Pending> {
-        Pending::from_raw(self.pending.swap(0, Ordering::AcqRel))
+    /// The order word: left by any hart, taken by the task's own, each by one AMO.
+    pub fn orders(&self) -> &Orders {
+        &self.pending
     }
 
     /// Its home CPU.
@@ -302,7 +316,8 @@ impl Record {
         self.lag.load(Ordering::Relaxed)
     }
 
-    /// Its shares (the task table sets them, at a spawn and by `SCHED_OP_SET_SHARES`).
+    /// Its shares (inherited at its spawn, set by `SCHED_OP_SET_SHARES`, clamped by the caller):
+    /// its weight from its next arrival on a hart.
     pub fn set_shares(&self, shares: u16) {
         self.shares.store(u32::from(shares), Ordering::Relaxed);
     }
@@ -327,7 +342,7 @@ impl Record {
         &self.loan
     }
 
-    /// The task now owns space `view` (the manager's `attach`, under the kernel lock).
+    /// The task now owns space `view` (the manager's `attach`, in the space's lock).
     pub fn set_space(&self, view: SpaceView) {
         self.satp.store(view.satp, Ordering::Relaxed);
         self.cache.store(view.cache, Ordering::Relaxed);
@@ -389,8 +404,8 @@ impl Record {
     }
 
     /// Whether no queue and no hart holds the record (a blocked, a new, a parked thread's). Read
-    /// under the thread's lock by a holder of the kernel lock it stays true: only a wake or a
-    /// thaw (the thread's lock) and a spawn (the kernel lock) queue a free record.
+    /// under the thread's lock it stays true for that hold: a wake, a thaw and a start queue a
+    /// free record only in a hold of the thread's lock (a spawn queues nothing).
     pub fn is_free(&self) -> bool {
         self.owner.load(Ordering::Acquire) == Owner::Free.encode()
     }
@@ -410,14 +425,13 @@ impl Record {
         unsafe { &*self.frame.get() }
     }
 
-    /// The saved frame, to change. The caller is the record's holder, and its `&mut Task` (or
-    /// the queue state that made it the holder) is the only way it reached the record.
+    /// The saved frame, to change. The caller is the record's holder, and borrows it once.
     #[track_caller]
     #[allow(clippy::mut_from_ref)]
     pub fn frame_mut(&self) -> &mut TrapFrame {
         self.check(true);
-        // SAFETY: the holder rule — exactly one hart holds the record, and it borrows the frame
-        // through the one `&mut Task` the kernel lock grants (or as the task's running hart).
+        // SAFETY: the holder rule — exactly one hart holds the record: the task's running hart,
+        // or the one that holds it free (its spawn, its thread lock's holder, its exit or reap).
         unsafe { &mut *self.frame.get() }
     }
 
@@ -512,7 +526,7 @@ pub fn get(pid: Pid) -> Option<&'static Record> {
 /// The bootstrap task's record (pid 0, the static block — nothing to allocate, nothing to fail).
 pub fn bootstrap(frame: TrapFrame) -> &'static Record {
     let record = &FIRST[0];
-    record.caps.set_key(0);
+    record.process.set_key(0);
     record.set_owner(Owner::Free);
     *record.frame_mut() = frame;
     record
@@ -529,8 +543,8 @@ impl From<NoRecord> for crate::task::SpawnError {
     }
 }
 
-/// Claims the record of a pid handed out now (under the kernel lock, before its task exists):
-/// free, holding `frame`.
+/// Claims the record of a pid handed out now, by the spawn that took it, before its task is born
+/// (a pid given back is claimed again by its next spawn): free, holding `frame`.
 pub fn claim(pid: Pid, frame: TrapFrame) -> Result<&'static Record, NoRecord> {
     let block = pid.as_index() / BLOCK;
     let slot = BLOCKS_AT.get(block).ok_or(NoRecord)?;
@@ -547,7 +561,7 @@ pub fn claim(pid: Pid, frame: TrapFrame) -> Result<&'static Record, NoRecord> {
         }
     }
     let record = get(pid).ok_or(NoRecord)?;
-    record.caps.set_key(pid.as_index());
+    record.process.set_key(pid.as_index());
     record.set_owner(Owner::Free);
     *record.frame_mut() = frame;
     Ok(record)

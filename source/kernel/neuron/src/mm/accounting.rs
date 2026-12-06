@@ -23,10 +23,11 @@
 /// the pages purged since boot. v5 (TASK-0333 6f-1, ADR-0087): the pages held compressed, the
 /// bytes and frames their stores hold, the pages brought back since boot. v6 (TASK-0333 6f-2,
 /// ADR-0088): the pages on the pager's disk, the pages paged back in and the threads parked on
-/// one since boot, whether the boot has its swap key.
-pub const MM_STATS_VERSION: u32 = 6;
+/// one since boot, whether the boot has its swap key. v7 (TASK-0330 P10): the address spaces
+/// alive and the tasks not yet released.
+pub const MM_STATS_VERSION: u32 = 7;
 /// 64-bit fields after the 8-byte header.
-pub const MM_STATS_FIELDS: usize = 35;
+pub const MM_STATS_FIELDS: usize = 37;
 /// Bytes of the record: `version: u32`, `fields: u32`, then the fields.
 pub const MM_STATS_BYTES: usize = 8 + MM_STATS_FIELDS * 8;
 
@@ -108,6 +109,11 @@ pub struct MmStats {
     pub parked_faults: u64,
     /// 1 when the boot has its swap key (the RNG service seeded it), 0 when swap is off (v6).
     pub swap_key: u64,
+    /// Address spaces alive now (v7, TASK-0330 P10): a storm of exits brings it back to where
+    /// it began (`SELFTEST: exit storm ok (… spaces_left=0 …)`).
+    pub spaces: u64,
+    /// Tasks born and not yet released — live, dying, or a zombie nobody has reaped (v7).
+    pub tasks: u64,
 }
 
 /// A buffer shorter than the record.
@@ -153,6 +159,8 @@ impl MmStats {
             self.page_ins,
             self.parked_faults,
             self.swap_key,
+            self.spaces,
+            self.tasks,
         ]
     }
 
@@ -199,6 +207,7 @@ mod tests {
             purged_pages: 0x4321,
             inflated_pages: 0x5678,
             swap_key: 1,
+            tasks: 0x99,
             ..Default::default()
         };
         let mut out = [0xffu8; MM_STATS_BYTES + 3];
@@ -210,7 +219,8 @@ mod tests {
         assert_eq!(field(19), 0x1234, "v3's last field keeps its place");
         assert_eq!(field(26), 0x4321, "v4's last field keeps its place");
         assert_eq!(field(30), 0x5678, "v5's last field keeps its place");
-        assert_eq!(field(MM_STATS_FIELDS - 1), 1, "v6 ends with the key's presence");
+        assert_eq!(field(34), 1, "v6 ends with the key's presence");
+        assert_eq!(field(MM_STATS_FIELDS - 1), 0x99, "v7 ends with the tasks not yet released");
         assert_eq!(out[MM_STATS_BYTES..], [0xff; 3], "nothing past the record");
     }
 

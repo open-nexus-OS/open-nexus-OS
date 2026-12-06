@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //!
-//! CONTEXT: `sys_sched` telemetry ops — the read-only BKL / deadline-sweep /
-//!          wake-IPI reports the selftest ladder asks for by op number. Split
+//! CONTEXT: `sys_sched` telemetry ops — the read-only lock-class / deadline-sweep /
+//!          wake-IPI / memory reports the selftest ladder asks for by op number. Split
 //!          out of `sched_task.rs` (TASK-0306) so the scheduling syscalls stay
 //!          scheduling syscalls and the reporting can grow with the
 //!          instrumentation without pushing that file over the size ratchet.
 //! OWNERS: @kernel
 //! STATUS: Functional
 //! API_STABILITY: Unstable — diagnostic surface, not an ABI promise
-//! TEST_COVERAGE: QEMU marker ladder (`KSELFTEST: bkl budget ok`)
+//! TEST_COVERAGE: QEMU marker ladder (`KSELFTEST: lock budgets ok`, `KSELFTEST: mm frames`)
 //! ADR: docs/rfcs/RFC-0033-soft-real-time-spine-waitset-fence-driverkit.md
 
 use super::{Args, SysResult};
@@ -24,21 +24,17 @@ const TOP_SPACES: usize = 12;
 /// and is fully handled; `None` = not a telemetry op, fall through to the real
 /// scheduling path.
 ///
-/// OP 5 (two-window): log the bring-up burst maxima, then RESET the accounting
-/// so the boot-end gate judges the steady-state window on its own numbers.
-/// OP 4: emit the boot-end gate line. Read-only, and called late by the ladder
-/// so the report covers the whole service bring-up contention window.
+/// OP 5 (two-window): log the bring-up burst's sweep and wake numbers, then RESET the
+/// windowed accounting so the boot-end lines show the steady-state window on its own.
+/// OP 4: the boot-end fence — the memory record, the IPC numbers, the baseline's lines and
+/// the lock classes' verdict (`KSELFTEST: lock budgets`). Called late by the ladder so the
+/// verdict covers the boot from the first user dispatch.
 /// OP 6: the baseline's lines for the window ending now, then a new window.
 pub(super) fn sched_telemetry_op(
     args: &Args,
     spaces: &AddressSpaceManager,
     tasks: &TaskTable,
 ) -> Option<SysResult<usize>> {
-    // OP 4 (P0, declarative budgets SSOT in core/trap/budgets.rs): emit the
-    // boot-end BKL budget gate line. Read-only; callable late by the selftest
-    // ladder so the report COVERS the service bring-up contention window.
-    // OP 5 (P0 two-window): log the bring-up burst maxima, then reset the
-    // accounting so the boot-end gate judges the steady-state window.
     // OP 6 (TASK-0363 P0): a window the caller frames — the baseline's lines for the window
     // that ends here, then a new one. The boot-end fence closes before anyone uses the desktop,
     // so the interactive class's waits are read in windows the observer opens after it.
@@ -54,15 +50,6 @@ pub(super) fn sched_telemetry_op(
     if args.get(0) == 5 {
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
         {
-            let (_, wait_us, hold_ms, nr, b) = crate::trap::budgets::budget_report();
-            log_info!(
-                target: "smp",
-                "KINIT: bkl bring-up burst max_wait={}us max_hold={}ms nr={} gt10ms={}",
-                wait_us,
-                hold_ms,
-                nr,
-                b[3]
-            );
             let (
                 sweep_us,
                 sweep_looked,
@@ -215,56 +202,12 @@ pub(super) fn sched_telemetry_op(
                 h[6],
                 h[7]
             );
-            let (ok, wait_us, hold_ms, nr, b) = crate::trap::budgets::budget_report();
-            log_info!(
-                target: "smp",
-                "KINIT: bkl histogram le100us={} le1ms={} le10ms={} gt10ms={}",
-                b[0],
-                b[1],
-                b[2],
-                b[3]
-            );
-            let (h, top) = crate::trap::budgets::hold_report();
-            log_info!(
-                target: "smp",
-                "KINIT: bkl hold histogram le100us={} le1ms={} le10ms={} gt10ms={} top nr={}:{}us nr={}:{}us nr={}:{}us",
-                h[0],
-                h[1],
-                h[2],
-                h[3],
-                top[0].0,
-                top[0].1,
-                top[1].0,
-                top[1].1,
-                top[2].0,
-                top[2].1
-            );
-            // TASK-0330 P0: where the lock's time went and how long runnable tasks waited.
+            // TASK-0330 P0, P10: what each lock class cost, how long runnable tasks waited, and
+            // the boot's verdict over every class — the console's (class Console, rank 9: a
+            // copy into the queue, never the UART) among them.
             crate::trap::baseline::log_smp_baseline();
             crate::trap::baseline::log_lock_budgets();
-            // TASK-0330 S2a, S2b: the console syscalls (16 putc, 44 write) hold the lock for a
-            // copy into the ring, never for the UART — the board's 10.5 ms were that, and so
-            // were the bring-up's 20 ms while a full queue made a write wait for the line.
             let tpu = crate::trap::budgets::ticks_per_us();
-            let (console_ok, console_us) = crate::lock_stats::console_hold_verdict(
-                crate::lock_stats::max_hold_us(crate::syscall::SYSCALL_DEBUG_PUTC, tpu),
-                crate::lock_stats::max_hold_us(crate::syscall::SYSCALL_DEBUG_WRITE, tpu),
-            );
-            if console_ok {
-                log_info!(
-                    target: "smp",
-                    "KSELFTEST: console off lock ok (max_us={} budget_us={})",
-                    console_us,
-                    crate::lock_stats::CONSOLE_HOLD_BUDGET_US
-                );
-            } else {
-                log_error!(
-                    target: "smp",
-                    "KSELFTEST: console off lock FAIL max_us={} budget_us={}",
-                    console_us,
-                    crate::lock_stats::CONSOLE_HOLD_BUDGET_US
-                );
-            }
             let (bursts, kicks, behind_max, lapped, lock_fallback) =
                 crate::hal::console_queue::console_tx_report();
             log_info!(
@@ -329,23 +272,6 @@ pub(super) fn sched_telemetry_op(
                 ipi_mean_us,
                 ipi_n
             );
-            if ok {
-                log_info!(
-                    target: "smp",
-                    "KSELFTEST: bkl budget ok (max_wait={}us max_hold={}ms nr={})",
-                    wait_us,
-                    hold_ms,
-                    nr
-                );
-            } else {
-                log_error!(
-                    target: "smp",
-                    "KSELFTEST: bkl budget FAIL max_wait={}us max_hold={}ms nr={}",
-                    wait_us,
-                    hold_ms,
-                    nr
-                );
-            }
         }
         return Some(Ok(0));
     }
@@ -361,20 +287,16 @@ fn log_top_spaces(spaces: &AddressSpaceManager, tasks: &TaskTable) {
     let mut below = (u64::MAX, usize::MAX);
     for _ in 0..TOP_SPACES {
         let mut best: Option<(u64, usize, u64, u64, u64, u64)> = None;
-        for index in 0..tasks.len() {
-            let Some(task) = tasks.task(crate::types::Pid::from_raw(index as u32)) else {
-                continue;
-            };
-            let Some(space) = task.address_space().and_then(|h| spaces.get(h).ok()) else {
-                continue;
-            };
-            let usage = crate::mm::usage::space_usage(&space);
+        for (pid, task) in tasks.all() {
+            let index = pid.as_index();
+            let Some(handle) = task.address_space() else { continue };
+            let usage = crate::mm::usage::space_usage(spaces, handle, Some(pid));
             // Strictly after the previous line in (rss descending, pid ascending) order.
             let after = usage.rss < below.0 || (usage.rss == below.0 && index > below.1);
             let better = best
                 .is_none_or(|(rss, pid, ..)| usage.rss > rss || (usage.rss == rss && index < pid));
             if after && better {
-                let shared = crate::mm::usage::shared_bytes(&space, &mappers);
+                let shared = crate::mm::usage::shared_bytes(spaces, handle, Some(pid), &mappers);
                 best =
                     Some((usage.rss, index, usage.dma, task.service_id(), usage.reserved, shared));
             }

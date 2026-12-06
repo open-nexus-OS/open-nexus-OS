@@ -3,7 +3,7 @@
 
 //! CONTEXT: bytes into and out of a memory object by its capability — `vmo_write` (6) and
 //! `vmo_read` (47) — without the kernel lock (TASK-0330 P4). One body serves both entries
-//! (`ipc_ctx::body` before the lock, the syscall table under it). What the kernel lock kept
+//! (`ipc_ctx::body` from the trap, the syscall table's handler). What the kernel lock kept
 //! apart, the object's own counts keep apart now: the caller holds the object for the call
 //! (`pinned`, so the id names it until the last byte), and the copy is counted at the object
 //! like a mapping (`vmo::mapping::begin`) — taken in the table hold that refuses a sealed
@@ -12,8 +12,8 @@
 //! freed under it; a squeeze takes only an object no capability outside its parked process
 //! names. The caller's side is translated, never dereferenced (`mm::user_copy`): a page of its
 //! buffer that is not ready is filled as its fault would fill it (`Ipc::fill`), and what that
-//! refuses asks for the lock — the call runs again whole, the bytes moved so far are moved
-//! again.
+//! refuses asks for the table's handler — the call runs again whole, the bytes moved so far
+//! are moved again.
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -92,13 +92,13 @@ fn denied() -> Error {
     Error::Capability(CapError::PermissionDenied)
 }
 
-/// `SYSCALL_VMO_WRITE` (6) under the kernel lock (the syscall table: a kernel-mode task, a
+/// `SYSCALL_VMO_WRITE` (6) by the syscall table's handler (a kernel-mode task, a
 /// caller an order waits for, the re-run of a body that asked for it).
 pub(super) fn sys_vmo_write(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     under_the_lock(ctx, args, Way::Write)
 }
 
-/// `SYSCALL_VMO_READ` (47) under the kernel lock, as `sys_vmo_write`.
+/// `SYSCALL_VMO_READ` (47) by the syscall table's handler, as `sys_vmo_write`.
 pub(super) fn sys_vmo_read(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     under_the_lock(ctx, args, Way::Read)
 }

@@ -65,7 +65,7 @@ pub(super) fn encode_error(err: SysError) -> usize {
         SysError::AddressSpace(as_err) => address_space_errno(&as_err),
         SysError::Wait(wait) => wait_errno(&wait),
         SysError::TaskExit => errno(EINVAL),
-        SysError::Reschedule => errno(EAGAIN),
+        SysError::Reschedule | SysError::Blocked => errno(EAGAIN),
         // The syscall entry parks on it and re-executes; a stray one is a retry.
         SysError::PageIn { .. } => errno(EAGAIN),
         SysError::InvalidTarget => errno(ESRCH),

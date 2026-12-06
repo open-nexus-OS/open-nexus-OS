@@ -30,7 +30,7 @@ fn vmo(va: usize, len: usize, pa: usize) -> VaRegion {
         vmo: 0,
         offset: 0,
         lazy: false,
-        going: false,
+        unsettled: false,
     }
 }
 
@@ -90,6 +90,39 @@ fn vmo_ids_names_each_mapped_object_once_and_no_object_less_region() {
     let mut ids = Vec::new();
     s.vmo_ids(&mut ids);
     assert_eq!(ids, vec![7, 9]);
+}
+
+/// A reader in steps (a usage read holds the space for a few regions at a time): resuming
+/// behind the last region read, it reads each region that stays exactly once — whatever is
+/// unmapped before it, mapped behind it, or was the one it stopped at.
+#[test]
+fn a_read_in_steps_reads_each_region_that_stays_once() {
+    let mut s = space();
+    for i in 0..6 {
+        s.insert(vmo(BASE + 2 * i * PAGE, PAGE, 0x8000_0000 + i * PAGE)).unwrap();
+    }
+    let mut read = Vec::new();
+    let mut from = 0;
+    let step = |s: &VaSpace, from: &mut usize, read: &mut Vec<usize>| {
+        for region in s.regions_from(*from).iter().take(2) {
+            read.push(region.va);
+            *from = region.va + region.len;
+        }
+    };
+    step(&s, &mut from, &mut read);
+    // Between two holds: one read already goes, the one the reader would resume at goes, one
+    // is mapped behind the reader and one before it.
+    s.remove_exact(BASE, PAGE).unwrap();
+    s.remove_exact(BASE + 4 * PAGE, PAGE).unwrap();
+    s.insert(vmo(BASE + 5 * PAGE, PAGE, 0x9000_0000)).unwrap();
+    s.insert(vmo(BASE + PAGE, PAGE, 0x9100_0000)).unwrap();
+    step(&s, &mut from, &mut read);
+    step(&s, &mut from, &mut read);
+    step(&s, &mut from, &mut read);
+    let at = |i: usize| BASE + i * PAGE;
+    assert_eq!(read, vec![at(0), at(2), at(5), at(6), at(8), at(10)]);
+    assert!(s.regions_from(from).is_empty());
+    assert_eq!(s.regions_from(0).len(), s.regions().len());
 }
 
 /// ① Determinism: a fixed op sequence yields EXACT addresses, byte for byte.
@@ -282,7 +315,7 @@ fn a_region_being_unmapped_stays_recorded_and_is_filled_no_more() {
 
     assert_eq!(s.begin_unmap(BASE, 4 * PAGE), Ok(lazy), "answers the region as it was");
     let closing = s.find(BASE + PAGE).expect("its va is not free yet");
-    assert_eq!((closing.going, closing.vmo, closing.len), (true, 7, 4 * PAGE));
+    assert_eq!((closing.unsettled, closing.vmo, closing.len), (true, 7, 4 * PAGE));
     let mut ids = Vec::new();
     s.vmo_ids(&mut ids);
     assert_eq!(ids, vec![7], "the object is still named until the forget");
@@ -305,6 +338,60 @@ fn test_reject_a_second_unmap_of_a_region_going_away() {
     assert_eq!(s.begin_unmap(BASE, 4 * PAGE).map(|r| r.pa), Ok(0x9000_0000));
 }
 
+/// TASK-0330 P10: a map writes its leaves in steps, the space free between them. Until the
+/// region settles no unmap takes it — its forget would leave the leaves the map writes after it.
+#[test]
+fn test_reject_an_unmap_of_a_region_still_being_mapped() {
+    let mut s = space();
+    s.insert(VaRegion { unsettled: true, ..vmo(BASE, 4 * PAGE, 0x8000_0000) }).unwrap();
+    assert_eq!(s.begin_unmap(BASE, 4 * PAGE), Err(VaError::NotFound));
+    assert_eq!(s.settle(BASE, 2 * PAGE), Err(VaError::NotFound), "not this region");
+    assert_eq!(s.settle(BASE, 4 * PAGE), Ok(()));
+    assert_eq!(s.settle(BASE, 4 * PAGE), Err(VaError::NotFound), "settled once");
+    assert_eq!(s.begin_unmap(BASE, 4 * PAGE).map(|r| r.unsettled), Ok(false));
+}
+
+/// The leaves `superpage_plan` names for a run, as `(va, pa, superpage)`.
+fn leaves(va: usize, pa: usize, len: usize) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    for chunk in superpage_plan(va, pa, len).into_iter().flatten() {
+        let step = if chunk.superpage { SUPERPAGE } else { PAGE };
+        for off in (0..chunk.len).step_by(step) {
+            out.push((chunk.va + off, chunk.pa + off, chunk.superpage));
+        }
+    }
+    out
+}
+
+/// A run mapped in steps gets the leaves it gets in one piece — every superpage whole — and
+/// no step is longer than its budget.
+#[test]
+fn a_map_in_steps_writes_the_leaves_of_the_one_plan() {
+    use crate::va_space::map_step;
+    let pa0 = 0x8000_0000usize;
+    for (va, pa, len) in [
+        (0x5000_0000, pa0, 8 * SUPERPAGE),
+        (0x5000_0000 + 3 * PAGE, pa0 + 3 * PAGE, 3 * SUPERPAGE + 5 * PAGE),
+        (0x5000_0000 + 3 * PAGE, pa0 + 3 * PAGE, SUPERPAGE),
+        (0x5000_0000, pa0 + PAGE, 2 * SUPERPAGE),
+        (0x5000_0000 + 500 * PAGE, pa0 + 500 * PAGE, 700 * PAGE),
+        (0x5000_0000, pa0, 7 * PAGE),
+    ] {
+        for budget in [1, 7, 128, 4096] {
+            let (mut at, mut stepped) = (0usize, Vec::new());
+            while at < len {
+                let bytes = map_step(va + at, pa + at, len - at, budget);
+                assert!(bytes > 0 && bytes % PAGE == 0 && bytes <= len - at);
+                let one_span = bytes == SUPERPAGE && leaves(va + at, pa + at, bytes).len() == 1;
+                assert!(bytes <= budget * PAGE || one_span, "va={va:#x} budget={budget}");
+                stepped.extend(leaves(va + at, pa + at, bytes));
+                at += bytes;
+            }
+            assert_eq!(stepped, leaves(va, pa, len), "va={va:#x} pa={pa:#x} len={len:#x}");
+        }
+    }
+}
+
 #[test]
 fn test_reject_begin_unmap_of_what_is_not_one_unmappable_region() {
     let mut s = space();
@@ -312,7 +399,7 @@ fn test_reject_begin_unmap_of_what_is_not_one_unmappable_region() {
     assert_eq!(s.begin_unmap(BASE + 16 * PAGE, PAGE), Err(VaError::NotFound));
     assert_eq!(s.begin_unmap(BASE, 2 * PAGE), Err(VaError::LenMismatch));
     assert_eq!(s.begin_unmap(BASE + 1, PAGE), Err(VaError::BadInput));
-    assert_eq!(s.find(BASE).map(|r| r.going), Some(false), "a refusal changes nothing");
+    assert_eq!(s.find(BASE).map(|r| r.unsettled), Some(false), "a refusal changes nothing");
 }
 
 /// ⑧ The invariant's negative test: a caller-chosen (fixed) VA inside the

@@ -25,6 +25,37 @@ pub(crate) fn execd_spawn_image(
     requester: &str,
     image_id: u8,
 ) -> core::result::Result<Pid, ()> {
+    const STATUS_OK: u8 = 0;
+    const STATUS_DENIED: u8 = 4;
+    match execd_exec(execd, requester, image_id)? {
+        (STATUS_OK, 0) => Err(()),
+        (STATUS_OK, pid) => Ok(pid),
+        (STATUS_DENIED, _) => {
+            emit_line(crate::markers::M_SELFTEST_EXECD_SPAWN_DENIED);
+            Err(())
+        }
+        (status, _) => {
+            emit_bytes(crate::markers::M_SELFTEST_EXECD_SPAWN_STATUS_0X.as_bytes());
+            emit_hex_u64(status as u64);
+            emit_byte(b'\n');
+            Err(())
+        }
+    }
+}
+
+/// TASK-0330 P10: orders execd's exit storm (`IMG_STORM`) and waits for its verdict — execd
+/// prints the proof line itself; `true` when it answered that nothing was left.
+pub(crate) fn execd_exit_storm(execd: &KernelClient, requester: &str) -> bool {
+    const IMG_STORM: u8 = 8;
+    matches!(execd_exec(execd, requester, IMG_STORM), Ok((0, _)))
+}
+
+/// One exec request and its answer: `(status, pid)`.
+fn execd_exec(
+    execd: &KernelClient,
+    requester: &str,
+    image_id: u8,
+) -> core::result::Result<(u8, Pid), ()> {
     // Execd IPC v1:
     // Request: [E, X, ver, op, image_id, stack_pages:u8, requester_len:u8, requester...]
     // Response: [E, X, ver, op|0x80, status:u8, pid:u32le]
@@ -32,8 +63,6 @@ pub(crate) fn execd_spawn_image(
     const MAGIC1: u8 = b'X';
     const VERSION: u8 = 1;
     const OP_EXEC_IMAGE: u8 = 1;
-    const STATUS_OK: u8 = 0;
-    const STATUS_DENIED: u8 = 4;
 
     let name = requester.as_bytes();
     if name.is_empty() || name.len() > 48 {
@@ -68,22 +97,7 @@ pub(crate) fn execd_spawn_image(
                 if buf[3] != (OP_EXEC_IMAGE | 0x80) {
                     continue;
                 }
-                return if buf[4] == STATUS_OK {
-                    let pid = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
-                    if pid == 0 {
-                        Err(())
-                    } else {
-                        Ok(pid)
-                    }
-                } else if buf[4] == STATUS_DENIED {
-                    emit_line(crate::markers::M_SELFTEST_EXECD_SPAWN_DENIED);
-                    Err(())
-                } else {
-                    emit_bytes(crate::markers::M_SELFTEST_EXECD_SPAWN_STATUS_0X.as_bytes());
-                    emit_hex_u64(buf[4] as u64);
-                    emit_byte(b'\n');
-                    Err(())
-                };
+                return Ok((buf[4], u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]])));
             }
             Err(_) => return Err(()),
         }

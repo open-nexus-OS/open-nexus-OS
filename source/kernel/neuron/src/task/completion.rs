@@ -10,8 +10,8 @@
 //! once its request is enqueued, re-executing would send it twice. So the task
 //! records a [`CallState`] at the commit point, and the peer that answers
 //! finishes the syscall by writing the result into the caller's SAVED FRAME —
-//! the precedent is `core/trap/phased.rs`, which already completes `vm_map`
-//! that way.
+//! the precedent was `core/trap/phased.rs` (deleted, TASK-0330 P10), which
+//! completed `vm_map` that way.
 //!
 //! WHY THE FRAME AND NOT A COPY-OUT: a reply of at most `IPC_SHORT_MAX` rides
 //! home in registers a1..a4 (syscall arguments arrive in a0–a5 and the result

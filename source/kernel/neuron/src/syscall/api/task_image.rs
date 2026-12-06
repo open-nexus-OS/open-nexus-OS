@@ -59,24 +59,14 @@ pub fn release_image(allocs: &ImageAllocs) -> usize {
 
 /// The kernel tables a death touches besides the task table and the router: the objects a
 /// task owns by pid (freed like a `cap_close` of each), handed to the funnel by every caller.
+#[derive(Clone, Copy)]
 pub struct ExitTables<'a> {
     pub hart_timers: &'a crate::timer::HartTimers,
     pub waitsets: &'a crate::waitset::WaitsetTable,
     pub fences: &'a crate::fence::FenceTable,
     /// ADR-0082: a thread of a dead process is released by its own exit (nobody waits for it).
-    pub address_spaces: &'a mut crate::mm::AddressSpaceManager,
-}
-
-impl ExitTables<'_> {
-    /// The same tables for a nested funnel (a leader's exit killing its threads).
-    pub fn reborrow(&mut self) -> ExitTables<'_> {
-        ExitTables {
-            hart_timers: self.hart_timers,
-            waitsets: self.waitsets,
-            fences: self.fences,
-            address_spaces: &mut *self.address_spaces,
-        }
-    }
+    /// Shared: each space is behind its own lock, and a funnel takes no kernel lock.
+    pub address_spaces: &'a crate::mm::AddressSpaceManager,
 }
 
 /// The op byte of the frame a child's death writes into its parent's bound endpoint
@@ -113,12 +103,44 @@ pub fn exit_task_and_release(
     tasks: &mut TaskTable,
     router: &crate::ipc::Router,
     scheduler: &mut Scheduler,
-    mut tables: ExitTables<'_>,
+    tables: ExitTables<'_>,
     exiting: Pid,
     status: i32,
     reason: crate::task::ExitReason,
 ) {
-    let is_thread = tasks.task(exiting).is_some_and(|t| t.is_thread());
+    // The claim comes first (TASK-0330 P10): one funnel per task. Not `Live`: another funnel
+    // has it — a killer that found it parked — or it is dead already.
+    let Some(claimed) = tasks.claim_exit(exiting) else { return };
+    funnel(tasks, router, scheduler, tables, Dying { pid: exiting, status, reason }, claimed);
+}
+
+/// The task a funnel tears down, and the exit it publishes.
+#[derive(Clone, Copy)]
+pub(super) struct Dying {
+    pub pid: Pid,
+    pub status: i32,
+    pub reason: crate::task::ExitReason,
+}
+
+/// The funnel of a claimed task, in this order (TASK-0330 P10, ADR-0082): its thread state;
+/// the teardown, each object under its own lock; its threads killed; its children disowned;
+/// the leave — its own hart goes onto the kernel's space and gives the record up; the
+/// publish; the parent told, or — nobody waits for it — the release. The publish follows the
+/// leave: a parent on another hart reaps a zombie at once, and the reap frees a space no hart
+/// may still be on.
+pub(super) fn funnel(
+    tasks: &mut TaskTable,
+    router: &crate::ipc::Router,
+    scheduler: &mut Scheduler,
+    tables: ExitTables<'_>,
+    dying: Dying,
+    claimed: crate::task::exit::Claimed,
+) {
+    let Dying { pid: exiting, status, reason } = dying;
+    let crate::task::exit::Claimed { claim, caps, notify, image } = claimed;
+    // Its own hart's exit (the syscall, an order, a fault), or a killer's of a parked task.
+    let own = exiting == tasks.current_pid();
+    tasks.settle_exit(exiting, tables.fences);
     // TASK-0363 P3: its reservation's share is its right's again.
     crate::sched::reserve::release(exiting);
     // Every endpoint the table held a capability to, judged after the drop with one reading of
@@ -126,9 +148,7 @@ pub fn exit_task_and_release(
     // receivers' EOF, the senders' `PeerClosed`, the reclaim.
     // Pinned: the ids stay the endpoints' while a closer off the kernel lock drops beside it.
     let mut named = alloc::vec::Vec::new();
-    if let Some(caps) = tasks.caps_of(exiting) {
-        caps.endpoint_pins(&mut named);
-    }
+    caps.endpoint_pins(&mut named);
     // RFC-0005 lifecycle: the endpoints this task OWNED close with it, their waiters woken
     // (every exit path, not only the voluntary one — a fault kill left them alive before).
     // Their headers are held from before the close to after the forget (`ipc_reclaim`).
@@ -146,7 +166,13 @@ pub fn exit_task_and_release(
     let waitsets = tables.waitsets.free_owned_by(exiting.as_raw());
     let fence_waiters = tables.fences.free_owned_by(exiting.as_raw());
     woken.extend(fence_waiters);
-    let allocs = tasks.exit_task(exiting, status, reason);
+    // What the table named is remembered for the reap (RFC-0100 §1): the caps go now, the
+    // objects nobody else names or maps go with the address space.
+    let mut orphans = alloc::vec::Vec::new();
+    caps.vmo_ids(&mut orphans);
+    drop(caps);
+    // A dead task hears of no child: the endpoint it bound is held no longer.
+    drop(notify);
     let mut endpoints = 0usize;
     for pin in &named {
         endpoints += usize::from(super::eof_scan::judge_dropped(
@@ -173,28 +199,38 @@ pub fn exit_task_and_release(
             endpoints
         );
     }
-    // The parent may be parked in `wait` for exactly this child: every exit path wakes it
-    // here, the one funnel (a kernel kill used to repeat this line at each call site).
-    tasks.wake_parent_waiter(exiting, scheduler);
-    notify_parent(tasks, router, scheduler, exiting, status, reason);
-    let _ = release_image(&allocs);
+    let _ = release_image(&image);
     // ADR-0082: a process is its address space. The leader's death takes every thread of it
-    // (parked ones here, running ones at their hart's next trap entry); a thread whose
-    // leader is gone has no one to `wait` for it and is released now.
-    if !is_thread {
-        let taken =
-            super::process_kill::kill_members(tasks, router, scheduler, tables.reborrow(), exiting);
-        if taken != 0 {
-            tasks.note_threads_taken(exiting, taken);
-            log_info!(
-                target: "task",
-                "KINIT: process exit (pid={} threads={})",
-                exiting.as_raw(),
-                taken
-            );
+    // (the list its exit's claim took: parked ones here, running ones where their hart next
+    // passes the order).
+    let members = &claim.threads;
+    let taken =
+        super::process_kill::kill_members(tasks, router, scheduler, tables, exiting, members);
+    if taken != 0 {
+        tasks.note_threads_taken(exiting, taken);
+        static EXITS: crate::console_tx::burst::Burst = crate::console_tx::burst::Burst::new();
+        if let Some(skipped) = crate::log::admit(&EXITS) {
+            let pid = exiting.as_raw();
+            log_info!(target: "task", "KINIT: process exit (pid={} threads={}){}", pid, taken, skipped);
         }
-    } else if !tasks.leader_alive_for(exiting) {
-        tasks.release_reaped(exiting, tables.address_spaces);
+    }
+    // Nobody will wait for its children: a zombie among them is released here.
+    tasks.disown_children(exiting, &claim.children, tables.address_spaces);
+    // The leave: this hart runs the task no more and is off its space before anyone can read
+    // the exit. A parked task's hart left when it gave the task up.
+    if own {
+        crate::hart_spaces::enter_kernel_space();
+        tasks.set_current(Pid::KERNEL);
+        scheduler.purge(exiting);
+    }
+    if tasks.publish_exit(exiting, claim.leader, orphans, status, reason) {
+        // A thread whose leader is gone, a child whose parent died first: released now.
+        tasks.release_orphan(exiting, tables.address_spaces);
+    } else if let Some(parent) = claim.parent.map(Pid::from_raw) {
+        // The parent may wait for exactly this child: every exit path wakes it here, the one
+        // funnel. Then the death as an event, into the endpoint it bound.
+        tasks.wake_parent_waiter(parent, exiting, scheduler);
+        notify_parent(tasks, router, scheduler, parent, exiting, status, reason);
     }
 }
 
@@ -206,11 +242,14 @@ fn notify_parent(
     tasks: &mut TaskTable,
     router: &crate::ipc::Router,
     scheduler: &mut Scheduler,
+    parent: Pid,
     child: Pid,
     status: i32,
     reason: crate::task::ExitReason,
 ) {
-    let Some(endpoint) = tasks.parent_exit_notify(child) else { return };
+    // Held for the send: the id stays that endpoint's while the parent dies beside it.
+    let Some(pin) = tasks.task(parent).and_then(|parent| parent.exit_notify()) else { return };
+    let endpoint = pin.id();
     let mut payload = [0u8; 13];
     payload[0] = OP_CHILD_EXITED;
     payload[1..5].copy_from_slice(&child.as_raw().to_le_bytes());
@@ -249,38 +288,5 @@ pub fn exit_current_faulted(
         tables,
         -22,
         crate::task::ExitReason::Fault { cause },
-    );
-}
-
-/// `exit_current_killed` from a syscall context (the handler's SATP fail-fast).
-pub fn exit_current_killed_in(ctx: &mut super::Context<'_>) {
-    exit_current_killed(
-        ctx.tasks,
-        ctx.router,
-        ctx.scheduler,
-        ExitTables {
-            hart_timers: ctx.hart_timers,
-            waitsets: ctx.waitsets,
-            fences: ctx.fences,
-            address_spaces: ctx.address_spaces,
-        },
-    );
-}
-
-/// Trap-handler funnel: kernel fail-fast termination (`ExitReason::Killed`,
-/// e.g. a SATP activation failure that makes the task unresumable).
-pub fn exit_current_killed(
-    tasks: &mut TaskTable,
-    router: &crate::ipc::Router,
-    scheduler: &mut Scheduler,
-    tables: ExitTables<'_>,
-) {
-    exit_current_and_release(
-        tasks,
-        router,
-        scheduler,
-        tables,
-        -22,
-        crate::task::ExitReason::Killed,
     );
 }

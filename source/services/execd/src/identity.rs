@@ -47,6 +47,13 @@ pub(crate) fn app_service_name(app_id: &[u8]) -> Option<AppServiceName> {
     Some(AppServiceName { buf, len: 4 + app_id.len() })
 }
 
+/// Who may order the exit storm (TASK-0330 P10): the selftest alone — two hundred processes
+/// at once are a load no app and no other service may ask for. `sender` is the kernel's
+/// `sender_service_id` of the request, `selftest` the ids the selftest client runs under.
+pub(crate) fn may_order_storm(sender: u64, selftest: [u64; 2]) -> bool {
+    sender != 0 && selftest.contains(&sender)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +74,19 @@ mod tests {
     #[test]
     fn rejects_non_utf8() {
         assert!(app_service_name(&[0xFF, 0xFE]).is_none());
+    }
+
+    #[test]
+    fn the_selftest_orders_the_storm_under_either_of_its_ids() {
+        assert!(may_order_storm(0x11, [0x11, 0x22]));
+        assert!(may_order_storm(0x22, [0x11, 0x22]));
+    }
+
+    #[test]
+    fn test_reject_storm_order_from_a_stranger() {
+        assert!(!may_order_storm(0x33, [0x11, 0x22]), "another service's id");
+        assert!(!may_order_storm(0, [0x11, 0x22]), "no identity");
+        assert!(!may_order_storm(0, [0, 0x22]), "no identity never matches an unset id");
     }
 
     #[test]

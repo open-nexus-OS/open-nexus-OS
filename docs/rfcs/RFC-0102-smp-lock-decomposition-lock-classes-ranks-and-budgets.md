@@ -170,11 +170,11 @@ any hold a walk takes, and inside one it reads without waiting (`Walks::peek`).
 
 ### What a lock may be held across
 
-- Every lock is a `SpinIrqLock`: interrupts are off on the hart while it is held. No lock is
+- Every lock is a `RankedLock`: interrupts are off on the hart while it is held. No lock is
   held across a context switch, a return to user mode, a wait for another hart, or a console
   write that can wait.
 - A hart spinning for a lock holds none below rank 8 that a shootdown responder needs, and keeps
-  answering shootdown requests (the rule the BKL's spin already follows).
+  answering shootdown requests (the rule the global lock's spin followed).
 - Work whose length a caller decides (a copy, a zero fill, a range of pages) is staged under the
   lock and done outside it (ADR-0049's phased class becomes the general rule), or bounded per
   take by a constant the budget covers.
@@ -189,11 +189,12 @@ held the kernel lock waited for the table, and the board hung (inferred from the
 the layout; QEMU's emulation does not show it). Three rules follow:
 
 - A waiter spins by reading. The first attempt takes; after a miss it reads the word and tries
-  the take only when it reads free (`RankedLock`, `SpinIrqLock`, the kernel lock's wait).
+  the take only when it reads free (`RankedLock`).
 - A sequence word another hart may spin near changes by one atomic instruction (`fetch_or`,
   `fetch_add`), never by a compare-and-swap loop (`noted_bound::Walks`).
 - The hottest statics own their cache line (`sync::CacheLine`, 64 bytes, asserted; `#[used]`, or
-  the linker shrinks the padding): the kernel lock's words, each walk sequence. A device tree
+  the linker shrinks the padding; the link asserts one line per word, `just cache-lines`): each
+  walk sequence, the class statistics' bank — and, while it lasted, the kernel lock's words. A device tree
   that names a wider line prints one `KINIT:` line, and the kernel runs on.
 
 ### The rank check
@@ -210,14 +211,37 @@ boot-end fence over the span since the first user dispatch: `KSELFTEST: lock bud
 windows= class=max_hold/max_wait … us hold/wait)`; a breach (`>hold/wait`), a class nobody took
 (`unmeasured`) or a hart that took no lock is the FAIL form and fails the lane. After the fence
 every window carries the running count of windows over budget and of stalls (`KINIT: lock classes
-(w= over= stalls= …)`). The global lock's budget line (`KSELFTEST: bkl budget ok`) is deleted
-with the lock, in the same change as its entries in `qemu-test.sh`, the marker lists and the docs.
+(w= over= stalls= …)`). The global lock's budget line (`KSELFTEST: bkl budget ok`) and the
+console's hold line (`KSELFTEST: console off lock ok`, its class judged here) were deleted with
+the lock, in the same change as their entries in `qemu-test.sh`, the marker lists and the docs.
+A multi-hart QEMU lane times a hold by the wall clock of a host thread, so the verdict is the
+one-hart lanes' and the board's; the line is owed on every lane.
 
 ### The end
 
 `KERNEL_LOCK`, `KernelGuard` and the right of way for CPU 0 are deleted; their names are retired.
 The lock-free syscall class and the phased class of ADR-0049 remain as what they are: a syscall
 that takes no lock, and work done outside the lock.
+
+State 2026-12-05 (TASK-0330 P10): done in the code. A task is its record: the trap paths reach
+the task their hart runs through `sched::runs_here()` and its record, the task table is a
+stateless facade, and a process's lifecycle is its own lock (class 2). One syscall entry
+(`core/trap/ipc_entry.rs` `serve`) serves every user `ecall` on the ranked locks of the objects
+it touches — a body where there is one, the syscall table otherwise — and ends by returning,
+by leaving for the scheduling loop, or by leaving the frame for the caller to execute the call
+again; no ranked lock is held past it. The phased trampoline went with the lock (its work is
+done outside every lock by the bodies themselves), and so did `SpinIrqLock`, which guarded
+nothing else. The lock ping (`KSELFTEST: kernel lock contention bounded ok`) proves the ranked
+lock's exclusion across harts. No hold is as long as what its caller names: a mapping is
+written in steps, a squeeze and a swap export run their codec and cipher outside the space, and
+the ASID recycle flushes every hart with the registry free. The one-hart verdict is green
+(`headless--2026-12-06T15-23-33`: space 74 µs of 100), and under memory pressure no window is
+over (`lowmem--2026-12-06T15-32-51`: space 42 µs where a swap export held it 4166). On the
+board at 8 harts the boot-fence verdict is green too (`board--2026-12-06T19-01-34`: process 24,
+space 90, ipc 75, thread 27 µs), after three holds only several harts showed: a usage read
+across the count of an object's pages, a console line inside the enqueue, and the timer table
+across every send of a tick. Open: a wake purges the task from every hart's run queue under
+its thread lock, which reaches 150 to 190 µs under load — the scheduler's, not the locks'.
 
 ## Invariants
 
@@ -250,7 +274,7 @@ where a path drops and retakes a lock (the phased class), it re-validates what i
 ```bash
 just test-kernel            # rank check, class orders
 just ci-os-smp1 && just ci-os-smp
-just ci-os-smp8             # the stress lane (new with TASK-0330 P1), part of test-all at P4
+just ci-os-smp8             # the stress lane: the rank check at eight harts, part of test-all
 ```
 
 Board: `KSELFTEST: lock budgets ok` at 8 harts; `KSELFTEST: ipc call budget ok` on every hart.

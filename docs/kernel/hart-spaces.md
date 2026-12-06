@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/mm/hart_spaces.rs, source/kernel/neuron/src/mm/address_space.rs, source/kernel/neuron/src/core/trap/pending.rs, source/kernel/neuron/src/core/trap/fault.rs, source/kernel/neuron/src/task/reap.rs]
 contracts: [ADR-0082, ADR-0100, RFC-0021]
-verified: 2026-11-30
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -34,10 +34,8 @@ verified: 2026-11-30
 
 | path | code | how it leaves |
 |---|---|---|
-| a syscall that blocks or exits | `core/trap/handler.rs` `handle_ecall` | loads the next task's frame and activates its space; the idle task's space is the kernel's |
-| a task killed by its fault | `core/trap/fault.rs` `kill_faulting_user_task` | `trap::pending::park_hart` |
-| a task ended, frozen or preempted by an order, nothing else runnable | `core/trap/pending.rs` `switch_to_next` | `park_hart` |
-| a syscall that entered before the kernel lock, or an interrupt from user mode, blocks or requeues its thread | `task/wake.rs` `commit_block`, `core/trap/leave.rs` `give_up` (`preempt_if_ready`, `yield_if_waiting`, `tick_give_up`) | `hart_spaces::enter_kernel_space`, in the hold that gives the thread up (its thread lock, its queue's lock): before a waker, a thief or a kill can find it (ADR-0102) |
+| a syscall or an interrupt from user mode blocks or requeues its thread | `task/wake.rs` `commit_block`, `core/trap/leave.rs` `give_up` (`preempt_if_ready`, `yield_if_waiting`, `tick_give_up`) | `hart_spaces::enter_kernel_space`, in the hold that gives the thread up (its thread lock, its queue's lock): before a waker, a thief or a kill can find it (ADR-0102) |
+| a task ends — its own exit, a kill by its fault, or an order (kill, freeze) run on its hart | `syscall/api/task_image.rs` `exit_current_and_release`, `core/trap/fault.rs` `kill_faulting_user_task`, `core/trap/pending.rs` `run_free` | `enter_kernel_space` in the exit, before the space can be freed; then `trap::leave::leave` — the hart's current task is the kernel's and the trap returns into the scheduling loop |
 | a task released from its own exit (a thread that outlived its leader) | `task/reap.rs` `release_reaped` | `AddressSpaceManager::leave` before the release — only when no task owns the space any more: a process reaping one of its threads runs on the space it shares with it and stays |
 
 ## Why it is a rule
@@ -60,7 +58,7 @@ wrote its `satp` and where it last stopped running a task, the higher count the 
 The kernel's own space is the machine's (`HartSpaces::name_kernel`, once at boot), never read
 from PID 0's record: a record names what its task runs on and follows every attach. Until
 2026-11-25 the boot selftest below attached its probe to PID 0 and detached it, the record
-named no space, and every leave off the kernel lock did nothing — found by the trail line
+named no space, and every leave of a path that held no kernel lock did nothing — found by the trail line
 (`entered=core/dispatch.rs left=core/trap/ipc_entry.rs`, no entry between). A hart that cannot
 leave now prints `KSELFTEST: hart leave FAIL` once.
 
@@ -70,7 +68,7 @@ leave now prints `KSELFTEST: hart leave FAIL` once.
 - Every boot: `KSELFTEST: address space held by hart ok` — a hart enters a probe space; while
   a task owns it the hart stays; with no owner left the destroy is refused, the hart leaves for
   the kernel's space, the same destroy frees it; then it enters the probe again and leaves by
-  `enter_kernel_space`, the leave of the paths off the kernel lock, and PID 0's record still
+  `enter_kernel_space`, the leave of every path that gives a thread up, and PID 0's record still
   names the kernel's space (`source/kernel/neuron/src/selftest/lifetime.rs`).
 - Four harts without a network device (`SMP=4`, the launcher with no netdev): the lane the
   fault showed on.

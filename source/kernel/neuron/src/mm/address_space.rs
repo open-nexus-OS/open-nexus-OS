@@ -24,7 +24,7 @@ use crate::sync::lock_rank::Class;
 use crate::sync::ranked::{RankedGuard, RankedLock};
 use crate::types::{Asid, Pid};
 
-use super::asid::{SpaceNames, MAX_ASIDS};
+use super::asid::{self, SpaceNames, MAX_ASIDS};
 use super::kernel_layout::map_kernel_segments;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 use super::page_table::PAGE_SIZE;
@@ -113,7 +113,7 @@ pub struct AddressSpace {
     page_table: PageTable,
     asid: Asid,
     owners: BTreeSet<Pid>,
-    /// RFC-0085: the region table — in the page table's `!Send`/`!Sync`-under-BKL domain.
+    /// RFC-0085: the region table — guarded with the page table by the space's lock (rank 3).
     va: crate::va_space::VaSpace,
     /// The memory objects those regions name, each counted at its object (RFC-0102).
     maps: crate::cap::SpaceMaps,
@@ -231,8 +231,10 @@ impl AddressSpace {
         self.owners.remove(&pid);
     }
 
-    fn refcount(&self) -> usize {
-        self.owners.len()
+    /// Whether task `pid` runs in this space. A handle is a slot's index and a slot is used
+    /// again; a pid never is — so this tells a held space from a later one under its handle.
+    pub fn owned_by(&self, pid: Pid) -> bool {
+        self.owners.contains(&pid)
     }
 }
 
@@ -299,17 +301,17 @@ impl AddressSpaceManager {
     /// that owner (a process reaping one of its threads runs on the space it shares with it).
     pub fn leave(&self, handle: AsHandle, kernel: AsHandle) {
         let cpu = crate::smp::cpu_current_id().as_index();
-        let unowned = self.get(handle).is_ok_and(|space| space.refcount() == 0);
+        let unowned = self.get(handle).is_ok_and(|space| space.owners.is_empty());
         if unowned && handle != kernel && self.harts.is_on(cpu, handle.to_raw()) {
             let _ = self.activate(kernel);
         }
     }
 
-    /// Every live address space in turn, each held for its call (accounting, TASK-0286 P5).
-    pub fn each(&self, mut f: impl FnMut(&AddressSpace)) {
-        for slot in self.slots.iter() {
-            if let Some(space) = slot.lock().as_deref() {
-                f(space);
+    /// Every live address space's handle in turn, none held for its call (`mm::usage`).
+    pub fn each(&self, mut f: impl FnMut(AsHandle)) {
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.lock().is_some() {
+                f(AsHandle::from_index(index));
             }
         }
     }
@@ -317,7 +319,7 @@ impl AddressSpaceManager {
     /// Allocates a fresh address space and returns its handle. The space is built outside
     /// every lock; the registry lock is held to name its ASID and again to place it.
     pub fn create(&self) -> Result<AsHandle, AddressSpaceError> {
-        let asid = self.names.lock().asids.allocate().ok_or(AddressSpaceError::AsidExhausted)?;
+        let asid = asid::name(&self.names).ok_or(AddressSpaceError::AsidExhausted)?;
         let built = AddressSpace::new(asid).map_err(AddressSpaceError::from).and_then(|space| {
             crate::kheap::admits(core::mem::size_of::<AddressSpace>())
                 .then(|| Box::new(space))
@@ -441,7 +443,7 @@ impl AddressSpaceManager {
             let mut held = slot.lock();
             match held.as_deref() {
                 None => return Err(AddressSpaceError::InvalidHandle),
-                Some(space) if space.refcount() != 0 => return Err(AddressSpaceError::InUse),
+                Some(space) if !space.owners.is_empty() => return Err(AddressSpaceError::InUse),
                 Some(_) if self.harts.hart_on(handle.to_raw()).is_some() => {
                     return Err(AddressSpaceError::HeldByHart)
                 }

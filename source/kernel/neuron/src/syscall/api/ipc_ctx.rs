@@ -4,13 +4,13 @@
 //! CONTEXT: what an IPC syscall works on and how it ends (TASK-0330 P2, ADR-0102). Send,
 //! receive, call, reply, a waitset's wait and a fence's wait and signal touch the caller's
 //! scheduling record, the router and the two tables — each behind its own lock — and user
-//! memory through `mm::user_copy`. So one body serves both entries: the trap's entry before
-//! the kernel lock (`trap::ipc_entry`), and the syscall table under it (a selftest, a
-//! kernel-mode task, or the re-run of a body that asked for the lock).
+//! memory through `mm::user_copy`. So one body serves both entries: the trap's entry
+//! (`trap::ipc_entry::serve`), and the syscall table's handler (a selftest, a kernel-mode
+//! task, or the re-run of a body that asked for it).
 //!
-//! A body asks for the lock (`Outcome::Locked`) when a page of the caller's is not ready (the
-//! locked entry commits it first, `ensure_user_range`) or an order waits for the caller (a
-//! kill, a freeze — the locked entry runs it first). It has changed nothing by then, or has
+//! A body asks for the table's handler (`Outcome::Locked`) when a page of the caller's is not
+//! ready (the handler commits it first, `ensure_user_range`) or an order waits for the caller
+//! (a kill, a freeze — the entry runs it first). It has changed nothing by then, or has
 //! put it back: the syscall re-executes whole.
 //!
 //! A block is `prepare` → register on the object → look again → `sleep`. After a `sleep`
@@ -27,7 +27,7 @@ use super::*;
 use crate::sched::record::Record;
 use crate::sync::wait_word::Commit;
 
-/// What an IPC syscall works on: nothing here is the kernel lock's.
+/// What an IPC syscall works on: each object behind its own lock.
 pub struct Ipc<'a> {
     /// The caller.
     pub me: task::Pid,
@@ -41,9 +41,6 @@ pub struct Ipc<'a> {
     pub timers: &'a crate::timer::HartTimers,
     /// The address spaces, each behind its own lock (TASK-0330 P3): what a mapping works on.
     pub spaces: &'a AddressSpaceManager,
-    /// The syscall entered before the kernel lock (`trap::ipc_entry`): when the caller blocks,
-    /// its hart leaves the caller's space itself — under the lock the trap's exit does.
-    pub free: bool,
 }
 
 /// What a blocked caller is registered on — what a self-wake before the scheduler loop
@@ -54,6 +51,8 @@ pub enum Waits {
     Send(ipc::EndpointId),
     Waitset(crate::waitset::WaitsetId),
     Fence(crate::fence::FenceId),
+    /// A child's exit: registered nowhere — the exit finds the wait in the waiter's record.
+    Child,
 }
 
 /// How an IPC syscall's body ended.
@@ -65,7 +64,11 @@ pub enum Outcome {
     Blocked(Waits),
     /// It returns 0 and gives the hart up to whatever waits on it (`yield`).
     Yielded,
-    /// It needs the kernel lock (a page not ready, an order to run first); nothing is changed.
+    /// The caller exited: its hart runs it no more, is off its space, and touches nothing of
+    /// it — its record may be another task's already.
+    Gone,
+    /// It asks for its handler in the syscall table (a page not ready, an order to run first);
+    /// nothing is changed. (The name is from when that handler ran under the kernel lock.)
     Locked,
 }
 
@@ -79,7 +82,7 @@ pub enum Slept {
     /// A wake came between the steps: look again at what it waited for.
     Woken,
     /// An order waits for the thread (a kill, a freeze): take the registration back and ask
-    /// for the lock.
+    /// for the table's handler.
     Order,
 }
 
@@ -102,7 +105,7 @@ impl Ipc<'_> {
     }
 
     /// Copies `dst.len()` bytes from the caller's memory at `va`; `false`: a page of it is not
-    /// ready — the body asks for the lock.
+    /// ready — the body asks for the table's handler.
     #[must_use]
     pub fn read(&self, va: usize, dst: &mut [u8]) -> bool {
         self.root().is_some_and(|root| crate::mm::user_copy::copy_in(root, va, dst).is_ok())
@@ -140,7 +143,7 @@ impl Ipc<'_> {
 
     /// Makes the caller's pages of `va..va + len` ready for `access`, each with the caller's
     /// own space held and nothing else — what its fault would do (`populate::fill_free`).
-    /// `false`: the kernel lock's path fills from the start, where a refusal is named, a
+    /// `false`: the table's handler fills from the start, where a refusal is named, a
     /// squeezed page inflated and a swapped one waited for. The caller holds no ranked lock.
     #[must_use]
     pub fn fill(&self, va: usize, len: usize, access: crate::lazy::Access) -> bool {
@@ -159,6 +162,16 @@ impl Ipc<'_> {
     pub fn space(&self) -> Result<crate::mm::AsHandle, Error> {
         let view = self.rec.space().ok_or(AddressSpaceError::InvalidHandle)?;
         crate::mm::AsHandle::from_raw(view.raw).ok_or(AddressSpaceError::InvalidHandle.into())
+    }
+
+    /// The tables a death touches besides the tasks and the router (`task_image::funnel`).
+    pub fn exit_tables(&self) -> super::ExitTables<'_> {
+        super::ExitTables {
+            hart_timers: self.timers,
+            waitsets: self.waitsets,
+            fences: self.fences,
+            address_spaces: self.spaces,
+        }
     }
 
     /// Wakes `pid` (a waiter taken off an object).
@@ -185,13 +198,9 @@ impl Ipc<'_> {
             self.abort();
             return Slept::Order;
         }
-        // Off the lock the hart is on the kernel's space before anyone finds the thread blocked:
-        // its kill and reap on another hart then free a space no hart names.
-        let leave = || {
-            if self.free {
-                crate::hart_spaces::enter_kernel_space();
-            }
-        };
+        // The hart is on the kernel's space before anyone finds the thread blocked: its kill and
+        // reap on another hart then free a space no hart names.
+        let leave = crate::sched::class::off_space;
         match task::wake::commit_block(self.me, &mut Scheduler::unlocked(), leave) {
             Commit::Blocked => Slept::Blocked,
             Commit::Woken => Slept::Woken,
@@ -221,6 +230,7 @@ impl Waits {
                 super::sync_objects::deregister_members(ipc.router, &buf[..n], pid);
             }
             Self::Fence(id) => ipc.fences.remove_waiter(id, pid),
+            Self::Child => {}
         }
     }
 }
@@ -335,7 +345,7 @@ pub(super) struct Out {
 /// into the header's `src` — the capability arrives as the sender held it, RFC-0102), then
 /// header, sender and payload into its memory. A page of the caller's not ready undoes it:
 /// the capability leaves the table again, the message returns to the head of its queue, and
-/// the body asks for the lock.
+/// the body asks for the table's handler.
 pub(super) fn deliver(
     ipc: &Ipc<'_>,
     endpoint: ipc::EndpointId,
@@ -415,37 +425,55 @@ impl Context<'_> {
             timer: self.timer,
             timers: self.hart_timers,
             spaces: self.address_spaces,
-            free: false,
         })
     }
 }
 
-/// Ends an IPC syscall's body under the kernel lock: a blocked caller's hart takes the next
-/// task (the trap exit switches), or — nothing runnable — goes to its scheduler loop; before
-/// that loop exists the caller wakes itself and the syscall re-runs (bring-up, one hart).
+/// Ends a body run through the syscall table. From the trap (`trap::ipc_entry::serve`, the
+/// hart in its scheduler loop) a caller that blocked or exited is only named — `Blocked`,
+/// `TaskExit` — and the entry sends the hart into its loop: a handler picks no task. From the
+/// boot's own flow, before that loop exists (the kernel's proofs, one hart), the next task is
+/// made current here, or the caller wakes itself and its syscall re-runs.
 pub(super) fn locked(ctx: &mut Context<'_>, out: IpcResult) -> SysResult<usize> {
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    let in_loop = crate::cpu_main::sched_loop_entered(crate::smp::cpu_current_id());
+    #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+    let in_loop = false;
     match out? {
+        Outcome::Blocked(_) if in_loop => Err(Error::Blocked),
+        Outcome::Gone if in_loop => Err(Error::TaskExit),
         Outcome::Done(value) => Ok(value),
         // The hart is given up at the trap's exit, once the return value is in the frame.
         Outcome::Yielded => {
             ctx.yield_after = true;
             Ok(0)
         }
-        // The entry committed every page the body names before it ran: a page still not
-        // usable is not the caller's to use.
+        // An order left for the caller while it was going to sleep: the syscall re-executes,
+        // and its entry runs the order first. Else the handler committed every page the body
+        // names before it ran: a page still not usable is not the caller's to use.
+        Outcome::Locked if ctx.ipc()?.rec.pending().is_some() => Err(Error::Reschedule),
         Outcome::Locked => Err(AddressSpaceError::BadUserMemory.into()),
+        // Before the loop. The funnel left the caller's space and purged it: the next task is
+        // current, or none is.
+        Outcome::Gone => {
+            let next = ctx.scheduler.schedule_next().unwrap_or(task::Pid::KERNEL);
+            ctx.tasks.set_current(next);
+            Err(Error::TaskExit)
+        }
         Outcome::Blocked(waits) => {
             wake_expired_blocked(ctx);
             if let Some(next) = ctx.scheduler.schedule_next() {
                 ctx.tasks.set_current(next);
                 return Err(Error::Reschedule);
             }
+            // Nothing else runs: the wait is withdrawn and the caller wakes itself — its
+            // syscall re-runs (no other hart exists that could take it from a queue).
             let cur = ctx.tasks.current_pid();
-            Err(park_hart_or_self_wake(ctx, cur, |ctx| {
-                if let Ok(ipc) = ctx.ipc() {
-                    waits.withdraw(&ipc);
-                }
-            }))
+            if let Ok(ipc) = ctx.ipc() {
+                waits.withdraw(&ipc);
+            }
+            observe_wake_outcome(ctx.tasks.wake(cur, ctx.scheduler));
+            Err(Error::Reschedule)
         }
     }
 }
@@ -453,8 +481,8 @@ pub(super) fn locked(ctx: &mut Context<'_>, out: IpcResult) -> SysResult<usize> 
 /// An IPC syscall's body.
 pub(crate) type Body = fn(&Ipc<'_>, &Args) -> IpcResult;
 
-/// The body of syscall `nr`, for the trap's entry before the kernel lock; `None`: not an IPC
-/// syscall.
+/// The body of syscall `nr`, for the trap's entry; `None`: not an IPC syscall (the table's
+/// handler serves it).
 pub(crate) fn body(nr: usize) -> Option<Body> {
     use crate::syscall as nrs;
     let body: Body = match nr {
@@ -492,6 +520,14 @@ pub(crate) fn body(nr: usize) -> Option<Body> {
         nrs::SYSCALL_DEBUG_WRITE => console_write,
         // A driver's acknowledgement: its capability table, then the line table's own lock.
         nrs::SYSCALL_IRQ_COMPLETE => sync_objects::irq_complete,
+        // TASK-0330 P10: a process's exit, its parent's wait and the parent's orders — each
+        // task's own locks (its process, its thread), each object the funnel frees under its.
+        nrs::SYSCALL_EXIT => sched_task::exit,
+        nrs::SYSCALL_WAIT => sched_task::wait,
+        nrs::SYSCALL_WAIT_NOHANG => sched_task::wait_nohang,
+        nrs::SYSCALL_TASK_KILL => process_ctl::task_kill,
+        nrs::SYSCALL_TASK_SUSPEND => process_ctl::task_suspend,
+        nrs::SYSCALL_TASK_RESUME => process_ctl::task_resume,
         _ => return None,
     };
     Some(body)
@@ -510,7 +546,7 @@ pub(super) const MAX_DEBUG_WRITE: usize = 1024;
 
 /// `debug_write`: up to [`MAX_DEBUG_WRITE`] bytes of the caller's memory onto its console line
 /// (TASK-0330 P4) — read whole through its own tables first, so a page not ready asks for the
-/// lock before one byte is written (the locked path commits the pages and runs this again).
+/// table's handler before one byte is written (it commits the pages and runs this again).
 pub(super) fn console_write(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     let len = core::cmp::min(args.get(1), MAX_DEBUG_WRITE);
     if len == 0 {
@@ -524,8 +560,8 @@ pub(super) fn console_write(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     Ok(Outcome::Done(len))
 }
 
-/// Before the kernel lock nothing can park the caller on a swapped page of the object
-/// (ADR-0088): the lock's path runs the syscall again and parks it there.
+/// A body never parks the caller on a swapped page of the object (ADR-0088): the table's
+/// handler runs the syscall again and parks it there.
 fn page_in_asks_for_the_lock(out: IpcResult) -> IpcResult {
     match out {
         Err(Error::PageIn { .. }) => Ok(Outcome::Locked),

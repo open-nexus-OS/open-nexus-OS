@@ -44,7 +44,7 @@ unsafe impl<T: Send> Sync for Slot<T> {}
 ///
 /// Unlike a lock, there is no cross-CPU access path at all — `with_current`
 /// only ever hands out the executing CPU's slot. Cross-CPU-lockable state
-/// (run queues for wake/steal) belongs in a `HartTable` of `SpinIrqLock`s instead.
+/// (run queues for wake/steal) belongs in a `HartTable` of `RankedLock`s instead.
 pub struct PerCpu<T> {
     slots: HartTable<Slot<T>>,
 }

@@ -87,16 +87,16 @@ pub(super) fn run_pressure_selftests(ctx: &mut Context<'_>) {
     // The holder binds: the level of the moment is the first frame, with the pool's counts.
     sys.tasks.set_current(holder);
     let bound = bind(&table, &mut sys, SINK_SLOT);
-    pressure_endpoint::dispatch(sys.router, sys.tasks, sys.scheduler);
+    pressure_endpoint::selftest_dispatch(sys.router);
     let first = heard(sys.router, sinks[0]);
     // A change: `warn` left pending as the pool would, delivered on the next dispatch.
     pressure_endpoint::selftest_inject(Level::Warn);
-    pressure_endpoint::dispatch(sys.router, sys.tasks, sys.scheduler);
+    pressure_endpoint::selftest_dispatch(sys.router);
     let second = heard(sys.router, sinks[0]);
     // A stranger is refused while the holder holds the sink; its endpoint hears nothing.
     sys.tasks.set_current(stranger);
     let refused = bind(&table, &mut sys, SINK_SLOT);
-    pressure_endpoint::dispatch(sys.router, sys.tasks, sys.scheduler);
+    pressure_endpoint::selftest_dispatch(sys.router);
     let stranger_heard = heard(sys.router, sinks[1]);
     // The holder clears; the sink is free for the service of record (memd).
     sys.tasks.set_current(holder);
@@ -183,7 +183,7 @@ pub(super) fn run_purge_selftest(ctx: &mut Context<'_>) {
     let before = purge::purged_pages();
     // The level change delivers the purge (ADR-0085's path), not a call of this test's.
     pressure_endpoint::selftest_inject(Level::Warn);
-    pressure_endpoint::dispatch(ctx.router, ctx.tasks, ctx.scheduler);
+    pressure_endpoint::selftest_dispatch(ctx.router);
     let dropped = purge::purged_pages().saturating_sub(before);
     let empty = vmo::committed_in(cache, 0, PAGES * PAGE_SIZE) == 0;
     let relocked = purge::lock(cache);

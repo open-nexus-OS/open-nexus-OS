@@ -243,7 +243,7 @@ pub(super) fn sys_task_qos(ctx: &mut Context<'_>, args: &Args) -> SysResult<usiz
                 qos_audit(ctx, target, target_qos, qos, "deny", "scheduler_queue_full");
                 return Err(Error::Ipc(ipc::IpcError::QueueFull));
             }
-            let task = ctx.tasks.task_mut(target).ok_or(AddressSpaceError::InvalidArgs)?;
+            let task = ctx.tasks.task(target).ok_or(AddressSpaceError::InvalidArgs)?;
             task.set_qos(qos);
             qos_audit(ctx, target, target_qos, qos, "allow", "applied");
             Ok(0)
@@ -323,10 +323,10 @@ pub(super) fn sys_sched(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> 
             let set = crate::task::admit_affinity(set, online)
                 .map_err(|_| Error::AddressSpace(AddressSpaceError::InvalidArgs))?;
             let home = {
-                let task = ctx.tasks.task_mut(target).ok_or(AddressSpaceError::InvalidArgs)?;
+                let task = ctx.tasks.task(target).ok_or(AddressSpaceError::InvalidArgs)?;
                 task.set_affinity(set);
                 // Re-clamp the home CPU; takes effect on the next wake/dispatch.
-                crate::task::clamp_home_to_affinity(set, task.home_cpu(), online)
+                crate::task::clamp_home_to_affinity(set, task.home(), online)
             };
             ctx.tasks.set_home_cpu(target, home);
             Ok(0)
@@ -338,7 +338,7 @@ pub(super) fn sys_sched(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> 
         SCHED_OP_SET_SHARES => {
             // Deterministic clamp to [1, 1000] (plan contract).
             let shares = value.clamp(1, 1000) as u16;
-            let task = ctx.tasks.task_mut(target).ok_or(AddressSpaceError::InvalidArgs)?;
+            let task = ctx.tasks.task(target).ok_or(AddressSpaceError::InvalidArgs)?;
             task.set_shares(shares);
             Ok(shares as usize)
         }
@@ -353,10 +353,10 @@ pub(super) fn sys_spawn_last_error(ctx: &mut Context<'_>, _args: &Args) -> SysRe
     Ok(reason.as_u8() as usize)
 }
 
-/// `SYSCALL_YIELD` (0) before the kernel lock (TASK-0330 P4): counted, and the hart given up
+/// `SYSCALL_YIELD` (0), the trap entry's body (TASK-0330 P4): counted, and the hart given up
 /// at the trap's exit (`Outcome::Yielded`) under its queue lock alone. A deadline that is due
-/// asks for the lock — the walk that wakes its waiter is `sys_yield`'s, so a task that polls
-/// by `yield` still delivers the deadlines of the tasks waiting beside it.
+/// asks for the table's handler — the walk that wakes its waiter is `sys_yield`'s, so a task
+/// that polls by `yield` still delivers the deadlines of the tasks waiting beside it.
 pub(super) fn yield_now(ipc: &ipc_ctx::Ipc<'_>, _args: &Args) -> ipc_ctx::IpcResult {
     if ipc.timer.now() >= crate::trap::own_deadlines::blocked_gate() {
         return Ok(ipc_ctx::Outcome::Locked);
@@ -381,71 +381,69 @@ pub(super) fn sys_yield(ctx: &mut Context<'_>, _args: &Args) -> SysResult<usize>
     Ok(0)
 }
 
-pub(super) fn sys_exit(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
+/// `SYSCALL_EXIT` (11) with no kernel lock (TASK-0330 P10): the one exit funnel — the owned
+/// endpoints close, the objects and the image return, the peers wake, the hart leaves the
+/// task's space, and only then the exit is published and the parent hears (RFC-0005, RFC-0075
+/// 8e, RFC-0079, TASK-0333 6a). Each step works on its object's own lock; the body of both
+/// entries.
+pub(super) fn exit(ipc: &ipc_ctx::Ipc<'_>, args: &Args) -> ipc_ctx::IpcResult {
     let status = args.get(0) as i32;
-    // The one exit funnel: the owned endpoints close, the objects and the image return, the
-    // peers wake, the parent hears (RFC-0005, RFC-0075 8e, RFC-0079, TASK-0333 6a). The
-    // zombie is purged from the scheduler below, so its image pages are unreachable.
     super::exit_current_and_release(
-        ctx.tasks,
-        ctx.router,
-        ctx.scheduler,
-        super::ExitTables {
-            hart_timers: ctx.hart_timers,
-            waitsets: ctx.waitsets,
-            fences: ctx.fences,
-            address_spaces: ctx.address_spaces,
-        },
+        &mut task::TaskTable::facade(),
+        ipc.router,
+        &mut Scheduler::unlocked(),
+        ipc.exit_tables(),
         status,
         task::ExitReason::Voluntary,
     );
-    ctx.scheduler.finish_current();
-    if let Some(next) = ctx.scheduler.schedule_next() {
-        ctx.tasks.set_current(next);
-        if let Some(task) = ctx.tasks.task(next) {
-            #[cfg(not(feature = "selftest_no_satp"))]
-            {
-                if let Some(handle) = task.address_space() {
-                    ctx.address_spaces.activate(handle)?;
-                }
+    Ok(ipc_ctx::Outcome::Gone)
+}
+
+pub(super) fn sys_exit(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
+    let out = exit(&ctx.ipc()?, args);
+    ipc_ctx::locked(ctx, out)
+}
+
+/// ADR-0056: `a1` of a reaped child — low 32 bits its exit code, the high bits the exit-reason
+/// wire word. Old decoders cast `a1 as i32`, so the reason is invisible to them (compatible).
+fn reaped_a1(status: i32, reason: task::ExitReason) -> usize {
+    ((reason.wire_bits() as usize) << 32) | (status as u32 as usize)
+}
+
+/// `SYSCALL_WAIT` (12) with no kernel lock (TASK-0330 P10): reaps a zombie child, or blocks
+/// until one exits — in the two steps of ADR-0102. The wait is prepared before the scan: a
+/// child whose exit is published after the scan finds the wait and wakes it, and the sleep
+/// answers `Woken`. The body of both entries.
+pub(super) fn wait(ipc: &ipc_ctx::Ipc<'_>, args: &Args) -> ipc_ctx::IpcResult {
+    use ipc_ctx::{Outcome, Slept, Waits};
+    let raw_pid = args.get(0) as i32;
+    let target = if raw_pid <= 0 { None } else { Some(task::Pid::from_raw(raw_pid as u32)) };
+    let mut tasks = task::TaskTable::facade();
+    loop {
+        ipc.prepare(BlockReason::WaitChild { target });
+        match tasks.reap_child(target, ipc.spaces) {
+            Ok((pid, status, reason)) => {
+                ipc.abort();
+                ipc.rec.frame_mut().x[11] = reaped_a1(status, reason);
+                return Ok(Outcome::Done(pid.as_index()));
             }
-            #[cfg(feature = "selftest_no_satp")]
-            let _ = task;
+            Err(task::WaitError::WouldBlock) => match ipc.sleep() {
+                Slept::Blocked => return Ok(Outcome::Blocked(Waits::Child)),
+                Slept::Woken => {}
+                // A kill or a freeze of the waiter runs first; the wait re-executes.
+                Slept::Order => return Ok(Outcome::Locked),
+            },
+            Err(err) => {
+                ipc.abort();
+                return Err(Error::from(err));
+            }
         }
-    } else {
-        ctx.tasks.set_current(task::Pid::KERNEL);
     }
-    Err(Error::TaskExit)
 }
 
 pub(super) fn sys_wait(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    let raw_pid = args.get(0) as i32;
-    let target = if raw_pid <= 0 { None } else { Some(task::Pid::from_raw(raw_pid as u32)) };
-    loop {
-        match ctx.tasks.reap_child(target, ctx.address_spaces) {
-            Ok((pid, status, reason)) => {
-                if let Some(task) = ctx.tasks.task_mut(ctx.tasks.current_pid()) {
-                    // ADR-0056: a1 low 32 bits = exit code, high bits = the
-                    // exit-reason wire word. Old decoders cast `a1 as i32`,
-                    // so the reason is invisible to them (compatible).
-                    task.frame_mut().x[11] =
-                        ((reason.wire_bits() as usize) << 32) | (status as u32 as usize);
-                }
-                return Ok(pid.as_index());
-            }
-            Err(task::WaitError::WouldBlock) => {
-                let cur = ctx.tasks.current_pid();
-                ctx.tasks.block_current(BlockReason::WaitChild { target }, ctx.scheduler);
-                if let Some(next) = ctx.scheduler.schedule_next() {
-                    ctx.tasks.set_current(next);
-                    return Err(Error::Reschedule);
-                }
-                // Nothing runnable on this hart: park it (legacy self-wake pre-runtime).
-                return Err(park_hart_or_self_wake(ctx, cur, |_| {}));
-            }
-            Err(err) => return Err(Error::from(err)),
-        }
-    }
+    let out = wait(&ctx.ipc()?, args);
+    ipc_ctx::locked(ctx, out)
 }
 
 // CRITICAL: ABI surface for userspace spawn. Keep Decode→Check→Execute and rights checks stable.
@@ -518,22 +516,18 @@ pub(super) fn sys_spawn(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> 
 /// child is always pid >= 1 (PID 0 is the kernel), so 0 is an unambiguous
 /// "nothing reaped" sentinel. Real errors propagate. `wait` (blocking) is
 /// untouched — this is a pure sibling for service reaper loops.
-pub(super) fn sys_wait_nohang(ctx: &mut Context<'_>, _args: &Args) -> SysResult<usize> {
-    match ctx.tasks.reap_child(None, ctx.address_spaces) {
-        Ok((pid, status, reason)) => {
-            if let Some(task) = ctx.tasks.task_mut(ctx.tasks.current_pid()) {
-                // ADR-0056: same a1 packing as `sys_wait` (code low, reason high).
-                task.frame_mut().x[11] =
-                    ((reason.wire_bits() as usize) << 32) | (status as u32 as usize);
-            }
-            Ok(pid.as_index())
-        }
-        Err(task::WaitError::WouldBlock) | Err(task::WaitError::NoChildren) => {
-            if let Some(task) = ctx.tasks.task_mut(ctx.tasks.current_pid()) {
-                task.frame_mut().x[11] = 0;
-            }
-            Ok(0)
-        }
-        Err(err) => Err(Error::from(err)),
-    }
+pub(super) fn wait_nohang(ipc: &ipc_ctx::Ipc<'_>, _args: &Args) -> ipc_ctx::IpcResult {
+    let (pid, a1) = match task::TaskTable::facade().reap_child(None, ipc.spaces) {
+        // ADR-0056: same a1 packing as `wait` (code low, reason high).
+        Ok((pid, status, reason)) => (pid.as_index(), reaped_a1(status, reason)),
+        Err(task::WaitError::WouldBlock) | Err(task::WaitError::NoChildren) => (0, 0),
+        Err(err) => return Err(Error::from(err)),
+    };
+    ipc.rec.frame_mut().x[11] = a1;
+    Ok(ipc_ctx::Outcome::Done(pid))
+}
+
+pub(super) fn sys_wait_nohang(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
+    let out = wait_nohang(&ctx.ipc()?, args);
+    ipc_ctx::locked(ctx, out)
 }

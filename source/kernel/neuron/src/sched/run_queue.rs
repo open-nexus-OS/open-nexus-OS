@@ -481,7 +481,7 @@ pub enum Withdraw {
 /// `Queued(home)`, a switch away without a requeue (a block, an exit) `Free`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
-    /// Neither queued nor running: blocked, new, exited — its frame is the kernel lock's.
+    /// Neither queued nor running: blocked, new, exited — its frame by `Record`'s free-task rule.
     Free,
     Queued(u16),
     Running(u16),

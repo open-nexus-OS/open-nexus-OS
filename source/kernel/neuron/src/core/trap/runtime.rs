@@ -1,11 +1,11 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Trap runtime state split out of the former single-file trap.rs: TRAP_RUNTIME slot +
-//! KernelHandles, the kernel big lock (BKL) with the KernelGuard RAII accessor (A2 lock model),
-//! install_runtime/trap-domain plumbing, SBI timer utilities (timer_arm, default_tick_cycles),
+//! CONTEXT: Trap runtime state split out of the former single-file trap.rs: the trap domain's
+//! syscall table (`install_runtime`), SBI timer utilities (timer_arm, default_tick_cycles),
 //! trap-vector install, and a hart's own wakeup: its armed deadline's shadow, its own floor and
-//! the re-arm after a delivery (the delivery itself is `timer_events`).
+//! the re-arm after a delivery (the delivery itself is `timer_events`). There is no kernel lock
+//! (TASK-0330 P10): the objects a trap works on are named in `ipc_entry` and guard themselves.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -13,291 +13,42 @@
 //! ADR: docs/adr/0016-kernel-libs-architecture.md
 
 use super::*;
-use crate::sync::cache_line::CacheLine;
 
 /// Identifier selecting a trap domain (e.g. syscall table) for a task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct TrapDomainId(pub(crate) usize);
 
-#[derive(Clone, Copy)]
-pub(super) struct KernelHandles {
-    pub(super) scheduler: NonNull<Scheduler>,
-    pub(super) tasks: NonNull<task::TaskTable>,
-    pub(super) router: NonNull<ipc::Router>,
-    pub(super) spaces: NonNull<AddressSpaceManager>,
-    pub(super) timer: *const dyn Timer,
-    pub(super) hart_timers: NonNull<crate::timer::HartTimers>,
-    pub(super) waitsets: NonNull<crate::waitset::WaitsetTable>,
-    pub(super) fences: NonNull<crate::fence::FenceTable>,
-}
-// SAFETY (A2 lock model): these raw handles point at 'static kernel state.
-// Every MUTABLE materialization goes through `KernelGuard`, which holds the
-// KERNEL_LOCK (IRQ-safe BKL) for the full borrow duration; the only lock-free
-// readers are the best-effort fault diagnostics on the way to panic
-// (`runtime_kernel_handles_diagnostic`). The historic "interrupted U-mode ⇒
-// unique borrow" argument is no longer load-bearing.
-unsafe impl Send for KernelHandles {}
-unsafe impl Sync for KernelHandles {}
-static_assertions::assert_impl_all!(KernelHandles: Send, Sync);
-
+/// The syscall table of the one trap domain: `kmain`'s, for the kernel's whole life.
 struct TrapRuntime {
-    kernel: KernelHandles,
     syscalls: NonNull<SyscallTable>,
 }
+// SAFETY: the table is written before it is installed and only read after; `kmain` never
+// drops it.
 unsafe impl Send for TrapRuntime {}
+// SAFETY: as above.
 unsafe impl Sync for TrapRuntime {}
-static_assertions::assert_impl_all!(TrapRuntime: Send, Sync);
 
-// RFC-0003 (Phase 0): trap/syscall runtime must be deterministic and must not allocate.
-// Keep runtime state in a single global slot: written once by the boot hart, read by every hart
-// on every idle turn and every locked syscall — so a word to load, not a lock to take (P10).
+// Written once by the boot hart, read by every hart on every idle turn and every syscall that
+// runs through the table — a word to load, not a lock to take.
 static TRAP_RUNTIME: spin::Once<TrapRuntime> = spin::Once::new();
 
-// TASK-0277 (A2a): the kernel "big lock" (BKL). Every materialization of `&mut` kernel
-// subsystem references from `KernelHandles` happens under this lock, held for the FULL duration
-// of use (via `KernelGuard`), not just for the pointer copy. Tier 1 of the lock hierarchy: BKL
-// -> per-CPU run-queue locks -> leaf atomics; never acquire the BKL while holding a run-queue
-// lock. Each of its words owns a cache line (TASK-0330 P4, `#[used]`: `sync::cache_line`).
-#[used]
-#[cfg_attr(target_os = "none", link_section = ".data.cache_line")]
-static KERNEL_LOCK: CacheLine<crate::sync::spin_irq::SpinIrqLock<()>> =
-    CacheLine::new(crate::sync::spin_irq::SpinIrqLock::new(()));
-
-/// RAII access to the kernel subsystems: holds the BKL until dropped and
-/// materializes the `&mut` set from the installed handles. Guards must NEVER be held across a
-/// context switch that leaves via `sret` (A2b invariant).
-pub(crate) struct KernelGuard {
-    _bkl: crate::sync::spin_irq::SpinIrqGuard<'static, ()>,
-    pub(super) handles: KernelHandles,
-    /// Who took the lock (`lock_share`: a syscall number or a trap kind) and at which tick —
-    /// the release adds the time between to that holder's sum (TASK-0330 P0).
-    holder: usize,
-    taken_at: u64,
-}
-
-impl Drop for KernelGuard {
-    fn drop(&mut self) {
-        // Recorded while the lock is still held (the fields drop after this body).
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        {
-            assert!(crate::sync::ranked::holds_none(), "ranked lock held past the kernel lock");
-            let held = (riscv::register::time::read() as u64).saturating_sub(self.taken_at);
-            crate::lock_share::record(self.holder, self.taken_at, held);
-            super::budgets::note_long_hold(held, self.holder);
-        }
-    }
-}
-
-/// How often the kernel lock was taken (written under it) — a waiter reads it before and
-/// after its wait to learn how often it was passed over.
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-#[used]
-#[link_section = ".data.cache_line"]
-static LOCK_TAKES: CacheLine<core::sync::atomic::AtomicU64> =
-    CacheLine::new(core::sync::atomic::AtomicU64::new(0));
-
-/// Who took the kernel lock last: `(cpu + 1) << 16 | holder` (written under it) — what a waiter
-/// names when a hold stalls (`budgets::watch_stall`).
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-#[used]
-#[link_section = ".data.cache_line"]
-static LOCK_HOLDER: CacheLine<core::sync::atomic::AtomicUsize> =
-    CacheLine::new(core::sync::atomic::AtomicUsize::new(0));
-
-/// The CPU that took the kernel lock last and what for (`lock_share`'s holder id).
-#[cfg(all(target_arch = "riscv64", target_os = "none"))]
-pub(super) fn lock_holder() -> (usize, usize) {
-    let raw = LOCK_HOLDER.load(core::sync::atomic::Ordering::Relaxed);
-    ((raw >> 16).saturating_sub(1), raw & 0xffff)
-}
-
-impl KernelGuard {
-    /// Takes the lock for `holder` (`lock_share`: a syscall number or a trap kind). Every take
-    /// names its holder; there is no unnamed take.
-    pub(crate) fn acquire_as(holder: usize) -> Result<Self, RuntimeKernelAccessFailure> {
-        // A3: every hart serves the runtime; the BKL excludes. The wait is timed: a long spin
-        // is cross-hart contention inflating IPC round-trips.
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        let t0 = riscv::register::time::read() as u64;
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        let takes_before = LOCK_TAKES.load(core::sync::atomic::Ordering::Relaxed);
-        // P2 soft-realtime preference: cpu0 carries the pinned display/input chain
-        // (service_topology::affinity_for), so it gets RIGHT OF WAY at the BKL — while cpu0 is
-        // waiting, other harts back off before acquiring, letting cpu0 take the next release
-        // instead of joining a convoy. Bounded (backoff limit) so background harts cannot starve.
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        let (bkl, deferred) = {
-            use core::sync::atomic::{AtomicBool, Ordering};
-            #[used]
-            #[link_section = ".data.cache_line"]
-            static CPU0_WAITING: CacheLine<AtomicBool> = CacheLine::new(AtomicBool::new(false));
-            let me = crate::smp::cpu_current_id();
-            let is_cpu0 = me.is_boot();
-            if is_cpu0 {
-                CPU0_WAITING.store(true, Ordering::Release);
-            }
-            let mut backoff = 0u32;
-            // A wait names itself in this hart's activity tag from its first miss, and looks
-            // every 1024 turns whether the hold it waits on has become a stall.
-            let (mut turns, mut tag_before) = (0u32, None);
-            let guard = loop {
-                turns = turns.wrapping_add(1);
-                if turns & 0x3ff == 0 {
-                    super::budgets::watch_stall(t0);
-                }
-                if !is_cpu0 && CPU0_WAITING.load(Ordering::Acquire) && backoff < 200_000 {
-                    backoff += 1;
-                    // Same rule as the try_lock spin below: a backed-off hart
-                    // holds no kernel state, so it must keep acking
-                    // shootdowns (cpu0 itself may be the requester, waiting
-                    // on exactly this hart while it defers to cpu0).
-                    let _ = crate::smp::tlb::poll_mailbox(me);
-                    core::hint::spin_loop();
-                    continue;
-                }
-                // The first attempt takes; after a miss, a CAS only when the word reads free
-                // (TTAS): a waiter's CAS each turn starved an LR/SC on its line (board, cycle 5).
-                if tag_before.is_none() || !KERNEL_LOCK.is_locked() {
-                    if let Some(guard) = KERNEL_LOCK.try_lock() {
-                        break guard;
-                    }
-                }
-                if tag_before.is_none() {
-                    tag_before = Some(crate::smp::tlb::swap_activity(
-                        crate::smp::tlb::ACT_LOCK_WAIT,
-                        holder,
-                    ));
-                }
-                // A hart waiting for the BKL holds no kernel state and spins masked: it answers a
-                // pending TLB shootdown right here (a BKL-held shootdown on a spawn storm waited
-                // 400 ms on a BKL waiter — `tlb shootdown ack timeout`, 2026-09-08).
-                let _ = crate::smp::tlb::poll_mailbox(me);
-                core::hint::spin_loop();
-            };
-            if is_cpu0 {
-                CPU0_WAITING.store(false, Ordering::Release);
-            }
-            if let Some(tag) = tag_before {
-                crate::smp::tlb::restore_activity(tag);
-            }
-            LOCK_HOLDER.store(((me.as_index() + 1) << 16) | (holder & 0xffff), Ordering::Relaxed);
-            (guard, backoff)
-        };
-        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
-        let bkl = KERNEL_LOCK.lock();
-        // One clock read serves both: the end of the wait is the start of the hold.
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        let taken_at = {
-            let taken_at = riscv::register::time::read() as u64;
-            let waited = taken_at.saturating_sub(t0);
-            // Written under the lock: how often it changed hands while this hart waited.
-            let passed_over = LOCK_TAKES
-                .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
-                .wrapping_sub(takes_before);
-            super::budgets::record_bkl_wait(t0, waited);
-            // More than 1 ms of the platform's timebase spent spinning for the lock
-            // (was the literal `10_000` ticks — 1 ms only at QEMU's 10 MHz).
-            if waited > crate::hal::platform::ns_to_ticks(1_000_000) {
-                static BKL_CONTENTION_LOGGED: core::sync::atomic::AtomicUsize =
-                    core::sync::atomic::AtomicUsize::new(0);
-                if BKL_CONTENTION_LOGGED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 6 {
-                    log_info!(
-                        target: "smp",
-                        "KINIT: bkl wait {}us cpu{}",
-                        waited / super::budgets::ticks_per_us(),
-                        crate::smp::cpu_current_id().as_index()
-                    );
-                }
-            }
-            super::budgets::note_long_wait(waited, holder, deferred, passed_over);
-            taken_at
-        };
-        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
-        let taken_at = 0;
-        let handles = TRAP_RUNTIME
-            .get()
-            .map(|runtime| runtime.kernel)
-            .ok_or(RuntimeKernelAccessFailure::NotInstalled)?;
-        Ok(Self { _bkl: bkl, handles, holder, taken_at })
-    }
-
-    /// Materializes the full `&mut` set. The borrows are tied to `&mut self`,
-    /// so they end before the guard (and thus the BKL) is released.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn parts(
-        &mut self,
-    ) -> (
-        &mut Scheduler,
-        &mut task::TaskTable,
-        &ipc::Router,
-        &mut AddressSpaceManager,
-        &'static dyn Timer,
-        &crate::timer::HartTimers,
-        &crate::waitset::WaitsetTable,
-        &crate::fence::FenceTable,
-    ) {
-        // SAFETY: the handles point at 'static kernel state installed by install_runtime; the BKL
-        // is held for these borrows, and each NonNull targets a distinct object (no aliasing).
-        unsafe {
-            (
-                self.handles.scheduler.as_mut(),
-                self.handles.tasks.as_mut(),
-                self.handles.router.as_ref(),
-                self.handles.spaces.as_mut(),
-                &*self.handles.timer,
-                self.handles.hart_timers.as_ref(),
-                self.handles.waitsets.as_ref(),
-                self.handles.fences.as_ref(),
-            )
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RuntimeKernelAccessFailure {
-    NotInstalled,
-}
-
-/// Installs the runtime trap context using kernel subsystems and default syscall table.
+/// Installs the trap runtime: names the objects a trap works on (`ipc_entry`) and the syscall
+/// table of the one trap domain. Once, on the boot hart, before any other hart is started.
+#[allow(clippy::too_many_arguments)]
 pub fn install_runtime(
-    scheduler: &mut Scheduler,
-    tasks: &mut task::TaskTable,
-    router: &mut ipc::Router,
-    spaces: &mut AddressSpaceManager,
+    router: &ipc::Router,
+    spaces: &AddressSpaceManager,
     timer: &'static dyn Timer,
-    hart_timers: &mut crate::timer::HartTimers,
-    waitsets: &mut crate::waitset::WaitsetTable,
-    fences: &mut crate::fence::FenceTable,
+    hart_timers: &crate::timer::HartTimers,
+    waitsets: &crate::waitset::WaitsetTable,
+    fences: &crate::fence::FenceTable,
     syscalls: &SyscallTable,
 ) -> TrapDomainId {
     if !crate::smp::cpu_current_id().is_boot() {
         panic!("trap runtime install must run on boot hart");
     }
-    let syscalls_ptr = NonNull::new((syscalls as *const SyscallTable) as *mut SyscallTable)
-        .expect("syscall table ptr");
     super::install_entries(router, waitsets, fences, timer, spaces, hart_timers);
-    let runtime = TrapRuntime {
-        kernel: KernelHandles {
-            scheduler: NonNull::from(scheduler),
-            tasks: NonNull::from(tasks),
-            router: NonNull::from(router),
-            spaces: NonNull::from(spaces),
-            timer: timer as *const dyn Timer,
-            hart_timers: NonNull::from(hart_timers),
-            waitsets: NonNull::from(waitsets),
-            fences: NonNull::from(fences),
-        },
-        syscalls: syscalls_ptr,
-    };
-    TRAP_RUNTIME.call_once(|| runtime);
-    TrapDomainId::default()
-}
-
-/// Registers an additional trap domain (e.g. alternative syscall table).
-#[allow(dead_code)]
-pub fn register_trap_domain(syscalls: &SyscallTable) -> TrapDomainId {
-    // Phase-0 runtime supports only the default domain.
-    let _ = syscalls;
+    TRAP_RUNTIME.call_once(|| TrapRuntime { syscalls: NonNull::from(syscalls) });
     TrapDomainId::default()
 }
 
@@ -305,24 +56,11 @@ pub(crate) fn runtime_installed() -> bool {
     TRAP_RUNTIME.is_completed()
 }
 
-/// BKL-free handle copy for FAULT DIAGNOSTICS ONLY (read-only, best-effort).
-///
-/// Fault paths on the way to `panic!` may run while this hart already holds
-/// the BKL (e.g. a kernel page fault inside a syscall) — acquiring
-/// `KernelGuard` there would deadlock instead of printing. Never mutate
-/// through these handles; every mutating path goes through `KernelGuard`.
-pub(super) fn runtime_kernel_handles_diagnostic(
-) -> Result<KernelHandles, RuntimeKernelAccessFailure> {
-    TRAP_RUNTIME.get().map(|runtime| runtime.kernel).ok_or(RuntimeKernelAccessFailure::NotInstalled)
-}
-
+/// The syscall table of trap domain `id` (there is one domain); `None` before
+/// `install_runtime`.
 pub(super) fn runtime_domain(id: TrapDomainId) -> Option<NonNull<SyscallTable>> {
     let _ = id;
     TRAP_RUNTIME.get().map(|runtime| runtime.syscalls)
-}
-
-pub(super) fn runtime_default_domain() -> TrapDomainId {
-    TrapDomainId::default()
 }
 
 // ——— SBI timer utilities ———
@@ -486,7 +224,7 @@ pub unsafe fn disable_timer_interrupts() {
 /// keep the EARLIEST pending deadline armed instead of letting the last caller
 /// win (windowd's 8.33ms pacer slipping to the 10ms fallback tick — the SMP
 /// frame-jitter class measured by the Stage-0 slip histogram). Written only by
-/// the owning hart under the BKL; Relaxed is sufficient.
+/// the owning hart; Relaxed is sufficient.
 static ARMED_DEADLINE_NS: crate::sync::hart_table::HartTable<core::sync::atomic::AtomicU64> =
     crate::sync::hart_table::HartTable::new(core::sync::atomic::AtomicU64::new(0));
 

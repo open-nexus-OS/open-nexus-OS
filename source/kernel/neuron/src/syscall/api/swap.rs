@@ -84,21 +84,23 @@ pub(super) fn sys_swap_export(ctx: &mut Context<'_>, args: &Args) -> SysResult<u
     let handle = ctx
         .tasks
         .task(pid)
-        .filter(|t| t.state() != task::TaskState::Zombie)
+        .filter(|t| t.is_live())
         .and_then(|t| t.address_space())
         .ok_or(Error::InvalidTarget)?;
-    let allowed = super::process_ctl::squeezable(ctx, handle)?;
+    let allowed = super::process_ctl::squeezable(ctx, pid, handle)?;
     let ctx: &Context<'_> = ctx;
-    let space = ctx.address_spaces.get(handle)?;
     let mut emit = |at: usize, bytes: &[u8]| write_user(ctx, buf_ptr + at, bytes).is_ok();
-    // The caller's buffer is written through its own table without a lock (`user_copy`): the
-    // parked process's space is the one space held.
-    let done = crate::mm::swap::export(&space, from_va, &allowed, buf_len, &mut emit).map_err(
-        |e| match e {
+    // The caller's buffer is written through its own table without a lock (`user_copy`), and
+    // with the exported process's space free: `export` holds it for a look at a time and asks
+    // in each whether it is still `pid`'s (`squeezable` asked first).
+    let whose = (handle, pid);
+    let done =
+        crate::mm::swap::export(ctx.address_spaces, whose, from_va, &allowed, buf_len, &mut emit)
+            .map_err(|e| match e {
             ExportError::NoKey | ExportError::Short => Error::from(AddressSpaceError::InvalidArgs),
             ExportError::Fault => Error::from(AddressSpaceError::BadUserMemory),
-        },
-    )?;
+            ExportError::NoMemory => Error::from(AddressSpaceError::OutOfFrames),
+        })?;
     let mut header = [0u8; wire::EXPORT_HEADER];
     wire::write_header(&mut header, done.records).ok_or(AddressSpaceError::InvalidArgs)?;
     write_user(ctx, buf_ptr, &header)?;
@@ -182,6 +184,7 @@ fn kill_parked(ctx: &mut Context<'_>, token: u64) -> usize {
             ctx.scheduler,
             tables,
             pid,
+            super::process_kill::By::Kernel,
             -11,
             ExitReason::Fault { cause: PAGE_IN_FAULT },
         );
@@ -190,18 +193,16 @@ fn kill_parked(ctx: &mut Context<'_>, token: u64) -> usize {
 }
 
 /// A syscall touched swapped page `token` (ADR-0088): the caller parks until the pager brings it
-/// back from `slot` — the syscall entry does not advance `sepc`, the syscall re-executes then,
-/// like `Reschedule`. Without a pager the page cannot come back: `EFAULT`.
-pub(crate) fn park_caller(ctx: &mut Context<'_>, token: u64, slot: u32) -> Error {
-    if !crate::mm::swap::ask(token, slot) {
-        return AddressSpaceError::BadUserMemory.into();
+/// back from `slot` — its `sepc` is not advanced, the syscall re-executes then. What the
+/// syscall entry's hart does next: `Blocked` (parked: it runs the caller no more),
+/// `Reschedule` (the page moved on while the caller parked: its syscall runs again at once);
+/// without a pager the page cannot come back: `EFAULT`.
+pub(crate) fn park_caller(me: task::Pid, token: u64, slot: u32) -> Error {
+    use crate::mm::swap::Park;
+    let (mut tasks, mut scheduler) = (task::TaskTable::facade(), Scheduler::unlocked());
+    match crate::mm::swap::park(me, token, slot, &mut tasks, &mut scheduler) {
+        Park::NoPager => AddressSpaceError::BadUserMemory.into(),
+        Park::Again => Error::Reschedule,
+        Park::Parked => Error::Blocked,
     }
-    let cur = ctx.tasks.current_pid();
-    ctx.tasks.block_current(BlockReason::PageIn { token }, ctx.scheduler);
-    if let Some(next) = ctx.scheduler.schedule_next() {
-        ctx.tasks.set_current(next);
-        return Error::Reschedule;
-    }
-    // Nothing else runnable on this hart: park it (pre-runtime, the caller retries at once).
-    park_hart_or_self_wake(ctx, cur, |_| {})
 }

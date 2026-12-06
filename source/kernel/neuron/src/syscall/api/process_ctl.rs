@@ -16,34 +16,55 @@
 //!   QEMU `KSELFTEST: task freeze ok`, `SELFTEST: task kill ok`, `KSELFTEST: task squeeze ok`
 //!   (the squeeze's refusals: not a child, not parked, a shared or device-bound object)
 
+use super::ipc_ctx::{Ipc, IpcResult, Outcome};
 use super::*;
 use crate::task::{ExitReason, ResumeOutcome};
 
 /// The child the order names, or `InvalidTarget` (ESRCH): not a live child of the caller.
 fn child_of_caller(ctx: &Context<'_>, args: &Args) -> SysResult<task::Pid> {
+    child_of(ctx.tasks.current_pid(), args)
+}
+
+/// [`child_of_caller`] for a body that takes no kernel lock. Only a parent reaps its child, so
+/// the answer holds for the caller's whole syscall: the pid is no other task's meanwhile.
+fn child_of(me: task::Pid, args: &Args) -> SysResult<task::Pid> {
     let pid = task::Pid::from_raw(args.get(0) as u32);
-    if !ctx.tasks.is_live_child_of(pid, ctx.tasks.current_pid()) {
+    if !task::TaskTable::facade().is_live_child_of(pid, me) {
         return Err(Error::InvalidTarget);
     }
     Ok(pid)
 }
 
-/// Resumes (or thaws) a child process: the child and every thread of it.
-pub(super) fn sys_task_resume(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    let pid = child_of_caller(ctx, args)?;
-    match ctx.tasks.thaw_process(pid, ctx.scheduler, ctx.router) {
-        Ok(resumed) => Ok(resumed),
+/// Resumes (or thaws) a child process: the child and every thread of it — or starts one thread
+/// of the caller's own process. With no kernel lock (TASK-0330 P10): each task's own locks.
+pub(super) fn task_resume(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
+    let pid = child_of(ipc.me, args)?;
+    let mut tasks = task::TaskTable::facade();
+    match tasks.thaw_process(pid, &mut Scheduler::unlocked(), ipc.router) {
+        Ok(resumed) => Ok(Outcome::Done(resumed)),
         Err(ResumeOutcome::EnqueueRejected) => Err(Error::RunQueueFull),
         Err(_) => Err(Error::InvalidTarget),
     }
 }
 
+pub(super) fn sys_task_resume(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
+    let out = task_resume(&ctx.ipc()?, args);
+    ipc_ctx::locked(ctx, out)
+}
+
 /// Freezes a child process: the child and every thread of it. Returns how many tasks parked
-/// here (a running one parks at its hart's next trap entry). Idempotent.
+/// here (a running one parks where its hart next passes the order). Idempotent. With no
+/// kernel lock, as `task_resume`.
+pub(super) fn task_suspend(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
+    let pid = child_of(ipc.me, args)?;
+    let mut tasks = task::TaskTable::facade();
+    let outcome = tasks.freeze_process(pid, &mut Scheduler::unlocked(), ipc.router);
+    Ok(Outcome::Done(outcome.frozen + outcome.deferred))
+}
+
 pub(super) fn sys_task_suspend(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    let pid = child_of_caller(ctx, args)?;
-    let outcome = ctx.tasks.freeze_process(pid, ctx.scheduler, ctx.router);
-    Ok(outcome.frozen + outcome.deferred)
+    let out = task_suspend(&ctx.ipc()?, args);
+    ipc_ctx::locked(ctx, out)
 }
 
 /// Squeezes one batch of a parked child's private lazy pages (ADR-0087, RFC-0100 §5): pages of
@@ -63,23 +84,34 @@ pub(super) fn sys_task_squeeze(ctx: &mut Context<'_>, args: &Args) -> SysResult<
         return Err(Error::ResourceBusy);
     }
     let handle = ctx.tasks.task(pid).and_then(|t| t.address_space()).ok_or(Error::InvalidTarget)?;
-    let allowed = squeezable(ctx, handle)?;
+    let allowed = squeezable(ctx, pid, handle)?;
     let mut batch = Batch::default();
-    let next = crate::mm::squeeze::run(ctx.address_spaces, handle, from_va, &allowed, &mut batch);
+    let child = (handle, pid);
+    let next = crate::mm::squeeze::run(ctx.address_spaces, child, from_va, &allowed, &mut batch);
     // Through the caller's page table: the boot proof drives this from the kernel's own space.
     super::user_copy::write_user(ctx, out_ptr, &batch.encode())?;
     Ok(next)
 }
 
-/// The objects of `handle`'s space a squeeze (and the swap stage's export, ADR-0088) may take
-/// (`vmo_lifetime::squeeze_allowed`): the objects of its lazy regions, each mapped by one region
-/// of its space and by no other space, named by no capability outside its process.
+/// The objects of `handle`'s space — `pid`'s process's — a squeeze (and the swap stage's export,
+/// ADR-0088) may take (`vmo_lifetime::squeeze_allowed`): the objects of its lazy regions, each
+/// mapped by one region of its space and by no other space, named by no capability outside its
+/// process.
 pub(super) fn squeezable(
     ctx: &Context<'_>,
+    pid: task::Pid,
     handle: crate::mm::AsHandle,
 ) -> SysResult<alloc::vec::Vec<u32>> {
-    // A copy: the walk below asks every space (this one too) and the capability tables.
-    let regions = ctx.address_spaces.get(handle)?.va_space().regions().to_vec();
+    // A copy: the walk below asks every space (this one too) and the capability tables. The
+    // handle was read from `pid`'s record a moment ago, under no kernel lock: the space held
+    // here is `pid`'s, or — its process died and the slot went to another — nobody's to take.
+    let regions = {
+        let space = ctx.address_spaces.get(handle)?;
+        if !space.owned_by(pid) {
+            return Err(Error::InvalidTarget);
+        }
+        space.va_space().regions().to_vec()
+    };
     let mut allowed = alloc::vec::Vec::new();
     for region in regions.iter().filter(|r| r.lazy) {
         let id = region.vmo;
@@ -88,7 +120,7 @@ pub(super) fn squeezable(
         }
         let here = regions.iter().filter(|r| r.vmo == id).count();
         let elsewhere = crate::mm::vmo::mapping::spaces(id) > 1;
-        let named = ctx.tasks.vmo_named_outside(handle, id);
+        let named = ctx.tasks.vmo_named_outside(pid, id);
         let facts = crate::mm::vmo::squeeze::facts(id, here, elsewhere, named);
         if facts.is_some_and(|f| crate::vmo_lifetime::squeeze_allowed(&f).is_ok()) {
             allowed.push(id);
@@ -100,28 +132,31 @@ pub(super) fn squeezable(
 /// Kills a child process (`ExitReason::Killed`, code -9): refused unless the child is
 /// `killable`. The threads go with the leader; the parent hears through its child-death
 /// endpoint and reaps the zombie like any other.
-pub(super) fn sys_task_kill(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    let pid = child_of_caller(ctx, args)?;
-    if !ctx.tasks.task(pid).is_some_and(|t| t.killable()) {
-        return Err(Error::Capability(CapError::PermissionDenied));
-    }
-    let tables = ExitTables {
-        hart_timers: ctx.hart_timers,
-        waitsets: ctx.waitsets,
-        fences: ctx.fences,
-        address_spaces: ctx.address_spaces,
-    };
+/// With no kernel lock (TASK-0330 P10): a parked child's funnel runs here, on the caller's
+/// hart, each object under its own lock; a running child's on the hart that runs it.
+pub(super) fn task_kill(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
+    use super::process_kill::{By, KillOutcome};
+    // The authority — the caller's live child, and killable — is read in the hold that looks
+    // at the child and claims its exit (`kill_task`).
+    let pid = task::Pid::from_raw(args.get(0) as u32);
     match super::process_kill::kill_task(
-        ctx.tasks,
-        ctx.router,
-        ctx.scheduler,
-        tables,
+        &mut task::TaskTable::facade(),
+        ipc.router,
+        &mut Scheduler::unlocked(),
+        ipc.exit_tables(),
         pid,
+        By::Parent(ipc.me),
         -9,
         ExitReason::Killed,
     ) {
-        super::process_kill::KillOutcome::Done => Ok(0),
-        super::process_kill::KillOutcome::Deferred => Ok(1),
-        super::process_kill::KillOutcome::Gone => Err(Error::InvalidTarget),
+        KillOutcome::Done => Ok(Outcome::Done(0)),
+        KillOutcome::Deferred => Ok(Outcome::Done(1)),
+        KillOutcome::Gone => Err(Error::InvalidTarget),
+        KillOutcome::Denied => Err(Error::Capability(CapError::PermissionDenied)),
     }
+}
+
+pub(super) fn sys_task_kill(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
+    let out = task_kill(&ctx.ipc()?, args);
+    ipc_ctx::locked(ctx, out)
 }

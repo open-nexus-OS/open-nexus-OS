@@ -102,7 +102,7 @@ fn an_owner_word_round_trips_and_names_who_may_touch_the_frame() {
     {
         assert_eq!(Owner::decode(owner.encode()), Some(owner));
     }
-    assert!(Owner::Free.may_touch(3), "a free task's frame is the kernel lock's");
+    assert!(Owner::Free.may_touch(3), "a free task's frame is its holder's by protocol");
     assert!(Owner::Running(3).may_touch(3), "the hart that runs it");
     assert!(!Owner::Running(3).may_touch(4), "another hart never");
 }

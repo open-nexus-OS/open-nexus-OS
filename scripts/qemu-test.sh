@@ -1262,6 +1262,9 @@ expected_sequence=(
   # (`SELFTEST: mm loop (`); the verdict `SELFTEST: rss loop ok (` joins once 6a's reclaim lands.
   "child: vmo holder start"
   "SELFTEST: rss loop ok ("
+  # TASK-0330 P10: two hundred processes of three tasks die in waves — half by their leader's
+  # exit, half killed — and the kernel's record holds no address space and no task more.
+  "SELFTEST: exit storm ok (procs=200 threads=600 spaces_left=0 zombies_left=0)"
   "logd: reject invalid_args"
   "logd: reject over_limit"
   "logd: reject rate_limited"
@@ -1297,8 +1300,6 @@ expected_sequence=(
   "KSELFTEST: mem watermarks ok ("
   # TASK-0333 6a: the objects freed at reaps and last capability closes (RFC-0100 §1).
   "KSELFTEST: vm reclaim ("
-  # TASK-0330 S2a: the console's serial time is off the kernel lock.
-  "KSELFTEST: console off lock ok ("
   "KSELFTEST: ipc payload hist ("
   "SELFTEST: vm map roundtrip ok"
   # TASK-0333 6b-1 (ADR-0077): memory committed on first touch, proven from user mode.
@@ -3437,21 +3438,9 @@ fi
 # hart happens at a workload-dependent point (work stealing), so it cannot be
 # a position in expected_sequence. Presence in the log is the requirement.
 if [[ "$REQUIRE_SMP" == "1" ]]; then
-  # P2 gate: the BKL budget must PASS (declarative budgets in
-  # core/trap/budgets.rs) — a returning >10ms convoy fails the boot here.
-  # A lane whose own list names the line's FAIL (config/fail-marker-allow-<profile>.txt, with
-  # its reason there) owes the line, not its verdict.
-  if grep -qxF "KSELFTEST: bkl budget FAIL" "$ROOT/config/fail-marker-allow-${PROFILE:-full}.txt" 2>/dev/null; then
-    if [[ "$(count_lines "KSELFTEST: bkl budget ")" -lt 1 ]]; then
-      echo "[error] BKL budget line missing: KSELFTEST: bkl budget" >&2
-      exit 1
-    fi
-  elif [[ "$(count_lines "KSELFTEST: bkl budget ok")" -lt 1 ]]; then
-    echo "[error] BKL budget gate failed: KSELFTEST: bkl budget ok" >&2
-    exit 1
-  fi
-  # TASK-0330 P10: the lock classes' verdict replaces it (RFC-0102 "Budgets"). Its line is owed
-  # here; a red one is judged by the FAIL gate (config/fail-marker-allow.txt names the causes).
+  # TASK-0330 P10: the lock classes' verdict (RFC-0102 "Budgets") — the kernel lock and its
+  # budget line are gone. The line is owed here; a red one is judged by the FAIL gate (a
+  # multi-hart lane's clock cannot judge it: config/fail-marker-allow-mttcg.txt).
   if [[ "$(count_lines "KSELFTEST: lock budgets ")" -lt 1 ]]; then
     echo "[error] lock class verdict missing: KSELFTEST: lock budgets" >&2
     exit 1

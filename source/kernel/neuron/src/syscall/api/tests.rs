@@ -59,7 +59,7 @@ fn send_recv_roundtrip() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         let _ = caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -69,7 +69,7 @@ fn send_recv_roundtrip() {
     let mut as_manager = AddressSpaceManager::new();
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
     let timer = crate::hal::platform::Machine::new();
     let mut ctx =
         Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, timer.timer());
@@ -87,7 +87,7 @@ fn ipc_v1_recv_deadline_times_out() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -131,7 +131,7 @@ fn ipc_v1_send_queue_full_nonblock() {
     // Create a depth-1 endpoint and grant SEND rights in slot 0.
     let endpoint = router.create_endpoint(1, None).unwrap();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(0, Capability { kind: CapabilityKind::Endpoint(endpoint), rights: Rights::SEND })
             .unwrap();
     }
@@ -175,7 +175,7 @@ fn ipc_v1_cap_move_blocking_deadline_times_out_and_preserves_cap() {
 
     // Sender has SEND on endpoint in slot 0.
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(0, Capability { kind: CapabilityKind::Endpoint(endpoint), rights: Rights::SEND })
             .unwrap();
         // Movable cap in slot 3 (no MANAGE). Use a live endpoint to avoid hardening rejection.
@@ -225,7 +225,7 @@ fn ipc_v1_cap_move_recv_no_space_requeues_message() {
 
     // Fill all cap slots in the current task so allocation of the moved cap will fail.
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         for i in 0..96 {
             caps.set(
                 i,
@@ -287,7 +287,7 @@ fn cap_clone_returns_no_space_when_table_full() {
 
     // Fill all cap slots (96). Ensure there is a valid cap at slot 0 to clone.
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         for i in 0..96 {
             caps.set(
                 i,
@@ -318,14 +318,14 @@ fn cap_transfer_returns_no_space_when_child_table_full() {
 
     // Cap to transfer lives in parent slot 3.
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(3, Capability { kind: CapabilityKind::Endpoint(123), rights: Rights::SEND })
             .unwrap();
     }
 
     // Fill the child's cap table fully so allocation fails.
     {
-        let child_caps = tasks.task_mut(child).unwrap().caps_mut();
+        let child_caps = tasks.task(child).unwrap().caps();
         for i in 0..96 {
             let _ = child_caps.set(
                 i,
@@ -377,7 +377,7 @@ fn ipc_v1_rights_denied_send() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         // Slot 0 has RECV only (no SEND).
         caps.set(0, Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::RECV })
             .unwrap();
@@ -407,7 +407,7 @@ fn ipc_v1_rights_denied_recv() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         // Slot 0 has SEND only (no RECV).
         caps.set(0, Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND })
             .unwrap();
@@ -438,7 +438,7 @@ fn ipc_v1_cap_move_roundtrip_same_task() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -484,7 +484,7 @@ fn ipc_v1_cap_move_roundtrip_same_task() {
     table.dispatch(SYSCALL_IPC_SEND_V1, &mut ctx, &send_args).unwrap();
 
     // Sender cap slot must be empty after send.
-    assert_eq!(ctx.tasks.bootstrap_mut().caps_mut().get(3).unwrap_err(), CapError::InvalidSlot);
+    assert_eq!(ctx.tasks.bootstrap().caps().get(3).unwrap_err(), CapError::InvalidSlot);
 
     // Receive and verify the cap was allocated back into slot 3.
     let mut out_hdr = [0u8; 16];
@@ -503,10 +503,10 @@ fn ipc_v1_cap_move_roundtrip_same_task() {
 
     let hdr = crate::ipc::header::MessageHeader::from_le_bytes(out_hdr);
     let moved_slot = hdr.src as usize;
-    let cap = ctx.tasks.bootstrap_mut().caps_mut().get(moved_slot).unwrap();
+    let cap = ctx.tasks.bootstrap().caps().get(moved_slot).unwrap();
     assert!(matches!(cap.kind, CapabilityKind::Vmo { .. }));
     // Original slot remains empty (we moved *out* of slot 3).
-    assert_eq!(ctx.tasks.bootstrap_mut().caps_mut().get(3).unwrap_err(), CapError::InvalidSlot);
+    assert_eq!(ctx.tasks.bootstrap().caps().get(3).unwrap_err(), CapError::InvalidSlot);
 }
 
 #[test]
@@ -514,7 +514,7 @@ fn ipc_v1_nonblocking_queue_empty() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(0, Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::RECV })
             .unwrap();
     }
@@ -544,7 +544,7 @@ fn ipc_v1_nonblocking_queue_full() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(0, Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND })
             .unwrap();
     }
@@ -572,7 +572,7 @@ fn spawn_and_transfer_syscalls() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -583,7 +583,7 @@ fn spawn_and_transfer_syscalls() {
     let mut as_manager = AddressSpaceManager::new();
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
     let timer = crate::hal::platform::Machine::new();
     let mut ctx =
         Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, timer.timer());
@@ -636,7 +636,7 @@ fn cap_transfer_rejects_invalid_rights_mask() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -668,7 +668,7 @@ fn cap_close_is_local_drop_only() {
     let mut tasks = TaskTable::new();
     // Seed caps before building a Context (which mutably borrows the task table).
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability {
@@ -714,7 +714,7 @@ fn endpoint_close_denied_without_manage() {
     let mut tasks = TaskTable::new();
     // Seed caps before building a Context (which mutably borrows the task table).
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         // Slot 0: endpoint cap WITHOUT MANAGE (attempting endpoint_close should be denied).
         caps.set(
             0,
@@ -760,7 +760,7 @@ fn endpoint_close_allowed_with_manage_closes_globally() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         // Slot 0: MANAGE authority to close.
         caps.set(
             0,
@@ -808,7 +808,7 @@ fn cap_transfer_rejects_manage_right() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability {
@@ -843,7 +843,7 @@ fn cap_transfer_allows_manage_for_endpoint_factory() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(0, Capability { kind: CapabilityKind::EndpointFactory, rights: Rights::MANAGE })
             .unwrap();
     }
@@ -870,7 +870,7 @@ fn cap_clone_duplicates_local_cap() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             3,
             Capability {
@@ -892,11 +892,11 @@ fn cap_clone_duplicates_local_cap() {
         .unwrap();
     assert_ne!(new_slot, 3);
     assert!(matches!(
-        ctx.tasks.bootstrap_mut().caps_mut().get(3).unwrap().kind,
+        ctx.tasks.bootstrap().caps().get(3).unwrap().kind,
         CapabilityKind::Vmo { .. }
     ));
     assert!(matches!(
-        ctx.tasks.bootstrap_mut().caps_mut().get(new_slot as usize).unwrap().kind,
+        ctx.tasks.bootstrap().caps().get(new_slot as usize).unwrap().kind,
         CapabilityKind::Vmo { .. }
     ));
 }
@@ -907,7 +907,7 @@ fn cap_transfer_rejects_endpoint_factory_distribution_from_non_bootstrap() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -973,7 +973,7 @@ fn ipc_endpoint_create_for_denies_non_parent_owner() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         // Seed bootstrap endpoint for spawn syscall.
         caps.set(
             0,
@@ -1050,7 +1050,7 @@ fn endpoint_create_is_init_lite_only() {
     let mut scheduler = Scheduler::new();
     let mut tasks = TaskTable::new();
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             0,
             Capability { kind: CapabilityKind::Endpoint(0), rights: Rights::SEND | Rights::RECV },
@@ -1144,8 +1144,8 @@ fn test_reject_qos_set_unauthorized_other_pid_even_with_factory_cap() {
     let timer = MockTimer::default();
     let target = tasks.selftest_create_dummy_task(task::Pid::KERNEL, &mut scheduler);
     tasks
-        .bootstrap_mut()
-        .caps_mut()
+        .bootstrap()
+        .caps()
         .set(1, Capability { kind: CapabilityKind::EndpointFactory, rights: Rights::MANAGE })
         .unwrap();
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
@@ -1208,7 +1208,7 @@ fn qos_set_other_pid_via_privileged_path_ok() {
     let timer = MockTimer::default();
     let target = tasks.selftest_create_dummy_task(task::Pid::KERNEL, &mut scheduler);
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
-    ctx.tasks.current_task_mut().set_service_id(service_id_from_name(b"execd"));
+    ctx.tasks.current_task().set_service_id(service_id_from_name(b"execd"));
 
     let args =
         Args::new([TASK_QOS_OP_SET, target.as_index(), QosClass::Interactive as usize, 0, 0, 0]);
@@ -1224,7 +1224,7 @@ fn qos_self_escalation_via_policyd_path_ok() {
     let mut as_manager = AddressSpaceManager::new();
     let timer = MockTimer::default();
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
-    ctx.tasks.current_task_mut().set_service_id(service_id_from_name(b"policyd"));
+    ctx.tasks.current_task().set_service_id(service_id_from_name(b"policyd"));
 
     let self_pid = ctx.tasks.current_pid();
     let down =
@@ -1258,7 +1258,7 @@ fn test_reject_mmio_no_cap() {
     // The task has an address space but no MMIO capability.
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
@@ -1284,7 +1284,7 @@ fn test_reject_mmio_wrong_cap_kind() {
 
     // Set up an Endpoint capability in slot 48 (wrong kind for MMIO).
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -1297,7 +1297,7 @@ fn test_reject_mmio_wrong_cap_kind() {
 
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
@@ -1325,7 +1325,7 @@ fn test_reject_mmio_outside_window() {
     const MMIO_BASE: usize = 0x4000_0000;
     const MMIO_LEN: usize = 0x2000; // 2 pages
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -1338,7 +1338,7 @@ fn test_reject_mmio_outside_window() {
 
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
@@ -1371,7 +1371,7 @@ fn test_reject_mmio_insufficient_rights() {
     const MMIO_BASE: usize = 0x4000_0000;
     const MMIO_LEN: usize = 0x2000;
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -1384,7 +1384,7 @@ fn test_reject_mmio_insufficient_rights() {
 
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
@@ -1412,7 +1412,7 @@ fn test_reject_mmio_exec() {
     const MMIO_BASE: usize = 0x4000_0000;
     const MMIO_LEN: usize = 0x1000;
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -1425,7 +1425,7 @@ fn test_reject_mmio_exec() {
 
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
@@ -1458,7 +1458,7 @@ fn test_reject_mmio_unaligned_len() {
     const MMIO_BASE: usize = 0x4000_0000;
     const MMIO_LEN: usize = 0x1000;
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -1471,7 +1471,7 @@ fn test_reject_mmio_unaligned_len() {
 
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
@@ -1496,7 +1496,7 @@ fn test_reject_mmio_unaligned_offset() {
     const MMIO_BASE: usize = 0x4000_0000;
     const MMIO_LEN: usize = 0x2000;
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -1509,7 +1509,7 @@ fn test_reject_mmio_unaligned_offset() {
 
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();
@@ -1536,7 +1536,7 @@ fn test_mmio_auto_maps_are_distinct() {
     const MMIO_BASE: usize = 0x4000_0000;
     const MMIO_LEN: usize = 0x2000;
     {
-        let caps = tasks.bootstrap_mut().caps_mut();
+        let caps = tasks.bootstrap().caps();
         caps.set(
             48,
             Capability {
@@ -1549,7 +1549,7 @@ fn test_mmio_auto_maps_are_distinct() {
 
     let kernel_as = as_manager.create().unwrap();
     as_manager.attach(kernel_as, task::Pid::KERNEL).unwrap();
-    tasks.bootstrap_mut().address_space = Some(kernel_as);
+    tasks.bootstrap().set_address_space(Some(kernel_as));
 
     let mut ctx = Context::new(&mut scheduler, &mut tasks, &mut router, &mut as_manager, &timer);
     let mut table = SyscallTable::new();

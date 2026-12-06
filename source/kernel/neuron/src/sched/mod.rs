@@ -13,7 +13,7 @@
 //! DEPENDS_ON: run_queue (the rules), sync (HartTable, RankedLock), determinism (timeslice)
 //! INVARIANTS: Bounded queue capacity + deterministic reject on saturation; timeslice
 //!   deterministic; RR per QoS; a hart's queue lock is a leaf — held for one queue operation,
-//!   never while the kernel lock or a second hart's queues are waited for
+//!   never while a second hart's queues are waited for
 //! ADR: docs/adr/0001-runtime-roles-and-boundaries.md
 
 use core::marker::PhantomData;
@@ -69,7 +69,7 @@ static RUN_QUEUES: HartTable<RankedLock<HartQueues>> =
     HartTable::new(RankedLock::new(Class::RunQueue, HartQueues::new()));
 
 /// The task each hart runs (its trap context: a user task, or PID 0 while the hart has none) —
-/// written by that hart only, at a dispatch that may hold no kernel lock (TASK-0363 P2 S3).
+/// written by that hart only, at its dispatch (TASK-0363 P2 S3).
 static RUNS: HartTable<AtomicU32> = HartTable::new(AtomicU32::new(0));
 
 /// Sizes the run queues for a machine of `harts` CPUs (`smp::size_for_machine`).
@@ -178,6 +178,7 @@ fn leave(id: u32, cpu: usize) {
     if let Some(record) = record::get(Pid::from_raw(id)) {
         record.pass(Owner::Running(cpu as u16), Owner::Free);
     }
+    class::off_space();
 }
 
 fn rejected_full(qos: QosClass) -> EnqueueOutcome {
@@ -192,10 +193,10 @@ fn rejected_full(qos: QosClass) -> EnqueueOutcome {
 /// machine sizes. Every method without a CPU argument addresses the executing CPU (tp-derived
 /// identity), so each hart schedules from its own queues with unchanged call sites; an
 /// operation on another hart's queues (a wake to the home CPU, a steal, a purge) takes that
-/// hart's lock for the one operation. The value itself still lives in the kernel lock's
-/// aggregate — its callers are the kernel lock's — and stays `!Send`/`!Sync`: what it
-/// guards is no longer the queues but the order of the callers' own steps (S2 and S3 take
-/// those off the kernel lock). The `selftest_*` APIs are thin wrappers over the same state so
+/// hart's lock for the one operation. The value itself holds only the tick length — every
+/// operation takes the queues' own locks (rank 7) — and stays `!Send`/`!Sync`: a handle is
+/// made where it is used (`Scheduler::unlocked`), never shared between harts. The
+/// `selftest_*` APIs are thin wrappers over the same state so
 /// the RFC-0021 markers keep their meaning. SMP=1: everything lands on CPU 0 with
 /// byte-identical scheduling order to the pre-SMP scheduler.
 pub struct Scheduler {
@@ -465,22 +466,14 @@ impl Scheduler {
         if cpu_idx >= RUN_QUEUES.len() {
             return EnqueueOutcome::Rejected(EnqueueRejectReason::InvalidCpu { cpu });
         }
-        // Bounded bring-up diagnostic: the first few REMOTE enqueues prove
-        // cross-CPU placement actually happens (A3/A4 evidence).
-        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-        if cpu_idx != 0 {
-            static REMOTE_ENQ_LOGGED: core::sync::atomic::AtomicUsize =
-                core::sync::atomic::AtomicUsize::new(0);
-            if REMOTE_ENQ_LOGGED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 3 {
-                log_info!(target: "smp", "KINIT: enqueue cpu{} pid={}", cpu_idx, id.as_raw());
-            }
-        }
+        // No console line here: a caller enqueues inside its thread's hold, a resume inside its
+        // process's too (the bring-up line `KINIT: enqueue cpu` cost both 74 us on the board).
         Self::push(cpu_idx, id, qos)
     }
 
     /// Runtime work stealing (A8): one bounded steal for the executing hart when its own
-    /// queues are empty — under the queue locks alone, so the idle loop calls it without the
-    /// kernel lock (TASK-0330 P4). On success the task is this hart's running task, as after
+    /// queues are empty — under the queue locks alone, so the idle loop calls it holding no
+    /// other lock (TASK-0330 P4). On success the task is this hart's running task, as after
     /// `pick_here`, and the hart its home (an explicit migration: its device lines follow,
     /// RFC-0118). Victims are scanned in ascending order; the QoS ceiling is respected.
     ///
@@ -588,7 +581,7 @@ impl Default for Scheduler {
     }
 }
 
-mod class;
+pub(crate) mod class;
 pub mod loan;
 pub mod meter;
 pub(crate) mod ready;

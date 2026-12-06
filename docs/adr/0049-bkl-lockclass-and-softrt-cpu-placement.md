@@ -5,6 +5,10 @@
 Accepted (2026-07-17). Implemented and boot-proven; gated by
 `KSELFTEST: bkl budget ok` in the SMP profile.
 
+Superseded in its lock by RFC-0102 and ADR-0104 (2026-12-05, TASK-0330 P10): the kernel lock,
+CPU 0's right of way at it and `KSELFTEST: bkl budget ok` are deleted. The lock-free class (a
+syscall that takes no lock) and the phased class (work done outside every lock) remain as rules.
+
 ## Context
 
 With real parallel harts (MTTCG), the v1 BKL serialized EVERY syscall: the

@@ -57,3 +57,9 @@ mod tests;
 pub mod usage;
 pub mod user_copy;
 pub mod vmo;
+
+/// Sizes the memory layer's per-hart state for a machine of `harts` CPUs (the boot hart, before a
+/// secondary starts): the frame magazines and the page codec's working memory.
+pub fn size(harts: usize) -> Result<(), crate::sync::hart_table::SizeError> {
+    frame_pool::size(harts).and_then(|()| vmo::squeeze::size(harts))
+}

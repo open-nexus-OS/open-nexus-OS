@@ -18,6 +18,15 @@
 use super::*;
 use crate::run_queue::order::Turn;
 
+/// This hart gives its running task up: it leaves that task's address space in the hold that
+/// makes the task another hart's to take, kill and reap (`mm::hart_spaces`) — under the kernel
+/// lock as without it, since an exit and a kill take none (TASK-0330 P10). The paths off the
+/// lock hand `enter_kernel_space` in themselves (`trap::leave`).
+pub(crate) fn off_space() {
+    #[cfg(target_os = "none")]
+    crate::hart_spaces::enter_kernel_space();
+}
+
 impl Scheduler {
     /// The running task gives way and the next runs, in one queue operation: one charge, one
     /// round of the hart's lock, the pick made on the queue the requeue left. `behind_all`: a
@@ -125,7 +134,11 @@ impl Scheduler {
                 return None;
             }
             hand(old.id, Owner::Queued(cur as u16));
-            let new = q.pick()?;
+            let new = q.pick();
+            if new.is_none_or(|new| new.id != old.id) {
+                off_space();
+            }
+            let new = new?;
             hand(new.id, Owner::Running(cur as u16));
             Some(new)
         })

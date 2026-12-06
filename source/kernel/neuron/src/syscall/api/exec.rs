@@ -4,8 +4,8 @@
 //! CONTEXT: the kernel's ONE loader (ADR-0080, TASK-0333 6c-1b): `exec_vmo` makes a process from
 //! a SEALED image object. Its read-only and executable segments are mapped from the image's own
 //! frames — the same frames in every process that runs it — a writable segment's file pages are
-//! copied into frames the process owns (staged into the `CopyPlan`, run in phase B with the
-//! kernel lock dropped), its `.bss` and the stack are lazy objects (ADR-0077). The
+//! copied into frames the process owns (staged into the `CopyPlan`, run after the mapping step
+//! with no lock held), its `.bss` and the stack are lazy objects (ADR-0077). The
 //! pointer-and-length loaders (syscalls 13 and 17) are deleted and their numbers retired.
 //! `load_image` is the mapping half, shared with the kernel's boot proof
 //! (`selftest/exec_image.rs`); `exec_vmo_phase_a` adds the task half (stack, meta/info pages,
@@ -19,6 +19,9 @@
 
 use super::exec_image::{alloc_image, alloc_zeroed_page, map_blocks, map_lazy_fixed, plan_payload};
 use super::*;
+
+/// A service name's bytes at most.
+const MAX_NAME_LEN: usize = 64;
 
 /// `(vmo_slot, stack_pages, global_pointer, name_ptr, name_len)` — the Decode→Check→Execute
 /// discipline.
@@ -57,7 +60,6 @@ impl ExecVmoArgsTyped {
     #[inline]
     fn check(&self, ctx: &mut Context<'_>) -> Result<(), Error> {
         if self.name_len != 0 {
-            const MAX_NAME_LEN: usize = 64;
             if self.name_len > MAX_NAME_LEN {
                 return Err(AddressSpaceError::InvalidArgs.into());
             }
@@ -67,9 +69,9 @@ impl ExecVmoArgsTyped {
     }
 }
 
-/// P2 phased exec: byte-moving work STAGED under the BKL and executed with
-/// the BKL dropped (the target task is spawned suspended and its pages are
-/// unreachable until the caller resumes it AFTER this syscall returns).
+/// Exec in two steps: byte-moving work STAGED while the mapping step takes each object's lock
+/// for its step, and executed with no lock held (the target task is spawned suspended and its
+/// pages are unreachable until the caller resumes it AFTER this syscall returns).
 pub(crate) const MAX_COPY_OPS: usize = 64;
 
 #[derive(Clone, Copy)]
@@ -86,7 +88,7 @@ pub(crate) struct CopyPlan {
     /// Executable pages were entered: issue `fence.i` after the run.
     pub fence_i: bool,
     /// The image's capability, held while the plan lives: the copy reads the image's frames
-    /// with the kernel lock dropped.
+    /// with no lock held.
     image: Option<super::pinned::Pinned>,
 }
 
@@ -149,7 +151,7 @@ pub(crate) struct LoadedImage {
 /// its file pages copied (planned into `plan`) and its `.bss` tail lazy. On an error nothing
 /// of the image stays allocated (the caller destroys the space).
 pub(crate) fn load_image(
-    spaces: &mut crate::mm::AddressSpaceManager,
+    spaces: &crate::mm::AddressSpaceManager,
     as_handle: crate::mm::AsHandle,
     vmo: u32,
     plan: &mut CopyPlan,
@@ -241,10 +243,9 @@ pub(crate) fn load_image(
                     return Err(invalid());
                 }
                 let runs = vmo_runs_in(vmo, p_offset, file_pages)?;
-                let mut space = spaces.get(as_handle)?;
-                crate::mm::vm_ops::map_runs_at(&mut space, p_vaddr, &runs, flags, vmo, p_offset)
+                let at = (as_handle, p_vaddr);
+                crate::mm::vm_ops::map_runs_at(spaces, at, &runs, flags, vmo, p_offset)
                     .map_err(Error::from)?;
-                drop(space);
                 loaded.shared_pages += file_pages / PAGE_SIZE;
                 if flags.contains(PageFlags::EXECUTE) {
                     plan.fence_i = true;
@@ -294,7 +295,7 @@ pub(crate) fn load_image(
 /// The process's stack: `stack_pages` + 9 head pages + a boundary page, lazy (ADR-0077: a page
 /// costs a frame when the stack first reaches it); the guard above stays unmapped.
 fn map_process_stack(
-    address_spaces: &mut crate::mm::AddressSpaceManager,
+    address_spaces: &crate::mm::AddressSpaceManager,
     as_handle: crate::mm::AsHandle,
     stack_pages: usize,
 ) -> SysResult<(VirtAddr, usize)> {
@@ -321,8 +322,8 @@ fn map_process_stack(
     Ok((stack_sp, mapped_top))
 }
 
-/// `SYSCALL_EXEC_VMO` (63): the unphased fallback (the trap handler routes the live syscall
-/// through the phased path: `exec_vmo_phase_a`, then `run_copy_plan` with the BKL dropped).
+/// `SYSCALL_EXEC_VMO` (63), one handler in two steps: `exec_vmo_phase_a`, then `run_copy_plan`
+/// with no lock held.
 pub(super) fn sys_exec_vmo(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let mut plan = CopyPlan::new();
     let ret = exec_vmo_phase_a(ctx, args, &mut plan)?;
@@ -330,9 +331,9 @@ pub(super) fn sys_exec_vmo(ctx: &mut Context<'_>, args: &Args) -> SysResult<usiz
     Ok(ret)
 }
 
-/// Phase A of `exec_vmo` (BKL held): the capability gate, the image mapped, the stack, the
-/// per-service meta page (the name) and the bootstrap info page, the task spawned Suspended
-/// with its kernel-derived identity and born-at-class QoS. The byte moves are staged in `plan`.
+/// Phase A of `exec_vmo` (each object's lock for its step): the capability gate, the image
+/// mapped, the stack, the per-service meta page (the name) and the bootstrap info page, the
+/// task spawned Suspended (kernel-derived identity, born-at-class QoS); moves staged in `plan`.
 pub(crate) fn exec_vmo_phase_a(
     ctx: &mut Context<'_>,
     args: &Args,
@@ -360,16 +361,19 @@ pub(crate) fn exec_vmo_phase_a(
         log_error!(target: "exec", "EXEC-REFUSED reason=unsealed vmo={}", vmo);
         return Err(Error::Capability(CapError::PermissionDenied));
     }
-    // SAFETY: checked in ExecVmoArgsTyped::check (the range is readable user memory).
-    let name: &[u8] = if typed.name_len == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(typed.name_ptr as *const u8, typed.name_len) }
-    };
+    // The name is copied out once, through the caller's page table: the exec is long, and a
+    // sibling thread may unmap or rewrite the page meanwhile (`check` bounded the length).
+    let mut name_buf = [0u8; MAX_NAME_LEN];
+    let name = name_buf.get_mut(..typed.name_len).ok_or(AddressSpaceError::InvalidArgs)?;
+    if !name.is_empty() {
+        super::user_copy::read_user(ctx, typed.name_ptr, name)?;
+    }
+    let name: &[u8] = name;
     let pid = spawn_sealed(ctx, vmo, typed.stack_pages, typed.global_pointer, name, plan)?;
     // ADR-0082: the parent decides at the spawn whether it may ever kill this process.
-    if let Some(task) = ctx.tasks.task_mut(pid) {
-        task.set_killable(typed.flags & EXEC_FLAG_KILLABLE != 0);
+    // Its child, born above and not started: live.
+    if let Some(task) = ctx.tasks.task(pid) {
+        let _ = task.set_killable(typed.flags & EXEC_FLAG_KILLABLE != 0);
     }
     Ok(pid.as_index())
 }
@@ -482,7 +486,7 @@ pub(crate) fn spawn_sealed(
             ctx.address_spaces,
         )?;
 
-        if let Some(t) = ctx.tasks.task_mut(pid) {
+        if let Some(t) = ctx.tasks.task(pid) {
             // Identity bound to the spawned task (kernel-derived): IPC sender attribution.
             t.set_service_id(service_id);
             // Born-at-class QoS: the display/input path Interactive, background Idle.
@@ -494,18 +498,26 @@ pub(crate) fn spawn_sealed(
         }
         // The record of the exec (ADR-0080): the pages this process shares with every other of
         // its image, the pages it copied, and how many live spaces map the image now.
-        log_info!(
-            target: "mm",
-            "KINIT: exec image (pid={} vmo={} shared_pages={} copied_pages={} mappers={})",
-            pid.as_raw(),
-            vmo,
-            shared_pages,
-            copied_pages,
-            crate::mm::vmo::mapping::spaces(vmo)
-        );
-        // Success: the frames are the task's (teardown returns them). `take` leaves the outer
-        // record empty, so the error path below cannot double-free.
-        ctx.tasks.set_image_allocs(pid, image.take());
+        static EXECS: crate::console_tx::burst::Burst = crate::console_tx::burst::Burst::new();
+        // Keyed by the image: a boot's services, each from its own, are a line each.
+        if let Some(skipped) = crate::log::admit_keyed(&EXECS, u64::from(vmo)) {
+            log_info!(
+                target: "mm",
+                "KINIT: exec image (pid={} vmo={} shared_pages={} copied_pages={} mappers={}){}",
+                pid.as_raw(),
+                vmo,
+                shared_pages,
+                copied_pages,
+                crate::mm::vmo::mapping::spaces(vmo),
+                skipped
+            );
+        }
+        // Success: the frames are the task's (teardown returns them). The hand-over leaves the
+        // outer record empty, so the error path below cannot double-free; a child that is not
+        // live takes nothing, and its frames go back here.
+        if !ctx.tasks.set_image_allocs(pid, &mut image) {
+            let _ = super::task_image::release_image(&image.take());
+        }
         Ok(pid)
     })();
 

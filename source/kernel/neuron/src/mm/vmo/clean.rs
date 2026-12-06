@@ -6,8 +6,8 @@
 //! first user). An object made for such a device carries the cache block its device needs
 //! (`set_block`, before any capability exists); a frame the kernel zeroes for it is cleaned
 //! before anyone can read it (`frame`, `range_polled`); `vmo_clean` (syscall 74) cleans what a
-//! writer drew (`plan` under the kernel lock, `run` with it dropped). `cbo.clean` writes dirty
-//! lines back and changes no memory — a frame recycled while the lock is dropped only gets a
+//! writer drew (`plan` in one hold of the object table's lock, `run` cleaning outside it). A
+//! `cbo.clean` changes no memory — a frame recycled while no lock is held only gets a
 //! redundant write-back, so no pin is needed. Frames the pool does not own (a device window)
 //! are never cleaned.
 //! OWNERS: @kernel-mm-team
@@ -44,7 +44,7 @@ pub fn block(id: VmoId) -> usize {
     with(id, |o| usize::from(o.clean_block)).unwrap_or(0)
 }
 
-/// A clean `vmo_clean` runs with the kernel lock dropped: `[offset, end)` of `id`.
+/// A clean `vmo_clean` runs outside the lock it was planned in: `[offset, end)` of `id`.
 #[derive(Clone, Copy, Debug)]
 pub struct Job {
     id: VmoId,
@@ -53,9 +53,9 @@ pub struct Job {
     block: usize,
 }
 
-/// Phase A (kernel lock held): the job for `[offset, offset + len)` of `id` — `None` when its
-/// device snoops the caches (nothing to clean). The caller checked the range against its
-/// capability; a frame the pool does not own is never cleaned (`BadLength` for a fixed object).
+/// Phase A (one hold of the object table's lock): the job for `[offset, offset + len)` of
+/// `id` — `None` when its device snoops the caches (nothing to clean). The caller checked the
+/// range against its capability; a frame the pool does not own is never cleaned (`BadLength`).
 pub fn plan(id: VmoId, offset: usize, len: usize) -> Result<Option<Job>, VmoError> {
     let end = offset.checked_add(len).ok_or(VmoError::BadLength)?;
     with(id, |o| {
@@ -68,9 +68,9 @@ pub fn plan(id: VmoId, offset: usize, len: usize) -> Result<Option<Job>, VmoErro
     .ok_or(VmoError::NoSuchObject)?
 }
 
-/// Phase B (kernel lock dropped): clean every committed frame of the job's range — a lazy page
-/// never committed holds nothing a device could read stale. `CHUNK_PAGES` pages are collected per
-/// table-lock hold, and this hart serves its shootdown mailbox between chunks.
+/// Phase B: clean every committed frame of the job's range — a lazy page never committed holds
+/// nothing a device could read stale. `CHUNK_PAGES` pages are collected per table-lock hold, the
+/// clean runs with no lock held, and this hart serves its shootdown mailbox between chunks.
 pub fn run(job: &Job) {
     let mut at = job.offset;
     let mut pieces = [(0usize, 0usize); CHUNK_PAGES];
@@ -130,7 +130,7 @@ pub(super) fn frame(pa: usize, len: usize, block: usize) {
 }
 
 /// `frame` over a long run in 64 KiB pieces with the shootdown mailbox served between them (the
-/// create's phase B, kernel lock dropped).
+/// create's phase B, no lock held).
 pub(super) fn range_polled(pa: usize, len: usize, block: usize) {
     if block == 0 {
         return;

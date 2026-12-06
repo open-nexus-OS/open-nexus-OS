@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-05 (the kernel has no kernel lock — TASK-0330 P10, RFC-0102, ADR-0104)
+
+- A task is its record: its state lives in its scheduling record, the task table is a stateless
+  facade, and a trap reaches the task its hart runs through that record. A pid names one task
+  for the life of the kernel. A process is claimed for its exit once, under its own process
+  lock, before anything of it is torn down; nothing is given to it after the claim. An order
+  (kill, freeze) is one atomic bit, run by the task's hart at its next entry into the kernel.
+  `wait` and the park on a swapped page block in two steps.
+- One syscall entry serves every user `ecall` on the ranked locks of the objects it touches —
+  a body of its own, or the syscall table's handler — and ends by returning, by leaving for the
+  scheduling loop, or by leaving the caller to execute its call again. `KERNEL_LOCK`,
+  `KernelGuard`, CPU 0's right of way, the phased trampoline and `SpinIrqLock` are deleted.
+- Markers: `KSELFTEST: bkl budget ok` and `KSELFTEST: console off lock ok` are deleted with the
+  lock; `KSELFTEST: lock budgets` is the kernel's one lock verdict (the multi-hart QEMU lanes
+  owe the line, the one-hart lanes and the board judge it — green on one hart, space 74 µs of
+  100). The `KINIT: bkl …` lines are gone;
+  `KINIT: mm faults (served= longest_us=)`, `KINIT: long call` now covers every syscall.
+  `KSELFTEST: process ctl ok` carries `for_dead=1`. `nexus_abi::sched::lock_budget_report` and
+  `lock_budget_reset` replace the `bkl_budget_*` names.
+- No hold of an address space is as long as what its caller names: a mapping is recorded
+  unsettled and written 128 leaves a hold (`vm_map`, an image's segments; a failure between
+  steps takes the region down as an unmap would, shootdown included), a squeeze copies a page
+  out under the space and encodes it with nothing held, a swap export holds the space to find
+  and copy a record, never across the cipher or the write to the pager. `VaRegion::going` is
+  `unsettled` (an unmap's region, or a map's, between two holds).
+- No lock is held across a wait for another hart any more: an exhausted ASID pool was recycled
+  behind a flush of every hart inside the registry of names. The parked names are now read
+  under the lock, the flush runs with nothing held, and exactly those names are released if no
+  other recycle came between (`mm/asid_pool.rs`, host-tested).
+- Board cycle B (`board--2026-12-06T17-25-15`, 8 harts) found what one hart never showed: at
+  every exit the growth report held each live space across the count of its objects' pages
+  (space 168 µs of 100 at the boot fence, 231 under 60 windows). A usage read now copies 16
+  regions out of a hold and counts with the space free (`usage::each_region`), a thread's space
+  is measured once at its leader, the cache-right trap prints after its hold, and a freeze or
+  thaw marks the receive endpoints without allocating inside the process lock.
+- The boot-only cycle after it (`board--2026-12-06T18-14-32`): space 31 µs at the boot fence.
+  Two holds were left, both now cut: a bring-up console line (`KINIT: enqueue cpu`) printed
+  inside the enqueue — inside a thread's and, at a resume, a process's lock (74 µs of 50) — is
+  gone; and the timer delivery, which held the timer table across every send of a tick (210 to
+  290 µs of 200 in normal use), pops and sends one timer a hold (`deadline_rule::pop_due`,
+  host-tested). The third boot (`board--2026-12-06T19-01-34`) prints `KSELFTEST: lock budgets
+  ok (harts=8 …)`: process 24, space 90, ipc 75, thread 27 µs.
+- The retired-name gate knows `KERNEL_LOCK`, `KernelGuard`, `SpinIrqLock`, `phased_syscall`
+  and the `bkl_budget_*` calls.
+- Fixed on the way: an endpoint made for a child is refused when the child died meanwhile and
+  leaves nothing behind; a squeeze and a swap export ask in every hold whether the space under
+  their handle is still the process they were called for; five raw copies from and to user
+  memory go through the checked copy.
+- `just test-all` runs the eight-hart rank-check lane (`ci-os-smp8`).
+
 ### Changed - 2026-12-01 (every kernel lock has a class; the lock classes' verdict; the trace keeps a long run's end — TASK-0330 P10, RFC-0102, RFC-0107)
 
 - The memory-object table, the frame pool, the device table, the time rights, the pressure and

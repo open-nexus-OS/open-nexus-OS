@@ -29,6 +29,7 @@ use crate::lazy::seal::KEY_LEN;
 use crate::lazy::swap as wire;
 use crate::lazy::Access;
 use crate::mm::populate::{self, FillError};
+use crate::mm::swap::{park, Park};
 use crate::mm::{pressure_endpoint, vmo, PAGE_SIZE};
 use crate::pressure;
 use crate::selftest::Context;
@@ -36,7 +37,7 @@ use crate::syscall::{
     api, Args, Error as SysError, SyscallTable, SYSCALL_MEM_PRESSURE_BIND, SYSCALL_MM_STATS,
     SYSCALL_SWAP_COMMIT, SYSCALL_SWAP_EXPORT, SYSCALL_SWAP_KEY, SYSCALL_SWAP_PAGE_IN,
 };
-use crate::task::{BlockReason, Pid, TaskState};
+use crate::task::Pid;
 
 /// The app's object: `PAGES` pages here, the first `TEXT` written with text.
 const OWN_VA: usize = 0x0010_0000;
@@ -147,7 +148,7 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
     let [rng, pager, stranger, waiter] =
         core::array::from_fn(|_| ctx.tasks.selftest_create_dummy_task(Pid::KERNEL, ctx.scheduler));
     let victim = ctx.tasks.selftest_create_dummy_task(parent, ctx.scheduler);
-    if let Some(task) = ctx.tasks.task_mut(rng) {
+    if let Some(task) = ctx.tasks.task(rng) {
         task.set_service_id(api::service_id_from_name(b"rngd"));
     }
     let reach = crate::dma_reach::DmaReach::ALL;
@@ -170,8 +171,8 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
     drop((own_first, key_first, buf_first));
     for (pid, handle) in [(app, app_as), (rng, rng_as), (pager, pager_as)] {
         ready &= ctx.address_spaces.attach(handle, pid).is_ok();
-        if let Some(task) = ctx.tasks.task_mut(pid) {
-            task.address_space = Some(handle);
+        if let Some(task) = ctx.tasks.task(pid) {
+            task.set_address_space(Some(handle));
         }
     }
     // The app's text and the key, written through committed pages.
@@ -203,7 +204,8 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
     let mut batch = crate::mm::squeeze::Batch::default();
     let mut from = 0;
     for _ in 0..8 {
-        from = crate::mm::squeeze::run(ctx.address_spaces, app_as, from, &[own], &mut batch);
+        let child = (app_as, app);
+        from = crate::mm::squeeze::run(ctx.address_spaces, child, from, &[own], &mut batch);
         if from == 0 {
             break;
         }
@@ -232,7 +234,7 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
     // The pager binds the sink; the level of the moment is drained.
     sys.tasks.set_current(pager);
     let bound = call(&table, sys, SYSCALL_MEM_PRESSURE_BIND, [SINK_SLOT, 0, 0, 0]) == Ok(0);
-    pressure_endpoint::dispatch(sys.router, sys.tasks, sys.scheduler);
+    pressure_endpoint::selftest_dispatch(sys.router);
     let leveled = heard(sys.router, sink).is_some_and(|f| pressure::decode(&f).is_some());
 
     // The key and the export refusals: a stranger's key, a stranger's export, no key yet.
@@ -289,16 +291,15 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
 
     // The park: one request however many ask.
     sys.tasks.set_current(waiter);
-    let asked = crate::mm::swap::ask(token(0), SLOT);
-    sys.tasks.block_current(BlockReason::PageIn { token: token(0) }, sys.scheduler);
+    let asked = park(waiter, token(0), SLOT, sys.tasks, sys.scheduler) == Park::Parked;
     let asked_again = crate::mm::swap::ask(token(0), SLOT);
-    pressure_endpoint::dispatch(sys.router, sys.tasks, sys.scheduler);
+    pressure_endpoint::selftest_dispatch(sys.router);
     let request = heard(sys.router, sink).and_then(|f| pressure::decode_page_in(&f));
     let once = heard(sys.router, sink).is_none();
     let parked = asked && asked_again && request == Some((token(0), SLOT)) && once;
 
     // The page-in refusals: a stranger, a stale slot, a tampered record, a replayed one.
-    let mut back = false;
+    let (mut back, mut again) = (false, false);
     let mut killed = 0usize;
     if let (Some(e0), Some(e1), Some(old1)) = (second.first(), second.get(1), first.get(1)) {
         let mut tampered = e1.sealed.clone();
@@ -333,17 +334,25 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
             && sys.tasks.task(waiter).is_some_and(|t| !t.is_blocked())
             && page_bytes(own, 0)
                 .is_some_and(|bytes| bytes.iter().enumerate().all(|(at, b)| *b == pattern(0, at)));
+        // A thread that looked before that answer and parks after it does not wait (TASK-0330
+        // P10: no kernel lock makes the look and the park one step): the page is back, its late
+        // request is taken back and the pager hears nothing.
+        sys.tasks.set_current(waiter);
+        again = park(waiter, token(0), SLOT, sys.tasks, sys.scheduler) == Park::Again
+            && sys.tasks.task(waiter).is_some_and(|t| !t.is_blocked());
+        pressure_endpoint::selftest_dispatch(sys.router);
+        again &= heard(sys.router, sink).is_none();
         // A victim parked on page 1 dies with a record that does not open.
         sys.tasks.set_current(victim);
-        let victim_asked = crate::mm::swap::ask(e1.token, SLOT + 1);
-        sys.tasks.block_current(BlockReason::PageIn { token: e1.token }, sys.scheduler);
+        let victim_asked =
+            park(victim, e1.token, SLOT + 1, sys.tasks, sys.scheduler) == Park::Parked;
         sys.tasks.set_current(pager);
-        pressure_endpoint::dispatch(sys.router, sys.tasks, sys.scheduler);
+        pressure_endpoint::selftest_dispatch(sys.router);
         let _ = heard(sys.router, sink);
         let refused = put(&tampered)
             && call(&table, sys, SYSCALL_SWAP_PAGE_IN, at_buf(e1, SLOT + 1, tampered.len()))
                 == invalid;
-        let dead = sys.tasks.task(victim).is_some_and(|t| t.state() == TaskState::Zombie);
+        let dead = sys.tasks.task(victim).is_some_and(|t| !t.is_live());
         killed = usize::from(victim_asked && refused && dead);
     }
 
@@ -351,13 +360,13 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
     sys.tasks.set_current(Pid::KERNEL);
     for (handle, pid) in [(app_as, app), (rng_as, rng), (pager_as, pager)] {
         let _ = sys.address_spaces.detach(handle, pid);
-        if let Some(task) = sys.tasks.task_mut(pid) {
-            task.address_space = None;
+        if let Some(task) = sys.tasks.task(pid) {
+            task.set_address_space(None);
         }
         let _ = sys.address_spaces.destroy(handle);
     }
     let _ = vmo::destroy(own);
-    pressure_endpoint::dispatch(sys.router, sys.tasks, sys.scheduler);
+    pressure_endpoint::selftest_dispatch(sys.router);
     let mut slots = [0u32; pressure::DROP_BATCH];
     let drop_frame = heard(sys.router, sink);
     let dropped = drop_frame.and_then(|f| pressure::decode_drops(&f, &mut slots)).unwrap_or(0);
@@ -385,6 +394,7 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
         fault_says && syscall_says,
         parked,
         back,
+        again,
         killed == 1,
         drops_right,
         cleared && unpaged && !crate::mm::swap::has_key(),
@@ -392,7 +402,7 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
     if steps.iter().all(|s| *s) {
         log_info!(
             target: "selftest",
-            "KSELFTEST: swap ok (pages={} sealed={} parked=1 back=1 killed={} dropped={} us={} reject=key,sink,nokey,stale,tampered,replayed)",
+            "KSELFTEST: swap ok (pages={} sealed={} parked=1 back=1 again=1 killed={} dropped={} us={} reject=key,sink,nokey,stale,tampered,replayed)",
             second.len(),
             sealed,
             killed,
@@ -400,7 +410,7 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
             us
         );
     } else {
-        let bits: [u8; 12] = core::array::from_fn(|i| u8::from(steps[i]));
+        let bits: [u8; 13] = core::array::from_fn(|i| u8::from(steps[i]));
         log_error!(
             target: "selftest",
             "KSELFTEST: swap FAIL (steps={:?} first={} second={} dropped={})",

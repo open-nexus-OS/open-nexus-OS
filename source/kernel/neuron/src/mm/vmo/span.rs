@@ -69,7 +69,7 @@ pub fn span(
 
 /// `[offset, offset + len)` of a lazy object as a device is told it (RFC-0100 §2, ADR-0078):
 /// every page committed first — a device cannot fault — then the pieces merged into runs, in
-/// range order. At most `MAX_NAMED_PAGES` pages at once: the commits run under the kernel lock.
+/// range order. At most `MAX_NAMED_PAGES` pages at once: the commits run inside the syscall.
 pub fn named_runs(id: VmoId, offset: usize, len: usize) -> Result<Vec<(usize, usize)>, VmoError> {
     if !crate::lazy::nameable(offset, len) {
         return Err(VmoError::BadLength);

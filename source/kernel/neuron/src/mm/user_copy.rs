@@ -1,17 +1,17 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: user memory copied without a lock (TASK-0330 P2, ADR-0102). A syscall that left
-//! the kernel lock cannot ask the address space's manager whether a range is mapped — and a
+//! CONTEXT: user memory copied without a lock (TASK-0330 P2, ADR-0102). A copy that holds no
+//! space lock cannot trust the address space's manager on whether a range is mapped — and a
 //! copy through the MMU would fault in the kernel when a thread of the same process unmaps the
 //! page on another hart. So the copy translates itself (`user_walk`, from the root the task's
 //! record names) and moves the bytes through the direct map, piece by piece, inside one
 //! stretch in which this hart acknowledges no shootdown (`tlb::NoAck`): an unmap clears,
 //! waits for every hart's acknowledgement, then frees — the frames and table pages read here
 //! stay what they were until the stretch ends. A range the walk cannot vouch for (a lazy page
-//! not yet filled, a right missing, a device window) is a `Miss`: the syscall runs again under
-//! the kernel lock, where the page is filled or the violation named. Bytes copied before a
-//! miss stay: the path under the lock copies the whole range again.
+//! not yet filled, a right missing, a device window) is a `Miss`: the syscall runs again in
+//! the syscall table's handler, where the page is filled or the violation named. Bytes copied
+//! before a miss stay: the handler copies the whole range again.
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
 //! API_STABILITY: Internal

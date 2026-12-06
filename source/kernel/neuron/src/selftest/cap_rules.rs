@@ -243,7 +243,7 @@ fn run_in_flight_release(ctx: &mut Context<'_>) {
     }
 }
 
-/// TASK-0330 P4: an endpoint dies off the kernel lock, beside the locked paths that store its
+/// TASK-0330 P4: an endpoint dies on one hart while paths on another store its
 /// id. A bind through a capability that outlived its endpoint leaves nothing that outlives the
 /// call — a timer is refused, the pressure sink refused, a waitset member dropped (each would
 /// reach the dead slot's next tenant); a child-exit binding holds the dead slot until it is

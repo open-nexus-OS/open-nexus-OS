@@ -10,6 +10,8 @@
   - RFCs: `docs/rfcs/RFC-0102-smp-lock-decomposition-lock-classes-ranks-and-budgets.md` (the classes and ranks; amended here in one point: how an object is found)
   - Related ADRs: `docs/adr/0098-the-kernel-lock-is-split-in-the-order-the-desktop-in-use-holds-it.md` (the order), `docs/adr/0100-a-queued-task-is-the-hart-s-that-takes-it-the-dispatch-takes-no-kernel-lock.md` (the record and its owner), `docs/adr/0073-an-object-dies-with-its-last-capability-a-death-is-an-event-on-an-endpoint.md` (an object's life)
 
+> **Amendment 2026-12-05 (TASK-0330 P10, ADR-0104):** the kernel lock this decision led IPC out of is deleted. The two-step block also serves `wait` (a parent on its children) and the park on a swapped page; "the locked path" a body fell back to is the syscall table's handler, on the same objects' locks.
+
 ## Context
 
 With the desktop loaded on eight harts (`board--2026-11-23T18-35-25`) the IPC syscalls take the

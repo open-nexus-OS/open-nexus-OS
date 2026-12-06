@@ -152,7 +152,7 @@ pub const SYSCALL_MM_STATS: usize = 61;
 pub const SYSCALL_IPC_RECV_V1: usize = 18;
 /// Create a new kernel IPC endpoint and return a capability slot for it (privileged; RFC-0005).
 pub const SYSCALL_IPC_ENDPOINT_CREATE: usize = 19;
-/// Drops a capability slot and judges its object (RFC-0100 §1); no kernel lock.
+/// Drops a capability slot and judges its object (RFC-0100 §1).
 pub const SYSCALL_CAP_CLOSE: usize = 20;
 /// Closes a kernel IPC endpoint referenced by a capability slot with `Rights::MANAGE`.
 pub const SYSCALL_IPC_ENDPOINT_CLOSE: usize = 21;
@@ -300,6 +300,9 @@ pub enum Error {
     /// wrong address space. Instead, handlers return `Reschedule` and the kernel performs the
     /// switch on trap exit; the same syscall is retried when the task runs again.
     Reschedule,
+    /// The caller blocked: its record is whoever wakes it's, and this hart runs it no more —
+    /// the syscall's result is written by its waker or by its re-execution (TASK-0330 P10).
+    Blocked,
     /// Task resume: target PID not found or not suspended.
     InvalidTarget,
     /// Task resume: scheduler run queue is full.

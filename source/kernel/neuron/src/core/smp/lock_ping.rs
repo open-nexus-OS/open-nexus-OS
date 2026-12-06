@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //!
-//! CONTEXT: A2 lock-ping selftest — proves `SpinIrqLock` really excludes
-//!          across live harts. Split out of `core/smp/mod.rs` (TASK-0306) so
-//!          the SMP module holds bring-up, the online mask and rescheduling,
-//!          and this holds the proof that the lock works.
+//! CONTEXT: A2 lock-ping selftest — proves the kernel's lock type (`sync::ranked`:
+//!          every lock of the kernel is one) really excludes across live harts.
+//!          Split out of `core/smp/mod.rs` (TASK-0306) so the SMP module holds
+//!          bring-up, the online mask and rescheduling, and this holds the proof
+//!          that the lock works.
 //! OWNERS: @kernel
 //! STATUS: Functional
 //! API_STABILITY: Unstable — selftest surface
-//! TEST_COVERAGE: QEMU marker ladder (`KSELFTEST: smp lock ping`)
+//! TEST_COVERAGE: QEMU marker ladder (`KSELFTEST: kernel lock contention bounded ok`)
 //! ADR: docs/rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md
 
 use super::{cpu_online, request_resched, secondaries_online, AtomicUsize, Ordering};
@@ -17,10 +18,11 @@ use super::{cpu_online, request_resched, secondaries_online, AtomicUsize, Orderi
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 use super::lrsc;
 
-// ——— A2 lock-ping selftest: proves SpinIrqLock excludes across real harts ———
+// ——— A2 lock-ping selftest: proves the ranked lock excludes across real harts ———
 
-static LOCK_PING_COUNTER: crate::sync::spin_irq::SpinIrqLock<usize> =
-    crate::sync::spin_irq::SpinIrqLock::new(0);
+/// A leaf: the ping takes it with nothing held and takes nothing under it.
+static LOCK_PING_COUNTER: crate::sync::ranked::RankedLock<usize> =
+    crate::sync::ranked::RankedLock::new(crate::sync::lock_rank::Class::Leaf, 0);
 static LOCK_PING_ROUNDS: AtomicUsize = AtomicUsize::new(0);
 static LOCK_PING_ACKS: AtomicUsize = AtomicUsize::new(0);
 

@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/sched, source/kernel/neuron/src/task/wake.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/libs/nexus-sched/src/time_right.rs]
 contracts: [RFC-0120, RFC-0021, ADR-0052, ADR-0096, ADR-0101]
-verified: 2026-11-30
+verified: 2026-12-06
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -54,7 +54,7 @@ their shares, 1–1000), and nothing starves. Rules that follow:
   earns one turn at most.
 - A `yield` goes behind every queued task; a tick or a preempting wake keeps the virtual time.
 - Reserved time counts against the fair share: a holder gets the larger of the two.
-- Every timer interrupt of a user task asks the order again, without the kernel lock: the task
+- Every timer interrupt of a user task asks the order again: the task
   goes back into the order and runs on only if the order's own pick would hand it back
   (`HartQueues::requeue_unless_first`, `Scheduler::tick_give_up`, one metered hold); given up,
   its frame is in its record before that hold and its hart leaves its space inside it
@@ -105,8 +105,8 @@ ok`, `…_forged_slot ok`, `…_beyond_held ok`, `…_bind_other_task ok`, `…_
 syscall's refusals. `KSELFTEST: test_reject_an_app_claims_more_than_app_host_holds ok
 (held_ppm= grain_ppm= stranger=1 more=2 finer=3)` — a right handed down by a holder that is not
 init: its child binds and derives no more than it holds and nothing finer than the grain, a
-stranger is handed nothing, the parent's revoke ends it. No marker states a guarantee while kernel paths wait for the kernel lock
-(RFC-0120, G1).
+stranger is handed nothing, the parent's revoke ends it. No marker states a guarantee yet: the kernel paths' waits are bounded per lock class since
+the kernel lock is gone (`KSELFTEST: lock budgets`), the guarantee's own proof is RFC-0120, G1.
 
 ## Records
 
@@ -125,7 +125,7 @@ spreads. Marker: `KSELFTEST: sched spread ok`.
 
 A steal (`run_queue::steal`, `Scheduler::steal_here`) takes at most one task per look, never
 above the thief's class nor against affinity; a task the thief may not run is parked at the
-front of its home hart's queue (ADR-0052). It takes no kernel lock (ADR-0100): the thief holds
+front of its home hart's queue (ADR-0052). The thief holds (ADR-0100)
 its own queues, tries its victim's, and the task arrives as its running task in that hold. Markers: `KSELFTEST: work stealing ok`, `steal park ok`,
 `test_reject_steal_above_bound ok`, `test_reject_steal_higher_qos ok`.
 

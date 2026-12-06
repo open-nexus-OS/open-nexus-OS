@@ -28,10 +28,13 @@ pub(super) fn sys_mm_stats(ctx: &mut Context<'_>, args: &Args) -> SysResult<usiz
     stats.fences = ctx.fences.len() as u64;
     // RFC-0100 §4: what a purge may take from this caller now, and what purges took since boot.
     let pid = ctx.tasks.current_pid();
+    // The caller's object names are copied out of its table first: the walk below is one
+    // short hold of the object table per name, under no process lock (TASK-0330 P10).
+    let mut own_objects = alloc::vec::Vec::new();
     if let Some(caps) = ctx.tasks.caps_of(pid) {
-        stats.own_purgeable_bytes =
-            crate::mm::vmo::purge::unlocked_bytes_named(|id| caps.vmo_ref_count(id) > 0);
+        caps.vmo_ids(&mut own_objects);
     }
+    stats.own_purgeable_bytes = crate::mm::vmo::purge::unlocked_bytes(&own_objects);
     stats.purged_pages = crate::mm::vmo::purge::purged_pages();
     // RFC-0100 §5 (ADR-0087): what the stores hold now, and what came back since boot.
     let (squeezed, store_bytes, store_frames) = crate::mm::vmo::squeeze::stats();
@@ -44,9 +47,12 @@ pub(super) fn sys_mm_stats(ctx: &mut Context<'_>, args: &Args) -> SysResult<usiz
     stats.page_ins = crate::mm::vmo::swap::page_ins();
     stats.parked_faults = crate::mm::swap::parked();
     stats.swap_key = u64::from(crate::mm::swap::has_key());
+    // TASK-0330 P10: what a storm of exits must bring back to where it began.
+    stats.spaces = ctx.address_spaces.stats().live as u64;
+    stats.tasks = crate::sched::record::held() as u64;
     let mut record = [0u8; MM_STATS_BYTES];
     let written = stats.encode(&mut record).map_err(|_| AddressSpaceError::InvalidArgs)?;
-    // SAFETY: `out_ptr..out_ptr + MM_STATS_BYTES` was checked to be a user slice.
-    unsafe { ptr::copy_nonoverlapping(record.as_ptr(), out_ptr as *mut u8, written) };
+    // Through the caller's page table: a sibling thread may unmap the page since the check.
+    super::user_copy::write_user(ctx, out_ptr, &record[..written])?;
     Ok(written)
 }

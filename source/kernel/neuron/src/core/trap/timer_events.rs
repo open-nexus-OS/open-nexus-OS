@@ -13,9 +13,9 @@
 //! TEST_COVERAGE: `KSELFTEST: timer cap` (fire, cancel, a waitset's member), `SELFTEST: timed
 //!   coalesce ok`, the rank-check lane (QEMU); `KINIT: idle delivery` times the idle loops'
 //!   share
-//! INVARIANTS: the caller holds no ranked lock; the events are sent inside the timer table's
-//!   hold that popped them (`HartTimers::deliver`) — in a timer's order, before its
-//!   endpoint's death
+//! INVARIANTS: the caller holds no ranked lock; each event is sent inside the timer table's
+//!   hold that popped it (`HartTimers::deliver`, one timer a hold) — in a timer's order,
+//!   before its endpoint's death
 //! ADR: docs/adr/0102-a-thread-blocks-in-two-steps-and-a-waker-never-waits-ipc-leaves-the-kernel-lock.md
 
 use super::*;

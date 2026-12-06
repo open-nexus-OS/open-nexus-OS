@@ -21,13 +21,15 @@
 //!   `crate::pressure`); `KSELFTEST: swap ok (…)` on every lane and the board
 //! INVARIANTS: one key per boot, never readable and never logged; a counter seals one export
 //!   only; a parked thread's request stays queued until its page is back, gone or the pager is;
-//!   the notices are a leaf; the seal is held across a cipher call and taken before the object
-//!   table, so it has no class yet (TASK-0330 P10 S3 decides it with the page-in's park).
+//!   the notices are a leaf; no lock is held across a cipher call (the key is read with none,
+//!   a nonce is one atomic add, each call has its own buffer); a thread parks on a page in the
+//!   two steps of a block (`park`)
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
-use super::address_space::AddressSpace;
+use super::address_space::{AddressSpace, AddressSpaceManager, AsHandle};
 use super::page_table::PAGE_SIZE;
 use super::squeeze::SCAN_PAGES;
 use crate::lazy::page_index;
@@ -38,24 +40,36 @@ use crate::sched::Scheduler;
 use crate::sync::lock_rank::Class;
 use crate::sync::ranked::RankedLock;
 use crate::task::{self, BlockReason, Pid};
-use crate::va_space::VaRegion;
 
 /// An entry's bytes at most (the buffer an entry is built and a record opened in).
 const ENTRY_MAX: usize = wire::entry_len(MAX_SEALED);
 
-/// The boot's sealer, the seal's counter, and the one buffer an entry is built or a record is
-/// opened in. One export or page-in at a time (the kernel lock makes that a fact; this lock keeps
-/// the key's use in one place).
-struct Seal {
-    sealer: Option<Sealer>,
-    /// The next export's nonce: never reused within the boot (the counter only grows, across the
-    /// boot proof's key and the real one).
-    ctr: u64,
-    buf: [u8; ENTRY_MAX],
+/// The boot's sealer — the swap key, kept inside the cipher — installed once and read with no
+/// lock (null: none). A lock around it would be held across a cipher call (TASK-0330 P10: no
+/// kernel lock makes one export or page-in run at a time, and nothing has to): the key does
+/// not change while a task runs, a nonce is one atomic add ([`NONCE`]), and each call seals or
+/// opens in a buffer of its own.
+static KEY: AtomicPtr<Sealer> = AtomicPtr::new(core::ptr::null_mut());
+/// The next export's nonce: never reused within the boot (the counter only grows, across the
+/// boot proof's key and the real one).
+static NONCE: AtomicU64 = AtomicU64::new(1);
+/// Two installs look and write one at a time.
+static KEY_WRITERS: RankedLock<()> = RankedLock::new(Class::Leaf, ());
+
+/// The boot's sealer, if it has its key.
+fn sealer() -> Option<&'static Sealer> {
+    // SAFETY: null, or a sealer `install_key` leaked for the boot; only the boot proof takes
+    // one back, before any task runs (`selftest_remove_key`).
+    unsafe { KEY.load(Ordering::Acquire).as_ref() }
 }
 
-static SEAL: spin::Mutex<Seal> =
-    spin::Mutex::new(Seal { sealer: None, ctr: 1, buf: [0; ENTRY_MAX] });
+/// A buffer of [`ENTRY_MAX`] zeroes for one call, or `None`: the kernel heap has none now.
+fn entry_buf() -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(ENTRY_MAX).ok()?;
+    buf.resize(ENTRY_MAX, 0);
+    Some(buf)
+}
 
 /// Why a key was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,23 +80,34 @@ pub enum KeyError {
 
 /// Install the boot's key (the RNG service's seed, syscall 70). Once per boot.
 pub fn install_key(key: &[u8; KEY_LEN]) -> Result<(), KeyError> {
-    let mut seal = SEAL.lock();
-    if seal.sealer.is_some() {
+    if has_key() {
         return Err(KeyError::Held);
     }
-    seal.sealer = Some(Sealer::new(key));
+    // The cipher's key schedule is made before the look that decides, outside the lock.
+    let new = Box::new(Sealer::new(key));
+    let _writers = KEY_WRITERS.lock();
+    if has_key() {
+        return Err(KeyError::Held);
+    }
+    KEY.store(Box::into_raw(new), Ordering::Release);
     Ok(())
 }
 
 /// Whether the boot has its key (swap is possible).
 pub fn has_key() -> bool {
-    SEAL.lock().sealer.is_some()
+    !KEY.load(Ordering::Acquire).is_null()
 }
 
 /// The boot proof removes its own key when it is done: a key compiled into the image must never
-/// seal a real record, and the RNG service's seed must find the place free.
+/// seal a real record, and the RNG service's seed must find the place free. The boot proof
+/// alone: it runs before any task does, so no export or page-in reads the key beside it.
 pub fn selftest_remove_key() {
-    SEAL.lock().sealer = None;
+    let old = KEY.swap(core::ptr::null_mut(), Ordering::AcqRel);
+    if !old.is_null() {
+        // SAFETY: `install_key`'s box, taken out of the word above; nobody else holds it (the
+        // boot proof runs alone).
+        drop(unsafe { Box::from_raw(old) });
+    }
 }
 
 /// Why an export was refused.
@@ -94,6 +119,8 @@ pub enum ExportError {
     Short,
     /// The pager's buffer refused a write.
     Fault,
+    /// The kernel heap has no buffer for an entry now.
+    NoMemory,
 }
 
 /// What one export batch did.
@@ -107,12 +134,17 @@ pub struct Exported {
     pub next: usize,
 }
 
-/// One export batch from `from_va` over the lazy regions of `space` whose object `allowed`
-/// names: every record that is not swapped is sealed under a fresh counter and handed to `emit`
-/// as one entry at its offset in the pager's buffer of `buf_len` bytes (the header is the
-/// caller's, written last). At most `EXPORT_BATCH` records and `SCAN_PAGES` page words a batch.
+/// One export batch from `from_va` over the lazy regions of the space `handle` — `pid`'s —
+/// whose object `allowed` names: every record that is not swapped is sealed under a fresh
+/// counter and handed to `emit` as one entry at its offset in the pager's buffer of `buf_len`
+/// bytes (the header is the caller's, written last). At most `EXPORT_BATCH` records and
+/// `SCAN_PAGES` page words a batch. The space is held to find a record and copy it out
+/// ([`look`]), never across the cipher or the write to the pager (TASK-0330 P10: a batch in
+/// one hold was 2-4 ms on the counted lanes). A space that is gone, or another's, ends the
+/// walk.
 pub fn export(
-    space: &AddressSpace,
+    spaces: &AddressSpaceManager,
+    (handle, pid): (AsHandle, Pid),
     from_va: usize,
     allowed: &[u32],
     buf_len: usize,
@@ -121,56 +153,104 @@ pub fn export(
     if buf_len < wire::EXPORT_MIN_BUF {
         return Err(ExportError::Short);
     }
-    let mut seal = SEAL.lock();
-    let Seal { sealer, ctr, buf } = &mut *seal;
-    let sealer = sealer.as_ref().ok_or(ExportError::NoKey)?;
-    let regions: Vec<VaRegion> = space
-        .va_space()
-        .regions()
-        .iter()
-        .filter(|r| r.lazy && allowed.contains(&r.vmo) && r.va + r.len > from_va)
-        .copied()
-        .collect();
-    let mut done = Exported { records: 0, bytes: wire::EXPORT_HEADER, next: 0 };
+    let sealer = sealer().ok_or(ExportError::NoKey)?;
+    let mut buf = entry_buf().ok_or(ExportError::NoMemory)?;
+    let mut done = Exported { records: 0, bytes: wire::EXPORT_HEADER, next: from_va };
     let mut scanned = 0usize;
-    'walk: for region in &regions {
+    while (done.records as usize) < wire::EXPORT_BATCH
+        && buf_len - done.bytes >= ENTRY_MAX
+        && scanned < SCAN_PAGES
+    {
+        let found = match spaces.get(handle).ok().filter(|space| space.owned_by(pid)) {
+            Some(space) => {
+                let scan = (SCAN_PAGES - scanned).min(STEP_SCAN);
+                look(&space, done.next, allowed, scan, &mut buf[wire::ENTRY_HEAD..])
+            }
+            None => Look { record: None, next: 0, scanned: 0 },
+        };
+        (done.next, scanned) = (found.next, scanned + found.scanned);
+        let Some(record) = found.record else {
+            if done.next == 0 {
+                break;
+            }
+            continue;
+        };
+        // Nothing held from here: the page is exported under its counter, and what follows
+        // needs the copied block alone — a page whose object died meanwhile, or was touched,
+        // is refused at the commit by that counter. A failed seal or write leaves the page
+        // exported; the next export supersedes it.
+        let body = &mut buf[wire::ENTRY_HEAD..];
+        let Ok(sealed) = sealer.seal(record.nonce, record.vmo, record.page, body, record.len)
+        else {
+            continue;
+        };
+        let token = wire::token(record.vmo, record.page);
+        let Some(bytes) = wire::finish_entry(&mut buf[..], token, record.nonce, sealed) else {
+            continue;
+        };
+        if !emit(done.bytes, &buf[..bytes]) {
+            return Err(ExportError::Fault);
+        }
+        done.records += 1;
+        done.bytes += bytes;
+    }
+    Ok(done)
+}
+
+/// A record one look exported: its block is in the caller's entry body.
+struct Record {
+    vmo: u32,
+    page: u32,
+    nonce: u64,
+    len: usize,
+}
+
+/// What one hold of the space found.
+struct Look {
+    record: Option<Record>,
+    /// Where the next look starts; 0: the walk reached the end.
+    next: usize,
+    scanned: usize,
+}
+
+/// Page words one hold scans at most.
+const STEP_SCAN: usize = 64;
+
+/// One hold's part of [`export`]: the first record at or after `from_va` in the regions
+/// `allowed` names, within `scan` page words — its block copied into `body`, its page exported
+/// under a fresh counter. The space is held, so every region read here names a live object.
+/// The counter is taken before the look and consumed whatever follows — a page that had no
+/// record to export too — so no two seals ever share a nonce.
+fn look(
+    space: &AddressSpace,
+    from_va: usize,
+    allowed: &[u32],
+    scan: usize,
+    body: &mut [u8],
+) -> Look {
+    let mut scanned = 0usize;
+    let regions =
+        space.va_space().regions().iter().filter(|r| {
+            r.lazy && !r.unsettled && allowed.contains(&r.vmo) && r.va + r.len > from_va
+        });
+    for region in regions {
         let mut va = from_va.max(region.va);
         while va < region.va + region.len {
-            let full = done.records as usize == wire::EXPORT_BATCH
-                || buf_len - done.bytes < ENTRY_MAX
-                || scanned == SCAN_PAGES;
-            if full {
-                done.next = va;
-                break 'walk;
+            if scanned == scan {
+                return Look { record: None, next: va, scanned };
             }
             scanned += 1;
             let index = page_index(region.va, region.offset, va);
             va += PAGE_SIZE;
             let Ok(page) = u32::try_from(index) else { continue };
-            // The record's block into the entry's body, the page exported under this counter;
-            // sealed here, with the object table's lock dropped.
-            let body = &mut buf[wire::ENTRY_HEAD..];
-            let nonce = *ctr;
-            let Some(len) = super::vmo::swap::export(region.vmo, index, nonce, body) else {
-                continue;
-            };
-            // The counter is the page's from here on — consumed whatever follows, so no two
-            // seals ever share a nonce. A failed seal or write leaves the page exported: the next
-            // export supersedes it.
-            *ctr += 1;
-            let Ok(sealed) = sealer.seal(nonce, region.vmo, page, body, len) else { continue };
-            let token = wire::token(region.vmo, page);
-            let Some(bytes) = wire::finish_entry(&mut buf[..], token, nonce, sealed) else {
-                continue;
-            };
-            if !emit(done.bytes, &buf[..bytes]) {
-                return Err(ExportError::Fault);
+            let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
+            if let Some(len) = super::vmo::swap::export(region.vmo, index, nonce, body) {
+                let record = Record { vmo: region.vmo, page, nonce, len };
+                return Look { record: Some(record), next: va, scanned };
             }
-            done.records += 1;
-            done.bytes += bytes;
         }
     }
-    Ok(done)
+    Look { record: None, next: 0, scanned }
 }
 
 /// Why a page-in did not bring the page back.
@@ -207,9 +287,8 @@ pub fn page_in(
     if !(TAG_LEN..=MAX_SEALED).contains(&len) {
         return Err(PageInError::Forged);
     }
-    let mut seal = SEAL.lock();
-    let Seal { sealer, buf, .. } = &mut *seal;
-    let sealer = sealer.as_ref().ok_or(PageInError::NoKey)?;
+    let sealer = sealer().ok_or(PageInError::NoKey)?;
+    let mut buf = entry_buf().ok_or(PageInError::Exhausted)?;
     if !fill(&mut buf[..len]) {
         return Err(PageInError::Fault);
     }
@@ -244,31 +323,74 @@ static NOTICES: RankedLock<Notices> = RankedLock::new(
     Notices { requests: Vec::new(), drops: Vec::new(), wake: Vec::new() },
 );
 
-/// Something waits for a delivery.
-static PENDING: AtomicBool = AtomicBool::new(false);
+/// Something waits for a delivery (0 or 1; a word, so its swap is one atomic instruction).
+static PENDING: AtomicU32 = AtomicU32::new(0);
 /// Threads parked on a swapped page since boot (`MmStats::parked_faults`).
 static PARKED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a thread that touched swapped page `token` (in the pager's `slot`) may park: the
 /// pager is asked once per page. `false`: no pager holds the sink — the page cannot come back.
+/// The request goes out with the asking hart's next delivery (`pressure_endpoint::dispatch`).
 pub fn ask(token: u64, slot: u32) -> bool {
     if super::pressure_endpoint::binding().is_none() {
         return false;
     }
-    let first = {
-        let mut notices = NOTICES.lock();
-        let first = !notices.requests.iter().any(|r| r.token == token);
-        if first {
-            notices.requests.push(Request { token, slot, sent: false });
-            PENDING.store(true, Ordering::Release);
-        }
-        first
-    };
-    if first {
-        super::pressure_endpoint::kick();
+    let mut notices = NOTICES.lock();
+    if !notices.requests.iter().any(|r| r.token == token) {
+        notices.requests.push(Request { token, slot, sent: false });
+        PENDING.store(1, Ordering::SeqCst);
     }
+    drop(notices);
     PARKED.fetch_add(1, Ordering::Relaxed);
     true
+}
+
+/// What became of a thread that found its page swapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Park {
+    /// It is blocked: the pager's answer wakes it, and it touches the page again.
+    Parked,
+    /// It runs on and touches the page again: the page moved on since it looked (it is back,
+    /// or gone with its object), or its answer came while it was parking.
+    Again,
+    /// No pager holds the sink: the page cannot come back.
+    NoPager,
+}
+
+/// Parks the running thread `pid` on swapped page `token` (in the pager's `slot`), in the two
+/// steps of a block (ADR-0102) — no kernel lock makes ask-then-block one step (TASK-0330 P10).
+/// Its saved frame is complete before this: blocked, another hart may take it.
+///
+/// Prepared first: from then on the pager's answer finds the thread (`wake_parked` reads a wait
+/// that is only prepared) and its commit runs on. Then the ask, then the look that decides: an
+/// answer before that look left the page not swapped as the thread saw it — it does not wait;
+/// an answer after it finds the request and the thread. The request such a late ask may have
+/// queued names a slot the pager no longer holds for the page, and the pager answers only what
+/// it holds: the request is taken back, and who parked on it meanwhile looks again.
+pub fn park(
+    pid: Pid,
+    token: u64,
+    slot: u32,
+    tasks: &mut task::TaskTable,
+    scheduler: &mut Scheduler,
+) -> Park {
+    task::wake::prepare_block(pid, BlockReason::PageIn { token });
+    if !ask(token, slot) {
+        task::wake::abort_block(pid);
+        return Park::NoPager;
+    }
+    let (id, page) = wire::token_parts(token);
+    let swapped = super::vmo::swap::entry(id, page as usize).is_some_and(|e| e.slot == Some(slot));
+    if !swapped {
+        task::wake::abort_block(pid);
+        NOTICES.lock().requests.retain(|r| !(r.token == token && r.slot == slot));
+        wake_parked(tasks, scheduler, token);
+        return Park::Again;
+    }
+    match task::wake::commit_block(pid, scheduler, crate::sched::class::off_space) {
+        crate::sync::wait_word::Commit::Blocked => Park::Parked,
+        crate::sync::wait_word::Commit::Woken => Park::Again,
+    }
 }
 
 /// The request for `token` is answered (the page is back, stale, or failed).
@@ -280,26 +402,19 @@ pub fn answered(token: u64) {
 /// thread parked on one of its pages is woken at the next delivery (it retries and finds its page
 /// gone — it cannot have been parked on a page of an object no space maps).
 pub fn dropped(id: u32, slots: &[u32]) {
-    let waits = {
-        let mut notices = NOTICES.lock();
-        let Notices { requests, drops, wake } = &mut *notices;
-        let before = wake.len();
-        requests.retain(|r| {
-            let gone = wire::token_parts(r.token).0 == id;
-            if gone {
-                wake.push(r.token);
-            }
-            !gone
-        });
-        drops.extend_from_slice(slots);
-        let waits = !slots.is_empty() || wake.len() != before;
-        if waits {
-            PENDING.store(true, Ordering::Release);
+    let mut notices = NOTICES.lock();
+    let Notices { requests, drops, wake } = &mut *notices;
+    let before = wake.len();
+    requests.retain(|r| {
+        let gone = wire::token_parts(r.token).0 == id;
+        if gone {
+            wake.push(r.token);
         }
-        waits
-    };
-    if waits {
-        super::pressure_endpoint::kick();
+        !gone
+    });
+    drops.extend_from_slice(slots);
+    if !slots.is_empty() || wake.len() != before {
+        PENDING.store(1, Ordering::SeqCst);
     }
 }
 
@@ -331,19 +446,20 @@ fn next_drops(slots: &mut [u32; pressure::DROP_BATCH]) -> usize {
 
 /// Whether a notice waits for the sink.
 pub fn pending() -> bool {
-    PENDING.load(Ordering::Acquire)
+    PENDING.load(Ordering::SeqCst) != 0
 }
 
-/// Deliver what waits — called by `pressure_endpoint::dispatch` (exclusive borrows, no pool lock
-/// held). The unsent requests and the drops go to the sink frame by frame until it is full (the
-/// rest stays queued); the threads whose page went away are woken. With no sink nothing can come
-/// back: every request is dropped and its threads woken (they retry, find no pager and fail).
+/// Deliver what waits — called by `pressure_endpoint::dispatch` (one delivery at a time, no
+/// lock held). The unsent requests and the drops go to the sink frame by frame until it is full
+/// (the rest stays queued); the threads whose page went away are woken. With no sink nothing can
+/// come back: every request is dropped and its threads woken (they retry, find no pager and
+/// fail).
 pub fn deliver(
     router: &crate::ipc::Router,
     tasks: &mut task::TaskTable,
     scheduler: &mut Scheduler,
 ) {
-    if !PENDING.swap(false, Ordering::AcqRel) {
+    if PENDING.swap(0, Ordering::SeqCst) == 0 {
         return;
     }
     let endpoint = super::pressure_endpoint::binding();
@@ -381,7 +497,7 @@ pub fn deliver(
         }
         let notices = NOTICES.lock();
         if notices.requests.iter().any(|r| !r.sent) || !notices.drops.is_empty() {
-            PENDING.store(true, Ordering::Release);
+            PENDING.store(1, Ordering::SeqCst);
         }
     }
     for token in woken {
@@ -389,13 +505,13 @@ pub fn deliver(
     }
 }
 
-/// The threads parked on swapped page `token`.
+/// The threads parked on swapped page `token` — blocked, or between the two steps of that
+/// block ([`park`]): a wake of the latter is kept for its commit.
 pub fn parked_on(tasks: &task::TaskTable, token: u64) -> Vec<Pid> {
-    (0..tasks.len())
-        .map(|i| Pid::from_raw(i as u32))
-        .filter(|&pid| {
-            tasks.task(pid).is_some_and(|t| t.block_reason() == Some(BlockReason::PageIn { token }))
-        })
+    tasks
+        .all()
+        .filter(|(_, t)| t.wait_reason() == Some(BlockReason::PageIn { token }))
+        .map(|(pid, _)| pid)
         .collect()
 }
 

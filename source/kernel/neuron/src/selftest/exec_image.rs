@@ -253,9 +253,8 @@ fn run_rejects(ctx: &mut Context<'_>) {
     {
         let flags = PageFlags::VALID | PageFlags::USER | PageFlags::READ | PageFlags::WRITE;
         let runs = vmo::runs(id).unwrap_or_default();
-        let mapped = ctx.address_spaces.get(handle).ok().and_then(|mut space| {
-            vm_ops::map_runs(&mut space, &runs, flags, RegionKind::Vmo, id, 0).ok()
-        });
+        let spaces = &*ctx.address_spaces;
+        let mapped = vm_ops::map_runs(spaces, handle, &runs, flags, RegionKind::Vmo, id, 0).ok();
         // The seal itself refuses, from the object's own count of writable mappers.
         let refused = vmo::seal(id) == Err(vmo::SealError::MappedWritable) && !vmo::is_sealed(id);
         let unmapped = mapped.is_some_and(|va| {
@@ -265,10 +264,8 @@ fn run_rejects(ctx: &mut Context<'_>) {
         // Sealed, it refuses a writer: the mapping's own door (`vmo::mapping`), not a look
         // before it.
         let sealed = vmo::seal(id).is_ok();
-        let no_writer = ctx.address_spaces.get(handle).is_ok_and(|mut space| {
-            vm_ops::map_runs(&mut space, &runs, flags, RegionKind::Vmo, id, 0)
-                == Err(vm_ops::VmOpError::Object(vmo::mapping::MapRefusal::Sealed))
-        });
+        let no_writer = vm_ops::map_runs(spaces, handle, &runs, flags, RegionKind::Vmo, id, 0)
+            == Err(vm_ops::VmOpError::Object(vmo::mapping::MapRefusal::Sealed));
         steps[4] = mapped.is_some() && refused && unmapped && allowed && sealed && no_writer;
         let _ = ctx.address_spaces.destroy(handle);
         drop(first);

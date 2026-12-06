@@ -51,7 +51,7 @@ fn scratch_space(ctx: &mut Context<'_>, pid: Pid) -> bool {
     drop(first);
     recorded
         && ctx.address_spaces.attach(handle, pid).is_ok()
-        && ctx.tasks.task_mut(pid).map(|task| task.address_space = Some(handle)).is_some()
+        && ctx.tasks.task(pid).map(|task| task.set_address_space(Some(handle))).is_some()
 }
 
 fn frame(ep: u32) -> Message {

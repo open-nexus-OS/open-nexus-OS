@@ -104,9 +104,6 @@ ladder_headless=(
   # answer names leave the bytes of their scalar reference, and app-host chose its kernels.
   "SELFTEST: paint kernels ok ("
   "apphost: paint kernels ("
-  # TASK-0330 S2a: the console's serial time is off the kernel lock (the board's layer-0
-  # longest holders were the two console syscalls).
-  "KSELFTEST: console off lock ok ("
   # TASK-0333 6a (RFC-0100 §1, ADR-0073): a task's exit frees every object it owned, and a
   # child's death is one frame into the endpoint its parent bound — on four harts too.
   "KSELFTEST: task exit releases ok ("
