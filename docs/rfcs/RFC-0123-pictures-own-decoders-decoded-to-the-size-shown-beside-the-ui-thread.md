@@ -2,9 +2,10 @@
 schema: 1
 id: RFC-0123
 title: "Pictures: own decoders, decoded to the size shown beside the UI thread, tiles for zoom, the DSL's Image from a file"
-status: draft
+status: done
 owners: ["@ui"]
 created: 2026-12-06
+updated: 2026-12-07
 subsystem: ui
 tasks: [TASK-0369, TASK-0368]
 depends_on: [RFC-0122, RFC-0072, RFC-0114]

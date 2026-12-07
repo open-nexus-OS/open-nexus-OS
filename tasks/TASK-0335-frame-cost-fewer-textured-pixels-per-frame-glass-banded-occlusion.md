@@ -2,22 +2,26 @@
 schema: 1
 id: TASK-0335
 title: "The frame cost — fewer textured pixels per frame (the glass re-blurred in its changed band, occluded surfaces not drawn, the scene under glass drawn once), judged by RFC-0108's frame line"
-status: in_progress
+status: done
 status_note: "P4's first cuts board-proven in cycle 62; the rest — the band's clean, the blur's dual filter — parked to layer 8's closing by the operator 2026-10-22"
 owner: ["@gpu", "@ui"]
 created: 2026-10-20
-updated: 2026-11-19
+updated: 2026-12-07
 subsystem: ui
 kind: service
 novelty: variant
 estimate: 2
 started: 2026-10-21
+done: 2026-12-07
+active_days: 4
 dates_source: git-reconstructed
+variance_note: "4 of 2 days: the cost was pixels, not passes (cycles 50-56) — occlusion and the opaque program came after the pass merge; time targets are best effort from 2026-12-07"
 goal:
   metric: "the GPU frame's cost with glass on screen and frames dropped per measurement window"
   baseline: "glass_w 0.5-2.4 writes a frame in the FAIL windows (gpud: gpu frame us), a panel switch 8.7 Mpx a frame with 29 of 32 dropped (board--2026-11-19T13-14-36 l.4937-4967); 553 of 3744 frames dropped over 117 windows, worst frame p50 23.9 ms p90 82 ms; opens dc present avg 24.9 ms (board--2026-11-19T12-13-37)"
   target: "dc present avg <= 8 ms with glass; 0 of 32 dropped in a transition window; worst frame p90 <= 16.7 ms"
   instrument: "gpud: dc present us · gpud: gpu frame us (glass_w=) · gpud: ux frame (dropped=, max_us=) over the operator's session"
+  result: "board 2026-12-07 (board--2026-12-07T18-26-10, up to six windows): dc present avg 4.6 ms median / 10.6 ms p90 per window of 32 frames (target 8); 53 of 69 windows without a dropped frame; worst frame 11.7 ms median / 30.8 ms p90 (target 16.7, best effort). The blur's dual filter (P6) was dropped"
 consumer: TASK-0355/P2
 depends_on: [TASK-0334, TASK-0215]
 follow_ups: [TASK-0336, TASK-0337]

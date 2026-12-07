@@ -288,14 +288,16 @@ steps:
   - key: L6g
     section: L
     story: "apps draw where the GPU reads, any number of windows, and the compositor restarts under them"
-    state: active
+    state: done
+    done: 2026-12-07
     tasks: [TASK-0347, TASK-0348]
     gate: "compose copies=0 and twelve windows on the board, windowd: restarted (ghosts=N)"
   - key: L8.1
     section: L
     story: "the memory model: an owner's footprint includes its surfaces, per-app limits, no fixed process tables"
-    state: planned
-    tasks: []
+    state: done
+    done: 2026-12-07
+    tasks: [TASK-0352]
     gate: "a thirty-third app launches; a ninth app's surfaces are charged"
   - key: L8.2
     section: L
@@ -324,7 +326,8 @@ steps:
   - key: L9.2
     section: L
     story: "pictures: decoded beside the UI thread on every hart, isolated per client, and the Images app"
-    state: active
+    state: done
+    done: 2026-12-07
     tasks: [TASK-0368, TASK-0369]
     gate: "board-visual: images; a 24 MP JPEG fitted <= 300 ms"
   - key: N1

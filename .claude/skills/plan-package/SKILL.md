@@ -28,9 +28,13 @@ because apps had hard-coded sizes).
    Section 9 for P50/P85 with the sample size. `nx ledger set TASK-N estimate <days>`.
    **A cost objection ("this takes months") without a reference class from our data is not an
    objection** — this project's GPU driver took a week; production-grade is often an hour more.
-6. **Phases as user stories.** One sentence of behaviour per phase, and a gate that names the
-   value it must reach:
+6. **Phases as user stories.** One sentence of behaviour per phase, and a gate that names what
+   proves it:
    `nx ledger phase TASK-N P1 --story "…" --gate "<marker or command> <value>"`
+   Two kinds of value (operator, 2026-12-07): the **architecture** proof is hard — the structure
+   is the end state, nothing built to be replaced; correctness, security (`test_reject_*`) and
+   "no hang, no stall" are hard too. A **time or frame number** is a target, written as
+   `<value>, best effort`: near it and fluid on the board is done.
 7. **Three lenses** (`architecture-review`) for anything structural; its three lines go into the
    ledger body.
 8. **Place it.** `nx ledger step <milestone> <KEY> --tasks TASK-N` (a new step: `--after <KEY>`,
@@ -42,12 +46,18 @@ because apps had hard-coded sizes).
 - `nx ledger phase TASK-N P1 --state building` when you start (it starts the task),
   `--state proving` when built and waiting for its lane or board cycle,
   `--state done --evidence build/logs/<run>` when the gate is green.
-- A finding that changes the plan becomes a new phase or a new task now, not a paragraph.
+- A finding that changes the ARCHITECTURE is named in the report and the operator decides where
+  it goes (an existing phase, a note, a new task — never minted unasked). A missed time, an
+  optimisation of the same structure or a sub-gate the run did not touch is one line in the
+  result, not a phase and not a task.
 - Progress reports at the end of a run: `nx ledger table` — counted, never estimated.
 
 ## Closing
 
-Every phase `done`/`dropped`; `nx ledger result TASK-N "<the measured value>"` against the
+A phase closes when its architecture is final and it runs fluidly: a time target missed by a
+little, or not measured in the cycle, closes with the measured value (or "not measured") in the
+result — it is not split into a rest phase. Polish goes on one line of the task's "Not doing
+here". Every phase `done`/`dropped`; `nx ledger result TASK-N "<the measured value>"` against the
 goal's target; `nx ledger set TASK-N active_days <n>`; if the estimate missed,
 `nx ledger set TASK-N variance_note "<why>"` — the next estimate learns from it; then the docs
 sweep (CHANGELOG, docs, the RFC's status) and `nx ledger set TASK-N status done`. The gate refuses

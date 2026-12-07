@@ -2,13 +2,14 @@
 schema: 1
 id: TASK-0336
 title: "A window opens, closes and moves as ONE surface — the starting layer at the tap, the snapshot on close and drag, the dragged window on a display-controller plane, glass blurred at rest"
-status: in_progress
+status: done
 status_note: "P0–P3 built 2026-10-21, board cycles 52–53 read; the frame throttle cycle 53 found is TASK-0338's; P4 at its measurement"
 owner: ["@ui", "@gpu"]
 created: 2026-10-21
-updated: 2026-11-20
+updated: 2026-12-07
 subsystem: ui
 started: 2026-10-21
+done: 2026-12-07
 dates_source: git-reconstructed
 depends_on: [TASK-0335, TASK-0333]
 follow_ups: [TASK-0337, TASK-0335]

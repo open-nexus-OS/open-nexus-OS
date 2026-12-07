@@ -2,9 +2,10 @@
 schema: 1
 id: RFC-0122
 title: "Compute beside the frame: two tiers, job classes, a worker process per client, completion as an event"
-status: draft
+status: done
 owners: ["@runtime"]
 created: 2026-12-06
+updated: 2026-12-07
 subsystem: app-platform
 tasks: [TASK-0368, TASK-0369]
 depends_on: [RFC-0072, RFC-0111]

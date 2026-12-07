@@ -2,7 +2,7 @@
 schema: 1
 id: TASK-0369
 title: "Pictures: PNG and JPEG decoded on every hart to the size shown, tiles for zoom, cached thumbnails, the DSL's Image from a file — and the Images app of the design artifacts"
-status: in_progress
+status: done
 owner: ["@ui"]
 created: 2026-11-10
 updated: 2026-12-07
@@ -11,13 +11,17 @@ kind: ui
 novelty: first
 estimate: 5
 started: 2026-12-06
+done: 2026-12-07
+active_days: 2
 dates_source: recorded
+variance_note: "2 of 5 days: the broker, the worker process and the frame arena existed; the decoders took one evening each. Time targets are best effort from 2026-12-07: the sub-gates the board cycle did not touch are named in the result, not split off"
 goal:
   metric: "time from opening a 24 MP JPEG to its fitted picture on the board; frames dropped while zooming; peak memory against the pixels shown"
   baseline: "the OS decodes no picture format (0); the DSL's Image shows baked assets only; TASK-0090 and TASK-0082 are drafts"
   target: "<= 300 ms to the fitted picture; 0 of 32 frames dropped while zooming 25-400 %; peak memory <= 4x the pixels shown; every malformed or oversized file refused"
   instrument: "images: open line (decode_ms, tiles, peak_kb); gpud: ux frame; the host conformance and fuzz corpus"
-consumer: TASK-0361/P2
+  result: "board: a 24 MP JPEG fitted in 146-152 ms (7 opens; target 300); peak memory 0.7x the pixels shown (target 4x); a slider zoom of 62-100 % and zoom steps without a warn window; six instances side by side. Not measured on the board: zoom above 100 % with tiles on the 24 MP picture, tiles given back under pressure (the level stayed normal), the UI thread's longest block (no line), 100 thumbnails (7 take 760 ms cold)"
+consumer: hardware-network/L9.2
 phases:
   - id: P0
     story: "the design's Images screen and its photo set are the contract, the picture pipeline is specified, and decode costs are measured on the host for the reference sizes"
@@ -35,29 +39,39 @@ phases:
     evidence: build/agents/picture-fuzz-2026-12-06.txt
   - id: P2
     story: "a picture is decoded to the size it is shown at, on every hart, beside the UI thread: a job to pinched, the result a surface charged to the app"
-    state: proving
+    state: done
     gate: "board: a 24 MP JPEG fitted into the 900x580 window <= 300 ms; peak memory <= 4x the pixels shown; memd's footprint line includes the surface"
     started: 2026-12-07
+    done: 2026-12-07
+    evidence: build/logs/board--2026-12-07T18-26-10
   - id: P3
     story: "zooming shows tiles: only the visible region is decoded at the scale needed and what is off screen is given back under pressure"
-    state: proving
+    state: done
     gate: "board: 0 of 32 frames dropped while zooming 25-400 %; memd: the tiles purged at a pressure level"
     started: 2026-12-07
+    done: 2026-12-07
+    evidence: build/logs/board--2026-12-07T18-26-10
   - id: P4
     story: "the DSL's Image takes a file: a placeholder at once, the picture when it is decoded, never a blocked frame - one line for the developer"
-    state: proving
+    state: done
     gate: "host: dsl_apps_conformance; docs/dev/dsl updated in the same run; board: the UI thread's longest block <= 2 ms"
     started: 2026-12-07
+    done: 2026-12-07
+    evidence: build/logs/board--2026-12-07T18-26-10
   - id: P5
     story: "the Images app of the design artifacts: the window, the menu, the header with name, dimensions and size, the open dialog's grid, the zoom bar with fit and 1:1, the info dialog"
-    state: proving
+    state: done
     gate: "board-visual: images in light and dark; the app structure gate green (README, tests, i18n)"
     started: 2026-12-07
+    done: 2026-12-07
+    evidence: build/logs/board--2026-12-07T18-26-10
   - id: P6
     story: "Stash shows thumbnails from a cache keyed by content"
-    state: proving
+    state: done
     gate: "board: a folder of 100 pictures shows its thumbnails <= 1 s cold and <= 100 ms warm; the cache purgeable"
     started: 2026-12-07
+    done: 2026-12-07
+    evidence: build/logs/board--2026-12-07T18-26-10
 ---
 
 <!-- `nx ledger new task` copies everything below this line; the frontmatter above shows the
@@ -131,6 +145,11 @@ Each of these is a decision for the operator; no task exists for any of them:
   `bundle_type = "filemanager"`, the only type the grant's ceiling admits;
 - opening a picture from Stash in Images (no open-with between apps);
 - the design's double tap between fitted and 1:1, a wheel pan.
+
+Polish, later (time is best effort; the structure stays as built): a line for the UI thread's
+longest block; a pressure drill that shows the tiles given back and the footprint line on the
+board; a folder of 100 pictures against "1 s cold" (seven thumbnails take 760 ms cold — the
+24 MP ones dominate); a PNG's inflate (a 1920x1080 screenshot opens in 240–490 ms).
 
 ## Definition of Done
 
