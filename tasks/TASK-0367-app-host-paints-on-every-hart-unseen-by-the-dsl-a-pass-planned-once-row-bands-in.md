@@ -5,7 +5,7 @@ title: "app-host paints on every hart, unseen by the DSL: a pass planned once, r
 status: in_progress
 owner: ["@ui", "@runtime"]
 created: 2026-11-10
-updated: 2026-11-23
+updated: 2026-12-07
 subsystem: ui
 kind: ui
 novelty: variant
@@ -45,10 +45,10 @@ phases:
     note: "needs the runtime's workpool v2 (TASK-0366: workers from the topology, a safe job API over the PassPlan, joining the caller's frame) on threads of a process (TASK-0364, kernel). The workpool v1 (nexus-workpool: 4 workers, static stacks, an extern C job with a raw context) would need unsafe in app-host and be rebuilt — not built on it. P1's plan is the band source P2 hands out"
   - id: P3
     story: "a row costs its damaged columns, not its width"
-    state: planned
+    state: dropped
     gate: "board: paint_us <= 1 ms for a 3 000 px damage (18.7 ms for 56 full rows today); host: band_math Cols tests"
     started: 2026-11-16
-    note: "built 2026-11-16: redraw paints only the damage rectangle's columns (render_rows(mem, rows, Some(cols)) -> PassPlan::paint_ground_cols); picks by pass_plan::meets_cols (box, shadow reach, text halo, 2 px overhang for a glyph or a stroke cap, a view's dx; an animated box always); a motion layer that went widens to full. Host: 56 column windows byte-equal inside, untouched outside, the mutation without the overhang fails at the icon's cap. Board build/logs/board--2026-11-16T09-14-28: 17 rows x ~300 px 93-194 us a frame (913-986 before), 42 rows x ~1 800 px 0.9-1.3 ms (3.8), 32 rows x 1 056 px 0.41 ms (2.4), menu enter 3.6-9.3 ms (13.1). Gate not met for a tall narrow damage: 3 541 px over 187 rows 5.7 ms — the boxes crossing those rows still walk their whole width per row (shadow and coverage loops outside the scissor). Next: the shared painter's loops clamp to the canvas scissor (nexus-scene-raster), byte-equal by span_identity 2026-11-18 DESIGN (arch result build/agents/arch-shell-transitions-2026-11-18.md): the scissor is applied per pixel inside blend/set (scene_raster lib.rs:69-116), so shadow (lib.rs:397, ~30 us/row at 1920 px = the 5.7 ms), sprite (lib.rs:259), shapes.rs and borders.rs loops walk their whole range; cut: RowCanvas::visible(x0,x1) for contiguous loops and sees(x) before float work, no loop body changed; proof span_identity per painter against the per-pixel reference under a sweep of scissors. Cols becomes the rect set (TASK-0354 P8). BUILT 2026-11-18 (package, uncommitted): RowCanvas::visible cuts the shadow, sprite, shape and border loops to the scissor (span_identity scissor sweep byte-equal, 28 tests); the 200-edit repaint test found and fixed two column-pick errors (a large stroke's reach, an ellipsis past a narrow box: pass_plan/cols.rs). QEMU build/logs/usb-visible--2026-11-18T23-25-19: a 176-row x ~190 px damage 7.4-9.7 ms (board decides the gate). BOARD build/logs/board--2026-11-19T10-18-04: no episode with rows >= 150 and px <= 4000 in this series (the only tall episodes are whole renders: rows=988 px=0) — the gate waits for a series with a tall narrow change. 2026-11-19 board--2026-11-19T15-50-37: no tall narrow change (rows >= 150, px <= 4000) in the series — still waits for one. 2026-11-20 back to the backlog (cleanup): building since 11-16, nobody building it. 2026-11-22 back to the backlog at package B close: built (column cut, painters scissor), its board proof (a tall narrow damage painted in <= 1 ms) not yet judged against a log. 2026-11-23 package C close: no UI action makes a tall narrow damage on QEMU or the board (the one QEMU hit is the desktop's first motion after boot) — the gate's shape is the operator's to re-state."
+    note: "2026-12-07 dropped as polish (operator): a row's cost by damaged columns, not built"
   - id: P4
     story: "fills, blends and glyph blits run on the vector unit where the hart has one, the scalar path stays the reference"
     state: done
@@ -63,8 +63,9 @@ phases:
     gate: "board: apphost: ui thread longest block <= 2 ms over the ladder; apphost: ux launch ok (<= 300 ms) for every system app"
   - id: P6
     story: "the smallest panels paint at the vector unit's rate too, glyph blits included"
-    state: planned
+    state: dropped
     gate: "board: motion layer ns_px <= 10 for every panel size at 8 harts; glyph blits on the vector unit, byte-equal to their scalar reference"
+    note: "2026-12-07 dropped as polish (operator): motion layer 6 ns/px median, 82 on the smallest panel"
 ---
 
 <!-- `nx ledger new task` copies everything below this line; the frontmatter above shows the

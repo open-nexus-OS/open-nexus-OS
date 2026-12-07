@@ -2,11 +2,11 @@
 schema: 1
 id: TASK-0198
 title: "Supply-Chain hardening v2b (OS): Phase 1 device trust anchor + verifier verdict authority (lane-critical); Phase 2+ sigchain/translog/provenance enforcement + rotation"
-status: in_progress
+status: deferred
 status_note: "Phase 1 delivered 2026-08-25 as OTA-lane package 1; Phases 2+ open behind TASK-0197"
 owner: ["@security"]
 created: 2025-12-27
-updated: 2026-11-20
+updated: 2026-12-07
 subsystem: updates
 started: 2025-12-27
 dates_source: git-reconstructed

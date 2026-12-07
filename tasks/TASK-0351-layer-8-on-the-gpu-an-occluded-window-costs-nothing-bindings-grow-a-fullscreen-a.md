@@ -5,7 +5,7 @@ title: "Layer 8 on the GPU: an occluded window costs nothing, bindings grow, a f
 status: in_progress
 owner: ["@ui", "@gpu"]
 created: 2026-11-03
-updated: 2026-11-23
+updated: 2026-12-07
 subsystem: ui
 components: [gpud, windowd, nexus-gfx, app-host]
 kind: service
@@ -96,10 +96,10 @@ phases:
     evidence: "build/logs/board--2026-11-04T12-28-47: last= on gpu gate scene (last=48505/35803/12739 cycle=2026-11-03T19-13-30), gpu work (last=6), ux frame (last=174889), gpu pass sweep (last=0/0); the cycle recorded as 2026-11-04T12-28-47 in series.toml. Found: the gate line crossed the console's 256 bytes — shortened."
   - id: P9
     story: "a fullscreen opaque app goes to the display plane: windowd allocates a contiguous scanout-class surface for a window entering fullscreen, gpud flips it instead of a slot of the ring when the planner names it, the compositor's passes are 0 while it presents"
-    state: planned
+    state: dropped
     gate: "board: gpud: gpu direct scanout ok (frames= passes=0) while a fullscreen app presents; test_reject_a_flip_of_a_paged_surface"
     started: 2026-11-20
-    note: "2026-11-20 back to the backlog (operator): no consumer yet — no fullscreen opaque app draws without compositor layers (architect build/agents/arch-package-b-2026-11-20.md: P9 also needs the overlay plane for the bar strip). Revisit when such an app exists."
+    note: "2026-12-07 dropped as a later optimisation (operator): direct scanout is an added path, it replaces nothing"
   - id: P10
     story: "the emit costs what its draws write: a pass's draws are walked once per frame (the plan's wallpaper pieces and each layer's draws in order) and the emitter indexes a kept list instead of asking the plan per draw"
     state: done
@@ -126,10 +126,10 @@ phases:
     note: "board 2026-11-05T13-12-18: sweep drawn 16x16 (met); gate scene hover 3293 us against 2000 CORRECTION 2026-11-19: board--2026-11-19T15-50-37 uart.log:1121 hover_us=2838 against 2000 — red, not unjudgeable. 2026-11-20 back to the backlog (cleanup): last board gate scene hover 2831 us against the gate hover_us < 2000 — red."
   - id: P14
     story: "a window's content costs its pixels once: a scroll band whose viewport lies on an opaque pane is rastered on the pane's pixel and declared opaque (BAND_OPAQUE), so the compositor draws the slice opaque and cuts the pane, the body, the glass back and the wallpaper under it - and the pane is the design's opaque surface-pane (the artifact's token)"
-    state: planned
+    state: dropped
     gate: "host: nexus-gfx frame_window_cost an opaque slice over a pane adds no blended pixel and the pane under it is cut; app-host a band on a pane is opaque, a band touching the pane's corner or on a translucent pane is not; board: gpud: gpu work straight_px below a third of opaque_px through the typing and window windows, ux frame max_us below 40000 in every window"
     started: 2026-11-04
-    note: "board 2026-11-05T13-12-18: straight_px 0.9-1.1 of opaque_px, ux frame max 37 ms 2026-11-19 board--2026-11-19T15-50-37: straight_px/opaque_px 1.17 over the series (gate below 0.33): unchanged by the damage fix, as expected. 2026-11-20 back to the backlog (cleanup): straight_px vs opaque_px never judged against the gate since 11-04. 2026-11-23 package C close: the counter apphost: band opaque (…) is built; no band ground changed often enough on the board to print it (prints every 16 changes) — the next package reads it from a scroll-heavy block."
+    note: "2026-12-07 dropped as polish (operator): an optimisation of the same structure, not built; straight_px/opaque_px 0.71 today"
   - id: P15
     story: "A transition's frame damages the rectangle that moved, in the app and in the compositor: app-host names the animated nodes' columns (the row painter still paints whole rows; a row-only contributor widens to full width), and windowd takes a structure whose regions only moved as those regions' old and new rectangles — not the whole surface, which a sliding glass panel re-declared every frame. The motion line says what each frame cost: raster per frame and its rows, damage per present, the tokens that ran."
     state: done
@@ -176,8 +176,9 @@ phases:
     gate: "board: gpud: bindings (… of=) past 128 with more windows than 128 bindings hold, 0 binding failures"
   - id: P21
     story: "a glass-writing frame on the loaded desktop fits the GPU budget, and a fading motion group is drawn back as one run (the launcher's group run forms)"
-    state: planned
+    state: dropped
     gate: "board: glass-writing frames' GPU p50 <= 19 ms on the loaded desktop; gpud: runs (… groups=) > 0 on the launcher's fade"
+    note: "2026-12-07 dropped as polish (operator: time is best effort): GPU frame 4.6 ms median per window, worst frame 11.7 ms median / 30.7 ms p90, not split by glass"
 ---
 
 ## The ask

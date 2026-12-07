@@ -2,22 +2,26 @@
 schema: 1
 id: TASK-0354
 title: "Compositor motion: a transition stated once, moved by windowd for every shown frame; springs in closed form that keep their velocity"
-status: in_progress
+status: done
 owner: ["@ui"]
 created: 2026-11-03
-updated: 2026-11-23
+updated: 2026-12-07
 subsystem: ui
 components: [windowd, app-host, animation]
 kind: ui
 novelty: variant
 estimate: 3
 started: 2026-11-03
+done: 2026-12-07
+active_days: 9
 dates_source: recorded
+variance_note: "9 of 3 days: fifteen phases grew from three as each board cycle named the next cost (layers, groups, damage spans); from 2026-12-07 a missed frame number closes with its value instead of a new phase"
 goal:
   metric: "app-host wake-ups per frame of a Tier-2 transition; frames dropped per transition (32-frame window); closed-form spring deviation from RK4"
   baseline: "board 2026-11-03 (board--2026-11-03T19-13-30): 10.3 wake-ups per sent frame, 77 ms median from pulse to the sent frame (114 ms weighted), 24 of 32 frames dropped (median window); RK4 fixed-step springs restart on a retarget"
   target: "0 app-host wake-ups between a transition's start and end; 0 of 32 frames dropped per transition on the board; closed-form within 0.5 px of RK4; velocity continuous on a retarget"
   instrument: "apphost: hops motion (pulse>sent= ticks=) · windowd frames(moved=) line · gpud: ux frame line · host tests"
+  result: "transitions are moved by windowd for every shown frame (0 app-host wake-ups between start and end, closed-form springs within 0.5 px of RK4); board 2026-12-07: 59 of 69 frame windows without a late frame, an app launch drops 4-11 of 32 (target 0, best effort; the operator judged it fluid)"
 consumer: TASK-0353
 links:
   - label: Model
@@ -60,10 +64,12 @@ phases:
     note: "panel enters on the board without a token episode; dialog and toast enters on build/logs/usb-visible--2026-11-05T12-35-43 and in the operator's board test (the board trace ended at 300 KB, before them)"
   - id: P4
     story: "every shell transition holds the frame on the board"
-    state: planned
+    state: done
     gate: "board: panel, launcher and window open/close each 0 of 32 frames dropped, gpud: ux frame ok"
     started: 2026-11-20
-    note: "blocked on TASK-0351/P6: since P2 the frames a transition drops are the GPU passes' cost (board 2026-11-05T13-12-18: 3-12 of 32, max 19-37 ms), no app raster 2026-11-20 package A (tap at once): unblocked — TASK-0351 P6 done; cycle 4: 28 of 80 motions with exactly their frames, drops 9.0 % of windows. 2026-11-20 board--2026-11-20T15-34-30: drops 6.5 % of 143 windows (9.9 before); the launcher's see-through fade still ~35 ms a frame (architect: needs the desktop body's clear texels declared, 1b, an RFC seed, and the translucent program's cost). 2026-11-22 board--2026-11-22T11-03-14: drops 8.0 % — loaded desktop; the bare desktop's transitions nearly clean (2 slow frames). 2026-11-23 cycle 2 (board--2026-11-23T17-39-14): drops 7.4 % of 128 windows; runs inactive (planes refused, fixed). 2026-11-23 package C close (board--2026-11-23T18-35-25): drops 9.1 % of 121 windows (7.4 % in cycle 2, lighter series); the group fade that should cut the launcher's fade never formed (see TASK-0351 P19)."
+    done: 2026-12-07
+    evidence: build/logs/board--2026-12-07T18-26-10
+    note: "2026-12-07 closed best effort (operator: fluid): 59 of 69 frame windows ok on the board with up to six windows; an app launch drops 4 of 32 frames, a second instance 11 of 32"
   - id: P5
     story: "opening a motion layer paints the layer alone: a relayout names the base's rows and the layers' rows apart, so a panel's open and a modal's scrim repaint no base row"
     state: done
@@ -138,9 +144,9 @@ phases:
     note: "2026-11-19 package 'the shell moves like the design' (TASK-0354 P10+P12+P13, judged with TASK-0355 P2 on one board cycle): design digest from the artifacts first (build/agents/motion-design-digest-2026-11-19.md), then the architect. 2026-11-19 DONE: LevelBars (LOOP_LEVEL, staggered 80 ms), .press(tile|key) on the CC tiles and every OSK key, pip and band cross from outside under the tracks rounded clip, lock field shake kept. Frame-drop half: TASK-0351 P6. Rest -> P14: the floating buttons minis 40 ms (no consumer)."
   - id: P14
     story: "the transforms P10, P12 and P13 named that waited on a consumer: the floating button's 45 degrees and its minis staggered 40 ms, a segment and a tab bar's sliding indicator (kit widgets with a DSL arm first), radio and PIN marks that pop, a sheet's detents with a rubber band, a list row's swipe, the island's morph, a rail's indicator, the battery gauge's fill"
-    state: planned
+    state: dropped
     gate: "host tests per transform; board: the motion visible, none rastered per frame where the compositor can move it"
-    note: "2026-11-19 split from P10/P12/P13 (the rule: a proven phase closes, the rest is its own phase). Each item needs its consumer first: no DSL arm for Segment/TabBar/Radio/Pagination, no PIN row, no gauge fill node, chat rail one node per item."
+    note: "2026-12-07 dropped (operator): transforms without a consumer; each comes with the widget that needs it"
 ---
 
 ## The ask
