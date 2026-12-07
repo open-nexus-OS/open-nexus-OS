@@ -18,7 +18,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use nexus_sync::SpinLock;
 
-use crate::os_lite::{emit_line, finish, vmo_capacity, POOL_READY};
+use crate::os_lite::emit_line;
+use crate::os_lite::trusted::{finish, vmo_capacity, POOL_READY};
 use crate::protocol::*;
 use crate::{INET_ARENA_NODES, MAX_INET_DEPTH};
 
@@ -114,7 +115,7 @@ fn run_inet_round(
 /// run over the current redex list), read the folded number off the root.
 /// Bounded everywhere: depth-capped, arena-capped, round-capped; the inline
 /// fallback reports `workers = 0`.
-pub(crate) fn handle_inet_tree_sum(vmo: u32, depth: usize) {
+pub(crate) fn handle_inet_tree_sum(vmo: u32, depth: usize) -> Header {
     const OUT_LEN: usize = 16; // result:i64le + red_w0:u32le + red_w1:u32le
     if depth == 0 || depth > MAX_INET_DEPTH {
         emit_line("pinched: inet reject (depth)");

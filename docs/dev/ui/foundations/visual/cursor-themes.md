@@ -44,7 +44,7 @@ Rationale:
 - keep one deterministic high-contrast default for accessibility mode.
 
 Implemented (TASK-0353 P8): `windowd` renders every shape it uses — the arrow, the text beam,
-the four resize arrows and the wait ring — once per variant at build time
+the four resize arrows, the closed hand and the wait ring — once per variant at build time
 (`source/services/windowd/build_support/cursors.rs`), with the fill, stroke and shadow colours
 read from the theme's own `src/themes.txt` (`Mocu-White-Right`, `Mocu-Black-Right`). Every shape —
 the arrow included — is drawn from its upstream path the way the theme's SVGs draw it: the
@@ -54,6 +54,13 @@ upstream's `hot` point, the tip. The active
 set follows the theme (`src/cursor_assets.rs`: light → black, dark → white); a theme switch pushes
 the set into gpud's shape cache again and selects the current shape anew
 (`windowd: cursor theme (mode= set=)`). Screenshots carry the same sprite.
+
+Which shape shows is the compositor's decision. Over a window's body the app says what it means
+(`OP_SURFACE_CURSOR_HINT`, semantic ids, unknown ones rejected): `text` over a text field —
+a field that takes typed text, never any other control with a change handler — and `grabbing`
+while it moves something under the held press (a picture inside its box, a slider's thumb).
+The closed hand holds wherever the pointer goes for as long as that press is held and gives way
+to the shape under the pointer at the release; everything else is the arrow.
 
 ## HiDPI Size Policy
 

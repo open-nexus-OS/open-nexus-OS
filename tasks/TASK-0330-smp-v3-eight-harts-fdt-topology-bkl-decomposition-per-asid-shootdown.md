@@ -2,7 +2,7 @@
 schema: 1
 id: TASK-0330
 title: "SMP v3: n harts from the FDT (boot-sized per-hart state, 64-bit CpuSet ABI, MAX_CPUS deleted) + cluster topology, per-hart PLIC/IRQ affinity, the IPC router and the address spaces out of the BKL, per-ASID shootdown"
-status: in_progress
+status: done
 status_note: "recut 2026-10-06 to the end state; P0 seeded 2026-11-09 (W46), the phases after P0 are planned in the repo"
 owner: ["@kernel-team"]
 created: 2026-09-21
@@ -12,12 +12,16 @@ kind: service
 novelty: variant
 estimate: 11
 started: 2026-11-10
+done: 2026-12-06
+active_days: 14
 dates_source: recorded
+variance_note: "estimate 11, 14 active: the lock's deletion (P10) took three board cycles for holds only eight harts show (usage reads, a console line inside the enqueue, the timer table across a tick's sends); one hart on QEMU never printed them"
 goal:
   metric: "longest wait for a kernel lock on the board with 8 harts loaded; share of wall time the kernel lock is held"
   baseline: "max wait 10693 us (cpu2 behind vmo_runs) and the lock held 34 % of a 10 s window: vmo_runs 2.5 s at 1.9 ms a call, IPC 0.66 s in 121k takes, faults 0.12 s (loaded K4 series, build/logs/board--2026-11-23T18-35-25); harts=8 clusters=2 online since P1"
   target: "no kernel lock: every lock class's longest wait <= 200 us at 8 harts loaded, no syscall named as a kernel-lock holder, KSELFTEST: smp online ok harts=8 clusters=2 stays"
   instrument: "KINIT: bkl held us / bkl top sum / bkl long wait lines, then KSELFTEST: lock budgets (core/trap/lock_stats.rs, lock_share.rs)"
+  result: "no kernel lock exists (deleted, names retired); on the board at 8 harts the boot-fence verdict is KSELFTEST: lock budgets ok — longest wait for any lock 109 us (space), longest hold 90 us, stalls=0 through a 60-window stress run (board--2026-12-06T19-01-34, board--2026-12-06T17-25-15); test-all not run for P10 (operator closed on the board gate)"
 consumer: hardware-network/L8.3
 depends_on: []
 follow_ups: []
@@ -121,9 +125,11 @@ phases:
     note: "operator 2026-11-27: stopped at the time-box, QEMU probe re-baselined to 72 us (RFC-0096). CORRECTED twice on 2026-11-30: the report 'nothing big hidden' had explained only 19 of 66 us, and 'TLB flush ruled out' was invalid — the one-hart lane counts instructions (icount, 1 us = 500), it cannot see a flush. A traced call burst of the same shape (server not identified): about 33 000 instructions a round over some fifteen kernel entries and scheduler passes and about fifty lock takes; the call body took 23 locks, now 15"
   - id: P10
     story: "no kernel path takes a global lock: a process's exit, the telemetry syscall and the task table leave the kernel lock, the kernel lock and its guard are deleted, and every lock class has a budget the boot gate judges"
-    state: proving
+    state: done
     gate: "retired-name gate for KERNEL_LOCK and KernelGuard; board: KSELFTEST: lock budgets ok for every class at 8 harts; the smp8 lane part of test-all and test-all green"
     started: 2026-11-30
+    done: 2026-12-06
+    evidence: build/logs/board--2026-12-06T19-01-34
     note: "split from P4 on 2026-11-30; built whole, two board cycles, estimate P50 7 d / P85 11 d (operator 2026-11-30, design build/agents/architect-p10-kernel-lock-deletion-2026-11-30.md). Memory objects share one unranked lock (mm/vmo.rs), although P3's story says one per object: measured as class Object at 8 harts, a wait above 200 us makes the split per object part of P10. Older findings: the telemetry operation (by=48) formats its report under the lock, 21-36 ms on a two-hart boot (2026-11-11); exit (by=11) leads the holders at boot since 2026-11-27"
 ---
 

@@ -284,6 +284,12 @@ pub const TRIGGERS: &[&str] = &[
     "DragStart",
     "DragMove",
     "DragEnd",
+    // RFC-0123 §5: an `Image` showing a file. `Load` fires on it once the picture's own size
+    // is known, `Error` when the file is refused — BY NAME, by the host, beside the frame.
+    // The reducer reads `device.pictureWidth`/`pictureHeight`/`pictureActual`; a `Change` on
+    // the image says the last of them moved (its box changed size).
+    "Load",
+    "Error",
 ];
 
 /// The curated **motion token** vocabulary (docs/dev/ui/foundations/animation.md
@@ -340,6 +346,12 @@ pub const DEVICE_FIELDS: &[(&str, &[&str])] = &[
     ("dragY", &[]),
     ("dragStartX", &[]),
     ("dragStartY", &[]),
+    // RFC-0123 §5: the picture whose `Load`/`Change` is being dispatched (Int; 0 otherwise) —
+    // its own size in pixels, and the zoom (percent of its fitted size) at which one of its
+    // pixels is one pixel of the screen.
+    ("pictureWidth", &[]),
+    ("pictureHeight", &[]),
+    ("pictureActual", &[]),
 ];
 
 #[must_use]

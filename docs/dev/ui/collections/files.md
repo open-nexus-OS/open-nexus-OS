@@ -126,6 +126,20 @@ Per-type icons are live. The pipeline (contract: RFC-0073, SSOT: `resources/mime
 
 Proof marker: `stash: mime icons resolved (n=<count>)` (non-fallback icons in a real listing).
 
+## Picture thumbnails (implemented — TASK-0369, RFC-0123)
+
+A listing entry whose name is a PNG or JPEG file carries its own path in `picture` (`""` for every
+other entry). stash's rows and tiles bind both fields to one node —
+`Image { source: f.icon, file: f.picture, fit: "cover", size: 48 }` — so a picture shows its
+thumbnail and every other file its type icon. The thumbnail is read by the file service, decoded
+in the app's compute-broker worker at the lowest class and kept in the app's picture table while a
+layout names it; the row is there at once and repaints when its pixels arrive.
+
+The pseudo-path `"pictures:"` (beside `"recent:"`) lists the home's pictures alone — its root, its
+folders and the folders inside those, the bin left out; at most 16 folders are read and 64 pictures
+answered, each entry's `name` its file name and `picture` its path. The Images app's picker is
+that listing.
+
 ## Icon customization for folders
 
 We support:

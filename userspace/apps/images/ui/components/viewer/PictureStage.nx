@@ -1,0 +1,31 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The stage: the picture at `zoom` (percent of its fitted size), centred, 16 px clear of the
+// pane's edges. The image node is all there is to showing a file — it is read and decoded
+// beside the frame, repaints when its pixels arrive, shows a zoomed-in picture in tiles and
+// moves under a drag. Its triggers feed the stores: `Load` (the picture's size and 1:1),
+// `Change` (the box changed size: another 1:1), `Error` (the file is refused).
+//
+// No picture yet, or a refused one, is said in the picture's place.
+
+Component PictureStage {
+    props: {
+        zoom: Int,
+    }
+    if $state.path == "" {
+        StageNote { icon: "photo", title: @t("images.none"), body: @t("images.noneHint") }
+    } else if $state.failed == 1 {
+        StageNote { icon: "info.circle", title: @t("images.failed"), body: @t("images.failedHint") }
+    } else {
+        Stack {
+            Image { file: $state.path, zoom: $props.zoom }
+                .grow(1)
+                on Load -> dispatch(Loaded)
+                on Change -> dispatch(ZoomRefit)
+                on Error -> dispatch(Refused)
+        }
+        .padding(16)
+        .grow(1)
+    }
+}

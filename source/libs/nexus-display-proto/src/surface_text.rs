@@ -287,6 +287,10 @@ pub const OP_SURFACE_CURSOR_HINT: u8 = 25;
 pub const CURSOR_HINT_DEFAULT: u8 = 0;
 /// Cursor-hint shape: the text I-beam.
 pub const CURSOR_HINT_TEXT: u8 = 1;
+/// Cursor-hint shape: the closed hand — the surface moves something under the held press (a
+/// picture inside its box, a slider's thumb). It holds wherever the pointer goes until the
+/// surface clears it at the release.
+pub const CURSOR_HINT_GRABBING: u8 = 2;
 
 pub const SURFACE_CURSOR_HINT_FRAME_LEN: usize = HEADER_LEN + 5;
 
@@ -310,7 +314,7 @@ pub fn decode_surface_cursor_hint(frame: &[u8]) -> Option<(u32, u8)> {
         return None;
     }
     let shape = frame[8];
-    if shape > CURSOR_HINT_TEXT {
+    if shape > CURSOR_HINT_GRABBING {
         return None;
     }
     Some((u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]), shape))
@@ -327,6 +331,8 @@ mod tests {
         assert_eq!(decode_surface_cursor_hint(&f), Some((7, CURSOR_HINT_TEXT)));
         let f = encode_surface_cursor_hint(0, CURSOR_HINT_DEFAULT);
         assert_eq!(decode_surface_cursor_hint(&f), Some((0, CURSOR_HINT_DEFAULT)));
+        let f = encode_surface_cursor_hint(7, CURSOR_HINT_GRABBING);
+        assert_eq!(decode_surface_cursor_hint(&f), Some((7, CURSOR_HINT_GRABBING)));
     }
 
     #[test]
@@ -335,7 +341,7 @@ mod tests {
         // Truncation, unknown shape id, wrong op all fail closed.
         assert_eq!(decode_surface_cursor_hint(&f[..f.len() - 1]), None);
         let mut bad_shape = f;
-        bad_shape[8] = 9;
+        bad_shape[8] = CURSOR_HINT_GRABBING + 1;
         assert_eq!(decode_surface_cursor_hint(&bad_shape), None);
         let mut wrong_op = f;
         wrong_op[3] = OP_SURFACE_INPUT;

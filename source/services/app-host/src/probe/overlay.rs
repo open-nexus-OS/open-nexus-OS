@@ -65,7 +65,9 @@ impl super::DslApp {
         // A leaving layer's drop (TASK-0354 P9): its exit is over, the structure lets it go.
         // A slow frame's line once app-host is idle (TASK-0373, `hop_trace`).
         let hops = self.hop_idle_deadline();
-        [clock, transient, self.ghost_deadline_ns(), hops].into_iter().flatten().min().unwrap_or(0)
+        let pictures = self.pictures_deadline();
+        let all = [clock, transient, self.ghost_deadline_ns(), hops, pictures];
+        all.into_iter().flatten().min().unwrap_or(0)
     }
 
     /// The one-shot fired: run whichever deadline is due (both, when they coincide). Returns

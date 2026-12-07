@@ -2,19 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The look of one grid tile (design: GridTile): padding 12 8, radius 12, no
-// surface at rest, the `fill` layer when selected; the type icon over the
-// name (footnote, medium) over the size (caption, secondary).
+// surface at rest, the `fill` layer when selected; the type icon — for a
+// picture file its thumbnail (`picture`, the file's path; "" for every other
+// entry) — over the name (footnote, medium) over the size (caption, secondary).
 
 Component FileTileBody {
     props: {
         name: Str,
         size: Str,
         icon: Str,
+        picture: Str,
         active: Bool,
     }
     if $props.active {
         Stack {
-            Image { source: $props.icon, size: 48 }
+            Image { source: $props.icon, file: $props.picture, fit: "cover", size: 48 }
+                .rounded(sm)
             Text($props.name).textStyle(footnote).fontWeight(medium).fg(label).truncate(1)
             Text($props.size).textStyle(caption).fg(labelSecondary)
         }
@@ -26,7 +29,8 @@ Component FileTileBody {
         .bg(fill)
     } else {
         Stack {
-            Image { source: $props.icon, size: 48 }
+            Image { source: $props.icon, file: $props.picture, fit: "cover", size: 48 }
+                .rounded(sm)
             Text($props.name).textStyle(footnote).fontWeight(medium).fg(label).truncate(1)
             Text($props.size).textStyle(caption).fg(labelSecondary)
         }

@@ -38,6 +38,10 @@ their own stores. A selected folder's next tap dispatches `OpenDir` instead of `
 nxfs home (`FILES` capability, ceiling-gated to the `filemanager` role); `svc.settings.set` for the
 window controls (through the kit).
 
+A picture file (PNG, JPEG) shows its thumbnail in the row and the tile: the entry's `picture` field
+bound to `Image { source: f.icon, file: f.picture, fit: "cover" }` — read, decoded and kept by the
+runtime (RFC-0123); every other entry shows its type icon through the same node.
+
 ## Window
 
 `Window { style: plain, mode: freeform, resizable: true }`. Freeform on purpose: a fullscreen window
@@ -75,4 +79,5 @@ the settings rows for file extensions, folders-first and the default view need s
 does not provide yet. New window, Open, Compress, Folders first and Help are shown disabled; the chord hints in the menus
 (Ctrl+N, Ctrl+O, Del, Ctrl+H, Ctrl+,) are labels only until the window routes the chords. The breadcrumb is three
 levels deep (This PC › previous › current), not the full path. The window kit has no segmented view
-switch and no adaptive grid.
+switch and no adaptive grid. A picture's thumbnail is kept while the app runs, not
+on disk; opening a picture from here in Images is not wired (no open-with between apps yet).

@@ -11,17 +11,18 @@ Component FileTile {
         kind: Str,
         size: Str,
         icon: Str,
+        picture: Str,
         active: Bool,
         opens: Bool,
     }
     if $props.opens {
         Stack {
-            FileTileBody { name: $props.name, size: $props.size, icon: $props.icon, active: $props.active }
+            FileTileBody { name: $props.name, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active }
         }
         on Tap -> dispatch(OpenDir($props.name))
     } else {
         Stack {
-            FileTileBody { name: $props.name, size: $props.size, icon: $props.icon, active: $props.active }
+            FileTileBody { name: $props.name, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active }
         }
         on Tap -> dispatch(Pick($props.id, $props.name, $props.kind, $props.size, ""))
     }

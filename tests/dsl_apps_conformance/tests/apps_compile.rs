@@ -57,6 +57,11 @@ fn calculator_compiles_and_mounts() {
     compile_and_mount("calculator");
 }
 
+#[test]
+fn images_compiles_and_mounts() {
+    compile_and_mount("images");
+}
+
 /// The DSL animation binding (TASK-0062/0075): BOTH modifier intents must
 /// reach the mounted `View` — proof the front-end stamps the decided motion
 /// modifiers instead of a silent `_ => {}`.

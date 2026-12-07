@@ -1,0 +1,57 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// PICTURE domain: the file the window shows and what is known of it.
+//
+//   path       the file ("" = none yet)
+//   name       its name, sizeText its size as the file service formats it
+//   picW/picH  the picture's own size in pixels — 0 until the image's `Load`
+//   failed     1 once the file was refused (no picture, too large, unreadable)
+//
+// `Show` is the one way a picture arrives (the open dialog's tile). `Loaded`
+// and `Refused` are the image node's `on Load` / `on Error`: the reducer reads
+// the picture at dispatch time (`device.pictureWidth`, `device.pictureHeight`).
+//
+// CROSS-DOMAIN BRIDGES: a new picture closes the dialog and starts fitted; a
+// loaded one tells the zoom domain its 1:1.
+
+Store PictureStore {
+    path: Str = "",
+    name: Str = "",
+    sizeText: Str = "",
+    picW: Int = 0,
+    picH: Int = 0,
+    failed: Int = 0,
+}
+
+Event PictureEvent {
+    Show(Str, Str, Str),
+    Loaded,
+    Refused,
+}
+
+reduce PictureEvent {
+    Show(path, name, size) => {
+        state.path = path;
+        state.name = name;
+        state.sizeText = size;
+        state.picW = 0;
+        state.picH = 0;
+        state.failed = 0;
+    },
+    Loaded => {
+        state.picW = device.pictureWidth;
+        state.picH = device.pictureHeight;
+        state.failed = 0;
+    },
+    Refused => state.failed = 1,
+}
+
+@effect on Show(path, name, size) {
+    dispatch(DialogClose);
+    dispatch(ZoomFit);
+}
+
+@effect on Loaded {
+    dispatch(ZoomRefit);
+}

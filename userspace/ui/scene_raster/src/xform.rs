@@ -180,7 +180,11 @@ pub(crate) fn paint_rotated_shape_row(
     rot: Rot,
     c: Rgba8,
 ) -> bool {
-    if matches!(shape, ShapeKind::Rect | ShapeKind::Circle | ShapeKind::Raster { .. }) {
+    let fixed = matches!(
+        shape,
+        ShapeKind::Rect | ShapeKind::Circle | ShapeKind::Raster { .. } | ShapeKind::Picture { .. }
+    );
+    if fixed {
         return false;
     }
     let clip0 = canvas.clip_x;
@@ -220,7 +224,10 @@ pub(crate) fn paint_rotated_shape_row(
         ShapeKind::Stroke { paths, width_milli } => {
             canvas.stroke_paths_row_turned(paths, (xf, yf, wf, hf), *width_milli, Some(rot), c);
         }
-        ShapeKind::Rect | ShapeKind::Circle | ShapeKind::Raster { .. } => {}
+        ShapeKind::Rect
+        | ShapeKind::Circle
+        | ShapeKind::Raster { .. }
+        | ShapeKind::Picture { .. } => {}
     }
     canvas.clip_x = clip0;
     true

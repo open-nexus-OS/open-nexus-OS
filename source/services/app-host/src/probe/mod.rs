@@ -41,6 +41,7 @@ mod mount;
 mod overlay;
 mod paint;
 mod persist;
+mod pictures;
 mod presentation;
 mod pressure;
 mod pulse;
@@ -98,11 +99,7 @@ pub(super) fn run() -> Result<(), &'static str> {
     // send, never dropped) — no 12 ms self-pace, no recv timeout. A closed window (RFC-0079
     // EOF) reaches the waitset like any receiver: the member reads ready, the recv says so.
     let mut timer = nexus_ipc::timer::NotifyTimer::bind(TIMER).ok();
-    let waitset = nexus_abi::waitset_create().ok().and_then(|ws| {
-        nexus_abi::waitset_add(ws, events_recv_slot).ok()?;
-        nexus_abi::waitset_add(ws, TIMER.recv).ok()?;
-        Some(ws)
-    });
+    let waitset = slots::waitset(events_recv_slot);
     if timer.is_none() || waitset.is_none() {
         raw_marker("apphost: FAIL waitset/timer (blocking on the event channel alone)");
     }
@@ -338,25 +335,23 @@ pub(super) fn run() -> Result<(), &'static str> {
                 Err(nexus_ipc::IpcError::Timeout) | Err(nexus_ipc::IpcError::WouldBlock) => {
                     // Not an event: the one-shot fired (drained; the kernel disarmed it) — or
                     // a spurious wake, which is nothing. `timer_fired` runs the due deadline(s).
-                    if !timer.as_mut().is_some_and(|t| t.drain()) {
+                    // — or the jobs endpoint has a picture's answer (`pictures::woke` reads it).
+                    let fired = timer.as_mut().is_some_and(|t| t.drain());
+                    let Some(dsl) = app.as_mut() else { continue };
+                    if !dsl.woke(fired) {
                         continue;
                     }
-                    if let Some(dsl) = app.as_mut() {
-                        dsl.timer_fired();
-                        // A grown store waits for the re-create (a pulse wakes the loop's tail).
-                        if surface_lost {
-                            // Nothing to show it on until the rejoin made the surface again.
-                        } else if dsl.replan_owed() {
-                            let req = wire::encode_surface_frame_req(surface_id);
-                            let _ = client.send(&req, Wait::Blocking);
-                        } else if (!dsl.pending.is_empty() || dsl.tree_dirty) && !present_in_flight
-                        {
-                            let change = dsl.pending.take();
-                            match dsl.present_frame(&client, surface_id, &mut mem, &mut seq, change)
-                            {
-                                Ok(sent) => present_in_flight |= sent,
-                                Err(m) => raw_marker(m),
-                            }
+                    // A grown store waits for the re-create (a pulse wakes the loop's tail).
+                    if surface_lost {
+                        // Nothing to show it on until the rejoin made the surface again.
+                    } else if dsl.replan_owed() {
+                        let req = wire::encode_surface_frame_req(surface_id);
+                        let _ = client.send(&req, Wait::Blocking);
+                    } else if (!dsl.pending.is_empty() || dsl.tree_dirty) && !present_in_flight {
+                        let change = dsl.pending.take();
+                        match dsl.present_frame(&client, surface_id, &mut mem, &mut seq, change) {
+                            Ok(sent) => present_in_flight |= sent,
+                            Err(m) => raw_marker(m),
                         }
                     }
                     continue;

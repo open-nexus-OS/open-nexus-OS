@@ -318,6 +318,65 @@ phase = "bringup"
 emit_when = { profile = "headless" }
 proves = "the rounds ran on the pool, not inline: the first chunk's worker performed >0 interactions and, on a pool of more than one worker, so did the others (honest dispatch counters)"
 
+# RFC-0122 (TASK-0368): the broker's queue, its cancel, its worker processes, its heap. The
+# worker's own proof jobs — taken from the harness alone — make each of them deterministic
+# without a clock: a job that runs until cancelled holds the session's worker while others wait.
+[marker."SELFTEST: pinched queue ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "three jobs sent lowest class first, while the session's worker was held, ran in class order (visible, near, background) once it was free, each having waited (queue_us > 0)"
+
+[marker."SELFTEST: pinched cancel ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "a waiting job's cancel was answered at once and it never ran; a running job's cancel stopped it at its next chunk, and the same worker process ran the jobs after it"
+
+[marker."SELFTEST: pinched isolation ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "a worker process reaches no endpoint but the broker's done endpoint (every slot of its table tried both ways); its death in a job and its silence past the deadline each cost that one job (worker lost: exited, deadline), the next job ran in a new process and the broker computed throughout"
+
+[marker."SELFTEST: pinched heap steady ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "the broker's heap in use after 10 000 more jobs (every tenth in a worker process) equals the heap before them, both read from the broker and the job count confirmed by its own counter"
+
+# RFC-0123 (TASK-0369): a picture decoded on the running system, in a worker process, from a
+# sealed source — compared by digest with the same decoder on the host.
+[marker."SELFTEST: picture decode ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "a PNG with alpha and a baseline JPEG, handed to the broker as sealed sources, were probed (their sizes) and decoded in the session's worker process — each whole and a tile of the JPEG — into objects the client made; the pixels' digests equal the ones the same decoder gives on the host"
+
+[marker."SELFTEST: picture reject ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "a text file (not a picture), a PNG cut in half, a window beyond the picture's edges, an object too small for the pixels and a source never given were each refused by name, and the worker that refused them decoded the next picture to its pinned digest"
+
+[marker."SELFTEST: picture decode FAIL"]
+phase = "bringup"
+proves = "a proof picture's probe or decode was not answered ok, or its pixels differ from the host's"
+
+[marker."SELFTEST: picture reject FAIL"]
+phase = "bringup"
+proves = "an input that is no picture, or a request a picture cannot serve, was not refused as named, or the worker did not decode after it"
+
+[marker."SELFTEST: pinched queue FAIL"]
+phase = "bringup"
+proves = "the held session's waiting jobs did not run in class order, or one of them was not answered"
+
+[marker."SELFTEST: pinched cancel FAIL"]
+phase = "bringup"
+proves = "a cancel was not answered as cancelled, a cancelled waiting job ran, or the cancelled worker was replaced"
+
+[marker."SELFTEST: pinched isolation FAIL"]
+phase = "bringup"
+proves = "a worker reached an endpoint beside the done endpoint, or its death or silence was not answered as a lost worker with the next job in a new process"
+
+[marker."SELFTEST: pinched heap steady FAIL"]
+phase = "bringup"
+proves = "the broker's heap grew over the job run, or a job of the run failed"
+
 [marker."SELFTEST: pinched bounded FAIL (status)"]
 phase = "bringup"
 proves = "broker returned an unexpected status for the oversized-job reject probe"

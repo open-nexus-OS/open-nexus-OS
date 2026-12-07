@@ -151,6 +151,12 @@ mod bound_math;
 // keystroke privacy rule. Same one-cfg shape: host tests reach the counters.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod proof_line;
+// What a picture shown from a file still owes and what is no longer wanted (RFC-0123 §4) — the
+// same one-cfg shape: `probe/pictures.rs` does the I/O, the order of asks is tested on the host.
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod picture_flow;
+#[cfg(test)]
+mod picture_flow_tests;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod svc_call;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]

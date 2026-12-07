@@ -1,0 +1,39 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The floating zoom bar (design: zoomBar) on the kit's action-bar capsule: minus, the slider
+// (168 wide, 25 %–400 % — a two-way bind on `zoomPos`), plus, the zoom as a number, a rule,
+// "fit" (lit at 100 %) and "1:1" (lit while it is in force). The steps are 25 %; a step at
+// its end is dimmed and its tap changes nothing (the reducer holds the ends).
+
+Component ZoomBar {
+    props: {
+        zoom: Int,
+        actual: Bool,
+    }
+    WinActionBar { } {
+        items {
+            Stack {
+                ZoomStepFace { symbol: "minus", off: $props.zoom <= 25 }
+            }
+            .label(@t("images.zoomOut"))
+            on Tap -> dispatch(ZoomOut)
+            Stack {
+                Slider { value: $state.zoomPos, variant: "thumb" }.label(@t("images.zoom"))
+            }
+            .width(168)
+            .paddingX(4)
+            Stack {
+                ZoomStepFace { symbol: "plus", off: $props.zoom >= 400 }
+            }
+            .label(@t("images.zoomIn"))
+            on Tap -> dispatch(ZoomIn)
+            Text(@t("images.percent", $props.zoom)).textStyle(footnote).fontWeight(medium).fg(label).figures(tabular).width(52).textAlign(center)
+            WinActionDivider { }
+            Button { label: @t("images.fit"), variant: "ghost", size: "sm", selected: $props.zoom == 100 }
+            on Tap -> dispatch(ZoomFit)
+            Button { label: @t("images.actual"), variant: "ghost", size: "sm", selected: $props.actual }
+            on Tap -> dispatch(ZoomActual)
+        }
+    }
+}

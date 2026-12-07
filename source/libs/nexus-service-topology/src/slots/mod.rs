@@ -75,6 +75,15 @@ pub mod app_child {
     pub const TIMER_SEND: u32 = 21;
     /// The pair as one value (`nexus_ipc::timer::NotifyTimer::bind`).
     pub const TIMER: SlotPair = SlotPair::new(TIMER_SEND, TIMER_RECV);
+    /// SEND to the compute broker (RFC-0122): the runtime submits what runs beside the frame —
+    /// a picture's decode. Every app process holds it; the DSL names no broker. Above the
+    /// `nexus-sdk-routes` rows (22–25 are services).
+    pub const PINCHED: u32 = 26;
+    /// The app's jobs endpoint (minted by execd, like the timer pair): what was asked to run
+    /// beside the frame answers here — the broker's events, a file's bytes — and the RECV half
+    /// is a waitset member next to the event channel. Its own endpoint, never the event
+    /// channel: that one's only sender is the compositor, so its death reads as EOF (RFC-0112).
+    pub const JOBS: SlotPair = SlotPair::new(28, 27);
     /// statefs route of the `demo.minidump` payload. Numerically the same slots as
     /// `PAYLOAD_VMO`/`EVENTS_RECV`, which is safe because those are only granted to
     /// app-host children and this pair only to the exit42 test image. `.recv` is the payload's
@@ -360,13 +369,12 @@ pub mod packagefsd {
     pub const BUNDLEMGRD: SlotPair = SlotPair::new(7, REPLY.recv);
 }
 
-/// pinched (TASK-0324 P4f-1a). A pure server; its respawn re-provisions exactly this pair.
-pub mod pinched {
-    use super::SlotPair;
-
-    /// pinched's own server endpoint.
-    pub const SERVER: SlotPair = crate::SERVER_SLOTS;
-}
+/// pinched (TASK-0324 P4f-1a; RFC-0122; its table and its workers' are `slots/pinched.rs`). A
+/// server that calls nobody; its respawn re-provisions its pair and hands it the worker image
+/// again.
+pub mod pinched;
+/// A broker's worker process (RFC-0122 §5, ADR-0074): its whole capability table.
+pub use pinched::worker as pinched_worker;
 
 /// policyd (TASK-0324 P4f-2). policyd is resumed with the core plane, BEFORE init's wiring
 /// phase, so everything init grants it later sits above what policyd allocates itself; its

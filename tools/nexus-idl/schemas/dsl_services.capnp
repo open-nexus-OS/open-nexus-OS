@@ -50,6 +50,8 @@ const dslSurface :List(DslMethod) = [
   # the name ("" = no filter), `showHidden` = include dot-files and system
   # entries. Both are trailing and optional — an app that passes neither gets
   # the unfiltered listing it got before (RFC-0084 Phase 6).
+  # An entry whose name is a PNG or JPEG file carries its path in `picture` ("" otherwise);
+  # the pseudo-paths "recent:" and "pictures:" list across the home's folders (RFC-0123 §5).
   (service = "files", method = "count", args = ["Str", "Str", "Bool"], result = "Int"),
   (service = "files", method = "list", args = ["Str", "Int", "Str", "Str", "Bool"], result = "List<FileEntry>"),
   (service = "files", method = "mkdir", args = ["Str"], result = "Bool"),

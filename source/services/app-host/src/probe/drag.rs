@@ -59,6 +59,9 @@ pub(super) struct Drag {
     /// The uncovered paged layer the press landed in (`drag/paged_press.rs`), its axis lock, the
     /// Tap held for the release (handler, animated part), and when the press landed (ns).
     paged: Option<usize>,
+    /// The press landed on a slider's track (a bind that reads the pointer's place on it): the
+    /// drag writes its value, and the slider's press holds through it.
+    track: bool,
     lock: crate::pager_math::Lock,
     held: Option<(Option<usize>, Option<usize>)>,
     t0: u64,
@@ -101,12 +104,16 @@ pub(crate) fn current() -> (i32, i32, i32, i32) {
 impl super::DslApp {
     /// A primary press landed on this surface (the tap): a drag may grow from it.
     pub(super) fn arm_drag(&mut self, x: i32, y: i32) {
+        let (views, nv) = self.hit_views();
+        let px = nexus_layout_types::FxPx::new;
+        let track = self.view.track_at(&self.layout.boxes, px(x), px(y), &views[..nv]);
         self.drag = Some(Drag {
             start: (x, y),
             taken: None,
             pending: None,
             history: (0, 0, 0, 0),
             paged: self.paged_layer_at(x, y),
+            track,
             lock: crate::pager_math::Lock::Undecided,
             held: None,
             t0: super::nsec_now(),
@@ -144,21 +151,22 @@ impl super::DslApp {
                     drag.pending = Some((x, y));
                 }
                 self.pointer = Some((x, y));
-                // The pointer left the pressed control: its press lets go (RFC-0116).
-                self.press_left(x, y) && self.interaction_release()
+                // The pointer left the pressed control: its press lets go (RFC-0116) — a
+                // slider's holds through its drag, wherever the pointer goes.
+                let slides = self.drag.is_some_and(|d| d.track);
+                !slides && self.press_left(x, y) && self.interaction_release()
             }
             wire::INPUT_KIND_RELEASE => {
                 // The press lets go first: its spring back survives the drag's re-emit.
                 let released = self.interaction_release();
                 let ended = self.drag_end(x, y) || released;
+                self.grab = false;
                 // A released track glides on the frame pulse, whatever the release repainted.
                 glide = paged && self.momentum_active();
                 ended
             }
             wire::INPUT_KIND_LEAVE => {
-                if self.text_hover_clear() {
-                    super::boot::send_cursor_hint(client, surface_id, false);
-                }
+                (self.hover_text, self.grab) = (false, false);
                 // The layers fade out (motion), a held press lets go, a held Tap is dropped and a
                 // dragged track returns.
                 let released = self.interaction_release();
@@ -167,10 +175,8 @@ impl super::DslApp {
                 self.hover_clear() || released || returned
             }
             _ => {
-                // Editable-field hover → windowd cursor hint (I-beam), sent only on CHANGE.
-                if let Some(over) = self.text_hover(x, y) {
-                    super::boot::send_cursor_hint(client, surface_id, over);
-                }
+                // Over a text field the pointer is the I-beam (the hint below).
+                self.text_hover(x, y);
                 // Frame-aligned hover: the layer fades (motion, RFC-0109) — never a raster.
                 let damage_before = self.pending;
                 let changed = self.hover(x, y);
@@ -180,6 +186,7 @@ impl super::DslApp {
                 changed
             }
         };
+        self.cursor_hint_sync(client, surface_id);
         // Started springs, animations and layer fades tick on the frame pulse.
         if (repaint && (self.anim_active() || self.layers_live())) || glide {
             let _ = client.send(&wire::encode_surface_frame_req(surface_id), Wait::Blocking);
@@ -210,6 +217,7 @@ impl super::DslApp {
             return;
         }
         let damage = self.drag_move(x, y);
+        self.cursor_hint_sync(client, surface_id);
         if self.settle(damage) && self.anim_active() {
             let _ = client.send(&wire::encode_surface_frame_req(surface_id), Wait::Blocking);
         }
@@ -226,7 +234,18 @@ impl super::DslApp {
         let drag = self.drag?;
         let box_id = match drag.taken {
             Some(Some(box_id)) => box_id,
-            Some(None) => return None,
+            Some(None) if drag.track => return self.track_to(drag.start, x),
+            Some(None) => {
+                self.grab = self.picture_pan(drag.t0, drag.start, (x, y));
+                return None;
+            }
+            // A press on a slider's track: its thumb follows the pointer from the first move —
+            // the press already put it under the pointer, so there is no slop to cross.
+            None if drag.track => {
+                self.drag = Some(Drag { taken: Some(None), ..drag });
+                self.grab = true;
+                return self.track_to(drag.start, x);
+            }
             None => {
                 let (dx, dy) = (x - drag.start.0, y - drag.start.1);
                 if dx.abs().max(dy.abs()) < SLOP {
@@ -242,7 +261,11 @@ impl super::DslApp {
                     &views[..nv],
                 );
                 self.drag = Some(Drag { taken: Some(hit), ..drag });
-                let box_id = hit?;
+                // No node takes the drag: a picture larger than its box moves inside it.
+                let Some(box_id) = hit else {
+                    self.grab = self.picture_pan(drag.t0, drag.start, (x, y));
+                    return None;
+                };
                 set_cell(x, y, drag.start);
                 let started = self.dispatch(box_id, "DragStart");
                 return started.max(self.dispatch(box_id, "DragMove"));
@@ -299,9 +322,37 @@ impl super::DslApp {
         ));
     }
 
+    /// The press held on a slider's track since `start`, the pointer now at `x`: the bound value
+    /// follows it (`View::drag_track`, the rule a tap applies). The layout waits for `settle`.
+    fn track_to(&mut self, start: (i32, i32), x: i32) -> Option<Damage> {
+        let tokens = super::tokens_for(self.theme_mode);
+        let device = super::device_for(
+            self.shell_profile,
+            self.w,
+            &self.locale_tag,
+            &self.keymap,
+            self.theme_mode,
+        );
+        let locale = super::app_locale!(self);
+        let (views, nv) = self.hit_views();
+        let px = nexus_layout_types::FxPx::new;
+        self.view
+            .drag_track(
+                tokens,
+                &device,
+                &locale,
+                &self.layout.boxes,
+                (px(start.0), px(start.1)),
+                px(x),
+                &views[..nv],
+            )
+            .ok()
+            .flatten()
+    }
+
     /// Dispatches `trigger` on `box_id`: the store moves and the scene re-emits; the layout waits
     /// for `settle`.
-    fn dispatch(&mut self, box_id: usize, trigger: &str) -> Option<Damage> {
+    pub(super) fn dispatch(&mut self, box_id: usize, trigger: &str) -> Option<Damage> {
         let tokens = super::tokens_for(self.theme_mode);
         let device = super::device_for(
             self.shell_profile,
@@ -320,7 +371,7 @@ impl super::DslApp {
     /// Lays out what the dispatches changed and names the damage: a layout change repaints the
     /// rectangles the layout diff names (glass regions re-declared only when a glass root
     /// moved), a paint change the frame. `true` when the model changed.
-    fn settle(&mut self, damage: Option<Damage>) -> bool {
+    pub(super) fn settle(&mut self, damage: Option<Damage>) -> bool {
         match damage {
             Some(Damage::Layout) => {
                 if let Some((_, old_boxes)) = self.relayout_diffed() {

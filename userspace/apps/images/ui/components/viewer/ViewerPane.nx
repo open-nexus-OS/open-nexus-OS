@@ -1,0 +1,19 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The content pane: the header (what is shown, its caption, "open picture") over the stage.
+// `flush`: the stage reaches the pane's edges — a zoomed picture fills it.
+
+Component ViewerPane {
+    WinPane { title: "", showHeader: true, showFooter: false, bare: false, flush: true, scrolls: false, noDividers: false } {
+        header {
+            ViewerTitle { }
+        }
+        actions {
+            ViewerActions { }
+        }
+        body {
+            StageScope { }
+        }
+    }
+}

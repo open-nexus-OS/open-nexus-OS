@@ -119,6 +119,14 @@ pub(super) fn build_widget_inner(
         "Button" => controls::button(props, mods, tokens, children),
         "TextField" => controls::text_field(props, mods, tokens),
         "Toggle" => controls::toggle(props, mods, tokens),
+        // A picture from a file (RFC-0123 §5): decoded beside the frame, shown when it is there.
+        // A picture from a file; an empty path beside a `source` shows the baked one instead.
+        "Image"
+            if prop("file").is_some_and(|file| !value_text(file).is_empty())
+                || (prop("file").is_some() && prop("source").is_none()) =>
+        {
+            super::picture::image(props, mods, tokens)
+        }
         "Image" => {
             // Two baked artwork paths, chosen by the `source` scheme:
             //   * `"mime:<token>"` — a file-type icon from `nexus-mime-icons`.

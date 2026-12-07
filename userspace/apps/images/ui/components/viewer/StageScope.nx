@@ -1,0 +1,13 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The zoom in force, for the stage (the rule: `composables/zoom.store.nx`): the exact zoom a
+// button chose while the slider rests where the button put it, the slider's own otherwise.
+
+Component StageScope {
+    if $state.zoomPos == $state.exactPos {
+        PictureStage { zoom: $state.exact }
+    } else {
+        PictureStage { zoom: 25 + $state.zoomPos * 375 / 100 }
+    }
+}

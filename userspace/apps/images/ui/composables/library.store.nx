@@ -1,0 +1,55 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// LIBRARY domain: the pictures of the home the open dialog offers —
+// `svc.files.list("pictures:")`, the file service's picture aggregate (the
+// home's root, its folders and the folders inside those; PNG and JPEG by name).
+// Each entry carries its own path in `picture`, which is what `Image { file }`
+// shows; nothing is decoded here.
+//
+//   Reload           lists (marks the list loading first)
+//   PicturesLoaded   the list arrived
+//   PicturesFailed   the file service refused (the dialog says so)
+
+Store LibraryStore {
+    pictures: List<FileEntry> = [],
+    libLoading: Int = 1,
+    libError: Int = 0,
+}
+
+Event LibraryEvent {
+    LoadLibrary,
+    Reload,
+    PicturesLoaded(List<FileEntry>),
+    PicturesFailed(Int),
+}
+
+reduce LibraryEvent {
+    LoadLibrary => state.libError = 0,
+    Reload => {
+        state.libLoading = 1;
+        state.libError = 0;
+    },
+    PicturesLoaded(found) => {
+        state.pictures = found;
+        state.libLoading = 0;
+        state.libError = 0;
+    },
+    PicturesFailed(code) => {
+        state.libLoading = 0;
+        state.libError = code;
+    },
+}
+
+// Root effect: LoadLibrary is dispatched nowhere, so this fires once at mount
+// (the DSL initial-load contract).
+@effect on LoadLibrary {
+    dispatch(Reload);
+}
+
+@effect on Reload {
+    match svc.files.list("pictures:", 0, "name", "", false) {
+        Ok(found) => dispatch(PicturesLoaded(found)),
+        Err(e) => dispatch(PicturesFailed(e)),
+    }
+}

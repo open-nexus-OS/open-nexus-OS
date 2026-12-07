@@ -88,8 +88,8 @@ impl SealedImage {
 }
 
 /// Spawn `image` at boot, remembering its launch record in `sealed` for every respawn.
-/// ADR-0081: the launcher's images — bootfs files init never spawns — go into execd's declared
-/// slots here, while it is still suspended (a respawn never comes through this path).
+/// ADR-0081: a service's hand-off images — bootfs files init never spawns — go into its
+/// declared slots here, while it is still suspended.
 pub(crate) fn spawn_image(
     image: &ServiceImage,
     sealed: &mut alloc::vec::Vec<SealedImage>,
@@ -98,9 +98,7 @@ pub(crate) fn spawn_image(
     let sealed_image = SealedImage::of(image);
     let pid = spawn_service_with_probe(&sealed_image, probes_enabled)?;
     sealed.push(sealed_image);
-    if image.name == "execd" {
-        crate::bootstrap::bootfs::hand_off_to_execd(pid)?;
-    }
+    crate::bootstrap::bootfs::hand_off_to(image.name, pid)?;
     Ok(pid)
 }
 

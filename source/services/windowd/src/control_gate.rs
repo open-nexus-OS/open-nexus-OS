@@ -9,9 +9,15 @@
 //!
 //! Two gates, one shape:
 //!   * `own_window_gate` — an app's `CONTROL_WIN_*` may act on its OWN
-//!     window only; `own_window` resolves that window FROM the sender (a
-//!     verb names no window: board cycle 58, a 4-bit id in the value broke
-//!     every control once surface ids passed 15).
+//!     window only; `own_window` resolves the window the verb NAMES among
+//!     the windows the sender owns. The name selects, it never authorizes:
+//!     two processes of one app carry one kernel identity (execd names both
+//!     `app:<bundle>`), so the sender alone cannot say which of its windows
+//!     is meant — resolved from the sender alone, the second instance's
+//!     dialog made the FIRST window modal and its own refused every press
+//!     (board, 2026-12-07). The id is the surface's full `u32` (board cycle
+//!     58: a 4-bit id in the value byte broke every control once surface
+//!     ids passed 15).
 //!   * `taskbar_gate` — `OP_SURFACE_TASKBAR` verbs are accepted from the
 //!     DESKTOP-surface owner (the shell) only.
 //! OWNERS: @ui
@@ -42,13 +48,23 @@ pub fn own_window_gate(owner_sid: u64, sender_sid: u64) -> GateVerdict {
     }
 }
 
-/// The app window `sender_sid` owns: `owners[i]` is slot `i`'s captured owner while it holds a
-/// surface (`None` otherwise). A `CONTROL_WIN_*` verb acts on that window — resolved from the
-/// sender, never from a payload id.
+/// The app window a `CONTROL_WIN_*` verb acts on: `slots[i]` is slot `i`'s `(surface id, captured
+/// owner)` while it holds a surface (`None` otherwise). The window is the one the verb names
+/// (`surface_id`) AND `sender_sid` owns — a named window of another owner, a name no slot holds
+/// and surface 0 resolve nothing.
 #[must_use]
-pub fn own_window(owners: impl IntoIterator<Item = Option<u64>>, sender_sid: u64) -> Option<usize> {
-    owners.into_iter().position(|owner| {
-        owner.is_some_and(|o| own_window_gate(o, sender_sid) == GateVerdict::Allow)
+pub fn own_window(
+    slots: impl IntoIterator<Item = Option<(u32, u64)>>,
+    sender_sid: u64,
+    surface_id: u32,
+) -> Option<usize> {
+    if surface_id == 0 {
+        return None;
+    }
+    slots.into_iter().position(|slot| {
+        slot.is_some_and(|(id, owner)| {
+            id == surface_id && own_window_gate(owner, sender_sid) == GateVerdict::Allow
+        })
     })
 }
 
@@ -107,19 +123,36 @@ mod tests {
         assert_eq!(taskbar_gate(SHELL, SHELL), GateVerdict::Allow);
     }
 
-    /// A control acts on the sender's own window, whatever its surface id.
+    /// A control acts on the window it names among the sender's own, whatever the id's size.
     #[test]
-    fn a_control_resolves_the_senders_own_window() {
-        let owners = [Some(0x51), None, Some(0x77)];
-        assert_eq!(own_window(owners, 0x77), Some(2));
-        assert_eq!(own_window(owners, 0x51), Some(0));
+    fn a_control_resolves_the_window_it_names_among_the_senders_own() {
+        let slots = [Some((3877, 0x51)), None, Some((70_000, 0x77))];
+        assert_eq!(own_window(slots, 0x77, 70_000), Some(2));
+        assert_eq!(own_window(slots, 0x51, 3877), Some(0));
+    }
+
+    /// Two processes of one app: one kernel identity, two windows — each verb reaches the
+    /// window its process named, never the first window of the identity.
+    #[test]
+    fn two_instances_of_one_app_each_reach_their_own_window() {
+        let slots = [Some((3877, APP_A)), Some((3878, APP_A))];
+        assert_eq!(own_window(slots, APP_A, 3878), Some(1), "the second instance's dialog");
+        assert_eq!(own_window(slots, APP_A, 3877), Some(0));
     }
 
     #[test]
-    fn test_reject_a_control_from_a_sender_owning_no_window() {
-        let owners = [Some(0x51), None, Some(0)];
-        assert_eq!(own_window(owners, 0x99), None, "a foreign sender");
-        assert_eq!(own_window(owners, 0), None, "sid 0");
-        assert_eq!(own_window([Some(0), None], 0), None, "an uncaptured owner owns nothing");
+    fn test_reject_a_control_naming_another_owners_window() {
+        let slots = [Some((3877, APP_A)), Some((3878, APP_B))];
+        assert_eq!(own_window(slots, APP_B, 3877), None, "app B names app A's window");
+        assert_eq!(own_window(slots, 0x99, 3878), None, "a sender owning no window");
+    }
+
+    #[test]
+    fn test_reject_a_control_naming_no_window_or_from_no_identity() {
+        let slots = [Some((3877, APP_A)), None, Some((9, 0))];
+        assert_eq!(own_window(slots, APP_A, 0), None, "surface 0 names nothing");
+        assert_eq!(own_window(slots, APP_A, 4000), None, "a name no slot holds");
+        assert_eq!(own_window(slots, 0, 3877), None, "sid 0");
+        assert_eq!(own_window(slots, 0, 9), None, "an uncaptured owner owns nothing");
     }
 }

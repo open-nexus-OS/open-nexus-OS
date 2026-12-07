@@ -1,0 +1,88 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Images — the picture viewer, built to the design artifacts (System Apps, Images) on the
+// window kit. The page only composes: the kit's top bar and window body, the viewer pane, the
+// properties pane ("Informationen"), the floating zoom bar, the ⋮ menu and the two dialogs.
+// State lives in the stores under `ui/composables/` (library, picture, zoom, dialogs); see
+// the README for the map.
+//
+// FREEFORM (the design's floating glass window over the wallpaper), `style: plain`: this page
+// owns its chrome through `WinTopBar`. 900 x 580 is the design's window; 420 x 360 is the
+// smallest at which the zoom bar still fits its pane.
+Window {
+    style: plain,
+    mode: freeform,
+    resizable: true,
+    width: 900,
+    height: 580,
+    minWidth: 420,
+    minHeight: 360,
+}
+
+Page ImagesPage {
+    Stack {
+        WinTopBar {
+            icon: "photo",
+            tool1: "",
+            tool2: "",
+            tool3: "",
+            tool1Active: false,
+            tool2Active: false,
+            tool3Active: false,
+            tool4: "",
+            tool4Active: false,
+            tool1Disabled: false,
+            tool2Disabled: false,
+            tool3Disabled: false,
+            tool4Disabled: false,
+            navBack: "",
+            navFwd: "",
+            navRefresh: "",
+            sideLeft: "",
+            sideRight: "sidebar.right",
+            more: "ellipsis.vertical",
+            appId: "images",
+        }
+        WinAppWindow {
+            showSidebar: false,
+            showProps: $state.rightOpen == 1,
+            sidebarOverlay: false,
+            propsOverlay: $state.paneR == 1,
+            sidebarWidth: 248,
+            propsWidth: 272,
+            appMenuOpen: $state.menu == "more" || $state.menu == "more.datei" || $state.menu == "more.ansicht",
+            menuFullscreen: @t("win.fullscreen"),
+            menuMoveDevice: @t("win.moveDevice"),
+            menuMinimize: @t("win.minimize"),
+            menuClose: @t("win.close"),
+            menuMoveLabel: @t("win.moveLabel"),
+            menuArrangeLabel: @t("win.arrangeLabel"),
+            menuSoon: @t("win.soon"),
+        } {
+            sidebarLeft {
+                Stack { }
+            }
+            contentArea {
+                ViewerPane { }
+            }
+            sidebarRight {
+                InfoPane { }
+            }
+            actionBar {
+                ZoomBarScope { }
+            }
+            appMenu {
+                ImagesMenu { }
+            }
+        }
+        if $state.dialog == "open" {
+            OpenDialog { }
+        } else if $state.dialog == "about" {
+            AboutDialog { }
+        } else {
+            Stack { }
+        }
+    }
+    .grow(1)
+}

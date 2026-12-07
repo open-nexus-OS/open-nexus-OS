@@ -179,12 +179,10 @@ fn close_moved(cap: Option<u32>) {
     }
 }
 
-/// Fire-and-forget cursor hint to windowd (`OP_SURFACE_CURSOR_HINT`):
-/// I-beam while the pointer hovers an editable field, default otherwise.
-pub(super) fn send_cursor_hint(client: &KernelClient, surface_id: u32, over_text: bool) {
-    use nexus_display_proto::surface_text as st;
-    let shape = if over_text { st::CURSOR_HINT_TEXT } else { st::CURSOR_HINT_DEFAULT };
-    let hint = st::encode_surface_cursor_hint(surface_id, shape);
+/// Fire-and-forget cursor hint to windowd (`OP_SURFACE_CURSOR_HINT`): the pointer shape this
+/// surface wants (`surface_text::CURSOR_HINT_*`).
+pub(super) fn send_cursor_hint(client: &KernelClient, surface_id: u32, shape: u8) {
+    let hint = nexus_display_proto::surface_text::encode_surface_cursor_hint(surface_id, shape);
     let _ = client.send(&hint, Wait::NonBlocking);
 }
 

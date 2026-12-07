@@ -5,7 +5,9 @@
 // 0 16, gap 12, a 1 px separator under it. The date and size columns are
 // pinned (104 / 96, right-aligned) so they line up under their headers
 // whatever the name length. A selected row wears the persistent `fill` layer;
-// its text colours do not change. Presentational — the tap is `FileRow`'s.
+// its text colours do not change. A picture file shows its thumbnail in the
+// icon's place (`picture`, the file's path; "" for every other entry).
+// Presentational — the tap is `FileRow`'s.
 
 Component FileRowBody {
     props: {
@@ -13,12 +15,14 @@ Component FileRowBody {
         date: Str,
         size: Str,
         icon: Str,
+        picture: Str,
         active: Bool,
     }
     Stack {
         if $props.active {
             Stack {
-                Image { source: $props.icon, size: 28 }
+                Image { source: $props.icon, file: $props.picture, fit: "cover", size: 28 }
+                .rounded(sm)
                 Text($props.name).textStyle(subheadline).fg(label).truncate(1)
                 Spacer
                 Text($props.date).textStyle(footnote).fg(labelSecondary).width(104).textAlign(right)
@@ -32,7 +36,8 @@ Component FileRowBody {
             .bg(fill)
         } else {
             Stack {
-                Image { source: $props.icon, size: 28 }
+                Image { source: $props.icon, file: $props.picture, fit: "cover", size: 28 }
+                .rounded(sm)
                 Text($props.name).textStyle(subheadline).fg(label).truncate(1)
                 Spacer
                 Text($props.date).textStyle(footnote).fg(labelSecondary).width(104).textAlign(right)

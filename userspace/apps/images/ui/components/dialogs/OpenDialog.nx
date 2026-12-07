@@ -1,0 +1,40 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// "Open picture" (design: the open modal): the home's pictures as a two-column grid of
+// thumbnails with name and size, under the overline "Pictures"; "cancel" in the footer. A
+// list that is loading, refused or empty says so in the grid's place. A tile's tap shows its
+// picture (`Show`), which closes the dialog.
+
+Component OpenDialog {
+    WinModal { id: "open", title: @t("images.open"), noFooter: false, closeLabel: @t("win.close") } {
+        body {
+            Text(@t("images.library")).textStyle(overline).fg(labelSecondary)
+            if $state.libLoading == 1 {
+                OpenNote { busy: true, text: @t("images.loading") }
+            } else if $state.libError != 0 {
+                OpenNote { busy: false, text: @t("images.listFailed") }
+            } else if len($state.pictures) == 0 {
+                OpenNote { busy: false, text: @t("images.empty") }
+            } else {
+                Stack {
+                    List($state.pictures) { p in
+                        Stack {
+                            OpenTile { path: p.picture, name: p.name, size: p.sizeText, active: $state.path == p.picture }
+                        }
+                        .key(p.picture)
+                        .grow(1)
+                    }
+                    .columns(2)
+                    .gap(8)
+                }
+                .height(264)
+                .scroll(vertical)
+            }
+        }
+        footer {
+            Button { label: @t("images.cancel"), variant: "secondary" }
+            on Tap -> dispatch(DialogClose)
+        }
+    }
+}

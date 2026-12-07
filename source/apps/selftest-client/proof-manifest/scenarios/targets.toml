@@ -19,6 +19,14 @@ modal_background = [400, 400]
 # TASK-0066: the launcher sheet and its settings tile (shell_tiling_lane.rs).
 launcher_button = [30, 772]
 launch_settings = [914, 662]
+launch_images = [725, 334]
+# The picker's first picture in the SECOND Images window: a 900x580 window in the cascade's
+# second place, at 190,100 (images.rs; windowd's surface_presentation tests).
+images_first_picture = [538, 321]
+# The same picture in the FIRST Images window, tiled to the left half (640x708 at 0,36), left of
+# the second window's edge; and the zoom bar's 1:1 in the second window once a picture is shown.
+images_left_first_picture = [158, 320]
+images_second_actual = [804, 638]
 # TASK-0067B: the top bar's search, its Clipboard category, the first card (shell_search_clipboard.rs).
 search_pill = [1222, 18]
 search_clipboard = [958, 142]

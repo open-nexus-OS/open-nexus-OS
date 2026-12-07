@@ -271,6 +271,15 @@ impl DisplayServerRuntime {
         }
     }
 
+    /// The cursor hint of the surface that holds the press; the default without one.
+    pub(crate) fn press_cursor_hint(&self) -> u8 {
+        match self.press_route.map(|press| press.target) {
+            Some(PressTarget::Desktop) => self.desktop_cursor_hint,
+            Some(PressTarget::App(idx)) => self.apps.get(idx).map_or(0, |slot| slot.cursor_hint),
+            None => nexus_display_proto::surface_text::CURSOR_HINT_DEFAULT,
+        }
+    }
+
     /// The primary button went up: the surface that took the press hears the RELEASE at the
     /// release point (it supersedes an owed drag position; parked on like a tap).
     pub(crate) fn release_press_route(&mut self, x: i32, y: i32) {
@@ -278,16 +287,32 @@ impl DisplayServerRuntime {
         if let Some(press) = self.press_route.take() {
             self.motion.owed.clear(); // the release supersedes an owed drag, samples and all
             self.send_press_kind(press.target, INPUT_KIND_RELEASE, x, y);
+            // A hand the press held goes with it, pointer move or not.
+            self.update_cursor_shape_for_pointer(self.state.cursor_x, self.state.cursor_y);
         }
     }
 
+    /// The process slot `i`'s window belongs to, as the modal gate tells processes of one owner
+    /// apart: its event channel (execd mints one per process; 0 while none is bound).
+    #[cfg(nexus_env = "os")]
+    fn process_of(&self, i: usize) -> u32 {
+        self.apps[i].event_channel.unwrap_or(0)
+    }
+
+    /// The host build binds no event channel: every window of an owner is one process's.
+    #[cfg(not(nexus_env = "os"))]
+    fn process_of(&self, _i: usize) -> u32 {
+        0
+    }
+
     /// Whether input to slot `idx` passes the modal gate (TASK-0074 D4): the gate reads each
-    /// slot's facts — owner, modal flag, live surface — in place, no table per event (the slots
-    /// grow, RFC-0114 §7).
+    /// slot's facts — owner, process, modal flag, live surface — in place, no table per event
+    /// (the slots grow, RFC-0114 §7).
     pub(crate) fn modal_verdict(&self, idx: usize) -> crate::modal_gate::Verdict {
         crate::modal_gate::input_verdict_by(idx, self.apps.len(), |i| {
             crate::modal_gate::SlotFacts {
                 owner_sid: self.apps[i].owner_sid,
+                process: self.process_of(i),
                 modal: self.apps[i].app_modal,
                 live: self.apps[i].surface_id.is_some(),
             }

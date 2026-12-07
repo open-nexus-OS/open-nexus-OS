@@ -23,12 +23,13 @@ const SS: u32 = 4;
 /// Wait-ring frames per turn (windowd steps one every 90 ms).
 const RING_FRAMES: u32 = 8;
 /// The shapes besides the arrow: generated name and upstream source.
-const SHAPES: [(&str, &str); 5] = [
+const SHAPES: [(&str, &str); 6] = [
     ("RESIZE_EW", "ew-resize.svg"),
     ("RESIZE_NS", "ns-resize.svg"),
     ("RESIZE_NESW", "nesw-resize.svg"),
     ("RESIZE_NWSE", "nwse-resize.svg"),
     ("TEXT", "text.svg"),
+    ("GRABBING", "grabbing.svg"),
 ];
 /// The two sets: generated prefix and the upstream theme line they take their colours from.
 const SETS: [(&str, &str); 2] = [("WHITE", "Mocu-White-Right"), ("BLACK", "Mocu-Black-Right")];
@@ -98,7 +99,7 @@ fn emit_sprite(
     Ok(())
 }
 
-/// Writes `windowd_generated_cursor.rs`: per set the arrow, the five shapes and the ring frames.
+/// Writes `windowd_generated_cursor.rs`: per set the arrow, the six shapes and the ring frames.
 pub(crate) fn emit(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={MOCU_SRC}");
     let themes = fs::read_to_string(format!("{MOCU_SRC}/themes.txt"))?;

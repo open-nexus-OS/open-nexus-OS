@@ -100,3 +100,10 @@ non-empty value — it is a shell axis, not an app one.
 The pointer and the press of the drag gesture in flight, surface pixels (Int; 0 outside a
 drag). The host fills them while a drag runs; a reducer bound to `on DragStart` / `DragMove` /
 `DragEnd` reads them at dispatch time (`syntax.md`, "The drag gesture").
+
+## Picture axes: `device.pictureWidth` / `pictureHeight` / `pictureActual` (RFC-0123)
+
+The picture whose trigger is being dispatched — an `Image { file }`'s `on Load` or
+`on Change` (Int; 0 in every other dispatch): its own width and height in pixels, and the
+`zoom` value at which one pixel of the picture is one pixel of the screen in the box it is
+shown in. A reducer copies what it needs into its state (`widgets.md`, `Image`).

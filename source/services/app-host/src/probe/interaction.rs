@@ -78,6 +78,8 @@ impl super::DslApp {
         });
         match (hit, press_part) {
             (Some(h), Some(p)) if p == h => self.interaction_press(h),
+            // A slider's thumb grows at the press, wherever on the track it landed.
+            (Some(h), Some(p)) if self.reads_track(h) => self.interaction_slider_thumb(h, p),
             (Some(_), _) => {} // part-press (toggle thumb) fires AFTER the flip below
             // No control here: a press still held (its release never came) lets go.
             _ => {
@@ -172,7 +174,7 @@ impl super::DslApp {
         // at its new end — stretch it along the travel axis and slide it in
         // from where it was (node ids are stable across the re-emit).
         if let (Some(h), Some(p), Some(x0)) = (hit, press_part, part_x_before) {
-            if p != h {
+            if p != h && !self.reads_track(h) {
                 let x1 =
                     self.layout.boxes.iter().find(|b| b.node_id == p).map_or(x0, |b| b.rect.x.0);
                 self.interaction_toggle_thumb(h, p, (x0 - x1) as f32);
@@ -287,33 +289,35 @@ impl super::DslApp {
         }
     }
 
-    /// Whether the pointer sits over an editable (Change-bound) field —
-    /// `Some(state)` only on a CHANGE; the caller sends the windowd cursor
-    /// hint then (I-beam over fields, RFC-0075). Same hit-test family as
-    /// tap-to-focus, so hint and focusability can never disagree.
-    pub(super) fn text_hover(&mut self, x: i32, y: i32) -> Option<bool> {
+    /// Notes whether the pointer sits over a text field (the I-beam, RFC-0075): the field a tap
+    /// there would focus (`View::text_field_at`), so hint and focusability can never disagree
+    /// — a node that merely hears `Change` (a picture, a slider's cell) is no text field.
+    pub(super) fn text_hover(&mut self, x: i32, y: i32) {
         let (views, nv) = self.hit_views();
-        let over = self
+        self.hover_text = self
             .view
-            .hover_box_id_scrolled(
+            .text_field_at(
                 &self.layout.boxes,
-                "Change",
                 nexus_layout_types::FxPx::new(x),
                 nexus_layout_types::FxPx::new(y),
                 &views[..nv],
             )
             .is_some();
-        if over == self.hover_text {
-            return None;
-        }
-        self.hover_text = over;
-        Some(over)
     }
 
-    /// Pointer left the surface: drop the text-hover latch. Returns whether
-    /// it was set (the caller clears the windowd hint then).
-    pub(super) fn text_hover_clear(&mut self) -> bool {
-        core::mem::replace(&mut self.hover_text, false)
+    /// Tells windowd the pointer shape this surface wants, when it changed: the closed hand
+    /// while the held press moves something, the I-beam over a text field, else the default.
+    pub(super) fn cursor_hint_sync(&mut self, client: &KernelClient, surface_id: u32) {
+        use nexus_display_proto::surface_text as st;
+        let want = match (self.grab, self.hover_text) {
+            (true, _) => st::CURSOR_HINT_GRABBING,
+            (false, true) => st::CURSOR_HINT_TEXT,
+            (false, false) => st::CURSOR_HINT_DEFAULT,
+        };
+        if want != self.hint_sent {
+            self.hint_sent = want;
+            super::boot::send_cursor_hint(client, surface_id, want);
+        }
     }
 
     /// Pointer left the surface (`INPUT_KIND_LEAVE`): the wash goes (motion). Returns whether a

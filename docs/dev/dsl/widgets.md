@@ -346,30 +346,84 @@ Icon { symbol: "checkmark", size: 14, stroke: 2.6 }.fg(accent)
 
 ### `Image`
 
-A baked raster picture: an application's icon, or the icon of a file type. It is not a general
-image loader.
+A picture: a baked one (`source` — an application's icon, the icon of a file type), or one
+from a file (`file` — a PNG or a JPEG the user has).
 
 ```nx-view
 Image { source: "mime:inode-directory", size: 32 }
 ```
 
+```nx-view
+Image { file: "/Pictures/lake.jpg" }
+    .height(320)
+    .bg(fill)
+```
+
 | Prop | Type | Default | Values |
 |---|---|---|---|
 | `source` | `Str` | `""` | `"mime:<token>"` — a file-type icon (a mime type, an extension or an already-resolved name); anything else — an application id whose bundle ships its icon |
-| `size` | `Int` | `64` | the baked size and the side of the square box in px, clamped to 8–256 |
+| `file` | `Str` | — | the path of a PNG or JPEG file; given, the node shows that file and `source` is not read. `""` shows the baked `source` when there is one (a file row: the picture's thumbnail, else the type's icon), else nothing in the same box |
+| `fit` | `Str` | `"contain"` | with `file`: `"contain"` — all of the picture, centred, never enlarged; `"cover"` — the box filled, the overhang cut in the middle (a thumbnail) |
+| `zoom` | `Int` | `100` | with `file`: percent of the FITTED size (`100` is fitted, `200` twice that), up to 6400. The size at which one pixel of the picture is one of the screen is `device.pictureActual` |
+| `size` | `Int` | `64` (baked) · none (`file`) | the side of a square box in px — the baked size, clamped to 8–256; with `file` it pins a square of 8–1024, and without it the modifiers size the box |
 
 | | |
 |---|---|
 | Children | none |
 | Positional prop | `source` |
 | Interactive | no; an `on Tap` handler makes it a hit target |
+| Triggers (`file`) | `on Load` — the picture's own size is known; `on Change` — the zoom of one pixel to one moved (the box changed size); `on Error` — the file is no picture, too large, or cannot be read |
 
-**Modifiers** — flex only; the box is a fixed `size` square. A radius, a shadow or an opacity
-on the picture goes on a wrapping `Stack` (`Stack { Image { … } }.rounded(16).shadow(shadow2)`, as
-the shell's app icons do): `Image` itself draws the raster and nothing else.
+**Modifiers** — a baked picture: flex only; the box is a fixed `size` square. A radius, a shadow
+or an opacity on it goes on a wrapping `Stack` (`Stack { Image { … } }.rounded(16).shadow(shadow2)`,
+as the shell's app icons do): it draws the raster and nothing else. A picture from a file: the
+size modifiers (`.width`, `.height`, `.grow`), `.rounded` (the corners cut the picture) and `.bg`
+— the ground shown UNTIL the picture is there, the placeholder; without `.bg` the box is empty
+until then.
 
-**Discussion** — an unknown source renders a transparent box of the same size, so layout stays
+**Discussion** — an unknown `source` renders a transparent box of the same size, so layout stays
 stable while the owning view shows its own fallback.
+
+A picture from a file never holds a frame. The node is there at once, with its ground; the file
+is read and decoded beside the frame — to the size the box shows, in a process of its own that
+can reach nothing — and the box repaints when the pixels arrive. A box that keeps changing size
+(a window being resized, a zoom slider moving) shows what it has, scaled, and is decoded anew
+once it has rested. Zoomed in beyond what a single picture should hold, only the window on the
+screen is decoded, in tiles, and a drag on the picture moves it inside its box (when no handler
+on the node takes the drag). The app needs the right to read the file (`svc.files`).
+
+The reducer bound to `Load`/`Change` reads the picture at dispatch time: `device.pictureWidth`,
+`device.pictureHeight` (its own size in px) and `device.pictureActual` (the `zoom` of 1:1) —
+`profiles.md`. Fit and 1:1 are then two assignments:
+
+```nx
+Store S { path: Str = "/Pictures/lake.jpg", zoom: Int = 100, actual: Int = 100, w: Int = 0, h: Int = 0, }
+Event E { Loaded, Refit, Fit, Actual, }
+reduce E {
+    Loaded => {
+        state.w = device.pictureWidth;
+        state.h = device.pictureHeight;
+        state.actual = device.pictureActual;
+    },
+    Refit => state.actual = device.pictureActual,
+    Fit => state.zoom = 100,
+    Actual => state.zoom = state.actual,
+}
+Page Viewer {
+    Stack {
+        Image { file: $state.path, zoom: $state.zoom }
+            .grow(1)
+            on Load -> dispatch(Loaded)
+            on Change -> dispatch(Refit)
+        Button("1:1")
+            on Tap -> dispatch(Actual)
+    }
+}
+```
+
+Bounds: a path of at most 255 bytes; 1024 pictures from files per app at a time (a layout that
+names more shows the first 1024); decoded pixels an app keeps are budgeted and given back —
+what no layout shows first — when the budget or the system's memory level asks.
 
 **See also** — [`Icon`](#icon), [`Avatar`](#avatar).
 
@@ -639,13 +693,17 @@ Page DisplayPage {
 | Children | none |
 | Positional prop | `value` |
 | Interactive | yes |
-| Two-way bind | `value`, written on `Tap` as the fraction of the track the tap landed on (an `Int` store field) |
+| Two-way bind | `value`, written on `Tap` and while the press is held, as the fraction of the track under the pointer (an `Int` store field) |
 
-**Interaction** — a tap at a point across the slider writes that point's fraction of the
-track, 0–100, to the bound field. The slider has no drag yet: it moves on taps.
+**Interaction** — a press at a point across the slider writes that point's fraction of the
+track, 0–100, to the bound field, and while the press is held the value follows the pointer by
+the same rule — past either end the end holds, wherever the pointer goes. The page writes no
+handler for it. The slider has no hover or press layer; the pointer shows the closed hand while
+it drags.
 
 **Motion** — the fill follows a new value on the soft spring (`quick`); while the pointer holds
-the slider it follows at once.
+the slider it follows at once. The `thumb` variant's thumb grows to 125 % while it is held
+(`swift`, ease-out) and springs back at the release.
 
 **Modifiers** — `.disabled(true)`, and flex. The slider takes the row's free width; it has no
 fixed width of its own.
@@ -653,8 +711,8 @@ fixed width of its own.
 **Discussion** — the default `control` look is a 28 px capsule with a white fill that grows from
 the leading edge, never narrower than its 28 px cap; `thumb` is the design's default slider. Both
 split the track into flex weights of `value` and `100 - value`, so the layout needs no pixel
-width. Both take the value from taps only: there is no drag, no `min`/`max`/`step`, and no
-labels beside the track yet.
+width. There is no `min`/`max`/`step` and no labels beside the track yet: a page maps 0–100 to
+its own range.
 
 **Accessibility** — the slider has no label prop: `.label("…")` is required (NX0402).
 

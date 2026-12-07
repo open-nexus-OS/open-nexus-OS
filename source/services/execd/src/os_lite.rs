@@ -950,6 +950,7 @@ fn handle_frame(state: &mut State, sender_service_id: u64, frame: &[u8]) -> Vec<
             apply_sched_recipe(pid as u32, image_id);
             if image_id == IMG_APPHOST {
                 crate::child_grants::grant_windowd_route(pid as u32);
+                crate::child_grants::grant_pinched_route(pid as u32);
                 if let Some(vmo) = payload_vmo {
                     crate::child_grants::grant_payload_vmo(pid as u32, vmo);
                 }

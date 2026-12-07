@@ -1,0 +1,37 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The ⋮ app menu (design: appMenu), hung under the button by `WinAppWindow`'s `appMenu`
+// slot: File and View as submenus to its left, and "About Images" at its end.
+
+Component ImagesMenu {
+    Stack {
+        if $state.menu == "more.datei" {
+            FileMenu { }
+        } else if $state.menu == "more.ansicht" {
+            ViewMenu { }
+        } else {
+            Stack { }
+        }
+        WinMenu { width: 240 } {
+            items {
+                Stack {
+                    WinMenuRow { label: @t("win.file"), icon: "doc", kind: "subLeft", shortcut: "", selected: $state.menu == "more.datei" }
+                }
+                on Tap -> dispatch(WinMenu("more.datei"))
+                Stack {
+                    WinMenuRow { label: @t("win.view"), icon: "eye", kind: "subLeft", shortcut: "", selected: $state.menu == "more.ansicht" }
+                }
+                on Tap -> dispatch(WinMenu("more.ansicht"))
+                WinMenuDivider { }
+                Stack {
+                    WinMenuRow { label: @t("images.about"), icon: "info.circle", kind: "", shortcut: "", selected: false }
+                }
+                on Tap -> dispatch(OpenAbout)
+            }
+        }
+    }
+    .direction(row)
+    .align(start)
+    .gap(0)
+}

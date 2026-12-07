@@ -320,14 +320,17 @@ phase = "end"
 
 [marker."windowd: win modal on (id="]
 phase = "end"
-proves = "windowd set the app-modal flag on the SENDER'S OWN window (own-window gate, RFC-0086); its press/hover/wheel routing refuses the owner's other windows while set — nothing is drawn"
+proves = "windowd set the app-modal flag on the SENDER'S OWN window (own-window gate, RFC-0086); its press/hover/wheel routing refuses the other windows of the owner's same process while set — nothing is drawn"
 
 [marker."windowd: win modal off (id="]
 phase = "end"
 
 [marker."windowd: press refused (modal id="]
 phase = "end"
-proves = "a press on a window whose owner has a modal open was refused by windowd's routing and died there (the app-modal leak check, TASK-0074 D4)"
+# The visible lane runs two instances of one app, the first with its dialog open: no window of
+# the second may refuse a press for it (board, 2026-12-07).
+forbidden_when = { profile = ["usb-visible"] }
+proves = "a press on a window whose process has a modal open in another window was refused by windowd's routing and died there (the app-modal leak check, TASK-0074 D4)"
 
 [marker."SELFTEST: ui v10 dialog ok"]
 phase = "end"
@@ -746,6 +749,33 @@ proves = "the lifecycle authority froze a hidden app's process through its paren
 [marker."abilitymgr: launch (app=settings"]
 phase = "end"
 proves = "the lifecycle authority launched the settings app (a fresh instance)"
+
+# TASK-0369 (RFC-0123 §4, §7): the visible lane launches Images from its launcher tile; the app's
+# picker shows the home's pictures as thumbnails. app-host prints the second line when every
+# piece it asked for has arrived — each one a file loaded by vfsd, decoded in the app's own
+# compute-broker worker process and mapped by the app (counts, times and sizes only).
+[marker."abilitymgr: launch (app=images"]
+phase = "end"
+proves = "the lifecycle authority launched the Images app from its launcher tile"
+
+[marker."images: pieces (n="]
+phase = "end"
+proves = "an app's pictures from files were loaded by the file service, decoded in its compute-broker worker and mapped: thumbnails or tiles, once nothing more is out"
+
+# A second instance of an app is a second process under the same kernel identity. The visible
+# lane launches Images twice: the broker starts a worker for the second session while the
+# first's lives, and the second window's picker takes the press that opens a picture.
+[marker."pinched: worker start (slot=1 "]
+phase = "end"
+proves = "the compute broker started a worker process in its second place: a second session's own, beside a living first (two processes of one app each hold their session)"
+
+[marker."windowd: press app1 zone=body"]
+phase = "end"
+proves = "the second app window took a press in its body: windowd's routing passed it to the window's own process"
+
+[marker."images: open (ms="]
+phase = "end"
+proves = "a whole picture from a file reached the screen in the app that asked: read by the file service, decoded to the size shown in the app's own worker, mapped (times, sizes and counts only)"
 
 # TASK-0352 P0 (ADR-0093): the instance table's bound, hit and named — the many-apps lane's
 # measurement of today's ceiling; P1 makes the table grow and forbids this line.

@@ -273,3 +273,82 @@ name = "press the shutter"
 do = { click = "capture_shutter" }
 expect = ["screencapd: saved (kind=area", "SELFTEST: ui v7 screenshot ok"]
 timeout_s = 75
+
+# -- pictures (TASK-0369 / RFC-0123) ------------------------------------------------------------------
+# Images from its launcher tile (the third: calculator, chat, images — `launch_images`). The
+# launcher stands open again once the capture UI is gone (the panel the shell had before it), so
+# the tile is pressed directly; the retry opens the launcher first, should it be closed. The app
+# starts with its picker, which lists the home's pictures (the file service's aggregate — the
+# screenshot saved above among them) and shows each as a thumbnail: the file read by vfsd into a
+# memory object, decoded in this app's own compute-broker worker, mapped and painted. The last
+# step ends on app-host's line that the thumbnails are stored (counts, times and sizes only).
+[[step]]
+name = "launch Images"
+settle_s = 1.5
+do = { click = "launch_images" }
+expect = ["abilitymgr: launch (app=images", "apphost: ux launch "]
+timeout_s = 120
+retry = 1
+retry_with = [{ click = "launcher_button" }, { click = "launch_images" }]
+
+[[step]]
+name = "the thumbnails are decoded"
+do = { wait = true }
+expect = ["images: pieces (n="]
+timeout_s = 120
+
+# A second Images from the same tile: a second process under the SAME kernel identity (execd
+# names both `app:images`). The first window is tiled to the left half first, so that the tile is
+# free. The second instance opens its own session with the compute broker beside the first's —
+# its thumbnails are decoded by a worker process of its own (`slot=1`: the first's lives) — and
+# its picker is ITS window's dialog: the press on the picker's first picture is taken by the
+# second window (board, 2026-12-07: the dialog made the first window modal, and the second
+# refused every press) and the picture is read, decoded and shown (`images: open`).
+[[step]]
+name = "the first Images makes room"
+do = { chord = ["ctrl", "meta_l", "left"] }
+expect = ["windowd: wm tile (zone=left-half"]
+timeout_s = 60
+
+[[step]]
+name = "a second Images beside the first"
+settle_s = 1.5
+do = { click = "launch_images" }
+expect = ["abilitymgr: launch (app=images", "pinched: worker start (slot=1 ", "images: pieces (n="]
+timeout_s = 120
+retry = 1
+retry_with = [{ click = "launcher_button" }, { click = "launch_images" }]
+
+# The launcher sheet is still open, and its tiles take a press before any window does: the sheet is
+# closed by its button first (the picker's first picture lies where the sheet's second tile is).
+[[step]]
+name = "close the launcher"
+settle_s = 1.5
+do = { click = "launcher_button" }
+
+[[step]]
+name = "the second Images takes a press and opens a picture"
+settle_s = 1.5
+do = { click = "images_first_picture" }
+expect = ["windowd: win modal off (id=", "images: open (ms="]
+timeout_s = 180
+
+# The first Images still shows its picker — an app-modal dialog of ANOTHER process under the same
+# owner id. It gates nothing of the second instance: a press on the second window's 1:1 is taken
+# and handled (`press refused (modal id=` is forbidden in this lane). And the first instance's session
+# with the broker outlived the second's: its picker's first picture, pressed left of the second
+# window's edge, is read, decoded and shown too — the lane's second `images: open`.
+[[step]]
+name = "the second Images keeps its input beside the first's open picker"
+settle_s = 1.5
+do = { click = "images_second_actual" }
+expect = ["windowd: press app1 zone=body"]
+timeout_s = 60
+
+[[step]]
+name = "the first Images opens a picture in its own session"
+settle_s = 1.5
+do = { click = "images_left_first_picture" }
+expect = ["images: open (ms="]
+timeout_s = 180
+

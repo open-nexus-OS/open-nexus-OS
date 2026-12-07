@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest, source/libs/nexus-proof-manifest, source/apps/selftest-client/build.rs, source/apps/selftest-client/src/os_lite/profile.rs, tools/qmp_scenario.py]
 contracts: [RFC-0038, RFC-0014, ADR-0027, ADR-0089]
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -110,8 +110,10 @@ retry = 2
 | `acked_by` | an action that prints nothing (typing — privacy rule) names the later step that covers it |
 | `settle_s` | a declared pause with no event to wait for (bounded) |
 
-A `click` is also acknowledged by app-host's tap readback; a miss (`input tap miss at`) is retried,
-except a press on a modal's backdrop: it hits no handler and closes the modal, and
+A `click` is also acknowledged by app-host's tap readback. app-host reads a press in its window's
+coordinates: for an app window the press's place on the screen is the compositor's line before it
+(`windowd: press appN zone=… at x,y`), and app-host's line says whether a handler took it. A miss
+(`input tap miss at`) is retried, except a press on a modal's backdrop: it hits no handler and closes the modal, and
 `apphost: modal dismiss (reason=backdrop)` acknowledges it (pressing again would land under it).
 A launch step ends on the app's first frame, app-host's launch line (`apphost: ux launch `): a
 window has one surface, laid out for its store when it is created. A tile and its return

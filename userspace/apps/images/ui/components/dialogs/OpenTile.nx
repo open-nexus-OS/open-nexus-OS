@@ -1,0 +1,31 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// One picture of the open dialog: its thumbnail (the box filled, 96 high) over its name and
+// file size; the shown picture wears the `fill` layer. The thumbnail is decoded to the tile's
+// size, beside the frame — the tile is there at once.
+
+Component OpenTile {
+    props: {
+        path: Str,
+        name: Str,
+        size: Str,
+        active: Bool,
+    }
+    if $props.active {
+        Stack {
+            OpenTileBody { path: $props.path, name: $props.name, size: $props.size }
+        }
+        .padding(8)
+        .rounded(md)
+        .bg(fill)
+        on Tap -> dispatch(Show($props.path, $props.name, $props.size))
+    } else {
+        Stack {
+            OpenTileBody { path: $props.path, name: $props.name, size: $props.size }
+        }
+        .padding(8)
+        .rounded(md)
+        on Tap -> dispatch(Show($props.path, $props.name, $props.size))
+    }
+}

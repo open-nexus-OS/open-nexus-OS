@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/init/nexus-init, source/libs/nexus-service-topology, scripts/system-volume-services.txt]
 contracts: [ADR-0062, ADR-0060, ADR-0081, ADR-0057, RFC-0093, RFC-0087]
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -45,7 +45,8 @@ every file stays under the structure ratchet.
 1. **Bootfs spawn** — init maps the bootfs table the kernel put in its fixed slot
    (`bootstrap/bootfs.rs`) and `exec_vmo`s each core service from its sealed file object,
    suspended (`init: start <svc>`). execd receives the app-host's and the recv-wake probe's
-   objects in its declared slots. Nothing is embedded in init and nothing is copied.
+   objects in its declared slots, pinched the image its worker processes are made from
+   (`pinched-worker`, RFC-0122). Nothing is embedded in init and nothing is copied.
 2. **Core plane (wave 0)** — `core_plane.rs`: policyd first and alone; then socd (tree alias +
    provider windows); then the boot-disk grant to blkd (`init: boot disk ok (…)`), blkd and
    bundlemgrd. Only these run yet: a service resumed without its server pair would retry its

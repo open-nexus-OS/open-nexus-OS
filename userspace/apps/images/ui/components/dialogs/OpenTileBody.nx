@@ -1,0 +1,21 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The look of an open-dialog tile.
+
+Component OpenTileBody {
+    props: {
+        path: Str,
+        name: Str,
+        size: Str,
+    }
+    Stack {
+        Image { file: $props.path, fit: "cover" }
+            .height(96)
+            .rounded(sm)
+            .bg(fill)
+        Text($props.name).textStyle(footnote).fontWeight(medium).fg(label).truncate(1)
+        Text($props.size).textStyle(caption).fg(labelSecondary).figures(tabular)
+    }
+    .gap(4)
+}

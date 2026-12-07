@@ -151,25 +151,34 @@ pub use crate::frame_time::{
 // `client_surface::CONTROL_*` stays the path.
 pub use crate::control::*;
 
-pub const SURFACE_CONTROL_FRAME_LEN: usize = HEADER_LEN + 2;
+pub const SURFACE_CONTROL_FRAME_LEN: usize = HEADER_LEN + 6;
 
-/// Encodes a control request.
+/// Encodes a control request. `surface_id` names the sender's window a `CONTROL_WIN_*` verb
+/// acts on (0: the verb concerns no app window of the sender's). It selects among the windows
+/// the sender OWNS — two processes of one app carry one kernel identity, and each names its
+/// own window; the compositor still takes the authority from the kernel's sender id alone.
 #[must_use]
-pub fn encode_surface_control(control: u8, value: u8) -> [u8; SURFACE_CONTROL_FRAME_LEN] {
+pub fn encode_surface_control(
+    control: u8,
+    value: u8,
+    surface_id: u32,
+) -> [u8; SURFACE_CONTROL_FRAME_LEN] {
     let mut f = [0u8; SURFACE_CONTROL_FRAME_LEN];
     f[..HEADER_LEN].copy_from_slice(&header(OP_SURFACE_CONTROL));
     f[4] = control;
     f[5] = value;
+    f[6..10].copy_from_slice(&surface_id.to_le_bytes());
     f
 }
 
-/// `(control, value)`.
+/// `(control, value, surface_id)`.
 #[must_use]
-pub fn decode_surface_control(frame: &[u8]) -> Option<(u8, u8)> {
+pub fn decode_surface_control(frame: &[u8]) -> Option<(u8, u8, u32)> {
     if !has_op(frame, OP_SURFACE_CONTROL) || frame.len() != SURFACE_CONTROL_FRAME_LEN {
         return None;
     }
-    Some((frame[4], frame[5]))
+    let surface_id = u32::from_le_bytes([frame[6], frame[7], frame[8], frame[9]]);
+    Some((frame[4], frame[5], surface_id))
 }
 
 /// Window-intent wire tags (mirror the IR `WindowStyle`/`WindowLevel`/
@@ -458,8 +467,9 @@ mod tests {
 
     #[test]
     fn control_round_trip_and_guards() {
-        let f = encode_surface_control(CONTROL_WIN_MODE, 0x24);
-        assert_eq!(decode_surface_control(&f), Some((CONTROL_WIN_MODE, 0x24)));
+        // The window is named in full: surface ids pass any four-bit field within minutes.
+        let f = encode_surface_control(CONTROL_WIN_MODE, 0x24, 0x0001_0F26);
+        assert_eq!(decode_surface_control(&f), Some((CONTROL_WIN_MODE, 0x24, 0x0001_0F26)));
         assert_eq!(decode_surface_control(&f[..f.len() - 1]), None);
         // Retired control VALUES stay reserved (never reused) — pin them.
         assert_eq!(

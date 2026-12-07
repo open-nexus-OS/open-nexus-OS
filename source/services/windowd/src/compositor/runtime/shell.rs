@@ -48,20 +48,21 @@ impl DisplayServerRuntime {
     /// desynchronize the compositor). Unknown controls are reported, not
     /// silently dropped.
     ///
-    /// RFC-0086: every `CONTROL_WIN_*` verb acts on the SENDER's own window — the app window
-    /// whose captured `owner_sid` is the kernel sender id (execd names app-hosts `app:<id>` via
-    /// exec_vmo), resolved by `control_gate::own_window` (host-tested). No verb names a window:
-    /// `value` carries only the verb's argument (board cycle 58: a 4-bit surface id in it broke
-    /// every control once surface ids passed 15).
+    /// RFC-0086: every `CONTROL_WIN_*` verb acts on a window of the SENDER's own — the app
+    /// window the frame names whose captured `owner_sid` is the kernel sender id (execd names
+    /// app-hosts `app:<id>` via exec_vmo), resolved by `control_gate::own_window` (host-tested).
+    /// The frame's surface id selects among the sender's windows (two processes of one app share
+    /// one identity); `value` carries only the verb's argument.
     pub(crate) fn handle_surface_control(&mut self, frame: &[u8], sender_sid: u64) {
         use nexus_display_proto::client_surface as wire;
-        let Some((control, value)) = wire::decode_surface_control(frame) else {
+        let Some((control, value, surface_id)) = wire::decode_surface_control(frame) else {
             let _ = debug_println("WINDOWD: FAIL control (malformed)");
             return;
         };
         let own = crate::control_gate::own_window(
-            self.apps.iter().map(|a| a.surface_id.map(|_| a.owner_sid)),
+            self.apps.iter().map(|a| a.surface_id.map(|id| (id, a.owner_sid))),
             sender_sid,
+            surface_id,
         );
         match control {
             // RFC-0083 P5: CONTROL_THEME / CONTROL_THEME_ACCENT /
@@ -173,8 +174,8 @@ impl DisplayServerRuntime {
         }
     }
 
-    /// A `CONTROL_WIN_*` verb from a sender owning no window: refused, said — bounded by verb
-    /// rate, and always a bug or an attack (an app's own window resolves from its sender id).
+    /// A `CONTROL_WIN_*` verb naming no window of its sender: refused, said — bounded by verb
+    /// rate, and always a bug or an attack (an app names its own window, and owns it).
     fn no_own_window() {
         let _ = debug_println("WINDOWD: control win REJECT (no window of the sender)");
     }

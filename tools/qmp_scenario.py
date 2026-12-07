@@ -55,6 +55,7 @@ CLICK_TOLERANCE_PX = 6
 MISS_SETTLE_S = 1.5
 TAP_KEY = "apphost: tap ("
 MISS_KEY = "apphost: input tap miss at ("
+WINDOW_PRESS_KEY = "windowd: press app"
 # A press on a modal's backdrop hits no handler (`hit=None`) and closes the modal: the dismiss is
 # its acknowledgement. Pressing again would land on what lay under the modal.
 BACKDROP_DISMISS_KEY = "apphost: modal dismiss (reason=backdrop)"
@@ -213,13 +214,27 @@ class ScenarioRunner(InputDriver):
         self.press()
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
+            on_screen = None
             for line in self.uart_tail(before).splitlines():
+                # app-host reads a press in its WINDOW's coordinates. For an app window the
+                # compositor names the press on the screen first (`windowd: press appN zone=…
+                # at x,y`): that is the position, app-host's line says whether it hit. A window
+                # away from the origin read as "off the point" otherwise, and the re-anchored
+                # second press landed beside the target (the second Images window, 2026-12-07).
+                if WINDOW_PRESS_KEY in line and " at " in line:
+                    try:
+                        x_s, y_s = line.rsplit(" at ", 1)[1].strip().split(",")
+                        on_screen = (int(x_s), int(y_s))
+                    except (ValueError, IndexError):
+                        pass
+                    continue
                 for key in (TAP_KEY, MISS_KEY):
                     if key not in line:
                         continue
                     try:
                         x_s, y_s = line.split(key, 1)[1].split(")", 1)[0].split(",")
-                        return int(x_s), int(y_s), key == TAP_KEY and " hit=Some(" in line
+                        x, y = on_screen if on_screen is not None else (int(x_s), int(y_s))
+                        return x, y, key == TAP_KEY and " hit=Some(" in line
                     except (ValueError, IndexError):
                         continue
             time.sleep(0.1)

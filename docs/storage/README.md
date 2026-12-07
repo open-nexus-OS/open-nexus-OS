@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [source/services/vfsd, source/services/packagefsd, source/services/statefsd, source/services/nxfsd, source/services/blkd, userspace/nexus-vfs]
 contracts: [ADR-0043, ADR-0044, ADR-0067, RFC-0072, RFC-0097, RFC-0042]
-verified: 2026-11-05
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -86,6 +86,7 @@ The entry size picks the path, not the caller (RFC-0072, RFC-0097):
 | > 4096 B, home | `OP_READ_VMO`: vfsd streams 64 KiB windows into the caller's VMO | vfsd (nxfs) |
 | > 4096 B, `pkg:/` | `OP_READ_VMO`: the caller's VMO is cap-moved vfsd → packagefsd → bundlemgrd | bundlemgrd only, after the entry hashes to its index digest |
 | write, home | `OP_ARM_VMO` then `OP_WRITE_VMO`: nxfs pulls the content out of the VMO in one transaction | vfsd (nxfs) |
+| a whole home file as an event | `OP_LOAD`: the request moves the SEND half of an endpoint the caller waits on anyway; vfsd makes an object of the file's size, fills it and answers there, moving the object | vfsd (nxfs) |
 
 - An inline read above the cap is `E2BIG`, never a truncation.
 - A VMO too small for the entry is refused with `TooBig` before a byte is written; packagefsd
@@ -94,6 +95,9 @@ The entry size picks the path, not the caller (RFC-0072, RFC-0097):
 - A write is two messages because a message moves one capability: ARM moves the VMO
   (kept per kernel sender id in `nexus_ipc::armed_vmo`), WRITE moves the reply cap. Cap:
   `MAX_WRITE_VMO_BYTES` = 64 MiB. First consumer: screencapd saving screenshots.
+- A load (`load_os.rs`, wire `nexus_vfs_types::load`) is bounded the same way (`LOAD_MAX_BYTES` =
+  64 MiB) and never waits for its caller: an answer that finds the caller's queue full or gone is
+  dropped with its object. First consumer: app-host reading a picture's file (RFC-0123 §4).
 
 Header and table details: [vmo.md](vmo.md).
 

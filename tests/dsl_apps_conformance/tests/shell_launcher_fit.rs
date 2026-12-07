@@ -171,3 +171,22 @@ fn the_compact_launcher_is_the_panel_with_a_four_column_grid_and_its_footer() {
     );
     assert!(footer.iter().all(|(_, y)| *y + 36 <= py + 520 - 24 + 1), "inside the padding");
 }
+
+/// The visible lanes launch Images by its launcher tile (`launch_images`, the scenarios'
+/// `targets.toml`): with the system's five launchable apps in the registry's order
+/// (calculator, chat, images, settings, stash) the point lies on the third tile's glyph.
+#[test]
+fn the_injectors_images_point_lies_on_the_third_launcher_tile() {
+    let boxes = shell(5, "launcher");
+    let mut tiles = sized(&boxes, 56, 56);
+    tiles.retain(|(x, y)| (280..1000).contains(x) && (192..712).contains(y));
+    tiles.sort_unstable_by_key(|(x, y)| (*y, *x));
+    tiles.dedup();
+    assert_eq!(tiles.len(), 5, "five tiles: {tiles:?}");
+    let (x, y) = tiles[2];
+    let (px, py) = common::inject_point("launch_images");
+    assert!(
+        (x..x + 56).contains(&px) && (y..y + 56).contains(&py),
+        "launch_images {px},{py} is not on the third tile at {x},{y} (56 px)"
+    );
+}

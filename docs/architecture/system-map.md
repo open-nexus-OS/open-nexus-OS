@@ -5,7 +5,7 @@ role: guide
 subsystem: devx
 sources: [source, userspace, tools/arch-check, tools/nx]
 contracts: [ADR-0001, ADR-0080, ADR-0081]
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -58,6 +58,7 @@ One implementation per role (ADR-0001):
 | memory authority | `source/services/memd/` |
 | compositor | `source/services/windowd/`; GPU driver `source/drivers/gpud/` |
 | app runtime | `source/services/app-host/` + `userspace/apps/window-kit/` |
+| compute beside the frame | `source/services/pinched/` (the broker) + `source/services/pinched-worker/` (a process per client for untrusted input; the one image that links `userspace/picture-decode/`) |
 | logging | `source/services/logd/` behind `source/libs/nexus-log/` |
 | proof | `source/apps/selftest-client/` + `source/apps/selftest-client/proof-manifest/` |
 

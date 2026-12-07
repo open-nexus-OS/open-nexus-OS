@@ -120,6 +120,8 @@ pub(crate) const EXECD: ServiceSpec = ServiceSpec {
             slots: slots::execd::STATEFSD,
         },
         Route { to: ServiceId::Policyd, kind: RouteKind::ReplyInbox, slots: slots::execd::POLICYD },
+        // RFC-0122: delegated to every app child, never called by execd itself.
+        Route { to: ServiceId::Pinched, kind: RouteKind::ReplyInbox, slots: slots::execd::PINCHED },
     ],
     announce: true,
     server_slots: slots::execd::SERVER,
@@ -284,10 +286,10 @@ pub(crate) const SETTINGSD: ServiceSpec = ServiceSpec {
     ],
 };
 
-// pinched: system-internal compute broker (SMP track Phase D). Exposes a
-// server for system clients (selftest, SDK batch paths); calls nobody —
-// its parallelism is in-process threads on nexus-workpool, not IPC.
-// Deliberately NOT in nexus-sdk-routes: apps must never see it.
+// pinched: the compute broker (ADR-0045, RFC-0122). Exposes a server for the proof harness
+// and for the runtime of every app process (execd delegates its route); calls nobody — its
+// parallelism is its own pool's threads and a worker process per client, not IPC to a service.
+// Deliberately NOT in nexus-sdk-routes: the DSL names no broker, an app states a picture.
 /// The declaration of `pinched`.
 pub(crate) const PINCHED: ServiceSpec = ServiceSpec {
     id: ServiceId::Pinched,

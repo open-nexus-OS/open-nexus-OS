@@ -54,9 +54,12 @@ pub(super) struct DslApp {
     /// The pointer's last position over the surface (MOVE, DRAG, TAP): where a wheel notch
     /// goes, and what a scrolled layer hovers under a still pointer.
     pub(super) pointer: Option<(i32, i32)>,
-    /// Whether the pointer sits over an editable (Change-bound) field —
-    /// the windowd cursor-hint latch (I-beam), sent only on change.
+    /// Whether the pointer sits over a text field (the I-beam), whether the held press moves
+    /// something — a picture inside its box, a slider's thumb (the closed hand) — and the
+    /// cursor hint windowd was last told (`cursor_hint_sync` sends it only on a change).
     pub(super) hover_text: bool,
+    pub(super) grab: bool,
+    pub(super) hint_sent: u8,
     /// Reused render row buffer (width×4): no allocation per render (when the
     /// heap never freed, a per-render `vec!` leaked ~5KB per hover repaint until
     /// it page-faulted: the "nothing clickable after mousing around" crash).
@@ -183,6 +186,9 @@ pub(super) struct DslApp {
     /// The press a drag may grow from (RFC-0095, `probe/drag.rs`): the press point, and the
     /// box that took `DragStart` once the pointer moved past the slop (`None` until then).
     pub(super) drag: Option<super::drag::Drag>,
+    /// Pictures from files (`Image { file }`, `probe/pictures.rs`): what the layout shows of
+    /// them, what is on its way, what the page was told.
+    pub(super) pictures: super::pictures::Pictures,
     /// The held press began on the focused text field: a drag selects (TASK-0346 P2).
     pub(super) text_press: bool,
     /// The caret windowd was last told of (RFC-0113 §5; hidden = none).

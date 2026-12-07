@@ -35,10 +35,13 @@ drops every key without a focused field).
   the clock's one-shot (one timer per app-host) and fires the handler with reason `timeout`.
   There is no `svc.time.after` call: a blocking service call inside an effect would stall the
   app's loop for the toast's lifetime.
-- **windowd keeps ONE verb and draws nothing.** `CONTROL_WIN_MODAL{sid, on}` (own-window gated)
-  flags the sender's window app-modal; while set, windowd's press/hover/wheel routing refuses the
-  owner's OTHER windows (`modal_gate`, pure, host-tested) and the press dies there. No modal
-  state, no scrim, no toast in the compositor (RFC-0067).
+- **windowd keeps ONE verb and draws nothing.** `CONTROL_WIN_MODAL{on}` (own-window gated; the
+  frame names the window, RFC-0086) flags the sender's window app-modal; while set, windowd's
+  press/hover/wheel routing refuses the OTHER windows of the same process (`modal_gate`, pure,
+  host-tested) and the press dies there. A second instance of the app is another process under
+  the same owner id — told apart by its event channel — and is not gated (amended 2026-12-07:
+  the gate went by owner alone, and the first instance's open dialog made the second instance's
+  window refuse every press). No modal state, no scrim, no toast in the compositor (RFC-0067).
 - **ESC reaches a window without a text field through imed, not around it.** windowd relays
   window focus to imed as `FIELD_KIND_NONE`; imed then delivers Escape to that surface and
   nothing else (no commit, no composition, no strip, no learning, no OSK). One key path:

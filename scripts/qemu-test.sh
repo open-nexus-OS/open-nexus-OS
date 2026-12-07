@@ -750,6 +750,20 @@ USB_INPUT_MARKERS=(
   "screencapd: saved (kind=area"
   "windowd: capture freeze off"
   "SELFTEST: ui v7 screenshot ok"
+  # TASK-0369 / RFC-0123: last it launches Images from its launcher tile — the app's picker lists
+  # the home's pictures and shows each as a thumbnail: the file loaded by vfsd into a memory
+  # object, decoded in the app's own compute-broker worker process, mapped and painted.
+  "abilitymgr: launch (app=images"
+  "images: pieces (n="
+  # A second Images beside the first: a second process under the same kernel identity. Its
+  # session with the compute broker stands beside the first's (its own worker process), and
+  # its window — not the first's — takes the press that picks a picture from its picker.
+  "pinched: worker start (slot=1 "
+  "images: open (ms="
+  # The first instance's picker is still open (a dialog of another process under the same
+  # owner id): the second window keeps its input, and the first instance opens a picture in
+  # its own session, which outlived the second's (the lane's end waits for that second open).
+  "windowd: press app1 zone=body"
 )
 # TASK-0333 6f-3 (RFC-0100 §5): the `lowmem` lane — the USB input chain, then REAL memory
 # pressure in place of the modal, tiling, lifecycle, clipboard and capture phases. The injector

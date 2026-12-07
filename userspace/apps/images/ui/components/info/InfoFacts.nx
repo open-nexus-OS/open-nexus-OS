@@ -1,0 +1,24 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The facts only the decoded picture gives: its pixels ("6000 × 4000"), its megapixels to a
+// tenth (`w * h / 100000` tenths — "24,0 MP") and its shape. Nothing before `Load`.
+
+Component InfoFacts {
+    if $state.picW == 0 {
+        Stack { }
+    } else {
+        Stack {
+            WinPropRow { label: @t("images.propPixels"), value: @t("images.pixels", $state.picW, $state.picH), icon: "", last: false }
+            WinPropRow { label: @t("images.propResolution"), value: @t("images.megapixels", $state.picW * $state.picH / 1000000, $state.picW * $state.picH / 100000 % 10), icon: "", last: false }
+            if $state.picW > $state.picH {
+                WinPropRow { label: @t("images.propShape"), value: @t("images.landscape"), icon: "", last: false }
+            } else if $state.picW < $state.picH {
+                WinPropRow { label: @t("images.propShape"), value: @t("images.portrait"), icon: "", last: false }
+            } else {
+                WinPropRow { label: @t("images.propShape"), value: @t("images.square"), icon: "", last: false }
+            }
+        }
+        .gap(0)
+    }
+}

@@ -229,6 +229,9 @@ pub(crate) fn spawn_volume_services(
         }
         match spawn_one(name, bnd_req, ask) {
             Ok(v) => {
+                // ADR-0081: its hand-off images, while it is still suspended (the broker's
+                // worker image, RFC-0122).
+                crate::bootstrap::bootfs::hand_off_to(name, v.pid)?;
                 let (ctrl, _send, _recv) =
                     crate::bootstrap::spawn::attach_ctrl_channel(name, v.pid, stage_fence)?;
                 ctrls.push(ctrl);

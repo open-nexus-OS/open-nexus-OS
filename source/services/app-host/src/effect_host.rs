@@ -81,6 +81,7 @@ pub(crate) struct AppEffectHost {
     pub(crate) size_sym: Option<u32>,
     pub(crate) size_text_sym: Option<u32>,
     pub(crate) date_sym: Option<u32>,
+    pub(crate) picture_sym: Option<u32>,
     /// Lazily seeded in-process query store (`EffectHost::query()`). Same
     /// engine queryd hosts; keyset paging = the DSL's lazy-loading window.
     query_store: Option<QueryStore>,
@@ -142,6 +143,7 @@ impl AppEffectHost {
             size_sym: symbols.iter().position(|s| s == "size").map(|i| i as u32),
             size_text_sym: symbols.iter().position(|s| s == "sizeText").map(|i| i as u32),
             date_sym: symbols.iter().position(|s| s == "date").map(|i| i as u32),
+            picture_sym: symbols.iter().position(|s| s == "picture").map(|i| i as u32),
             query_store: None,
             readdir_cache: None,
             windows: [nexus_display_proto::surface_windows::WindowEntry::default();
@@ -356,7 +358,7 @@ impl AppEffectHost {
             // skips the ring).
             {
                 use nexus_display_proto::client_surface as wire;
-                let frame = wire::encode_surface_control(wire::CONTROL_LAUNCH_PENDING, 0);
+                let frame = wire::encode_surface_control(wire::CONTROL_LAUNCH_PENDING, 0, 0);
                 const WINDOWD_SEND_SLOT: u32 =
                     nexus_service_topology::slots::app_child::WINDOWD.send;
                 let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, frame.len() as u32);
@@ -629,10 +631,8 @@ impl EffectHost for AppEffectHost {
             ("files", "list") => {
                 let path = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
                 let cursor = args.get(1).and_then(int_of).ok_or(ERR_SVC_SHAPE)?;
-                // Optional sort mode ("name" | "kind" | "date"); absent = name.
+                // Optional sort mode ("name" | "kind" | "date") and filter pair: name, unfiltered.
                 let sort = args.get(2).and_then(str_of).unwrap_or("name");
-                // Optional filter pair; absent = the unfiltered listing an
-                // older caller expects.
                 let query = args.get(3).and_then(str_of).unwrap_or("");
                 let show_hidden = args.get(4).and_then(bool_of).unwrap_or(false);
                 self.files_list(path, cursor, sort, query, show_hidden)

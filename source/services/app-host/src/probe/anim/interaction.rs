@@ -143,6 +143,26 @@ impl crate::probe::DslApp {
         self.press = Some(held);
     }
 
+    /// The slider's press (the design's thumb slider): its thumb grows to 125 % on the swift
+    /// step and stays so while the press holds — through the drag, wherever the pointer goes —
+    /// and springs back with the release. It stands where the value puts it: nothing slides.
+    pub(in crate::probe) fn interaction_slider_thumb(&mut self, track: usize, thumb: usize) {
+        self.interaction_release();
+        self.dip(thumb, AnimProp::ScaleX, 1.25, MotionDurationToken::Swift, Easing::EaseOut);
+        let held = HeldPress {
+            handler: track,
+            target: Some(thumb),
+            kind: PressKind::Part,
+            layered: false,
+        };
+        self.press = Some(held);
+    }
+
+    /// Whether tap handler `h` is a slider: its bind reads the pointer's place on its track.
+    pub(in crate::probe) fn reads_track(&self, h: usize) -> bool {
+        self.view.handlers().iter().any(|(id, e)| *id == h && e.reads_track())
+    }
+
     /// `prop` of `node` moves from where it is to `to` over `token` on `easing` — arming the
     /// clock of an idle driver (its first tick would otherwise measure the whole idle gap).
     fn dip(
@@ -171,10 +191,11 @@ impl crate::probe::DslApp {
     }
 
     /// What a press on (or the hover of) handler `h` does on this surface: a kit control that
-    /// animates a part of itself (the toggle's thumb, `press_offset`) takes no layer of its own.
+    /// animates a part of itself (the toggle's thumb, `press_offset`) takes no layer of its own,
+    /// and neither does a slider — its thumb or its fill's edge is the affordance.
     fn press_plan(&self, h: usize) -> PressPlan {
         let entry = self.view.handlers().iter().find(|(id, _)| *id == h).map(|(_, e)| e);
-        let part = entry.is_some_and(|e| e.press_offset != 0);
+        let part = entry.is_some_and(|e| e.press_offset != 0 || e.reads_track());
         let declared = entry.and_then(|e| e.press);
         press_kind::plan(&self.layout.boxes, h, part, self.base_alpha != 0, declared)
     }

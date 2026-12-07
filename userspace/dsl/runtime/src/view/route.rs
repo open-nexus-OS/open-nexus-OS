@@ -253,6 +253,78 @@ impl View<'_> {
         }
     }
 
+    /// The control under the press at (`x`, `y`) whose two-way bind reads the pointer's place on
+    /// its track (a slider): the `Tap` hit a press takes there. A drag that began on it keeps
+    /// writing the value ([`Self::drag_track`]). Confined like every pointer hit.
+    #[must_use]
+    pub fn track_at(
+        &self,
+        boxes: &[nexus_layout::LayoutBox],
+        x: nexus_layout_types::FxPx,
+        y: nexus_layout_types::FxPx,
+        layers: &[ScrollLayerView],
+    ) -> bool {
+        self.track_hit(boxes, x, y, layers).is_some()
+    }
+
+    /// The track bind a press at (`x`, `y`) lands on: the bind, its box, and the press in the
+    /// box's own space.
+    fn track_hit(
+        &self,
+        boxes: &[nexus_layout::LayoutBox],
+        x: nexus_layout_types::FxPx,
+        y: nexus_layout_types::FxPx,
+        layers: &[ScrollLayerView],
+    ) -> Option<(u32, u64, alloc::vec::Vec<u32>, nexus_layout_types::Rect, nexus_layout_types::FxPx)>
+    {
+        let sym = self.runtime.symbols().iter().position(|s| s == "Tap").map(|i| i as u32)?;
+        let confine = self.modal_confine();
+        let hit = interact::hit_scrolled(&self.handlers, boxes, sym, x, y, layers, confine)?;
+        match &hit.entry.action {
+            HandlerAction::Bind {
+                store,
+                path,
+                value: nexus_dsl_ir::ui_ir_capnp::BindValue::TrackFraction,
+            } => Some((*store, hit.entry.instance, path.clone(), hit.rect, hit.x)),
+            _ => None,
+        }
+    }
+
+    /// A press held since `start` on a track control, the pointer now at `x` (surface pixels):
+    /// the bound value follows the pointer along the track the press hit — the same rule a tap
+    /// applies (`bind::next_value`), so a drag and a tap at one point agree, and a pointer past
+    /// either end holds that end. `None` when the press hit no track control or the value did
+    /// not move.
+    ///
+    /// # Errors
+    /// Runtime errors from the write/re-emission.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drag_track(
+        &mut self,
+        tokens: &dyn Tokens,
+        device: &dyn DeviceEnv,
+        locale: &dyn LocaleSource,
+        boxes: &[nexus_layout::LayoutBox],
+        start: (nexus_layout_types::FxPx, nexus_layout_types::FxPx),
+        x: nexus_layout_types::FxPx,
+        layers: &[ScrollLayerView],
+    ) -> Result<Option<Damage>, RtError> {
+        let Some((store, instance, path, rect, start_x)) =
+            self.track_hit(boxes, start.0, start.1, layers)
+        else {
+            return Ok(None);
+        };
+        // The pointer's travel since the press, in the box's own space.
+        let at = nexus_layout_types::FxPx::new(start_x.0.saturating_add(x.0 - start.0 .0));
+        let rule = nexus_dsl_ir::ui_ir_capnp::BindValue::TrackFraction;
+        let point = bind::Interaction::Point { rect, x: at, y: start.1 };
+        let current = self.runtime.read_binding(store, instance, &path).cloned();
+        if bind::next_value(rule, current.as_ref(), &point) == current {
+            return Ok(None);
+        }
+        self.write_bound(tokens, device, locale, store, instance, &path, rule, &point)
+    }
+
     /// [`Self::hover_box_id`] over the page's scroll layers (RFC-0109).
     #[must_use]
     pub fn hover_box_id_scrolled(

@@ -136,9 +136,10 @@ impl super::DslApp {
         {
             return false;
         }
+        // The first runs' lengths, never their content (a run may be a file's name).
         let mut txt = alloc::string::String::new();
         for t in self.texts.iter().take(2) {
-            let _ = core::fmt::write(&mut txt, format_args!("'{}' ", t.content));
+            let _ = core::fmt::write(&mut txt, format_args!("{} ", t.content.chars().count()));
         }
         // What the tap's relayout named of the base (TASK-0354 P8): its rectangles (how many,
         // their pixels), or everything — and the comparison it came from (old boxes, new boxes,
@@ -151,7 +152,7 @@ impl super::DslApp {
             None => alloc::string::String::from("-"),
         };
         raw_marker(&alloc::format!(
-            "apphost: tap ({x},{y}) hit={hit:?} dmg={damage:?} base={base} txt={txt}"
+            "apphost: tap ({x},{y}) hit={hit:?} dmg={damage:?} base={base} txt_chars={txt}"
         ));
         true
     }

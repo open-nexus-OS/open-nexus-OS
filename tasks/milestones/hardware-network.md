@@ -324,7 +324,7 @@ steps:
   - key: L9.2
     section: L
     story: "pictures: decoded beside the UI thread on every hart, isolated per client, and the Images app"
-    state: planned
+    state: active
     tasks: [TASK-0368, TASK-0369]
     gate: "board-visual: images; a 24 MP JPEG fitted <= 300 ms"
   - key: N1

@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services, source/libs/nexus-service-entry, source/libs/nexus-service-topology, source/libs/nexus-wire, config/service-layout.allow]
 contracts: [ADR-0017, ADR-0051, RFC-0005, RFC-0040, RFC-0003]
-verified: 2026-11-23
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -29,6 +29,12 @@ A process under `source/services/<name>d/` (drivers under `source/drivers/`) tha
 - forwards into a domain crate in `userspace/` (or a `source/libs/` core crate).
 
 If a service accumulates real logic, the boundary is leaking: move it into the crate.
+
+Two images under `source/services/` are not services in this sense — nobody routes to them and
+init does not spawn them: `app-host` (a process per app, made by execd,
+[../boot-init/execd.md](../boot-init/execd.md)) and `pinched-worker` (a process per client of the
+compute broker, made by `pinched` for untrusted input and holding one endpoint,
+[../dev/app-platform/pinched-compute-broker.md](../dev/app-platform/pinched-compute-broker.md)).
 
 ## Layout
 

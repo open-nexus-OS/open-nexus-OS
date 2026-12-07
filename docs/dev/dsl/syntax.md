@@ -360,6 +360,7 @@ happened outside its own input:
 | `Dismiss` | ESC, a backdrop press or a transient's timeout closes the topmost layer (above) |
 | `ClipboardChanged` | this app copied or cut text from one of its fields into the clipboard |
 | `CaptureOpen` · `CaptureScreen` · `CaptureWindow` | Print · Shift+Print · Alt+Print (the desktop surface only — RFC-0095) |
+| `Load` · `Error` | on an `Image { file }`: the picture's own size is known · the file is refused (RFC-0123; `widgets.md`, `Image`). A `Change` on such an image says its 1:1 zoom moved |
 
 ```nx
 Store ClipsStore { reloads: Int = 0, }

@@ -1,0 +1,36 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// DIALOG domain: which dialog is open — "open" (the picture picker, also the
+// start: a viewer without a picture offers its pictures), "about", or "".
+// `ModalClose(id)` is the window kit's one way out of a `WinModal` (its close
+// glyph, ESC, a tap beside it); `DialogClose` is this app's own (a picture
+// was picked, "cancel").
+
+Store DialogStore {
+    dialog: Str = "open",
+}
+
+Event DialogEvent {
+    OpenPicker,
+    OpenAbout,
+    DialogClose,
+    ModalClose(Str),
+}
+
+reduce DialogEvent {
+    OpenPicker => state.dialog = "open",
+    OpenAbout => state.dialog = "about",
+    DialogClose => state.dialog = "",
+    ModalClose(id) => state.dialog = "",
+}
+
+// A dialog opened from the ⋮ menu closes the menu; the picker lists afresh.
+@effect on OpenPicker {
+    dispatch(WinMenu(""));
+    dispatch(Reload);
+}
+
+@effect on OpenAbout {
+    dispatch(WinMenu(""));
+}

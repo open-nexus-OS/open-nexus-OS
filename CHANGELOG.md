@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-07 (pictures: own decoders, decoded beside the frame, the Images app — TASK-0369, TASK-0368, RFC-0123, RFC-0122, ADR-0074)
+
+- **The compute broker, second version** (`pinched`): sessions by the kernel's sender identity,
+  64 queued jobs in three classes (visible, near, background), cancel within one chunk,
+  completion as an event on the client's own endpoint, sealed sources, and a worker process per
+  client for untrusted input — made from the sealed image `pinched-worker`, holding one endpoint
+  (the broker's done endpoint), frozen when idle. The broker's heap is steady over 10 000 jobs.
+  Markers: `SELFTEST: pinched queue ok`, `cancel ok`, `isolation ok`, `heap steady ok`; lines
+  `pinched: jobs …`, `pinched: worker start (slot= us=)`.
+- **Own decoders** (`userspace/picture-decode`): PNG (all colour types, interlaced) and JPEG
+  (baseline and progressive), row by row, to the size asked for, every length bounded before it
+  is used. Linked by the worker image only. Markers: `SELFTEST: picture decode ok` (two pinned
+  pictures decoded in a worker process to the host's digests), `picture reject ok`.
+- **`Image { file }`** (DSL): a picture from a file — the node is there at once with its ground,
+  the file is read by vfsd (`OP_LOAD`: the file in a memory object), decoded in the app's own
+  worker to the size shown and repainted when the pixels arrive; `fit: "cover"`, `zoom` in
+  percent of the fitted size, tiles of 512 px beyond 3 MP, a drag pans. Triggers `Load`,
+  `Change`, `Error`; `device.pictureWidth`, `pictureHeight`, `pictureActual`. An empty `file`
+  beside a `source` shows the baked icon. Every app process holds the broker's route and a jobs
+  endpoint (`app_child::PINCHED`, `JOBS`).
+- **The file service's listing**: an entry's `picture` (its path when it is a PNG or JPEG) and
+  the aggregate `svc.files.list("pictures:")`. Stash's rows and tiles show thumbnails.
+- **Images** (`userspace/apps/images/`): the design artifacts' picture viewer — fitted or zoomed
+  (slider, steps, fit, 1:1 following the window), the picture's facts, an open dialog over the
+  home's pictures; five languages.
+- **A home's example pictures**: three landscapes (up to 24 MP) and a PNG with a transparent
+  ground replace the four-byte JPEG stand-ins; a home made before them receives them once
+  (`nxfsd: home pictures (n=)`).
+- Lines (counts, times, sizes only): `images: open (…)`, `images: pieces (…)`,
+  `images: purge (…)`.
+- **A second instance of an app is its own**: two processes of one app carry one kernel
+  identity. A window control now names its window (`OP_SURFACE_CONTROL` carries the surface id;
+  windowd takes the window that id names among the sender's own, RFC-0086) — before, the second
+  instance's dialog made the first window modal and its own took no press. The modal gate goes
+  by process (owner id and event channel, ADR-0068): one instance's open dialog no longer
+  gates the other's window. The compute broker keeps a session per process (every request
+  names its session's number, RFC-0122 §2; four per identity, the longest idle gives way) —
+  before, the second instance's `OPEN` ended the first's session and worker. The visible lane
+  launches Images twice and opens a picture in each (`pinched: worker start (slot=1 `,
+  `windowd: press app1 zone=body`, `images: open (ms=` twice); `windowd: press refused (modal
+  id=` is forbidden there.
+- app-host's layout and tap traces print a text run's length, never its content (a run may be
+  a file's name).
+- **A slider is dragged**: while the press on a `Slider` is held its value follows the pointer
+  by the rule a tap applies (`View::drag_track`; past either end the end holds). It takes no
+  hover or press layer, and the `thumb` variant's thumb grows to 125 % while held — the design
+  system's slider.
+- **The closed hand**: cursor hint `CURSOR_HINT_GRABBING = 2` and the compositor's seventh
+  pointer shape, baked from the cursor theme's `grabbing` drawing — shown while a picture is
+  panned or a slider dragged, for as long as the press is held. The text beam shows over text
+  fields only (it showed over every control with a change handler).
+
 ### Changed - 2026-12-05 (the kernel has no kernel lock — TASK-0330 P10, RFC-0102, ADR-0104)
 
 - A task is its record: its state lives in its scheduling record, the task table is a stateless

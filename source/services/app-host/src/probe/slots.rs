@@ -27,6 +27,25 @@ pub(super) const EVENTS_RECV_SLOT: u32 = nexus_service_topology::slots::app_chil
 /// timer fires a frame on RECV, a waitset member next to the event channel.
 pub(super) const TIMER: nexus_service_topology::SlotPair =
     nexus_service_topology::slots::app_child::TIMER;
+/// SEND to the compute broker (RFC-0122): every app holds it — what an app may have
+/// computed is its own input, in its own worker process.
+pub(super) const PINCHED_SEND_SLOT: u32 = nexus_service_topology::slots::app_child::PINCHED;
+/// The app's jobs endpoint (minted by execd): the broker's events and a file load's answer
+/// arrive on RECV, a waitset member next to the event channel; SEND is cloned to whoever
+/// answers there.
+pub(super) const JOBS: nexus_service_topology::SlotPair =
+    nexus_service_topology::slots::app_child::JOBS;
+
+/// The loop's ONE waitset: the event channel, the timer-notify endpoint and the jobs
+/// endpoint. The first two are the loop's own; an app whose jobs endpoint was not granted
+/// waits on them alone (and shows no picture from a file).
+pub(super) fn waitset(events_recv: u32) -> Option<nexus_abi::Cap> {
+    let ws = nexus_abi::waitset_create().ok()?;
+    nexus_abi::waitset_add(ws, events_recv).ok()?;
+    nexus_abi::waitset_add(ws, TIMER.recv).ok()?;
+    let _ = nexus_abi::waitset_add(ws, JOBS.recv);
+    Some(ws)
+}
 
 // The embedded fallback payload is DELETED (separation of concerns):
 // program bytes belong to bundlemgrd (the registry) ONLY. A missing/broken

@@ -21,6 +21,9 @@ pub(crate) const DIM: u32 = generated::DIM;
 /// The arrow's hotspot: its tip — upstream `default.svg`'s `hot` point (1, 1) on the 24-unit
 /// canvas, at the 32 px size.
 pub(crate) const ARROW_HOT: (i32, i32) = (1, 1);
+/// The closed hand's hotspot: upstream `grabbing.svg`'s `hot` point (10, 10) on the 24-unit
+/// canvas, at the 32 px size.
+pub(crate) const HAND_HOT: (i32, i32) = (13, 13);
 /// The symmetric shapes' and the ring's hotspot: the centre.
 pub(crate) const CENTER_HOT: i32 = 16;
 /// Wait-ring frames per turn.
@@ -36,6 +39,7 @@ pub(crate) struct CursorSet {
     pub(crate) resize_nesw: &'static [u8],
     pub(crate) resize_nwse: &'static [u8],
     pub(crate) text: &'static [u8],
+    pub(crate) grabbing: &'static [u8],
     pub(crate) ring: [&'static [u8]; RING_FRAMES],
 }
 
@@ -48,6 +52,7 @@ pub(crate) const WHITE: CursorSet = CursorSet {
     resize_nesw: generated::WHITE_RESIZE_NESW,
     resize_nwse: generated::WHITE_RESIZE_NWSE,
     text: generated::WHITE_TEXT,
+    grabbing: generated::WHITE_GRABBING,
     ring: generated::WHITE_RING,
 };
 
@@ -60,6 +65,7 @@ pub(crate) const BLACK: CursorSet = CursorSet {
     resize_nesw: generated::BLACK_RESIZE_NESW,
     resize_nwse: generated::BLACK_RESIZE_NWSE,
     text: generated::BLACK_TEXT,
+    grabbing: generated::BLACK_GRABBING,
     ring: generated::BLACK_RING,
 };
 
@@ -77,9 +83,17 @@ mod tests {
     use super::*;
 
     fn sprites(set: &CursorSet) -> impl Iterator<Item = &'static [u8]> {
-        [set.arrow, set.resize_ew, set.resize_ns, set.resize_nesw, set.resize_nwse, set.text]
-            .into_iter()
-            .chain(set.ring)
+        [
+            set.arrow,
+            set.resize_ew,
+            set.resize_ns,
+            set.resize_nesw,
+            set.resize_nwse,
+            set.text,
+            set.grabbing,
+        ]
+        .into_iter()
+        .chain(set.ring)
     }
 
     /// The pixel at (x, y) of a sprite: (b, g, r, a).
@@ -104,6 +118,7 @@ mod tests {
         }
         let dim = DIM as i32;
         assert!(ARROW_HOT.0 < dim && ARROW_HOT.1 < dim && CENTER_HOT < dim);
+        assert!(HAND_HOT.0 < dim && HAND_HOT.1 < dim);
         assert_eq!(WHITE.ring.len(), RING_FRAMES);
     }
 

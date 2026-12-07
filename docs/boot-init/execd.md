@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services/execd, source/kernel/neuron/src/syscall/api/exec.rs, source/libs/nexus-wire/src/execd.rs]
 contracts: [ADR-0080, ADR-0081, ADR-0091, ADR-0073, RFC-0081, RFC-0111]
-verified: 2026-11-27
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -57,6 +57,12 @@ Image ids map to sealed objects in `src/os_lite/images.rs`:
 | 7 | cache probe (illegal `cbo.clean`) | embedded |
 
 Embedded probes are sealed at first spawn and reused. An app-host gets an 8 MiB lazy stack.
+
+Every app child also receives the compute broker's route (`app_child::PINCHED`, a clone of execd's
+own) and a private endpoint pair of its own (`app_child::JOBS`, minted like the timer's): the
+broker's events and a loaded file's bytes arrive there (RFC-0122, RFC-0123 §4). A missing route or
+pair is not fatal — `execd: FAIL apphost pinched route grant` / `FAIL app jobs channel …`, and
+the app's pictures show their refusal.
 
 ## Wire (`[E, X, ver, op, …]`)
 

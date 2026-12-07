@@ -314,11 +314,15 @@ pub(crate) fn run_responder_loop(
                 // children: shared queue = reply theft across processes). No
                 // pre-sized pool, no slot-order contract; execd does
                 // mint→grant→close per launch (zero cap-table accumulation).
-                // Identity-gated allowlist: execd (app launches) and the
+                // Identity-gated allowlist: execd (app launches), the
                 // selftest harness (RFC-0078 watch probe mints its private
-                // push channel). Everything else stays denied.
+                // push channel) and the compute broker (RFC-0122: the
+                // endpoints its workers answer on and its children's deaths
+                // and its job clock arrive on — a broker makes processes,
+                // like the launcher). Everything else stays denied.
                 let (status, send_slot, recv_slot) = if chan.svc_name == "execd"
                     || chan.svc_name == "selftest-client"
+                    || chan.svc_name == "pinched"
                 {
                     match nexus_abi::ipc_endpoint_create_for(ENDPOINT_FACTORY_CAP_SLOT, chan.pid, 8)
                     {

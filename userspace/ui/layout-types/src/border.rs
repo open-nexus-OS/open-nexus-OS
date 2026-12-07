@@ -190,6 +190,16 @@ pub enum ShapeKind {
         h: u16,
         rgba: &'static [u8],
     },
+    /// A picture from a file (RFC-0123 §5): `id` is its number in the app's picture store,
+    /// which knows what of it is decoded. Fitted into the box (`cover`: the box filled, the
+    /// overhang cut; else all of it, never enlarged), then shown at `zoom` percent of that
+    /// fitted size. The painter reads the store row by row; a picture not there yet paints
+    /// the box's background.
+    Picture {
+        id: u32,
+        cover: bool,
+        zoom: u16,
+    },
 }
 
 /// The material of a surface (RFC-0116): which colour role it is filled with and whether it

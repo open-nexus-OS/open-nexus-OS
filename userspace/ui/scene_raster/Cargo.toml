@@ -13,5 +13,7 @@ nexus-layout = { path = "../layout" }
 nexus-layout-types = { path = "../layout-types" }
 # The span loops (a fill, a source-over blend): scalar reference and vector form (ADR-0099).
 nexus-paint-kernels = { path = "../paint-kernels" }
+# A picture from a file is read row by row from the app's store (RFC-0123 §5).
+picture-store = { path = "../../picture-store" }
 # The text shadow's blur reach (`blur_reach`) — the glyph painter's kernel is its SSOT.
 nexus-text-baked = { path = "../text-baked", default-features = false }

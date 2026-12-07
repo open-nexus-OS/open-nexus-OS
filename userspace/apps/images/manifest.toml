@@ -1,0 +1,28 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CONTEXT: Images — the picture viewer, built to the design artifacts (System Apps, Images;
+# TASK-0369, RFC-0123): a picture of the home fitted into the window or zoomed, its facts in
+# the properties pane, a floating zoom bar, an open dialog over the home's pictures. The
+# picture is an `Image { file }` node: read by vfsd, decoded in a compute-broker worker of
+# this app's own (beside the frame, in tiles when zoomed in) — this app links no decoder.
+# Launched via abilitymgr → execd → app-host, presenting through its own windowd surface.
+# Compiled to `manifest.nxb` by `tools/nxb-pack`. Schema: tools/nexus-idl/schemas/manifest.capnp
+
+name = "images"
+version = "0.1.0"
+min_sdk = "1.0.0"
+# FILES (reading the home's pictures) is ceiling-gated to the `filemanager` bundle type at
+# pack time (nxb-pack): a viewer over the home's files is a file-surface app.
+bundle_type = "filemanager"
+# Launcher tile glyph (theme icon-set symbol, resources/themes [icons.symbols]).
+icon = "photo|#14958f|#0e7c7b"
+# Real app-icon artwork (SVG in the bundle's assets/), rasterized at build
+# time by nexus-app-icons; the packed `icon` string stays the fallback glyph.
+icon_svg = "assets/icon.svg"
+payload_kind = "ui-program"
+abilities = ["images.MainAbility"]
+caps = ["nexus.permission.WINDOW", "nexus.permission.FILES"]
+dependencies = ["window-kit"]
+provides = []
+resources = []

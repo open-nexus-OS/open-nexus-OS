@@ -9,7 +9,7 @@ Component FileList {
     Stack {
         List($state.files) { f in
             Stack {
-                FileRow { id: f.name, name: f.name, kind: f.kind, date: f.date, size: f.sizeText, icon: f.icon, active: $state.selection == f.name, opens: $state.selection == f.name && f.kind == "dir" }
+                FileRow { id: f.name, name: f.name, kind: f.kind, date: f.date, size: f.sizeText, icon: f.icon, picture: f.picture, active: $state.selection == f.name, opens: $state.selection == f.name && f.kind == "dir" }
             }
             .key(f.name)
         }

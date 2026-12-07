@@ -165,10 +165,10 @@ impl AppEffectHost {
             raw_marker("apphost: dsl svc settings.set FAIL (not a window control)");
             return Err(ERR_SVC_UNAVAILABLE);
         }
-        // App-chrome window controls (the window-kit app menu): windowd acts on the SENDER's
-        // own window, resolved from the kernel sender id (RFC-0086) — the value carries only the
-        // verb's argument, never a surface id (board cycle 58: a 4-bit id broke every control
-        // once surface ids passed 15). No window yet: nothing to control.
+        // App-chrome window controls (the window-kit app menu): windowd acts on the window this
+        // frame names among the SENDER's own (RFC-0086: the kernel sender id authorizes, the
+        // surface id selects — its full `u32`, never packed into the value byte). No window
+        // yet: nothing to control.
         if self.surface_id == 0 {
             raw_marker("apphost: dsl svc settings.set FAIL (no surface id)");
             return Err(ERR_SVC_UNAVAILABLE);
@@ -207,7 +207,9 @@ impl AppEffectHost {
                 return Err(ERR_SVC_UNAVAILABLE);
             }
         };
-        let frame = wire::encode_surface_control(control, v);
+        // The verb names this process's own window: another instance of the app carries the
+        // same kernel identity, and the compositor must not take its window for ours.
+        let frame = wire::encode_surface_control(control, v, self.surface_id);
         // The windowd surface request slot (main.rs WINDOWD_SEND_SLOT).
         const WINDOWD_SEND_SLOT: u32 = nexus_service_topology::slots::app_child::WINDOWD.send;
         let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, frame.len() as u32);

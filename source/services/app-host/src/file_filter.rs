@@ -16,6 +16,8 @@
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: unit tests below (`cargo test -p app-host`)
 
+extern crate alloc;
+
 /// Is this entry visible under the active filter?
 ///
 /// - `query`: case-insensitive substring of the name; `""` matches everything.
@@ -42,6 +44,25 @@ pub(crate) fn name_visible(name: &str, query: &str, show_hidden: bool) -> bool {
     hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
+/// Is this the name of a picture file the system shows (RFC-0123: PNG and JPEG)? By its
+/// extension alone, ASCII case ignored — whether the bytes ARE a picture is the decoder's
+/// answer, never the name's.
+#[must_use]
+pub(crate) fn is_picture(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    !stem.is_empty() && ["png", "jpg", "jpeg"].iter().any(|known| ext.eq_ignore_ascii_case(known))
+}
+
+/// The path of the entry `name` in the folder `dir` (`""` for a name that already carries
+/// its folder, as the aggregates' names do).
+#[must_use]
+pub(crate) fn path_in(dir: &str, name: &str) -> alloc::string::String {
+    let mut path = alloc::string::String::from(dir.trim_end_matches('/'));
+    path.push('/');
+    path.push_str(name);
+    path
+}
+
 /// Does an installed app match the search query (`svc.bundlemgr.enumerate(query)`,
 /// TASK-0067B)? Its label OR its id contains the query (the same ASCII-folded substring
 /// rule as file names); `""` matches every app. The registry wire carries no query, so the
@@ -53,7 +74,21 @@ pub(crate) fn app_matches(id: &str, label: &str, query: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_matches, name_visible};
+    use super::{app_matches, is_picture, name_visible, path_in};
+
+    #[test]
+    fn a_picture_is_named_by_its_extension_and_found_by_its_path() {
+        for name in ["a.png", "IMG_4521.JPG", "x.y.jpeg", "Bilder/Screenshots/shot (2).png"] {
+            assert!(is_picture(name), "{name}");
+        }
+        for name in ["png", ".png", "a.gif", "a.png.txt", "a.jpg/", "movie.mp4", ""] {
+            assert!(!is_picture(name), "{name}");
+        }
+        assert_eq!(path_in("/", "a.png"), "/a.png");
+        assert_eq!(path_in("/Bilder", "a.png"), "/Bilder/a.png");
+        assert_eq!(path_in("/Bilder/", "a.png"), "/Bilder/a.png");
+        assert_eq!(path_in("", "Bilder/a.png"), "/Bilder/a.png");
+    }
 
     #[test]
     fn apps_match_by_label_or_id_ignoring_ascii_case() {

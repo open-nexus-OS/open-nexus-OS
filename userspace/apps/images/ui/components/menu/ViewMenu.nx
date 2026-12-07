@@ -1,0 +1,37 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// View ▸ zoom in · zoom out · fit · 1:1 — the zoom bar's verbs. Without a picture they are
+// shown disabled (there is nothing to zoom).
+
+Component ViewMenu {
+    WinMenu { width: 220 } {
+        items {
+            if $state.path == "" || $state.failed == 1 {
+                WinMenuRow { label: @t("images.zoomIn"), icon: "plus.magnifyingglass", kind: "disabled", shortcut: "", selected: false }
+                WinMenuRow { label: @t("images.zoomOut"), icon: "minus", kind: "disabled", shortcut: "", selected: false }
+                WinMenuDivider { }
+                WinMenuRow { label: @t("images.fit"), icon: "rectangle.dashed", kind: "disabled", shortcut: "", selected: false }
+                WinMenuRow { label: @t("images.actual"), icon: "square", kind: "disabled", shortcut: "", selected: false }
+            } else {
+                Stack {
+                    WinMenuRow { label: @t("images.zoomIn"), icon: "plus.magnifyingglass", kind: "", shortcut: "", selected: false }
+                }
+                on Tap -> dispatch(ZoomIn)
+                Stack {
+                    WinMenuRow { label: @t("images.zoomOut"), icon: "minus", kind: "", shortcut: "", selected: false }
+                }
+                on Tap -> dispatch(ZoomOut)
+                WinMenuDivider { }
+                Stack {
+                    WinMenuRow { label: @t("images.fit"), icon: "rectangle.dashed", kind: "", shortcut: "", selected: false }
+                }
+                on Tap -> dispatch(ZoomFit)
+                Stack {
+                    WinMenuRow { label: @t("images.actual"), icon: "square", kind: "", shortcut: "", selected: false }
+                }
+                on Tap -> dispatch(ZoomActual)
+            }
+        }
+    }
+}

@@ -371,7 +371,7 @@ fn emit_widget<'p>(
                     instance: ctx.instance,
                     trigger: handler.get_trigger(),
                     action,
-                    press_offset: registry::press_offset(&kind),
+                    press_offset: registry::press_offset(&kind, &props),
                     autofocus: mods.autofocus,
                     press: mods.press,
                 });

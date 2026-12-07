@@ -260,6 +260,12 @@ prepare_service_payloads() {
   local recvwake_elf
   recvwake_elf="$(service_elf_path recv-wake-probe)"
 
+  # RFC-0122 / ADR-0074: the compute broker's worker image — a bootfs file init hands to
+  # pinched; every worker process (one per client, for untrusted input) is made from it.
+  build_service pinched-worker
+  local worker_elf
+  worker_elf="$(service_elf_path pinched-worker)"
+
   if [[ -z "${INIT_LITE_SERVICE_LIST:-}" ]]; then
     INIT_LITE_SERVICE_LIST="$(scripts/discover-services.sh --list | paste -sd, -)"
     export INIT_LITE_SERVICE_LIST
@@ -305,6 +311,8 @@ prepare_service_payloads() {
   # The launcher's images come last: execd execs them with its own stack sizes.
   BOOTFS_FILES+=("app-host:$apphost_elf:8")
   BOOTFS_FILES+=("recv-wake-probe:$recvwake_elf:16")
+  # The broker execs its workers with its own stack size too.
+  BOOTFS_FILES+=("pinched-worker:$worker_elf:16")
 }
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,15 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// File ▸ "open picture" (the picker).
+
+Component FileMenu {
+    WinMenu { width: 220 } {
+        items {
+            Stack {
+                WinMenuRow { label: @t("images.open"), icon: "folder", kind: "", shortcut: "", selected: false }
+            }
+            on Tap -> dispatch(OpenPicker)
+        }
+    }
+}

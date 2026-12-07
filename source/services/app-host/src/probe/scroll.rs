@@ -451,7 +451,7 @@ impl super::DslApp {
         let pos = (layer.physics.offset_px().max(0)).min(layer.max_offset());
         if pos != layer.offset {
             layer.offset = pos;
-            self.motion_dirty = true;
+            (self.motion_dirty, self.pictures.stale) = (true, true);
         }
         let len = layer.viewport_len();
         let near_end = layer.axis != Axis::Paged
@@ -503,6 +503,7 @@ impl super::DslApp {
             return false;
         }
         self.ink_stale = true; // RFC-0121: the base's ink follows the new boxes
+        self.pictures.stale = true; // RFC-0123: so do the pictures asked for
 
         // OUTSIDE the generation: the animation driver's Vecs are DURABLE state.
         // Synced inside it, their pushes landed in arena memory the layout two

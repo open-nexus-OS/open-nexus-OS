@@ -1,0 +1,23 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The pane header's leading side (design: contentHeader): the picture glyph, "Bilder", and
+// behind a chevron the shown file's name.
+
+Component ViewerTitle {
+    Stack {
+        Icon { symbol: "photo", size: 16 }
+            .fg(labelSecondary)
+        if $state.path == "" {
+            Text(@t("images.library")).textStyle(subheadline).fontWeight(semibold).fg(label)
+        } else {
+            Text(@t("images.library")).textStyle(subheadline).fontWeight(medium).fg(labelSecondary)
+            Icon { symbol: "chevron.right", size: 14 }
+                .fg(labelTertiary)
+            Text($state.name).textStyle(subheadline).fontWeight(semibold).fg(label).truncate(1)
+        }
+    }
+    .direction(row)
+    .align(center)
+    .gap(6)
+}

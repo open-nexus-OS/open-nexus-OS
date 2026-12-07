@@ -149,6 +149,7 @@ pub(crate) fn device_for(
     };
     env.tile_preview = tile_preview_name();
     env.drag = super::drag::current();
+    env.picture = super::pictures::current();
     env
 }
 

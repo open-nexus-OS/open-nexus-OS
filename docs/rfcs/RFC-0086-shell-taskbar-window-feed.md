@@ -122,6 +122,22 @@ only minimize/close/mode/move its OWN window). Amended 2026-10-22 (board cycle
 broke every control once surface ids passed 15. The value carries only the
 verb's argument (a `WIN_MODE_*`, a zone code, the modal flag).
 
+Amended 2026-12-07 (TASK-0369, board): the control frame NAMES its window —
+`[hdr:4][control:u8][value:u8][surface_id:u32le]` (10 bytes; it was 6). Two
+processes of one app carry one kernel identity (execd names both `app:<id>`),
+so the sender alone cannot say which of its windows a verb means: resolved
+from the sender alone, the second instance's dialog made the FIRST window
+modal and its own refused every press (minimize, close and zoom from its
+menu reached the first window the same way). The window is the slot whose surface id is the frame's AND whose
+`owner_sid` is the kernel sender id (`control_gate::own_window`): the id
+selects among the sender's own windows and authorizes nothing — a window of
+another owner, an id no slot holds and id 0 resolve no window
+(`test_reject_a_control_naming_another_owners_window`,
+`test_reject_a_control_naming_no_window_or_from_no_identity`). A verb that
+concerns no app window (`CONTROL_LAUNCH_PENDING`) carries 0. Still open with several instances of one app: the
+taskbar's `target_sid` and the lifecycle authority's sighting (`OP_SEEN`)
+name an owner, not a window — both reach the owner's first window.
+
 ### Contract / interface (normative)
 
 Envelope op space (append-only; retired 16/17 stay reserved): next free ops

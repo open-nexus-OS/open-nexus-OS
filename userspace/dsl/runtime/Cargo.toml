@@ -33,6 +33,8 @@ nexus-widget-toggle = { path = "../../ui/widgets/toggle" }
 nexus-widget-icon = { path = "../../ui/widgets/icon" }
 nexus-app-icons = { path = "../../ui/app-icons" }
 nexus-mime-icons = { path = "../../ui/mime-icons" }
+# `Image { file }` names a picture in the app's store (RFC-0123 §5); the host decodes it.
+picture-store = { path = "../../picture-store" }
 nexus-widget-badge = { path = "../../ui/widgets/badge" }
 nexus-widget-chip = { path = "../../ui/widgets/chip" }
 nexus-widget-avatar = { path = "../../ui/widgets/avatar" }

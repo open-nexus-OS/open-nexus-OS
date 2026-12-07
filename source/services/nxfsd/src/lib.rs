@@ -25,6 +25,10 @@ extern crate alloc;
 
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 mod route_os;
+// The layout step is generic over the device: compiled for the OS build, where the store
+// calls it, and for host test builds, where its unit tests reach it — never dead code.
+#[cfg(any(all(feature = "os-lite", nexus_env = "os"), test))]
+mod seed;
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 mod store;
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]

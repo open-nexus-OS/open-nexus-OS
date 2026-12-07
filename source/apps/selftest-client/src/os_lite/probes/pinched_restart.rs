@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: Supervised-restart storm proof (TASK-0049B PR-B3b/B3c, RFC-0087
-//! §2/§3). Three crash→re-resolve→ping cycles against pinched with client
+//! §2/§3). Three crash→re-resolve→open cycles against pinched with client
 //! slot hygiene (previous SEND cap closed after each re-resolve — the
 //! consumer half of the no-rights-drift invariant), then a restart-counter
 //! truth assert against init's persisted `/state/init/restarts/pinched`
@@ -18,15 +18,13 @@
 
 use crate::markers::emit_line;
 
-/// TASK-0049B PR-B3b: real-service restart E2E (ADR-0057, standing —
-/// ADR-0048 doctrine). Crashes pinched via the identity-gated
-/// OP_SELFTEST_CRASH, then re-resolves the route — the ask parks until init's
-/// supervision has restarted and re-provisioned it — and proves the NEW instance
-/// answers by pinging an unknown op (deterministic MALFORMED echo). No yield and no
-/// deadline: every wait ends by an answer or a death.
+/// TASK-0049B PR-B3b: real-service restart E2E (ADR-0057, standing — ADR-0048 doctrine).
+/// Crashes pinched via the identity-gated `OP_SELFTEST_CRASH`, then re-resolves the route —
+/// the ask parks until init's supervision has restarted and re-provisioned it — and proves
+/// the NEW instance answers by opening a session with it. No yield and no deadline: every
+/// wait ends by an answer or a death.
 pub(crate) fn restart_proof() {
-    const OP_SELFTEST_CRASH: u8 = 2;
-    const OP_PING_UNKNOWN: u8 = 0x7e;
+    use pinched::protocol as pn;
     const CYCLES: u32 = 3;
 
     // Restart-counter baseline (RFC-0087 §2 persistence): read init's
@@ -37,7 +35,7 @@ pub(crate) fn restart_proof() {
         emit_line(crate::markers::M_SELFTEST_CRASH_LOOP_PERSIST_OK);
     }
 
-    // Restart storm: CYCLES identical crash→re-resolve→ping rounds. Slot
+    // Restart storm: CYCLES identical crash→re-resolve→open rounds. Slot
     // hygiene is part of the proof — the client closes its previous SEND
     // cap once a re-resolve hands out a fresh one (a client that hoards
     // dead-endpoint caps is the drift the resource discipline forbids).
@@ -47,23 +45,22 @@ pub(crate) fn restart_proof() {
             emit_line(crate::markers::M_SELFTEST_SERVICE_RESTART_FAIL);
             return;
         };
-        // The crash request is an exchange like any other: its ack, or the instance's death
-        // before it answered — both mean the order arrived, neither is waited for by a clock.
-        let crash = [b'P', b'N', 1, OP_SELFTEST_CRASH];
-        let _ = exchange(send_slot, &crash, OP_SELFTEST_CRASH);
+        // The crash request has no answer: it is queued, or the instance was already gone.
+        let _ =
+            nexus_ipc::exchange::send_request(send_slot, &pn::encode_bare(pn::OP_SELFTEST_CRASH));
         // The SUPERVISED comeback, by events only: init parks a route ask for a service it
-        // knows is down and answers it when the new instance stands; a ping is answered by the
-        // new instance or ended by the death of the one it reached (the old one, when the ask
-        // overtook init's notice of the exit — the board, 2026-11-11: that ping went into a
-        // queue that died with it, and a receive without an end waited on it for good). A
-        // refused ask (the supervisor gave the service up) is the failure, said at once.
+        // knows is down and answers it when the new instance stands; a session's open is
+        // answered by the new instance or ended by the death of the one it reached (the old
+        // one, when the ask overtook init's notice of the exit: the open went into a queue
+        // that died with it, and the session's endpoint lost its last sender). A refused ask
+        // (the supervisor gave the service up) is the failure, said at once.
         loop {
             let Some(send_slot) = resolve_pinched(&mut prev_send) else {
                 emit_line(crate::markers::M_SELFTEST_SERVICE_RESTART_FAIL);
                 return;
             };
-            let ping = [b'P', b'N', 1, OP_PING_UNKNOWN];
-            if exchange(send_slot, &ping, OP_PING_UNKNOWN) {
+            if let Some(session) = super::pinched_session::Session::open_on(send_slot) {
+                session.end();
                 break;
             }
         }
@@ -77,18 +74,6 @@ pub(crate) fn restart_proof() {
     } else {
         emit_line(crate::markers::M_SELFTEST_CRASH_LOOP_COUNT_FAIL);
     }
-}
-
-/// One request to pinched answered on the harness's reply inbox: `true` when the frame carrying
-/// `op`'s response arrived, `false` when the instance died first (or was already gone). No
-/// clock: the answer or the peer's death ends the wait (`nexus_ipc::exchange`).
-fn exchange(send_slot: u32, frame: &[u8], op: u8) -> bool {
-    let reply = nexus_service_topology::slots::selftest_client::REPLY;
-    let mut rsp = [0u8; 16];
-    nexus_ipc::exchange::call_matching(send_slot, reply, frame, &mut rsp, |rsp| {
-        (rsp.len() == 5 && rsp[0] == b'P' && rsp[1] == b'N' && rsp[3] == op | 0x80).then_some(())
-    })
-    .is_ok()
 }
 
 /// Asks init for the route to pinched (the ask parks while the service is down) and keeps the

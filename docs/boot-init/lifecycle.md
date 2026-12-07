@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/init/nexus-init/src/bootstrap/supervision.rs, source/init/nexus-init/src/service_supervision.rs, source/init/nexus-init/src/supervision_engine.rs, source/init/nexus-init/src/bootstrap/respawn.rs, source/init/nexus-init/src/bootstrap/windowd_respawn.rs, source/services/execd/src/os_lite]
 contracts: [ADR-0073, ADR-0056, ADR-0057, ADR-0062, RFC-0013, RFC-0112]
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -67,7 +67,9 @@ verified: 2026-11-18
 5. **Respawn** — `bootstrap/respawn.rs` restarts the services `respawnable()` lists (`pinched`,
    `windowd`). Any other dead service is announced, marked stale, and stays down. A respawned
    instance is the same role: placed, classed and given its time as at boot, before its
-   first run.
+   first run. A respawned `pinched` is handed its worker image again, and execd's slot for the
+   broker is replaced so apps started afterwards reach the new instance; an app that was
+   running keeps its old route and is not told (RFC-0122, "Failure model").
 6. **Persist** — before resuming a respawned instance init bumps
    `/state/init/restarts/<svc>` in statefs (`bootstrap/persist.rs`; init holds
    `statefs.read`/`statefs.write` in `policies/base.toml`).

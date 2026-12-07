@@ -233,11 +233,17 @@ fn respawn_pinched(
 ) -> Option<u32> {
     let (image, stack_pages, global_pointer, name) = ctx.image_for("pinched")?;
     let rsp_parent = ctx.pinch_rsp_parent_slot?;
+    let execd_pid = channels.iter().find(|c| c.svc_name == "execd").map(|c| c.pid);
     let chan = channels.iter_mut().find(|c| c.svc_name == "pinched")?;
 
     let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, false).ok()?;
     if !reattach_ctrl(pid, (chan.ctrl_req_parent_slot, chan.ctrl_rsp_parent_slot), ctx.stage_fence)
     {
+        return None;
+    }
+    // The new instance makes its workers from the same sealed image (RFC-0122, ADR-0074).
+    if crate::bootstrap::bootfs::hand_off_to(name, pid).is_err() {
+        debug_write_bytes(b"init: FAIL respawn hand-off\n");
         return None;
     }
 
@@ -265,6 +271,22 @@ fn respawn_pinched(
         CapSlot::new(client_send, Rights::SEND),
         old_recv,
     );
+    // The launcher delegates its route to every app it starts (RFC-0122): its declared slot
+    // holds the dead endpoint's capability, replaced here. Apps already running keep theirs
+    // and hear `broker lost` until they are started again — the notice chain a restarted
+    // compositor has (RFC-0112) is not built for the broker.
+    if let Some(execd_pid) = execd_pid {
+        if nexus_abi::cap_transfer_to_slot_replace_dead(
+            execd_pid,
+            req,
+            Rights::SEND,
+            nexus_service_topology::slots::execd::PINCHED.send,
+        )
+        .is_err()
+        {
+            debug_write_bytes(b"init: FAIL respawn broker route (execd)\n");
+        }
+    }
     // init's own handle to the new endpoint is not needed further (the next
     // respawn mints again); close it so respawns never accumulate caps.
     let _ = nexus_abi::cap_close(req);

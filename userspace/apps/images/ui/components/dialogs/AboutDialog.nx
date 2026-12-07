@@ -1,0 +1,25 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// "About Images" (design: the app-info sheet): the app's icon, its name and version, what it
+// is for.
+
+Component AboutDialog {
+    WinModal { id: "about", title: "", noFooter: false, closeLabel: @t("win.close") } {
+        body {
+            Stack {
+                Image { source: "images", size: 56 }
+                Text(@t("images.name")).textStyle(headline).fg(label)
+                Text(@t("images.version")).textStyle(footnote).fg(labelSecondary)
+                Text(@t("images.tagline")).textStyle(footnote).fg(labelSecondary).textAlign(center)
+            }
+            .align(center)
+            .gap(4)
+            .paddingY(8)
+        }
+        footer {
+            Button { label: @t("images.done"), variant: "prominent" }
+            on Tap -> dispatch(DialogClose)
+        }
+    }
+}

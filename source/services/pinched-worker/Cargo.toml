@@ -1,0 +1,44 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# The compute broker's worker image (RFC-0122 §5, ADR-0074). NOT a boot service
+# (`kind = "payload"` keeps it out of the boot table; init never spawns it): build.sh packs
+# it into the bootfs, init hands pinched its sealed object, and pinched makes one process of
+# it per client that submits untrusted input. It is the only image that links a decoder.
+
+[package]
+name = "pinched-worker"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[package.metadata.nexus-service]
+kind = "payload"
+features = ["os-lite"]
+
+[features]
+default = ["std"]
+std = []
+os-lite = [
+    "dep:nexus-service-entry",
+    "dep:nexus-abi",
+    "dep:nexus-workpool",
+]
+
+[lib]
+name = "pinched_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pinched-worker"
+path = "src/main.rs"
+
+[dependencies]
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+nexus-abi = { path = "../../libs/nexus-abi", optional = true }
+nexus-workpool = { path = "../../libs/nexus-workpool", optional = true }
+# The table the broker grants into: declared once, read by both sides.
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+# The wire only (no feature: none of the broker's OS side).
+pinched = { path = "../pinched", default-features = false }
+picture-decode = { path = "../../../userspace/picture-decode" }

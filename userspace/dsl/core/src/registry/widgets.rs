@@ -190,8 +190,8 @@ pub const WIDGETS: &[WidgetSpec] = &[
     // the widget's root node the track itself (zero padding, the fill and the
     // remainder as flex children weighted `value` vs `100 - value`), so the
     // point's position across the handler's own box is the value, with no
-    // per-widget geometry constant. `Tap` because that is the pointer trigger
-    // the surface delivers; a drag rides the same rule once one exists.
+    // per-widget geometry constant. `Tap` is the press; while it is held the
+    // drag writes by the same rule (`View::drag_track`).
     WidgetSpec {
         name: "Slider",
         primary_prop: Some("value"),

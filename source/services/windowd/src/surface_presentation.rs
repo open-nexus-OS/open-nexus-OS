@@ -321,6 +321,12 @@ mod frame_tests {
     /// The status-bar floor every case below is measured against.
     const BAR: i32 = super::SHELL_TOPBAR_H as i32;
 
+    /// The visible lane presses the second 900x580 window's picker (`images_first_picture`).
+    #[test]
+    fn the_second_window_of_the_images_size_starts_where_the_lane_presses() {
+        assert_eq!(cascade_origin(1, (900, 580), (1280, 744), 36), (190, 100));
+    }
+
     #[test]
     fn a_frame_that_fits_keeps_its_cascade_origin() {
         assert_eq!(clamp_frame_origin((300, 140), (400, 300), (1280, 760), BAR), (300, 140));

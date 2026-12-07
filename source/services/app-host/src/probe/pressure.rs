@@ -31,6 +31,9 @@ pub(super) const EVENT: &str = "MemoryPressure";
 /// declared the case and its dispatch changed the view; `None` for any other frame.
 pub(super) fn absorb(frame: &[u8], app: Option<&mut DslApp>) -> Option<bool> {
     let level = nexus_display_proto::surface_pressure::decode_surface_pressure(frame)?;
+    let mut app = app;
+    // What the host itself can give back: decoded pictures (`pictures::purge`).
+    super::pictures::purge(app.as_deref_mut(), level);
     let handled = app.is_some_and(|d| d.apply_mem_pressure(level));
     raw_marker(&alloc::format!(
         "apphost: mem pressure (level={} handled={})",

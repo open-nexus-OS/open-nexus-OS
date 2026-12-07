@@ -1,0 +1,22 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The pane header's trailing side (design: contentActions): the caption "6000 × 4000 · 4,1 MB"
+// once the picture's size is known (its file size alone before), and the tinted "open picture".
+
+Component ViewerActions {
+    Stack {
+        if $state.path == "" || $state.failed == 1 {
+            Stack { }
+        } else if $state.picW == 0 {
+            Text($state.sizeText).textStyle(footnote).fg(labelSecondary).figures(tabular)
+        } else {
+            Text(@t("images.caption", $state.picW, $state.picH, $state.sizeText)).textStyle(footnote).fg(labelSecondary).figures(tabular)
+        }
+        Button { label: @t("images.open"), variant: "tinted", size: "sm" }
+        on Tap -> dispatch(OpenPicker)
+    }
+    .direction(row)
+    .align(center)
+    .gap(12)
+}

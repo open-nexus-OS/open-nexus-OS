@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [userspace/nxfs, source/services/nxfsd, source/services/vfsd/src/write_vmo_os.rs, source/services/vfsd/src/splice_os.rs, tools/fsck-nxfs]
 contracts: [RFC-0071, RFC-0072, RFC-0073, ADR-0043, ADR-0044]
-verified: 2026-11-05
+verified: 2026-12-07
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -38,6 +38,10 @@ Limits: `MAX_FILE_BYTES` = 64 MiB, `MAX_NAME_LEN` = 255, `MAX_DEPTH` = 32.
 - `vfsd` routes every path that is not `pkg:` to the store. The container root is the user home
   (`/`); first format seeds `/Bilder`, `/Videos`, `/Audio`, `/Dokumente`, `/Downloads`,
   `/Papierkorb`. RFC-0071 calls the mount `/data`; the wire carries home-absolute paths.
+  A home also holds four example pictures in `/Bilder` (`nxfsd/src/seed/`); a home made before
+  them (also one made as an image, which holds no folders) receives them once, with their
+  folder — the layout mark `/.home-layout`, line `nxfsd: home pictures (n=)` —
+  and what a user removed is not brought back.
 - Apps reach it only through `svc.files`, granted by `nexus.permission.FILES` (filemanager bundle
   type only).
 - One authority per store: statefs stays the boot-critical KV (ADR-0043).
@@ -54,6 +58,9 @@ Served by `DataStore::handle` (opcodes in `userspace/vfs-types/src/fileops.rs`):
 | whole-file write | `OP_ARM_VMO` + `OP_WRITE_VMO` | nxfs pulls each chunk out of the VMO (`vmo_read`) into its working buffer inside one transaction (`write_vmo_os.rs`, engine `write_from`) |
 
 First write-path consumer: screencapd (`source/services/screencapd/src/save_os.rs`).
+
+A whole file as a memory object, its arrival an event: `OP_LOAD` (`vfsd/src/load_os.rs`) — see
+[README.md](README.md), "How bytes move".
 
 ## Not in the code
 

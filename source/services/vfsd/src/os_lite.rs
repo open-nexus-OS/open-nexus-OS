@@ -243,6 +243,19 @@ fn run_loop(server: KernelServer, namespace: Namespace) -> Result<()> {
                     crate::write_vmo_os::arm(&mut armed, frame, sender_service_id, vmo_slot);
                     continue;
                 }
+                // A whole file as a memory object, answered as an event (RFC-0123 §4): the
+                // moved cap is the endpoint the caller waits on.
+                if opcode == nexus_vfs_types::OP_LOAD {
+                    crate::load_os::handle_load(
+                        frame,
+                        reply_cap,
+                        &mut data,
+                        &mut data_attempts,
+                        MAX_DATA_ATTEMPTS,
+                        &mut splice_window,
+                    );
+                    continue;
+                }
                 // Writable `/data` mount: route to the in-process nxfs store
                 // (RFC-0072 Phase 2). Everything else is the read-only pkg path.
                 if targets_home(&frame) {

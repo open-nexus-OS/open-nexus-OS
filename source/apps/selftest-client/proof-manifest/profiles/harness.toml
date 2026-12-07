@@ -168,7 +168,9 @@ extends = "visible"
 # rung too, inside a wider grace window (one-hart TCG; the recipe's RUN_TIMEOUT bounds the run).
 # TASK-0333 6f-3 (ADR-0089): what it drives is the declared scenario `QEMU_INPUT_SCENARIO`
 # (`proof-manifest/scenarios/usb-visible.toml`), validated against this manifest.
-env = { QEMU_USB_DEVICE = "-device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1 -device usb-mouse,bus=xhci.0,port=1.2", QEMU_INPUT_TRANSPORT = "usb", QEMU_PROOF_POINTER_SOURCE = "mouse", QEMU_INPUT_AUTOINJECT = "1", QEMU_INPUT_SCENARIO = "usb-visible", QEMU_LADDER_ALSO_WAIT = "SELFTEST: ui v7 screenshot ok", QEMU_READY_GRACE_SECS = "840" }
+# TASK-0369: the scenario's last act launches Images twice; the lane ends once each instance
+# opened a picture from its own picker (`images: open (ms=` twice), after the screenshot.
+env = { QEMU_USB_DEVICE = "-device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1 -device usb-mouse,bus=xhci.0,port=1.2", QEMU_INPUT_TRANSPORT = "usb", QEMU_PROOF_POINTER_SOURCE = "mouse", QEMU_INPUT_AUTOINJECT = "1", QEMU_INPUT_SCENARIO = "usb-visible", QEMU_LADDER_ALSO_WAIT = "SELFTEST: ui v7 screenshot ok|images: pieces (n=|images: open (ms=|images: open (ms=", QEMU_READY_GRACE_SECS = "840" }
 
 # TASK-0333 6f-3 (RFC-0100 §5): REAL memory pressure — the usb-visible desktop and input chain,
 # then the kernel's own level instead of the drill. The injector logs in, launches settings and

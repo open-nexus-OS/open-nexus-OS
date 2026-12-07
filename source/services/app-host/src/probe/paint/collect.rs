@@ -157,8 +157,9 @@ pub(in crate::probe) fn caret_input<'a>(
 ///
 /// Exists because "renders fine on host, blank on device" has no other signal:
 /// the scene, the layout and the run count can all be correct while the glyph
-/// pass draws nothing, and `texts=N` only reports the count. Printing the
-/// content, the resolved face and the box turns that into one boot.
+/// pass draws nothing, and `texts=N` only reports the count. Printing each run's
+/// length, its resolved face and its box turns that into one boot — never its
+/// content: a run may be a file's name or what somebody typed.
 pub(in crate::probe) fn dump_text_runs(
     texts: &[crate::layout_diff::TextRun],
     boxes: &[nexus_layout::LayoutBox],
@@ -173,8 +174,8 @@ pub(in crate::probe) fn dump_text_runs(
             )
         });
         super::raw_marker(&alloc::format!(
-            "apphost: run '{}' face={:?} px={:?} box={:?}",
-            t.content,
+            "apphost: run chars={} face={:?} px={:?} box={:?}",
+            t.content.chars().count(),
             painted,
             b.and_then(|b| b.text_px).map(|p| p.0),
             b.map(|b| (b.rect.x.0, b.rect.y.0, b.rect.width.0, b.rect.height.0)),

@@ -1,0 +1,18 @@
+[package]
+name = "picture-store"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "What an app shows of its pictures: where a picture lies in its box, which pieces of it are needed, and the rows the painter reads (RFC-0123)"
+
+[lib]
+name = "picture_store"
+path = "src/lib.rs"
+
+[dependencies]
+# The one lock around the process's table: the UI thread writes it, the row bands read it.
+nexus-sync = { path = "../../source/libs/nexus-sync" }
+
+[dev-dependencies]
+# The fit rule here is the decoder's: proven against it over the decoder's corpus.
+picture-decode = { path = "../picture-decode" }

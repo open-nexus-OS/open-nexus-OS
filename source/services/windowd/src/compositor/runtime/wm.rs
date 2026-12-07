@@ -325,6 +325,12 @@ impl DisplayServerRuntime {
     pub(super) fn update_cursor_shape_for_pointer(&mut self, cx: i32, cy: i32) {
         let shape = if let Some((_, edge, _, _)) = self.resize_drag {
             cursor::CursorShape::for_edge(edge)
+        } else if self.press_cursor_hint()
+            == nexus_display_proto::surface_text::CURSOR_HINT_GRABBING
+        {
+            // The surface that holds the press moves something under it: the hand stays
+            // wherever the pointer goes, and goes with the release.
+            cursor::CursorShape::Grabbing
         } else {
             let (hit, n) = self.windows.hit_order(self.capture.frozen());
             let mut shape = cursor::CursorShape::Default;

@@ -1,0 +1,24 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the open dialog says in the grid's place: loading, refused, no pictures.
+
+Component OpenNote {
+    props: {
+        busy: Bool,
+        text: Str,
+    }
+    Stack {
+        if $props.busy {
+            Spinner { size: 24 }
+        } else {
+            Icon { symbol: "photo", size: 32 }
+                .fg(labelSecondary)
+        }
+        Text($props.text).textStyle(footnote).fg(labelSecondary).textAlign(center)
+    }
+    .align(center)
+    .justify(center)
+    .gap(8)
+    .height(160)
+}

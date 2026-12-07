@@ -44,6 +44,19 @@ pub enum HandlerAction {
     Bind { store: u32, path: Vec<u32>, value: BindValue },
 }
 
+impl HandlerEntry {
+    /// Whether this handler's bind reads the pointer's place on the control's own track (a
+    /// slider): the host drags it (`View::drag_track`) and gives it no hover or press layer —
+    /// its thumb is the affordance (design artifacts: `Slider`).
+    #[must_use]
+    pub fn reads_track(&self) -> bool {
+        matches!(
+            self.action,
+            HandlerAction::Bind { value: nexus_dsl_ir::ui_ir_capnp::BindValue::TrackFraction, .. }
+        )
+    }
+}
+
 /// One interactive region.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandlerEntry {

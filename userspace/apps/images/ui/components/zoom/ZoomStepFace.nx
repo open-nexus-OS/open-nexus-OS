@@ -1,0 +1,22 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The look of a zoom step: a 32 px cell with its glyph, dimmed at the end of the range.
+
+Component ZoomStepFace {
+    props: {
+        symbol: Str,
+        off: Bool,
+    }
+    if $props.off {
+        Circle { size: 32
+            Icon { symbol: $props.symbol, size: 16, stroke: 2.4 }
+                .fg(labelTertiary)
+        }
+    } else {
+        Circle { size: 32
+            Icon { symbol: $props.symbol, size: 16, stroke: 2.4 }
+                .fg(label)
+        }
+    }
+}

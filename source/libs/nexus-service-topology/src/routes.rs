@@ -39,6 +39,8 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     // clones both halves into every app child (ADR-0042). Provisioned like any other route,
     // so it is declared like one; the delegation is noted on `slots::execd::WINDOWD`.
     (ServiceId::Execd, ServiceId::Windowd),
+    // RFC-0122: delegated the same way — every app process submits what runs beside its frame.
+    (ServiceId::Execd, ServiceId::Pinched),
     (ServiceId::Windowd, ServiceId::Bundlemgrd), // dynamic Apps menu (OP_LIST_APPS)
     (ServiceId::Windowd, ServiceId::Sessiond),   // greeter/login relay (TASK-0065B)
     (ServiceId::Windowd, ServiceId::Settingsd),  // theme GET/SET persistence (TASK-0072 P10)

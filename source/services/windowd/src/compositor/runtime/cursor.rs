@@ -16,10 +16,14 @@
 use super::*;
 use crate::cursor_assets::CursorSet;
 
-/// First shape-cache slot of the loading-ring frames (after the 6 pointer
+/// First shape-cache slot of the loading-ring frames (after the 7 pointer
 /// shapes); `cursor_assets::RING_FRAMES` consecutive slots follow. Fits
 /// `nexus_display_proto::CURSOR_SHAPE_SLOTS` (16).
-const RING_SLOT_BASE: u8 = 6;
+const RING_SLOT_BASE: u8 = CursorShape::ALL.len() as u8;
+const _: () = assert!(
+    RING_SLOT_BASE as usize + crate::cursor_assets::RING_FRAMES
+        <= nexus_display_proto::CURSOR_SHAPE_SLOTS
+);
 /// Replies kept while the first cursor upload waits for its answer (a present's ack or a
 /// control ack each); past this bound the drain handles the answer later.
 const UPLOAD_EARLY_REPLIES: usize = 16;
@@ -42,6 +46,8 @@ pub(crate) enum CursorShape {
     ResizeNwse,
     /// Text I-beam (app cursor-hint over editable fields, RFC-0075).
     Text,
+    /// The closed hand (app cursor-hint while its held press moves something).
+    Grabbing,
 }
 
 impl CursorShape {
@@ -56,17 +62,22 @@ impl CursorShape {
             CursorShape::ResizeNesw => (set.resize_nesw, dim, dim, hot, hot),
             CursorShape::ResizeNwse => (set.resize_nwse, dim, dim, hot, hot),
             CursorShape::Text => (set.text, dim, dim, hot, hot),
+            CursorShape::Grabbing => {
+                let (hand_x, hand_y) = crate::cursor_assets::HAND_HOT;
+                (set.grabbing, dim, dim, hand_x, hand_y)
+            }
         }
     }
 
     /// All shapes, in shape-cache slot order (`id` = index).
-    pub(crate) const ALL: [CursorShape; 6] = [
+    pub(crate) const ALL: [CursorShape; 7] = [
         CursorShape::Default,
         CursorShape::ResizeEw,
         CursorShape::ResizeNs,
         CursorShape::ResizeNesw,
         CursorShape::ResizeNwse,
         CursorShape::Text,
+        CursorShape::Grabbing,
     ];
 
     /// Stable shape-cache slot id (gpud side: OP_UPLOAD/SELECT_CURSOR_SHAPE).
@@ -78,6 +89,7 @@ impl CursorShape {
             CursorShape::ResizeNesw => 3,
             CursorShape::ResizeNwse => 4,
             CursorShape::Text => 5,
+            CursorShape::Grabbing => 6,
         }
     }
 
@@ -90,6 +102,7 @@ impl CursorShape {
             CursorShape::ResizeNesw => "nesw-resize",
             CursorShape::ResizeNwse => "nwse-resize",
             CursorShape::Text => "text",
+            CursorShape::Grabbing => "grabbing",
         }
     }
 

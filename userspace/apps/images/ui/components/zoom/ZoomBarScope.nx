@@ -1,0 +1,15 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The zoom in force, for the zoom bar (the rule: `composables/zoom.store.nx`). No bar without
+// a picture. `actual` lights 1:1 only while a button's exact zoom is in force.
+
+Component ZoomBarScope {
+    if $state.path == "" || $state.failed == 1 {
+        Stack { }
+    } else if $state.zoomPos == $state.exactPos {
+        ZoomBar { zoom: $state.exact, actual: $state.oneToOne == 1 }
+    } else {
+        ZoomBar { zoom: 25 + $state.zoomPos * 375 / 100, actual: false }
+    }
+}

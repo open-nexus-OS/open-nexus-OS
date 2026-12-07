@@ -2,15 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: TASK-0074 D4 — windowd's app-modal routing gate on the host: while one window of
-//! an owner is modal, the owner's other windows take no input; the modal itself, other owners
-//! and free slots are untouched; the gate lifts with the flag. Drives the pure gate the press,
+//! an owner's process is modal, that process's other windows take no input; the modal itself,
+//! other owners, the owner's other processes and free slots are untouched; the gate lifts with
+//! the flag. Drives the pure gate the press,
 //! hover and wheel loops consult (`modal_gate`).
 //! OWNERS: @ui
 
 use windowd::modal_gate::{input_verdict, SlotFacts, Verdict};
 
 const fn slot(owner_sid: u64, modal: bool, live: bool) -> SlotFacts {
-    SlotFacts { owner_sid, modal, live }
+    SlotFacts { owner_sid, process: 1, modal, live }
+}
+
+/// A second instance of app 7 (another process under the same owner id) keeps its input while
+/// the first instance's dialog is open — and its own dialog gates nothing of the first.
+#[test]
+fn two_instances_of_one_app_do_not_gate_each_other() {
+    let first = slot(7, true, true);
+    let second = SlotFacts { process: 2, ..slot(7, false, true) };
+    assert_eq!(input_verdict(1, &[first, second]), Verdict::Allow);
+    let (first, second) = (slot(7, false, true), SlotFacts { modal: true, ..second });
+    assert_eq!(input_verdict(0, &[first, second]), Verdict::Allow);
 }
 
 /// Two windows of app 7, one modal: the sibling is refused, the modal and app 9 pass; once the

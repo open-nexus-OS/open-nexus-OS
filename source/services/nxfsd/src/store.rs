@@ -79,6 +79,7 @@ impl DataStore {
                 if fresh {
                     store.seed_first_run();
                 }
+                store.seed_pictures();
                 Some(store)
             }
             Err(_) => {
@@ -97,15 +98,9 @@ impl DataStore {
         // Top-level home folders (folder NAMES are stable identifiers; the UI
         // localizes their DISPLAY via the sidebar/breadcrumb, RFC-0073).
         let dirs = ["/Bilder", "/Videos", "/Audio", "/Dokumente", "/Downloads", "/Papierkorb"];
-        // Example media in /Bilder (the design artifacts' "Urlaub 2026" set):
-        // realistic KB-range sizes via padded content (bounded — kept small so
-        // the seed stays a short write run on the virtio-blk device).
+        // Example media in /Bilder beside the pictures (`seed_pictures`): stand-ins of other
+        // types, a magic and padding — realistic KB-range sizes, a short write run.
         let files: &[(&str, &[u8], usize)] = &[
-            ("/Bilder/IMG_4521.jpg", b"\xff\xd8\xff\xe0", 4200),
-            ("/Bilder/IMG_4522.jpg", b"\xff\xd8\xff\xe0", 3800),
-            ("/Bilder/IMG_4523.jpg", b"\xff\xd8\xff\xe0", 2600),
-            ("/Bilder/DSC_0042.jpg", b"\xff\xd8\xff\xe0", 3100),
-            ("/Bilder/Panorama_Beach.jpg", b"\xff\xd8\xff\xe0", 4000),
             ("/Bilder/VID_20260514.mp4", b"\x00\x00\x00\x18ftyp", 4000),
             ("/Bilder/Reisekosten.xlsx", b"PK\x03\x04", 284),
         ];
@@ -126,6 +121,16 @@ impl DataStore {
         push_u32(&mut line, n);
         line.push(')');
         mark(&line);
+    }
+
+    /// The home's example pictures (`crate::seed::lay_out`), and the line when it ran.
+    fn seed_pictures(&mut self) {
+        if let Some(written) = crate::seed::lay_out(&mut self.fs) {
+            let mut line = String::from("nxfsd: home pictures (n=");
+            push_u32(&mut line, written);
+            line.push(')');
+            mark(&line);
+        }
     }
 
     /// Answers one `/data` provider frame (opcode + mount-relative payload).

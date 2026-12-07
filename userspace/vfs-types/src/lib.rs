@@ -19,6 +19,7 @@ extern crate alloc;
 
 mod entry;
 pub mod fileops;
+pub mod load;
 pub mod splice;
 mod wire;
 
@@ -27,6 +28,10 @@ pub use entry::{DirEntry, FileKind, MAX_ENTRIES_PER_PAGE, MAX_NAME_LEN, MAX_PATH
 // carried by the payload-VMO header too, which bundlemgrd, execd, init and
 // app-host write and read without being VFS clients (TASK-0033 P1). Re-exported
 // here so the VFS surface is unchanged.
+pub use load::{
+    decode_load_reply, decode_load_request, encode_load_reply, encode_load_request, LOAD_MAX_BYTES,
+    LOAD_REPLY_LEN, OP_LOAD,
+};
 pub use nexus_wire::status::{VfsError, CODE_OK};
 pub use splice::{
     decode_read_vmo_request, decode_splice_header, encode_read_vmo_request, encode_splice_header,

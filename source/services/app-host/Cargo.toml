@@ -60,6 +60,10 @@ nexus-sdk-routes = { path = "../../libs/nexus-sdk-routes" }
 # record over `svc.state`; no engine, no std, no ipc-client (app-host rides its own reply inbox).
 statefs = { path = "../../../userspace/statefs", default-features = false }
 nexus-vfs-types = { path = "../../../userspace/vfs-types" }
+# RFC-0123 §4: pictures from files — the app's picture store (what the painter reads) and the
+# compute broker's wire (the decode jobs; protocol only, no broker code runs here).
+picture-store = { path = "../../../userspace/picture-store" }
+pinched = { path = "../pinched", default-features = false }
 # Scroll-Track S4: the IN-PROCESS query engine (no_std+alloc) behind
 # `EffectHost::query()` — the same engine queryd will host once its capnp
 # glue is no_std; keyset paging feeds the DSL's lazy-loading window.

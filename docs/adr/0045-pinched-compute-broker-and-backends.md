@@ -84,3 +84,15 @@ Job kinds as of this ADR: `JOB_MAP_MIX_U32` (proof transform),
 - `docs/dev/app-platform/pinched-compute-broker.md` (doctrine + wire summary)
 - ADR-0046 (workpool), ADR-0047 (nexus-inet), ADR-0048 (integrity detectors)
 - RFC-0072 (VMO splice pattern)
+
+## Amendment (2026-12-06, RFC-0122, ADR-0074)
+
+- **The runtime is a client.** "Invisible to apps" still binds the DSL — an app names no
+  broker — but app-host holds a route and submits its pictures' jobs. Every app process is
+  granted that route by execd.
+- **Completion is an event**, not a header a client polls; the wire is version 2 (sessions,
+  classes, cancel, sources).
+- **Two trusts.** A trusted kind runs on the broker's pool as before; an untrusted kind runs
+  in a worker process of its client's own. "Fail open on local compute" no longer holds for
+  untrusted input: a client never parses a file itself when the broker refuses.
+- The latency doctrine stands: nothing inside a frame waits for the broker.

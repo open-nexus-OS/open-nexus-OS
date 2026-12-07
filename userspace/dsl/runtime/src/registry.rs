@@ -11,6 +11,7 @@ mod controls;
 mod motion_parts;
 pub use motion_parts::{motion_parts, PartMotion, MAX_PARTS};
 mod pane;
+mod picture;
 mod tokens;
 mod widgets;
 
@@ -532,11 +533,20 @@ pub fn child_path(kind: &str) -> (&'static [u32], u32) {
 /// interaction animates (see `HandlerEntry::press_offset`). Mirrors the kit
 /// builders' structure — update together with `build_widget`.
 #[must_use]
-pub fn press_offset(kind: &str) -> u32 {
+pub fn press_offset(kind: &str, props: &[(String, Value)]) -> u32 {
+    let thumb_slider = || {
+        props.iter().any(|(name, value)| {
+            name == "variant" && matches!(value, Value::Str(variant) if variant == "thumb")
+        })
+    };
     match kind {
         // GlassToggle: root = the track, sole child (+1 pre-order) = the
         // thumb — the press stretches the thumb along the travel axis.
         "Toggle" => 2,
+        // The thumb slider: root = the track, the filled share and its rail (+1, +2), then the
+        // thumb — a held press grows it (`tests/track_drag.rs` proves it lands there). The
+        // control bar has no thumb: its fill's leading edge is the handle.
+        "Slider" if thumb_slider() => 3,
         _ => 0,
     }
 }

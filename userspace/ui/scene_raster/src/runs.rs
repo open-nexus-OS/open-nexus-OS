@@ -80,4 +80,18 @@ impl RowCanvas<'_> {
         nexus_paint_kernels::over(dst, src);
         true
     }
+
+    /// The opaque BGRA pixels of `src` laid from model-x `x0` on, REPLACING what is there — a
+    /// decoded picture's row. Same terms as [`over_run`](Self::over_run): every pixel lands
+    /// and no rounded clip is set, or nothing is written and the answer is `false`.
+    pub(crate) fn copy_run(&mut self, x0: i32, src: &[u8]) -> bool {
+        let n = (src.len() / 4) as i32;
+        if self.round.is_some() || self.visible(x0, x0 + n) != (x0, x0 + n) {
+            return false;
+        }
+        let b0 = (x0 - self.shift_x) as usize * 4;
+        let Some(dst) = self.buf.get_mut(b0..b0 + 4 * n as usize) else { return false };
+        dst.copy_from_slice(&src[..4 * n as usize]);
+        true
+    }
 }

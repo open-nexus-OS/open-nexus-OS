@@ -123,8 +123,8 @@ the app. Run `cargo test -p dsl_apps_conformance --test settings`.
   is the trigger only and an overlay has no anchor to the trigger. A `Select` takes no size
   modifier (its builder owns them), so the design's 210 px minimum width is the width of the
   wrapper the row puts around it.
-- The sliders (Lautstärke, Eingangspegel, Helligkeit) are demo state: they move on taps and reach
-  no service. Nobody drags them (the `Slider` has no drag yet).
+- The sliders (Lautstärke, Eingangspegel, Helligkeit) are demo state: they move on taps and
+  drags and reach no service.
 - Appearance: the mode tiles' backdrop is a vertical gradient (the design's is a 135° diagonal),
   the selection rings are 2 px (the design's 1.5), and the icon-style tiles draw glyph chips
   instead of three real app icons.

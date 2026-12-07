@@ -149,6 +149,28 @@ pub(crate) fn grant_windowd_route(child_pid: u32) {
         let _ = nexus_abi::debug_println("execd: FAIL apphost windowd route grant");
     }
 }
+/// RFC-0122: the compute broker's SEND, cloned into every app child — a picture is decoded
+/// beside the UI thread whatever the app — and the app's JOBS endpoint, a fresh private pair
+/// minted like the timer's (mint→grant→close): the broker's events and a file's bytes answer
+/// there, never on the event channel, whose only sender is the compositor (RFC-0112). A
+/// missing route or pair is not fatal: the app's pictures then show their refusal.
+pub(crate) fn grant_pinched_route(child_pid: u32) {
+    use nexus_service_topology::slots::{app_child, execd};
+    if !grant_clone(child_pid, execd::PINCHED.send, nexus_abi::Rights::SEND, app_child::PINCHED) {
+        let _ = nexus_abi::debug_println("execd: FAIL apphost pinched route grant");
+    }
+    let Some((send_slot, recv_slot)) = route_ctrl(b"@mint-pair") else {
+        let _ = nexus_abi::debug_println("execd: FAIL app jobs channel mint");
+        return;
+    };
+    let recv_ok = grant_clone(child_pid, recv_slot, nexus_abi::Rights::RECV, app_child::JOBS.recv);
+    let send_ok = grant_clone(child_pid, send_slot, nexus_abi::Rights::SEND, app_child::JOBS.send);
+    let _ = nexus_abi::cap_close(send_slot);
+    let _ = nexus_abi::cap_close(recv_slot);
+    if !(recv_ok && send_ok) {
+        let _ = nexus_abi::debug_println("execd: FAIL app jobs channel grant (minted)");
+    }
+}
 /// TASK-0049 reanimation: grants the statefsd route into a `demo.minidump`
 /// child (payload SSOT `source/apps/demo-exit0/build.rs`) so the payload
 /// can PUT its own dump before `exit(42)`.

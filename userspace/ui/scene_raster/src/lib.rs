@@ -31,6 +31,7 @@ pub use scrolled::{
     paint_row, paint_row_picked, paint_row_picked_animated, paint_row_picked_indexed, ScrollView,
 };
 
+mod picture;
 mod runs;
 #[cfg(test)]
 mod runs_identity;
@@ -325,6 +326,13 @@ pub(crate) fn paint_box_row_at(
                         }
                     }
                 }
+            }
+            ShapeKind::Picture { id, cover, zoom } => {
+                let radius = (b.visual.corner_radius.top_left.0.max(0) as i64
+                    * radius_pct.max(1) as i64
+                    / 100) as i32;
+                let shown = picture::Shown { id: *id, cover: *cover, zoom: *zoom };
+                picture::paint_row(canvas, (x, y, w, h), radius, shown, bg, op as u8);
             }
             ShapeKind::Path(ps) => canvas.fill_contour_row(ps, xf, yf, wf, hf, bg),
             ShapeKind::Vector(contours) => {

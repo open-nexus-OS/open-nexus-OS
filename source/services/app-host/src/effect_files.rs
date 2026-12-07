@@ -32,7 +32,14 @@ impl AppEffectHost {
     /// `icon` is a `"mime:<stem>"` source (RFC-0073 / TASK-0294): directories
     /// resolve to the directory stem, files to their extension's icon stem via
     /// the mime SSOT. The DSL `Image` primitive turns it into a baked sprite.
-    fn file_entry_record(&self, name_sym: u32, entry: &nexus_vfs_types::DirEntry) -> Value {
+    /// `picture` is the entry's path in `dir` when it names a picture file (`Image { file }`
+    /// shows it — RFC-0123), `""` for everything else.
+    fn file_entry_record(
+        &self,
+        name_sym: u32,
+        entry: &nexus_vfs_types::DirEntry,
+        dir: &str,
+    ) -> Value {
         let mut fields = alloc::vec![(name_sym, Value::Str(entry.name.clone()))];
         if let Some(sym) = self.id_sym {
             fields.push((sym, Value::Str(entry.name.clone())));
@@ -52,6 +59,13 @@ impl AppEffectHost {
         }
         if let Some(sym) = self.date_sym {
             fields.push((sym, Value::Str(stub_date(&entry.name, entry.kind))));
+        }
+        if let Some(sym) = self.picture_sym {
+            let shown = entry.kind == nexus_vfs_types::FileKind::File
+                && crate::file_filter::is_picture(&entry.name);
+            let path =
+                if shown { crate::file_filter::path_in(dir, &entry.name) } else { String::new() };
+            fields.push((sym, Value::Str(path)));
         }
         fields.sort_by_key(|(sym, _)| *sym);
         Value::Record(fields)
@@ -77,6 +91,45 @@ impl AppEffectHost {
             raw_marker(&line);
             100 + u32::from(err.code())
         })
+    }
+
+    /// The picture aggregate (`"pictures:"`, RFC-0123): the home's picture files, each with the
+    /// folder it lies in, by path — the home's root, its folders and the folders inside those
+    /// (screenshots live in one), the bin left out. Bounded: at most [`PICTURE_FOLDERS`]
+    /// folders are read (each a round trip to the file service), one page of each, 64 pictures.
+    fn collect_pictures(&self) -> Result<Vec<(String, nexus_vfs_types::DirEntry)>, u32> {
+        let mut folders: Vec<String> = alloc::vec![String::from("/")];
+        let mut out: Vec<(String, nexus_vfs_types::DirEntry)> = Vec::new();
+        let mut at = 0;
+        while let Some(folder) = folders.get(at).cloned() {
+            at += 1;
+            let page = match self.readdir_page(&folder, 0) {
+                Ok(page) => page,
+                Err(code) if at == 1 => return Err(code),
+                Err(_) => continue,
+            };
+            for entry in page.entries {
+                match entry.kind {
+                    nexus_vfs_types::FileKind::File
+                        if crate::file_filter::is_picture(&entry.name) =>
+                    {
+                        out.push((folder.clone(), entry));
+                    }
+                    nexus_vfs_types::FileKind::Dir
+                        if folder.matches('/').count() < 2
+                            && entry.name != "Papierkorb"
+                            && !entry.name.starts_with('.')
+                            && folders.len() < PICTURE_FOLDERS =>
+                    {
+                        folders.push(crate::file_filter::path_in(&folder, &entry.name));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        out.truncate(64);
+        Ok(out)
     }
 
     /// The "Aktuelle Dateien" aggregation: every FILE across the home's
@@ -141,12 +194,24 @@ impl AppEffectHost {
             raw_marker("apphost: dsl svc files.list FAIL (no name symbol)");
             return Err(ERR_SVC_SHAPE);
         };
+        if path == "pictures:" {
+            let rows: Vec<Value> = self
+                .collect_pictures()?
+                .iter()
+                .filter(|(_, entry)| Self::entry_visible(entry, query, show_hidden))
+                .map(|(dir, entry)| self.file_entry_record(name_sym, entry, dir))
+                .collect();
+            let mut line = String::from("apphost: dsl svc files.list ok (n=");
+            let _ = core::fmt::write(&mut line, format_args!("{}, pictures)", rows.len()));
+            raw_marker(&line);
+            return Ok(Value::List(rows));
+        }
         if path == "recent:" {
             let entries = self.collect_recent()?;
             let rows: Vec<Value> = entries
                 .iter()
                 .filter(|entry| Self::entry_visible(entry, query, show_hidden))
-                .map(|entry| self.file_entry_record(name_sym, entry))
+                .map(|entry| self.file_entry_record(name_sym, entry, ""))
                 .collect();
             let mut line = String::from("apphost: dsl svc files.list ok (n=");
             let _ = core::fmt::write(&mut line, format_args!("{}, recent)", rows.len()));
@@ -183,7 +248,7 @@ impl AppEffectHost {
                 .sort_by(|a, b| dir_first(a).cmp(&dir_first(b)).then_with(|| a.name.cmp(&b.name))),
         }
         let rows: Vec<Value> =
-            entries.iter().map(|entry| self.file_entry_record(name_sym, entry)).collect();
+            entries.iter().map(|entry| self.file_entry_record(name_sym, entry, path)).collect();
         let mut line = String::from("apphost: dsl svc files.list ok (n=");
         let _ = core::fmt::write(&mut line, format_args!("{})", rows.len()));
         raw_marker(&line);
@@ -214,7 +279,12 @@ impl AppEffectHost {
         show_hidden: bool,
     ) -> Result<Value, u32> {
         // Same predicate as `files_list` — see `entry_visible`.
-        let n = if path == "recent:" {
+        let n = if path == "pictures:" {
+            self.collect_pictures()?
+                .iter()
+                .filter(|(_, entry)| Self::entry_visible(entry, query, show_hidden))
+                .count()
+        } else if path == "recent:" {
             self.collect_recent()?
                 .iter()
                 .filter(|entry| Self::entry_visible(entry, query, show_hidden))
@@ -389,7 +459,11 @@ impl AppEffectHost {
         let name = path.rsplit('/').next().unwrap_or(path);
         let entry = nexus_vfs_types::DirEntry { name: String::from(name), kind, size };
         raw_marker("apphost: dsl svc files.stat ok");
-        Ok(self.file_entry_record(name_sym, &entry))
+        Ok(self.file_entry_record(
+            name_sym,
+            &entry,
+            path.rsplit_once('/').map_or("", |(dir, _)| dir),
+        ))
     }
 }
 
@@ -442,6 +516,9 @@ fn push_two(out: &mut String, value: u32) {
     }
     let _ = core::fmt::write(out, format_args!("{value}"));
 }
+
+/// How many folders the picture aggregate reads (each one a round trip to the file service).
+const PICTURE_FOLDERS: usize = 16;
 
 /// The mime icon stem for a listing entry (RFC-0073): directories use the
 /// directory stem, files resolve by extension through the mime SSOT.

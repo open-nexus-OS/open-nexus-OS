@@ -1,0 +1,23 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the stage says in a picture's place: a glyph, a headline, one sentence.
+
+Component StageNote {
+    props: {
+        icon: Str,
+        title: Str,
+        body: Str,
+    }
+    Stack {
+        Icon { symbol: $props.icon, size: 48 }
+            .fg(labelSecondary)
+        Text($props.title).textStyle(headline).fg(label)
+        Text($props.body).textStyle(body).fg(labelSecondary).textAlign(center).maxWidth(320)
+    }
+    .align(center)
+    .justify(center)
+    .gap(8)
+    .paddingX(16)
+    .grow(1)
+}

@@ -1,0 +1,137 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// ZOOM domain. A zoom is a percent of the FITTED size (`Image { zoom }`): 100
+// is the picture fitted into its box, `actual` the zoom at which one pixel of
+// the picture is one pixel of the screen.
+//
+// Two things set it, and they cannot share one field: the slider is a two-way
+// bind (it writes `zoomPos`, 0–100 across 25 %–400 %, and no reducer hears of
+// it), the buttons name exact values a slider position cannot hold (125 %, a
+// 1:1 of 833 %). So a button writes `exact` AND rests the slider at the
+// nearest position (`exactPos`); the zoom in force is `exact` while the slider
+// still rests there, and the slider's own value once it was moved:
+//
+//   zoom = exact                          if zoomPos == exactPos
+//        = 25 + zoomPos * 375 / 100       otherwise
+//
+// `ZoomScope` (components/zoom/) is the one place that evaluates it.
+//
+//   oneToOne  1 while 1:1 is in force — the exact zoom then follows `actual`
+//             as the window changes size (`ZoomRefit`, the image's `on Change`)
+
+Store ZoomStore {
+    zoomPos: Int = 20,
+    exact: Int = 100,
+    exactPos: Int = 20,
+    oneToOne: Int = 0,
+    actual: Int = 100,
+}
+
+Event ZoomEvent {
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
+    ZoomActual,
+    ZoomRefit,
+    ZoomRest,
+}
+
+reduce ZoomEvent {
+    // The next multiple of 25 above the zoom in force, up to 400 (a 1:1 beyond it stays).
+    ZoomIn => {
+        if state.zoomPos != state.exactPos {
+            state.exact = 25 + state.zoomPos * 375 / 100;
+        } else {
+            state.exact = state.exact;
+        }
+        state.exactPos = state.zoomPos;
+        if state.exact < 400 {
+            state.exact = (state.exact / 25 + 1) * 25;
+        } else {
+            state.exact = state.exact;
+        }
+        state.oneToOne = 0;
+    },
+    // The next multiple of 25 below it, down to 25.
+    ZoomOut => {
+        if state.zoomPos != state.exactPos {
+            state.exact = 25 + state.zoomPos * 375 / 100;
+        } else {
+            state.exact = state.exact;
+        }
+        state.exactPos = state.zoomPos;
+        if state.exact > 25 {
+            state.exact = (state.exact - 1) / 25 * 25;
+        } else {
+            state.exact = 25;
+        }
+        if state.exact < 25 {
+            state.exact = 25;
+        } else {
+            state.exact = state.exact;
+        }
+        state.oneToOne = 0;
+    },
+    ZoomFit => {
+        state.exact = 100;
+        state.exactPos = state.zoomPos;
+        state.oneToOne = 0;
+    },
+    ZoomActual => {
+        state.exact = state.actual;
+        state.exactPos = state.zoomPos;
+        state.oneToOne = 1;
+    },
+    // The picture loaded, or its box changed size: its 1:1 is another zoom now.
+    ZoomRefit => {
+        state.actual = device.pictureActual;
+        if state.oneToOne == 1 && state.zoomPos == state.exactPos {
+            state.exact = state.actual;
+        } else {
+            state.oneToOne = 0;
+        }
+    },
+    // Rests the slider where the exact zoom lies on its track (the ends beyond it) — only
+    // while the exact zoom is in force: a slider the user moved is left where it is.
+    ZoomRest => {
+        if state.zoomPos != state.exactPos {
+            state.exactPos = state.exactPos;
+        } else if state.exact >= 400 {
+            state.zoomPos = 100;
+            state.exactPos = 100;
+        } else if state.exact <= 25 {
+            state.zoomPos = 0;
+            state.exactPos = 0;
+        } else {
+            state.zoomPos = (state.exact - 25) * 100 / 375;
+            state.exactPos = state.zoomPos;
+        }
+    },
+}
+
+// Every exact zoom rests the slider (effects have no `if`: each fires always; a button
+// first marks its zoom in force by `exactPos = zoomPos`, which is what `ZoomRest` checks).
+@effect on ZoomIn {
+    dispatch(WinMenu(""));
+    dispatch(ZoomRest);
+}
+
+@effect on ZoomOut {
+    dispatch(WinMenu(""));
+    dispatch(ZoomRest);
+}
+
+@effect on ZoomFit {
+    dispatch(WinMenu(""));
+    dispatch(ZoomRest);
+}
+
+@effect on ZoomActual {
+    dispatch(WinMenu(""));
+    dispatch(ZoomRest);
+}
+
+@effect on ZoomRefit {
+    dispatch(ZoomRest);
+}

@@ -92,6 +92,20 @@ fn calculator_bundle_packs_with_window_and_clipboard_only() {
 }
 
 #[test]
+fn images_bundle_packs_with_window_and_files_only() {
+    // The picture viewer reads the home's pictures (RFC-0123): FILES under the `filemanager`
+    // ceiling, and nothing else — it links no decoder and holds no other route. The pin is
+    // exact: any further grant fails here first.
+    let (name, abilities, caps) = pack_and_read("images");
+    assert_eq!(name, "images");
+    assert_eq!(abilities, vec!["images.MainAbility".to_string()]);
+    assert_eq!(
+        caps,
+        vec!["nexus.permission.WINDOW".to_string(), "nexus.permission.FILES".to_string()]
+    );
+}
+
+#[test]
 fn stash_bundle_packs_as_filemanager_with_files_cap() {
     // The filemanager role (RFC-0073/TASK-0291): stash packs with FILES
     // because its bundle_type ceiling allows it.

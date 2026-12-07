@@ -242,6 +242,9 @@ mod topology_agreement {
             app_child::ATLAS_VMO,
             app_child::TIMER_RECV,
             app_child::TIMER_SEND,
+            app_child::PINCHED,
+            app_child::JOBS.send,
+            app_child::JOBS.recv,
         ];
         let mut seen: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
         for row in SERVICE_ROUTES {

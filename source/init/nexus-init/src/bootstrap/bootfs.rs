@@ -4,8 +4,9 @@
 //! bootfs table page read-only into `INIT_BOOTFS_TOC_SLOT` and one sealed object per file into
 //! `INIT_BOOTFS_FILES_SLOT + i`. This module maps the page once, parses it with `nexus-bootfs`
 //! and answers the two questions init has: which core services to spawn — every file but init
-//! itself and the launcher's hand-offs, in table order, with the stack pages and global
-//! pointer the packer wrote — and which objects to hand the launcher at its spawn
+//! itself and the hand-offs, in table order, with the stack pages and global pointer the
+//! packer wrote — and which objects to hand a service at its spawn: the launcher its app
+//! images, the compute broker its worker image
 //! (`nexus_service_topology::bootfs::HAND_OFFS`). No program's bytes are embedded anywhere:
 //! every spawn execs an object the kernel made from the verified image.
 //! OWNERS: @runtime
@@ -83,7 +84,7 @@ pub(crate) fn files() -> Result<alloc::vec::Vec<BootfsFile>> {
 /// The core services init spawns, in table order: every file but init itself (file 0) and the
 /// launcher's hand-offs. Leaked once — the table outlives every spawn and respawn.
 pub(crate) fn service_images() -> Result<&'static [ServiceImage]> {
-    let handed = |name: &str| HAND_OFFS.iter().any(|(n, _)| *n == name);
+    let handed = |name: &str| HAND_OFFS.iter().any(|(n, _, _)| *n == name);
     let images: alloc::vec::Vec<ServiceImage> = files()?
         .into_iter()
         .filter(|f| f.name != INIT_FILE && !handed(f.name))
@@ -97,13 +98,17 @@ pub(crate) fn service_images() -> Result<&'static [ServiceImage]> {
     Ok(alloc::boxed::Box::leak(images.into_boxed_slice()))
 }
 
-/// Hands the launcher its images (ADR-0081): every hand-off file's sealed object into execd's
-/// declared slot, MAP rights, at its spawn — before it ever runs. A missing file is loud: the
-/// launcher would answer UNSUPPORTED for every app, and that is a build defect, not a runtime
-/// state.
-pub(crate) fn hand_off_to_execd(pid: u32) -> Result<()> {
+/// Hands `receiver` its images (ADR-0081): every hand-off file declared for it, its sealed
+/// object into the receiver's declared slot, MAP rights, at its spawn and at every respawn —
+/// before it runs. A missing file is loud: the launcher would answer UNSUPPORTED for every
+/// app, the broker UNAVAILABLE for every picture, and that is a build defect, not a runtime
+/// state. A service without a hand-off gets nothing and costs one pass over the list.
+pub(crate) fn hand_off_to(receiver: &str, pid: u32) -> Result<()> {
+    if !HAND_OFFS.iter().any(|(_, to, _)| *to == receiver) {
+        return Ok(());
+    }
     let files = files()?;
-    for (name, slot) in HAND_OFFS {
+    for (name, _, slot) in HAND_OFFS.iter().filter(|(_, to, _)| *to == receiver) {
         let file = files.iter().find(|f| f.name == *name).ok_or(InitError::MissingElf)?;
         nexus_abi::cap_transfer_to_slot(pid, file.slot, Rights::MAP, *slot)
             .map_err(InitError::Abi)?;

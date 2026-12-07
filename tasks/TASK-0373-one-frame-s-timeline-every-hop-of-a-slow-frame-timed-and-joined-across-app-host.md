@@ -2,10 +2,10 @@
 schema: 1
 id: TASK-0373
 title: "One frame's timeline: every hop of a slow frame timed and joined across app-host, windowd and gpud, its waits, yields and copies counted"
-status: in_progress
+status: deferred
 owner: ["@ui"]
 created: 2026-11-19
-updated: 2026-11-20
+updated: 2026-12-06
 subsystem: ui
 kind: service
 novelty: variant

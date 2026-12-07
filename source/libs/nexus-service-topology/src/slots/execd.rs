@@ -68,3 +68,7 @@ pub const CHILD_EXIT: SlotPair = SlotPair::new(30, 29);
 pub const APPHOST_IMAGE: u32 = 31;
 /// The recv-wake probe's image (ADR-0081): the bootfs file `recv-wake-probe`, the same way.
 pub const RECVWAKE_IMAGE: u32 = 32;
+/// The compute broker (RFC-0122). execd never calls it: it clones the SEND into every app
+/// child (`app_child::PINCHED`), like the windowd route. The broker answers on the event
+/// channel a client names, so the route has no response half of its own.
+pub const PINCHED: SlotPair = SlotPair::new(33, REPLY.recv);

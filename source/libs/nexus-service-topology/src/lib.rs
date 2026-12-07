@@ -217,12 +217,15 @@ pub mod stage;
 pub mod bootfs {
     /// File 0 of every bootfs: the program the kernel spawns — init itself.
     pub const INIT_FILE: &str = "init-lite";
-    /// Files init hands to the launcher instead of spawning: `(file name, execd's slot)`. The
-    /// kernel made each a sealed object; init transfers its capability (MAP) at execd's spawn,
-    /// before execd ever runs, so the launcher's image table is complete by construction.
-    pub const HAND_OFFS: &[(&str, u32)] = &[
-        ("app-host", super::slots::execd::APPHOST_IMAGE),
-        ("recv-wake-probe", super::slots::execd::RECVWAKE_IMAGE),
+    /// Files init hands to a service instead of spawning: `(file name, receiver, the receiver's
+    /// slot)`. The kernel made each a sealed object; init transfers its capability (MAP) at the
+    /// receiver's spawn — and at every respawn — before the receiver runs, so its image table
+    /// is complete by construction. The launcher makes app processes and its probe from its
+    /// two; the compute broker makes a worker process per client from its one (ADR-0074).
+    pub const HAND_OFFS: &[(&str, &str, u32)] = &[
+        ("app-host", "execd", super::slots::execd::APPHOST_IMAGE),
+        ("recv-wake-probe", "execd", super::slots::execd::RECVWAKE_IMAGE),
+        ("pinched-worker", "pinched", super::slots::pinched::WORKER_IMAGE),
     ];
 }
 

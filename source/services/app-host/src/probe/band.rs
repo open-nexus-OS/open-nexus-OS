@@ -218,6 +218,8 @@ impl super::DslApp {
         // as a motion layer changes no base row, and its `modal.on` and `apphost: modal open`
         // waited for the next paint — the clock's minute, 40 s on the usb-visible lane.
         self.overlay_sync();
+        // The pictures a new layout or a scroll step brought near the screen are asked for.
+        self.pictures_look();
         self.hop_raster(Some(false));
         let mut damage = PresentDamage::default();
         // A store re-created at the same size kept what it drew (`SurfaceMem::carry_from`): all

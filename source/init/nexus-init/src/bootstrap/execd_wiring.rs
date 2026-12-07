@@ -370,6 +370,25 @@ pub(crate) fn provision_execd_named_routes(
             }
         }
     }
+    // RFC-0122: the compute broker's request endpoint. execd never calls it — it clones the
+    // SEND into every app child (`app_child::PINCHED`); the broker answers each client on the
+    // endpoint that client names when it opens its session.
+    if let Some((pinch_req, _)) = eps.server_pair(ServiceId::Pinched) {
+        if let Some(s) = crate::bootstrap::declared_slots::pin_route_send(
+            pid,
+            ServiceId::Execd,
+            ServiceId::Pinched,
+            pinch_req,
+        ) {
+            chan.set_send(ServiceId::Pinched, s);
+            chan.set_recv(ServiceId::Pinched, reply_recv_slot);
+            if iw(init_wire, init_fold, "init:execd") {
+                if crate::bootstrap::diag::raw_or_expanded("execd") {
+                    debug_write_bytes(b"init: execd route->pinched ok\n");
+                }
+            }
+        }
+    }
     // TASK-0049 reanimation: execd's statefsd route — (a) execd
     // clones this pair into demo.minidump children BEFORE resume
     // (grant_minidump_statefs_route, child slots 7/8) and (b)
