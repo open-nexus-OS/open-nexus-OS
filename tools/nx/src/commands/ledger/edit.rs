@@ -433,6 +433,31 @@ pub(crate) fn plan(
     Ok(format!("{week}: {task} planned"))
 }
 
+/// Takes `task` out of the sprint `week` (`nx ledger plan <task> -`): its record leaves
+/// `planned`; a task the sprint does not plan is refused, nothing is written.
+pub(crate) fn unplan(
+    repo: &mut Repo,
+    week: &str,
+    task: &str,
+    today: &str,
+) -> Result<String, String> {
+    let mut doc = take(repo, week)?;
+    if doc.kind != Kind::Sprint {
+        return Err(format!("{week}: not a sprint"));
+    }
+    let mut records: Vec<Entries> =
+        yaml::get(&doc.entries, "planned").map(|v| v.records().to_vec()).unwrap_or_default();
+    let before = records.len();
+    records.retain(|r| get_text(r, "task") != Some(task));
+    if records.len() == before {
+        return Err(format!("{week} does not plan {task}"));
+    }
+    let order = order(fields(Kind::Sprint));
+    yaml::set(&mut doc.entries, "planned", Some(Value::Records(records)), &order);
+    commit(repo, &mut doc, today)?;
+    Ok(format!("{week}: {task} taken out"))
+}
+
 fn slugify(title: &str) -> String {
     let mut s = String::new();
     for c in title.chars().flat_map(char::to_lowercase) {

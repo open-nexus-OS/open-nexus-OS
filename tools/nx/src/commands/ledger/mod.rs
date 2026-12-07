@@ -90,6 +90,11 @@ pub(crate) fn handle_ledger(args: LedgerArgs) -> ExecResult {
                 .map_err(fail)
                 .and_then(ok)
         }
+        LedgerAction::Plan { week, task, phases, p50, p85, sample_size } if phases == "-" => {
+            let _ = (p50, p85, sample_size);
+            let week = week.unwrap_or_else(|| iso_week(&today));
+            edit::unplan(&mut repo, &week, &task, &today).map_err(fail).and_then(ok)
+        }
         LedgerAction::Plan { week, task, phases, p50, p85, sample_size } => {
             let mut updates = vec![("phases", phases.as_str())];
             for (k, v) in [("p50", &p50), ("p85", &p85), ("sample_size", &sample_size)] {

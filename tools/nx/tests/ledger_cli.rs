@@ -7,11 +7,12 @@
 //! OWNERS: @tools-team
 //! STATUS: Functional
 //! API_STABILITY: Stable
-//! TEST_COVERAGE: 27 integration tests.
+//! TEST_COVERAGE: 30 integration tests.
 //!
 //! TEST_SCOPE:
 //!   - lint: canonical files pass, every rule rejects its violation (rules 1–12)
-//!   - set/phase/step/plan/goal/result/review/new: dates stamped from NX_TODAY, body preserved
+//!   - set/phase/step/plan/goal/result/review/new: dates stamped from NX_TODAY, body preserved;
+//!     `plan <task> -` takes a task out of a sprint
 //!   - brief/show/table: compact read views
 //!
 //! ADR: docs/rfcs/RFC-0115-planning-as-data-milestones-sprints-phases-one-ledger-cli.md
@@ -296,6 +297,36 @@ fn test_reject_step_done_while_its_task_runs() {
         "{}",
         text(&o)
     );
+}
+
+#[test]
+fn a_task_is_taken_out_of_a_sprint_by_a_dash() {
+    let dir = repo();
+    planned_task(dir.path());
+    assert!(nx(dir.path(), &["new", "sprint", "--milestone", "fast-lane", "--capacity", "5"])
+        .status
+        .success());
+    assert!(nx(dir.path(), &["plan", "TASK-0001", "P0"]).status.success());
+    let o = nx(dir.path(), &["plan", "TASK-0001", "-"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("2026-W45: TASK-0001 taken out"), "{}", text(&o));
+    let sprint = fs::read_to_string(dir.path().join("tasks/sprints/2026-W45.md")).expect("read");
+    assert!(!sprint.contains("TASK-0001"), "{sprint}");
+    assert!(nx(dir.path(), &["lint"]).status.success(), "the sprint stays canonical");
+}
+
+#[test]
+fn test_reject_taking_out_a_task_the_sprint_does_not_plan() {
+    let dir = repo();
+    assert!(nx(dir.path(), &["new", "sprint", "--milestone", "fast-lane", "--capacity", "5"])
+        .status
+        .success());
+    let before = fs::read_to_string(dir.path().join("tasks/sprints/2026-W45.md")).expect("read");
+    let o = nx(dir.path(), &["plan", "TASK-0001", "-"]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("2026-W45 does not plan TASK-0001"), "{}", text(&o));
+    let after = fs::read_to_string(dir.path().join("tasks/sprints/2026-W45.md")).expect("read");
+    assert_eq!(before, after, "nothing written on a refused take-out");
 }
 
 #[test]

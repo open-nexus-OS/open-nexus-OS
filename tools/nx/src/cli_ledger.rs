@@ -80,10 +80,11 @@ pub(crate) enum LedgerAction {
         #[arg(long)]
         after: Option<String>,
     },
-    /// Put a task's phases into a sprint (default: this week's).
+    /// Put a task's phases into a sprint (default: this week's); `-` as the phases takes the task
+    /// out of the sprint.
     Plan {
         task: String,
-        /// Comma-separated phase ids.
+        /// Comma-separated phase ids, or `-` to take the task out of the sprint.
         phases: String,
         #[arg(long)]
         week: Option<String>,
