@@ -2,21 +2,25 @@
 schema: 1
 id: TASK-0365
 title: "Placement by load: the display chain holds a time right, no program names a hart, and an exhausted budget is an event"
-status: in_progress
+status: done
 owner: ["@kernel-team", "@runtime"]
 created: 2026-11-10
-updated: 2026-12-07
+updated: 2026-12-08
 subsystem: kernel
 kind: service
 novelty: variant
 estimate: 3
 started: 2026-11-18
+done: 2026-12-08
+active_days: 3
 dates_source: recorded
+variance_note: "3 days as estimated, spread over three weeks: P1/P2 on 2026-11-18, P3 dropped the same day, P4 waited for the supervision design (RFC-0120 amendment 2026-12-07) and was built with the kernel package on 2026-12-08"
 goal:
   metric: "harts the display chain runs on within one frame; literal CPU masks in userspace; the compositor's wait from owing a frame to sending it"
   baseline: "the chain (gpud, windowd, inputd, hidrawd, xhcid, touchd, imed) is pinned to hart 0; literal masks in init affinity.rs, execd sched_recipe.rs, nexus-workpool and pinched; windowd hops frame owed>sent mean 11-27 ms, max 92-321 ms (board--2026-11-10T14-55-42)"
   target: "the chain on >= 3 harts within one frame; 0 literal masks (retired-name gate); owed>sent mean <= 2 ms on the board"
   instrument: "the scheduler's per-hart utilisation line; windowd: hops frame; the retired-name gate"
+  result: "0 literal CPU masks in userspace (retired-name gate green); the display chain holds a time right (bound=3, misses=0 on the board) and an exhausted budget is an event its supervisor receives (init: budget exhausted event ok, us=16); several harts within one frame was dropped with P3 (2026-11-18); owed>sent: median 13.6 ms over the session's windows — a frame is sent on its vsync period (frame pace on_time, 16.7 ms), so the <= 2 ms target is not reached, best effort — board--2026-12-08T17-19-26"
 consumer: hardware-network/LU.1
 phases:
   - id: P1
@@ -41,8 +45,12 @@ phases:
     note: "2026-12-07 dropped as polish (operator: time is best effort): not built; owed>sent 11.7 ms median today"
   - id: P4
     story: "the supervision path holds a time right of its own and an exhausted budget is an event its supervisor receives"
-    state: planned
-    gate: "SELFTEST: supervision right ok (a spinning service delays a restart by at most one period); SELFTEST: budget exhausted event ok; TRACK-TIME-AS-RESOURCE candidates 010-030 closed"
+    state: done
+    gate: "KSELFTEST: budget exhausted event ok (frames=1); KSELFTEST: test_reject_watch_of_a_right_not_held ok; KSELFTEST: test_reject_a_child_watches_its_own_exhaustion_away ok; init: supervision right ok (share_ppm=50000 period_ns=10000000); init: budget exhausted event ok (us= n=) on every boot; cargo test -p nexus-sched --test watch 10/10; TRACK-TIME-AS-RESOURCE candidates 010 and 030 closed"
+    started: 2026-12-08
+    done: 2026-12-08
+    evidence: build/logs/board--2026-12-08T17-19-26
+    note: "board: init: supervision right ok (share_ppm=50000 period_ns=10000000 hart=2), init: budget exhausted event ok (us=16 n=1), KSELFTEST: budget exhausted event ok (frames=1 run_outs=2 sent=1 dropped=0); the two test_reject_watch_* in QEMU"
 ---
 
 <!-- `nx ledger new task` copies everything below this line; the frontmatter above shows the

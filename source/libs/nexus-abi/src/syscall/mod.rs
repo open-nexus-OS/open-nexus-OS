@@ -9,6 +9,8 @@
 pub mod caps;
 pub mod debug;
 pub mod dma;
+#[cfg(nexus_env = "os")]
+pub mod futex;
 pub mod ipc;
 pub mod memory;
 pub mod pressure;

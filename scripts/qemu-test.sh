@@ -895,6 +895,14 @@ expected_sequence=(
   # with Frozen, and a frozen killable child is killed into a zombie. (The kernel runs this
   # before the exec-image suite: KSELFTEST markers are order-checked.)
   "KSELFTEST: process ctl ok ("
+  # ADR-0105 (TASK-0364 P2): a thread is not a principal — it reads its process's one table and
+  # carries its name, what it creates and spawns is the process's; nothing is handed into a
+  # thread, a thread of another process is nobody's to join, and a thread of a dying process
+  # finds no capability and leaves none.
+  "KSELFTEST: thread shares the process ok ("
+  "KSELFTEST: test_reject_cap_transfer_into_a_thread ok"
+  "KSELFTEST: test_reject_join_a_thread_of_another_process ok"
+  "KSELFTEST: test_reject_a_thread_of_a_dying_process_reaches_its_table ok"
   # ADR-0085 (TASK-0333 6e-0): the memory pressure sink — a bind hears the level of the moment,
   # an injected warn the next frame, a second binder is refused, the holder's clear frees it.
   "KSELFTEST: mem pressure notify ok ("
@@ -928,7 +936,6 @@ expected_sequence=(
   "KSELFTEST: exec image shared ok ("
   "KSELFTEST: exec image reject ok ("
   "KSELFTEST: fence transfer ok"
-  "KSELFTEST: spawn reasons ok"
   "KSELFTEST: resource sentinel ok"
   "KSELFTEST: cpuid tp ok"
   "KSELFTEST: cpuid fallback counterfactual ok"
@@ -1250,6 +1257,11 @@ expected_sequence=(
   "SELFTEST: exit reason ok"
   "child: cache start"
   "SELFTEST: cache maintenance refused ok"
+  # TASK-0364 P4 (RFC-0124 §4, ADR-0105): a thread ends its process — by the store below its
+  # stack (the guard page the kernel put there) and by `exit`.
+  "child: thread stack bottom"
+  "SELFTEST: thread stack guard ok"
+  "SELFTEST: thread exit ends process ok"
   "SELFTEST: task kill ok"
   "child: minidump start"
   "execd: crash report pid="
@@ -1301,6 +1313,9 @@ expected_sequence=(
   "SELFTEST: nexus-ipc kernel loopback ok"
   "SELFTEST: ipc sender pid ok"
   "SELFTEST: ipc sender service_id ok"
+  # ADR-0105 (TASK-0364 P2): a thread sends on its process's capability; the receiver sees
+  # the process.
+  "SELFTEST: thread caps shared ok"
   "SELFTEST: ipc call ok"
   "SELFTEST: irq bind deny ok"
   "SELFTEST: ipc reply_recv ok"
@@ -1351,7 +1366,6 @@ case "${PROFILE:-full}" in
   smp|smp8)
     expected_sequence=(
       "neuron vers."
-      "KSELFTEST: spawn reasons ok"
       "KSELFTEST: resource sentinel ok"
       "KSELFTEST: cpuid tp ok"
       "KSELFTEST: cpuid fallback counterfactual ok"
@@ -1580,6 +1594,10 @@ case "${PROFILE:-full}" in
       "KSELFTEST: stale endpoint binds refused ok ("
       "KSELFTEST: vm unmap reclaim ok ("
       "KSELFTEST: process ctl ok ("
+      "KSELFTEST: thread shares the process ok ("
+      "KSELFTEST: test_reject_cap_transfer_into_a_thread ok"
+      "KSELFTEST: test_reject_join_a_thread_of_another_process ok"
+      "KSELFTEST: test_reject_a_thread_of_a_dying_process_reaches_its_table ok"
       "KSELFTEST: mem pressure notify ok ("
       "KSELFTEST: vmo purge ok ("
       "KSELFTEST: vmo copy ok (reject=seal,unlock,destroy,sealed,unlocked)"
@@ -1594,7 +1612,6 @@ case "${PROFILE:-full}" in
       "KSELFTEST: exec image shared ok ("
       "KSELFTEST: exec image reject ok ("
       "KSELFTEST: fence transfer ok"
-      "KSELFTEST: spawn reasons ok"
       "KSELFTEST: resource sentinel ok"
       "KSELFTEST: cpuid tp ok"
       "KSELFTEST: cpuid fallback counterfactual ok"
@@ -1791,6 +1808,9 @@ case "${PROFILE:-full}" in
       "SELFTEST: exit reason ok"
       "child: cache start"
       "SELFTEST: cache maintenance refused ok"
+      "child: thread stack bottom"
+      "SELFTEST: thread stack guard ok"
+      "SELFTEST: thread exit ends process ok"
       "SELFTEST: task kill ok"
       "child: minidump start"
       "execd: crash report pid="
@@ -1875,8 +1895,12 @@ if [[ "$REQUIRE_SMP" == "1" ]]; then
     "KSELFTEST: test_reject_time_right_bind_other_task ok"
     "KSELFTEST: test_reject_time_right_after_revoke ok"
     "KSELFTEST: test_reject_an_app_claims_more_than_app_host_holds ok"
+    "KSELFTEST: test_reject_watch_of_a_right_not_held ok"
+    "KSELFTEST: test_reject_a_child_watches_its_own_exhaustion_away ok"
+    "KSELFTEST: budget exhausted event ok ("
     "KSELFTEST: test_reject_time_right_loan ok"
     "KSELFTEST: time right loan ok"
+    "KSELFTEST: futex pi ok"
     "KSELFTEST: sched spread ok"
     "KSELFTEST: work stealing ok"
     "KSELFTEST: test_reject_steal_above_bound ok"
@@ -1949,7 +1973,6 @@ if [[ -n "$RUN_PHASE" ]]; then
   if [[ "$RUN_PHASE" == "input-startup" ]]; then
     expected_sequence=(
       "neuron vers."
-      "KSELFTEST: spawn reasons ok"
       "KSELFTEST: resource sentinel ok"
       "KSELFTEST: cpuid tp ok"
       "KSELFTEST: cpuid fallback counterfactual ok"
@@ -3490,6 +3513,22 @@ if [[ "$REQUIRE_SMP" == "1" ]]; then
     echo "[error] vector proof missing: KSELFTEST: vector state moved ok ( — no state was loaded on another CPU than the one that wrote it" >&2
     exit 1
   fi
+fi
+
+# TASK-0365 P4 (RFC-0120 amendment 2026-12-07): in EVERY profile whose init reached its
+# responder (the sweep's verdict is its witness), init holds the supervision right and heard
+# its own exhausted budget on the root's watch. Unordered: both lines precede the first wait.
+if [[ "$(count_lines "init: FAIL supervision right")" -gt 0 || "$(count_lines "init: FAIL budget")" -gt 0 ]]; then
+  echo "[error] supervision time failed: $(grep -aE "init: FAIL (supervision right|budget)" "$UART_LOG" | head -n1)" >&2
+  exit 1
+fi
+if [[ "$(count_lines "SELFTEST: init supervision sweep ok")" -gt 0 ]]; then
+  for owed in "init: supervision right ok (" "init: budget exhausted event ok ("; do
+    if [[ "$(count_lines "$owed")" -lt 1 ]]; then
+      echo "[error] first_failed_phase=bringup missing_marker='$owed'" >&2
+      exit 1
+    fi
+  done
 fi
 
 # TASK-0362 P1 (RFC-0119): a thread's floating-point registers are its own, in EVERY profile

@@ -26,14 +26,14 @@ pub mod plan;
 pub mod row;
 pub mod table;
 
-use nexus_sync::SpinLock;
+use nexus_sync::Mutex;
 
 pub use place::{actual_zoom, clamp_pan, fitted, place, Fit, Placement, View, ZOOM_FITTED};
 pub use plan::{needs, Ask, Need, Window, TILE};
 pub use row::{Piece, Pixels};
 pub use table::{Facts, Phase, Snapshot, Table};
 
-static TABLE: SpinLock<Table> = SpinLock::new(Table::new());
+static TABLE: Mutex<Table> = Mutex::new(Table::new());
 
 /// Runs `f` on the process's table. Held briefly: `f` computes nothing and waits for nothing.
 pub fn with<R>(f: impl FnOnce(&mut Table) -> R) -> R {

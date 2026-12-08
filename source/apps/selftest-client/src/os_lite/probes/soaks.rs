@@ -3,7 +3,7 @@
 
 //! CONTEXT: Standing runtime-integrity detectors run at the top of the exec
 //!   phase (ADR-0048): regsoak, UI floor, f32/alloc/memset soaks, SVG determinism,
-//!   thread spawn, workpool (the sched ABI's proof: `sched_applied.rs`). Split out of
+//!   thread spawn (the sched ABI's proof: `sched_applied.rs`; the workpool's: `workpool.rs`). Split out of
 //!   `phases/exec.rs` during the TASK-0049 reanimation — bodies are verbatim.
 //! OWNERS: @runtime
 //! STATUS: Functional
@@ -310,7 +310,8 @@ pub(crate) fn alloc_soak_proof() {
 // ——— Phase C: thread spawn proof ———
 
 static THREAD_SENTINEL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-static mut THREAD_STACK: [u8; 16 * 1024] = [0; 16 * 1024];
+/// The proof thread's stack: the kernel makes it (RFC-0124 §4), this names its size.
+const THREAD_STACK_BYTES: usize = 16 * 1024;
 
 extern "C" fn thread_entry(arg: usize) {
     THREAD_SENTINEL.store(arg, core::sync::atomic::Ordering::Release);
@@ -319,10 +320,7 @@ extern "C" fn thread_entry(arg: usize) {
 pub(crate) fn thread_spawn_proof() {
     const SENTINEL: usize = 0x7ead;
     THREAD_SENTINEL.store(0, core::sync::atomic::Ordering::Release);
-    // SAFETY: the stack buffer is used exclusively by the one thread spawned
-    // here; the proof is strictly sequential (spawn → join → done).
-    let stack = unsafe { &mut *core::ptr::addr_of_mut!(THREAD_STACK) };
-    let pid = match nexus_abi::thread::spawn_thread(thread_entry, SENTINEL, stack) {
+    let pid = match nexus_abi::thread::spawn(thread_entry, SENTINEL, THREAD_STACK_BYTES) {
         Ok(pid) => pid,
         Err(_) => {
             emit_line(crate::markers::M_SELFTEST_THREAD_SPAWN_FAIL_SPAWN);
@@ -354,142 +352,5 @@ pub(crate) fn thread_spawn_proof() {
         emit_line(crate::markers::M_SELFTEST_THREAD_SPAWN_OK);
     } else {
         emit_line(crate::markers::M_SELFTEST_THREAD_SPAWN_FAIL);
-    }
-}
-
-// ——— Phase C3: workpool proofs ———
-
-const WP_TOTAL: usize = 1024;
-static WP_OUT: [core::sync::atomic::AtomicU32; WP_TOTAL] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; WP_TOTAL];
-
-pub(crate) fn wp_transform(i: usize) -> u32 {
-    (i as u32).wrapping_mul(0x9E37_79B9).rotate_left(7) ^ 0x5A5A
-}
-
-extern "C" fn wp_job(start: usize, end: usize, _ctx: *mut u8) {
-    for i in start..end {
-        WP_OUT[i].store(wp_transform(i), core::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-pub(crate) fn workpool_proof() {
-    use core::sync::atomic::Ordering;
-
-    // Bounded contract first: a run before init is REJECTED. The pool sizes itself (TASK-0365
-    // P2): a worker per CPU this program may run on — no caller names a number.
-    let pre_run = nexus_workpool::run(1, wp_job, core::ptr::null_mut(), 1_000_000_000).is_err();
-    let workers = match nexus_workpool::init() {
-        Ok(workers) => workers,
-        Err(err) => {
-            emit_line(match err {
-                nexus_workpool::PoolError::AbiFence => {
-                    crate::markers::M_SELFTEST_WORKPOOL_BOUNDED_FAIL_FENCE
-                }
-                nexus_workpool::PoolError::AbiSpawn => {
-                    crate::markers::M_SELFTEST_WORKPOOL_BOUNDED_FAIL_SPAWN
-                }
-                nexus_workpool::PoolError::AbiTransfer => {
-                    crate::markers::M_SELFTEST_WORKPOOL_BOUNDED_FAIL_TRANSFER
-                }
-                nexus_workpool::PoolError::AbiResume => {
-                    crate::markers::M_SELFTEST_WORKPOOL_BOUNDED_FAIL_RESUME
-                }
-                _ => crate::markers::M_SELFTEST_WORKPOOL_BOUNDED_FAIL_INIT,
-            });
-            return;
-        }
-    };
-    let double_init = nexus_workpool::init().is_err();
-    if pre_run && double_init {
-        emit_line(crate::markers::M_SELFTEST_WORKPOOL_BOUNDED_OK);
-    } else {
-        emit_line(crate::markers::M_SELFTEST_WORKPOOL_BOUNDED_FAIL);
-    }
-
-    // Fence sanity probe: the done fence must NOT satisfy an unsignalled
-    // target (catches slot/id mix-ups before the real run).
-    if !nexus_workpool::pool::selftest_probe_done_fence() {
-        emit_line(
-            crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_DONE_FENCE_SATISFIED_UNSIGNALLED,
-        );
-        return;
-    }
-
-    // Determinism: parallel result must equal the sequential reference.
-    for slot in WP_OUT.iter() {
-        slot.store(0, Ordering::Relaxed);
-    }
-    match nexus_workpool::run(WP_TOTAL, wp_job, core::ptr::null_mut(), 5_000_000_000) {
-        Ok(()) => {
-            let mut bad_lo = 0usize;
-            let mut bad_hi = 0usize;
-            for i in 0..WP_TOTAL {
-                if WP_OUT[i].load(Ordering::Acquire) != wp_transform(i) {
-                    if i < WP_TOTAL / 2 {
-                        bad_lo += 1;
-                    } else {
-                        bad_hi += 1;
-                    }
-                }
-            }
-            if bad_lo == 0 && bad_hi == 0 {
-                emit_line(crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_OK);
-                // Sized by the machine: as many workers as CPUs this program may run on
-                // (counted here from the kernel's two answers, not taken from the pool),
-                // every one of them alive on its own stack and woken by the run.
-                let cpus = nexus_abi::sched::get_affinity()
-                    .ok()
-                    .zip(nexus_abi::sched::online().ok())
-                    .map_or(0, |(own, online)| own.intersection(online).count());
-                let (alive, woke, _) = nexus_workpool::pool::selftest_debug();
-                if workers == cpus && alive == workers && woke >= workers {
-                    emit_line(crate::markers::M_SELFTEST_WORKPOOL_SIZED_OK);
-                } else {
-                    emit_line(crate::markers::M_SELFTEST_WORKPOOL_SIZED_FAIL);
-                }
-                // The numbers behind the marker (the probes' own line form).
-                use crate::markers::{emit_bytes, emit_u64};
-                for (label, value) in [
-                    (&b"selftest: workpool (workers="[..], workers),
-                    (b" cpus=", cpus),
-                    (b" alive=", alive),
-                    (b" woke=", woke),
-                ] {
-                    emit_bytes(label);
-                    emit_u64(value as u64);
-                }
-                emit_bytes(b")\n");
-            } else if bad_lo > 0 && bad_hi == 0 {
-                emit_line(crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_LO_CHUNK);
-            } else if bad_lo == 0 && bad_hi > 0 {
-                emit_line(crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_HI_CHUNK);
-            } else {
-                let (alive, woke, done) = nexus_workpool::pool::selftest_debug();
-                emit_line(match (alive, woke, done) {
-                    (0, _, _) => crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_BOTH_ALIVE_0,
-                    (1, _, _) => crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_BOTH_ALIVE_1,
-                    (_, _, 0) => crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_BOTH_DONE_0,
-                    (_, _, 1) => crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_BOTH_DONE_1,
-                    _ => crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_BOTH_ALIVE_2_DONE_2,
-                });
-            }
-        }
-        Err(_) => {
-            let (alive, woke, done) = nexus_workpool::pool::selftest_debug();
-            let self_sig = nexus_workpool::pool::selftest_probe_job_selfsignal();
-            emit_line(match (alive, woke, done, self_sig) {
-                (_, 0, _, true) => {
-                    crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_RUN_WOKE_0_SELFSIG_OK
-                }
-                (_, 0, _, false) => {
-                    crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_RUN_WOKE_0_SELFSIG_FAIL
-                }
-                (_, _, 0, _) => {
-                    crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_RUN_WOKE_GT0_DONE_0
-                }
-                _ => crate::markers::M_SELFTEST_WORKPOOL_DETERMINISM_FAIL_RUN_WOKE_GT0_DONE_GT0,
-            });
-        }
     }
 }

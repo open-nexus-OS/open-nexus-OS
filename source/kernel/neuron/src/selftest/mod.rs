@@ -68,6 +68,8 @@ mod pressure;
 mod process_ctl;
 mod smp_sched;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+mod threads;
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
 mod tlb;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 mod vm_alloc;
@@ -554,7 +556,6 @@ pub fn entry(ctx: &mut Context<'_>) {
     exec_image::run_exec_image_selftests(ctx);
     fence::run_fence_selftest(ctx);
     fence::run_fence_rights_selftest(ctx);
-    run_spawn_reason_selftest();
     run_resource_sentinel_selftest(ctx);
     run_cpuid_selftest();
     run_sched_abi_selftest(ctx);
@@ -1157,42 +1158,6 @@ fn run_waitset_selftest(ctx: &mut Context<'_>) {
     }
 }
 
-fn run_spawn_reason_selftest() {
-    use crate::cap::CapError;
-    use crate::ipc::IpcError;
-    use crate::mm::AddressSpaceError;
-    use crate::task::{spawn_fail_reason, SpawnError, SpawnFailReason};
-
-    let cases = [
-        (SpawnError::InvalidEntryPoint, SpawnFailReason::InvalidPayload),
-        (SpawnError::InvalidStackPointer, SpawnFailReason::InvalidPayload),
-        (SpawnError::StackExhausted, SpawnFailReason::OutOfMemory),
-        (SpawnError::Capability(CapError::NoSpace), SpawnFailReason::CapTableFull),
-        (SpawnError::Ipc(IpcError::NoSpace), SpawnFailReason::EndpointQuota),
-        (SpawnError::AddressSpace(AddressSpaceError::AsidExhausted), SpawnFailReason::MapFailed),
-    ];
-
-    for (err, expected) in cases.iter() {
-        let got = spawn_fail_reason(err);
-        if got == *expected {
-            log_info!(
-                target: "selftest",
-                "KSELFTEST: spawn reason {} ok",
-                expected.label()
-            );
-        } else {
-            log_error!(
-                target: "selftest",
-                "KSELFTEST: spawn reason FAIL expected={} got={}",
-                expected.label(),
-                got.label()
-            );
-            return;
-        }
-    }
-    log_info!(target: "selftest", "KSELFTEST: spawn reasons ok");
-}
-
 fn run_resource_sentinel_selftest(_ctx: &mut Context<'_>) {
     use crate::cap::{CapTable, Capability, CapabilityKind, Held, Rights};
     use crate::ipc::Router;
@@ -1676,7 +1641,7 @@ fn spawn_init_process(ctx: &mut Context<'_>) {
     // Init-lite must run immediately (it's the OS entry point, not a service).
     // (init-lite QoS stays Normal until boot P1 raises the display path to Interactive.)
     let start = crate::task::process::Start::Child { by: sys_ctx.tasks.current_pid() };
-    let _ = sys_ctx.tasks.resume_task(init_pid_typed, start, sys_ctx.scheduler, sys_ctx.router);
+    let _ = sys_ctx.tasks.resume_task(init_pid_typed, start, sys_ctx.scheduler);
 
     log_info!(target: "selftest", "KSELFTEST: init spawned successfully");
     log_info!(target: "selftest", "KSELFTEST: returning to idle loop for scheduling");

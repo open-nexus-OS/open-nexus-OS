@@ -7,7 +7,7 @@
 //! OWNERS: @kernel-cap-team
 //! STATUS: Functional
 //! API_STABILITY: Stable
-//! TEST_COVERAGE: 15 tests
+//! TEST_COVERAGE: 16 tests
 //! NOTE: Tests only; no kernel logic. Deterministic: the random walk runs from a fixed seed.
 //!
 //! TEST_SCOPE:
@@ -22,6 +22,7 @@
 //!   - allocate_high_never_collides_with_low
 //!   - a_full_table_grows_and_the_slots_keep_their_ends
 //!   - test_reject_a_growth_while_the_pool_refuses
+//!   - test_reject_a_thread_of_a_dying_process_reaches_its_table (ADR-0105)
 //!   - the_counts_equal_a_census_after_every_one_of_10_000_random_operations
 //!   - the_owner_of_an_endpoint_is_never_its_own_peer
 //!   - test_reject_unowned_endpoint_counts_every_sender
@@ -181,6 +182,26 @@ fn test_reject_a_growth_while_the_pool_refuses() {
     assert_eq!(table.capacity(), 4, "no half growth");
     drop(refuses);
     assert_eq!(table.allocate(factory()), Ok(4));
+}
+
+/// ADR-0105: a process whose exit is claimed has no table any more — its record holds the table
+/// of nobody. A thread of it that still runs on another hart reaches that one: nothing is read
+/// from it, and nothing is put into a table no funnel tears down.
+#[test]
+fn test_reject_a_thread_of_a_dying_process_reaches_its_table() {
+    let mut table = CapTable::new_for(7);
+    assert_eq!(table.set(3, factory()), Ok(()));
+    // The claim's hold: the funnel has the table, the record the one of nobody.
+    let taken = core::mem::replace(&mut table, CapTable::empty());
+    assert!(taken.get(3).is_ok(), "the funnel's");
+    assert_eq!(table.get(3).unwrap_err(), CapError::InvalidSlot);
+    assert!(matches!(table.dup(3, Rights::empty()), Err(CapError::InvalidSlot)));
+    assert_eq!(table.set(0, factory()), Err(CapError::InvalidSlot));
+    assert_eq!(table.set_if_empty(0, factory()), Err(CapError::InvalidSlot));
+    assert_eq!(table.allocate(factory()), Err(CapError::NoSpace));
+    assert_eq!(table.allocate_high(factory()), Err(CapError::NoSpace));
+    assert!(matches!(table.try_allocate(factory()), Err((CapError::NoSpace, _))));
+    assert_eq!(table.capacity(), 0, "it never grows");
 }
 
 // ---- the counts (RFC-0102 "a held capability is counted at its object") ----

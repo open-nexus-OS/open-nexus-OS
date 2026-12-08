@@ -42,6 +42,17 @@ pub const DEMO_STORM_EXIT_ELF: &[u8] =
 pub const DEMO_STORM_SPIN_ELF: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/demo-storm-spin.elf"));
 
+/// Prebuilt ELF payload whose THREAD writes the byte below its stack — the guard page the
+/// kernel put there (TASK-0364 P4, RFC-0124 §4): the process ends with a store fault. A guard
+/// that took the write lets the leader see its thread end, and it exits 7.
+pub const DEMO_THREAD_OVERFLOW_ELF: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/demo-thread-overflow.elf"));
+
+/// Prebuilt ELF payload whose THREAD calls `exit(42)` under a leader that yields for ever:
+/// the process ends with the thread's status (ADR-0105).
+pub const DEMO_THREAD_EXIT_ELF: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/demo-thread-exit.elf"));
+
 /// Manifest used by selftests when staging `demo.exit0` through bundlemgrd.
 pub const DEMO_EXIT0_MANIFEST_TOML: &str = r#"name = \"demo.exit0\"
 version = \"0.0.1\"

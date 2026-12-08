@@ -104,7 +104,6 @@ pub(crate) fn abi_error_name(err: nexus_abi::AbiError) -> &'static [u8] {
         E::InvalidSyscall => b"invalid-syscall",
         E::CapabilityDenied => b"capability-denied",
         E::IpcFailure => b"ipc-failure",
-        E::SpawnFailed => b"spawn-failed",
         E::TransferFailed => b"transfer-failed",
         E::ChildUnavailable => b"child-unavailable",
         E::NoSuchPid => b"no-such-pid",

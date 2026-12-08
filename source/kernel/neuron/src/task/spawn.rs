@@ -28,27 +28,27 @@ use crate::types::{SlotIndex, VirtAddr};
 
 /// Kernel heap a new task takes: its capability table (256 slots of ~32 B), its place in its
 /// parent's and its leader's lists, a share of its record's block — rounded up (ADR-0091).
-const TASK_HEAP_COST: usize = 16 * 1024;
+pub(super) const TASK_HEAP_COST: usize = 16 * 1024;
 
 /// The pids (Decision 1, class Registry): held to take one or give one back, nothing under it.
 static PIDS: RankedLock<Pids> = RankedLock::new(Class::Registry, Pids::new());
 
 /// A pid taken for a spawn: given back unless its child is born. Dropped where the spawn holds
 /// no process lock (a registry ranks below them).
-struct Taken {
-    pid: Pid,
+pub(super) struct Taken {
+    pub(super) pid: Pid,
     born: bool,
 }
 
 impl Taken {
     /// A pid for a child of `parent`; `None`: the pids are spent.
-    fn for_child_of(parent: Pid) -> Option<Self> {
+    pub(super) fn for_child_of(parent: Pid) -> Option<Self> {
         let pid = PIDS.lock().take(parent.as_raw())?;
         Some(Self { pid: Pid::from_raw(pid), born: false })
     }
 
     /// Its child is born: the pid is that task's for good.
-    fn born(mut self) {
+    pub(super) fn born(mut self) {
         self.born = true;
     }
 }
@@ -89,31 +89,43 @@ fn ensure_entry_in_kernel_text(
 }
 
 /// A task to be born: whose child, which record.
-struct Newborn<'a> {
-    parent: Pid,
-    parent_rec: &'a Record,
-    pid: Pid,
-    rec: &'a Record,
+pub(super) struct Newborn<'a> {
+    pub(super) parent: Pid,
+    pub(super) parent_rec: &'a Record,
+    pub(super) pid: Pid,
+    pub(super) rec: &'a Record,
 }
 
 impl Newborn<'_> {
     /// The birth (`Life::birth`): the parent's hold, then the child's. The table and the estate
     /// enter the record with it; a refused birth drops them here, outside both. `thread`: the
     /// child is a thread of its parent's process — the answer names the leader it then joins.
-    fn bear(&self, caps: CapTable, estate: Estate, thread: bool) -> Result<Option<Pid>, Refused> {
+    pub(super) fn bear(
+        &self,
+        caps: CapTable,
+        estate: Estate,
+        thread: bool,
+    ) -> Result<Option<Pid>, Refused> {
         let mut parent = self.parent_rec.process();
         let mut child = self.rec.process();
         let (by, pid) = (self.parent.as_raw(), self.pid.as_raw());
         let leader = Life::birth(&mut parent.life, by, &mut child.life, pid, thread)?;
         child.caps = caps;
         child.life.estate = estate;
+        let leader = leader.map(Pid::from_raw);
+        // ADR-0105: its process, before anyone finds it — whose table its capabilities are in,
+        // and whose name its messages carry (`exec` names a process before it has a thread).
+        self.rec.set_process_pid(leader.unwrap_or(self.pid));
+        if let Some(process) = leader.and_then(record::get) {
+            self.rec.set_service_id(process.service_id());
+        }
         self.rec.set_born();
-        Ok(leader.map(Pid::from_raw))
+        Ok(leader)
     }
 
     /// A newborn thread joins its process, its leader's lock held: listed, and born frozen if
     /// the process is (a thaw that follows finds it in the list and frozen).
-    fn join(&self, leader: Pid) -> Result<(), Refused> {
+    pub(super) fn join(&self, leader: Pid) -> Result<(), Refused> {
         let leader = record::get(leader).ok_or(Refused::NotLive)?;
         let mut held = leader.process();
         if Life::join(&mut held.life, self.pid.as_raw())? {
@@ -137,6 +149,19 @@ impl TaskTable {
     /// This is intentionally *not* a general spawn primitive; it exists so kernel selftests can
     /// exercise block/wake scheduling logic without perturbing memory pressure (e.g. exec PT_LOAD).
     pub fn selftest_create_dummy_task(&mut self, parent: Pid, scheduler: &mut Scheduler) -> Pid {
+        self.selftest_dummy(parent, false, scheduler)
+    }
+
+    /// Selftest helper: a thread of the dummy task `of`'s process, born as `spawn` bears one —
+    /// no table of its own, its process's name, listed by its leader (ADR-0105). Like every
+    /// dummy it has no space and no frame to run.
+    pub fn selftest_create_dummy_thread(&mut self, of: Pid, scheduler: &mut Scheduler) -> Pid {
+        self.selftest_dummy(of, true, scheduler)
+    }
+
+    fn selftest_dummy(&mut self, parent: Pid, thread: bool, scheduler: &mut Scheduler) -> Pid {
+        // ADR-0105: the process is the parent, as in `spawn`.
+        let parent = self.task(parent).map_or(parent, Record::process_pid);
         let parent_rec = self.task(parent).expect("selftest_create_dummy_task: invalid parent");
         let taken = Taken::for_child_of(parent).expect("selftest_create_dummy_task: pids");
         let pid = taken.pid;
@@ -157,17 +182,23 @@ impl TaskTable {
         rec.set_shares(parent_rec.shares());
         rec.set_trap_domain(parent_rec.trap_domain());
         let newborn = Newborn { parent, parent_rec, pid, rec };
-        let born = newborn.bear(CapTable::new_for(pid.as_raw()), Estate::new(), false);
+        let caps = if thread { CapTable::empty() } else { CapTable::new_for(pid.as_raw()) };
+        let born = newborn.bear(caps, Estate::new(), thread);
         assert!(born.is_ok(), "selftest_create_dummy_task: {:?}", born);
         taken.born();
+        if let Ok(Some(leader)) = born {
+            let joined = newborn.join(leader);
+            assert!(joined.is_ok(), "selftest_create_dummy_thread: {:?}", joined);
+        }
         // Do not enqueue by default: prevents accidental scheduling of a dummy task and
         // avoids stray runnable PIDs after kernel selftests.
         let _ = scheduler;
         pid
     }
 
-    /// Spawns a child task: into a space of its own, or — a thread — into its parent's. It is on
-    /// no queue (suspended): its parent resumes it.
+    /// Spawns a child PROCESS: a task in a space of its own (`exec`'s, a kernel-side spawn's),
+    /// with a table of its own seeded from its parent's bootstrap slot. It is on no queue
+    /// (suspended): its parent resumes it. A thread is born by `start_thread` (`task/thread.rs`).
     #[inline(never)]
     pub fn spawn(
         &mut self,
@@ -181,6 +212,9 @@ impl TaskTable {
         _router: &Router,
         address_spaces: &AddressSpaceManager,
     ) -> Result<Pid, SpawnError> {
+        // ADR-0105: the process is the parent — a thread that spawns does so for its leader, so
+        // no child's parent ends with a worker thread.
+        let parent = self.task(parent).ok_or(SpawnError::InvalidParent)?.process_pid();
         let parent_rec = self.task(parent).ok_or(SpawnError::InvalidParent)?;
         // ADR-0091: the task's heap is taken up front, above the reserve — a spawn that would
         // eat into it is refused here, never an allocation panic further down.
@@ -201,6 +235,12 @@ impl TaskTable {
             }
             (held.life.estate.space, seed.rights)
         };
+        // ADR-0082: a process is its address space. A second process in its parent's space
+        // would be two tables over one memory — a thread is the parent's to start
+        // (`start_thread`), and nothing else runs there.
+        if address_space.is_some() && address_space == parent_space {
+            return Err(SpawnError::AddressSpace(crate::mm::AddressSpaceError::InvalidHandle));
+        }
 
         // The pid, then its record; every failure before the birth gives the pid back (`Taken`),
         // and the record waits for that pid's next spawn.
@@ -210,7 +250,6 @@ impl TaskTable {
         let mut child_caps = CapTable::new_for(pid.as_raw());
         let seed = parent_rec.caps().dup(slot, rights)?;
         child_caps.set(slot, seed)?;
-
         // The kernel's direct userspace child (init) gets its fixed slots — the endpoint
         // factory, the device tree, the console ring — from `init_caps` (the ABI's numbers).
         if parent == Pid::KERNEL && address_space.is_some() {
@@ -292,17 +331,9 @@ impl TaskTable {
         if let Some((_, block)) = made {
             estate.image_allocs.push(block);
         }
-        // ADR-0082: spawned into the parent's own space = a thread of the parent's process.
-        let thread = address_space.is_some() && address_space == parent_space;
         let newborn = Newborn { parent, parent_rec, pid, rec };
-        match newborn.bear(child_caps, estate, thread) {
-            Ok(leader) => {
-                taken.born();
-                if let Some(Err(refused)) = leader.map(|leader| newborn.join(leader)) {
-                    self.unspawn(parent, pid, address_spaces);
-                    return Err(refused.into());
-                }
-            }
+        match newborn.bear(child_caps, estate, false) {
+            Ok(_) => taken.born(),
             Err(refused) => {
                 let _ = address_spaces.detach(child_as, pid);
                 forget_space(address_spaces, made);
@@ -314,7 +345,7 @@ impl TaskTable {
 
     /// A newborn thread its process refused (its leader is dying): it never ran and nobody was
     /// told its pid. Its exit is claimed like any other's and released at once.
-    fn unspawn(&mut self, parent: Pid, pid: Pid, spaces: &AddressSpaceManager) {
+    pub(super) fn unspawn(&mut self, parent: Pid, pid: Pid, spaces: &AddressSpaceManager) {
         let Some(claimed) = self.claim_exit(pid) else { return };
         let leader = claimed.claim.leader;
         for block in claimed.image.iter() {

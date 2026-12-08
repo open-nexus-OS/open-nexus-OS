@@ -104,6 +104,27 @@ proves = "a process without a non-coherent device's capability cannot run a cach
 [marker."SELFTEST: cache maintenance refused FAIL"]
 phase = "exec"
 
+# TASK-0364 P4 (RFC-0124 §4, ADR-0105): a thread ends its PROCESS. `demo.thread-overflow`'s
+# thread writes the lowest byte of the stack the kernel made for it, prints its line, and
+# writes the byte below — the guard page; `demo.thread-exit`'s thread calls `exit(42)` under a
+# leader that yields for ever.
+[marker."child: thread stack bottom"]
+phase = "exec"
+
+[marker."SELFTEST: thread stack guard ok"]
+phase = "exec"
+proves = "a thread's stack has the length it asked for and a guard page below: the thread wrote the stack's lowest byte (its line is printed after that store) and the store one byte lower ended the whole process — reason=fault, cause a store page fault — under a leader blocked in its join; a guard that took the write would let the leader exit 7"
+
+[marker."SELFTEST: thread stack guard FAIL"]
+phase = "exec"
+
+[marker."SELFTEST: thread exit ends process ok"]
+phase = "exec"
+proves = "exit (11) from any thread ends the process with that thread's status: a thread's exit(42) under a leader that yields for ever is what the parent's wait answers (42, the process's own exit) — a thread that ends alone calls thread_exit (ADR-0105)"
+
+[marker."SELFTEST: thread exit ends process FAIL"]
+phase = "exec"
+
 [marker."execd: child exited"]
 phase = "exec"
 

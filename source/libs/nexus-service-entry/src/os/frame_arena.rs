@@ -11,13 +11,25 @@
 //! abandon for a guard someone else owns (a failed frame is discarded, never
 //! kept — TASK-0344), the poison tripwire, and the probe's read side.
 //!
+//! A scope belongs to the THREAD that opened it (TASK-0366 P2, `crate::scope_owner`): only
+//! that thread's allocations are placed in it, and only that thread closes or abandons it. A
+//! thread that asks for a region whose scope is another thread's gets a guard that changes
+//! nothing — its frame is built on the base heap.
+//!
 //! OWNERS: @runtime @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: `apphost: frame arena` / `heap steady` markers (visible lane);
-//!   the rule itself in `crate::generation`'s unit tests
+//!   the rules in `crate::generation`'s and `crate::scope_owner`'s unit tests
 
-use super::{Region, ALLOCATOR, ARENA_SIZE};
+use core::marker::PhantomData;
+
+use super::{Region, ALLOCATOR, ARENA_SIZE, ON_LIST, SCOPES};
+
+/// The calling thread's id — what a scope's owner is named by.
+fn me() -> u32 {
+    nexus_abi::thread::current().id()
+}
 
 /// A frame generation, open until this guard ends (ADR-0065).
 ///
@@ -32,10 +44,13 @@ use super::{Region, ALLOCATOR, ARENA_SIZE};
 /// that completed stays the retained one (TASK-0344).
 ///
 /// A service that did not enable `frame-arena`, or one whose arena is not
-/// armed, gets a guard that changes nothing.
+/// armed, gets a guard that changes nothing — and so does a thread that asks for a region
+/// whose scope ANOTHER thread has open. The guard stays on the thread that made it.
 #[must_use = "a dropped guard abandons its generation; `complete()` keeps the frame"]
 pub struct FrameGeneration {
     region: Region,
+    /// A scope belongs to its thread: the guard does not travel.
+    _on_its_thread: PhantomData<*const ()>,
 }
 
 impl FrameGeneration {
@@ -56,6 +71,12 @@ impl FrameGeneration {
 /// the USED bytes (~48-78 KiB measured), not of the whole half.
 pub fn frame_generation(region: Region) -> FrameGeneration {
     ALLOCATOR.ensure_init();
+    let guard = FrameGeneration { region, _on_its_thread: PhantomData };
+    // No arena, or the region's scope is another thread's: nothing opens, and the close or
+    // abandon of this guard finds no scope of the caller's to end.
+    if ARENA_SIZE == 0 || !SCOPES.open(region, me()) {
+        return guard;
+    }
     let reset = ALLOCATOR.inner.lock().gens[region.index()].open();
     super::global_alloc::note_generation();
     #[cfg(feature = "frame-arena-poison")]
@@ -66,7 +87,7 @@ pub fn frame_generation(region: Region) -> FrameGeneration {
     }
     #[cfg(not(feature = "frame-arena-poison"))]
     let _ = reset;
-    FrameGeneration { region }
+    guard
 }
 
 impl Drop for FrameGeneration {
@@ -80,15 +101,29 @@ impl Drop for FrameGeneration {
 /// deliberately leaked, keeping its frame — the shape a caller needs when the
 /// guard's lifetime is owned by someone else's type (the DSL runtime's
 /// `FrameScopeGuard`).
+///
+/// The calling thread's scope only: a region whose scope is another thread's, or closed,
+/// stays as it is.
 pub fn close_frame_generation(region: Region) {
-    ALLOCATOR.inner.lock().gens[region.index()].close();
+    let me = me();
+    let mut bump = ALLOCATOR.inner.lock();
+    if SCOPES.holds(region, me) {
+        bump.gens[region.index()].close();
+        let _ = SCOPES.end(region, me);
+    }
 }
 
 /// Abandons a generation opened with [`frame_generation`] whose guard was
 /// leaked: its frame failed and is discarded, the next one reuses its half
 /// (`Generations::abandon`).
+/// The calling thread's scope only, as [`close_frame_generation`].
 pub fn abandon_frame_generation(region: Region) {
-    ALLOCATOR.inner.lock().gens[region.index()].abandon();
+    let me = me();
+    let mut bump = ALLOCATOR.inner.lock();
+    if SCOPES.holds(region, me) {
+        bump.gens[region.index()].abandon();
+        let _ = SCOPES.end(region, me);
+    }
 }
 
 /// Frames abandoned since boot, across both regions — `0` while no frame
@@ -112,13 +147,14 @@ pub fn arena_stats() -> (usize, bool, usize) {
     (peak, spilled, ARENA_SIZE)
 }
 
-/// Blocks parked on the durable-state free lists — reclaimable memory the
-/// probe reports beside the arena's numbers — and the frees they refused (a
-/// double free, or a block not the heap's; TASK-0333 6b-3).
+/// Blocks parked for reuse — on the central free lists and in the calling thread's own
+/// magazines; reclaimable memory the probe reports beside the arena's numbers — and the frees
+/// the heap refused (a double free, or a block not the heap's; TASK-0333 6b-3).
 pub fn free_list_stats() -> (usize, usize) {
     ALLOCATOR.ensure_init();
+    let parked = super::global_alloc::parked_here();
     let bump = ALLOCATOR.inner.lock();
-    (bump.lists.free_blocks(), bump.lists.refused())
+    (bump.lists.free_blocks() + parked, ON_LIST.refused())
 }
 
 /// The large list (TASK-0344): `(blocks, bytes)` free on it, and the frees it

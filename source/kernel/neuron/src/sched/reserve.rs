@@ -38,6 +38,13 @@ const HARTS: usize = 64;
 /// time under use, `KINIT: hart busy pm`, so a fifth floor leaves every fair task room).
 pub const CAPACITY_PPM: u32 = 800_000;
 
+// TASK-0365 P4: a budget that runs out is an event for the right's supervisor.
+mod notice;
+pub use notice::{
+    counts as notice_counts, deliver as deliver_notices, forget_endpoint,
+    pending as notices_pending, retry as retry_notices, selftest_ran_out, watch,
+};
+
 type Table = TimeRights<RIGHTS, RESERVATIONS, HARTS>;
 
 static TABLE: RankedLock<Table> = RankedLock::new(Class::Leaf, Table::EMPTY);
@@ -117,6 +124,10 @@ pub(super) fn charged(charge: &Charge, now: u64) {
     }
     let (res, now) = (ReservationId::from_raw(raw), ticks_to_ns(now));
     let mut table = TABLE.lock();
+    if charge.exhausted {
+        // Booked here, sent where the hart next holds no lock (`notice`).
+        notice::ran_out(&mut table, res, now);
+    }
     if table.charge(res, ticks_to_ns(charge.ran), now) == Err(TimeRightError::Revoked) {
         forget(record, raw);
         return;
@@ -190,6 +201,14 @@ pub fn hart_of(pid: TaskId) -> Option<usize> {
     hart_of_raw(runs_with(record::get(pid)?))
 }
 
+/// The deadline (ns) of the reservation task `pid` runs with (0: it runs with none): its rank
+/// among the waiters of a word (RFC-0124 §3, R2).
+pub fn deadline_of(pid: TaskId) -> u64 {
+    let raw = record::get(pid).map_or(0, runs_with);
+    let state = (raw != 0).then(|| TABLE.lock().state(ReservationId::from_raw(raw))).flatten();
+    state.map_or(0, |(_, deadline, _, _)| deadline.max(1))
+}
+
 /// The hart reservation `raw` is admitted on.
 pub(super) fn hart_of_raw(raw: u64) -> Option<usize> {
     (raw != 0).then(|| TABLE.lock().state(ReservationId::from_raw(raw)).map(|s| s.0)).flatten()
@@ -250,6 +269,7 @@ pub fn bind(
             }
         }
         let (res, hart) = bound.ok_or(refusal)?;
+        notice::bound(res, pid);
         record.set_reservation(res.to_raw());
         hart
     };

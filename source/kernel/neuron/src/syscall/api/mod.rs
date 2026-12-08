@@ -20,7 +20,7 @@ use crate::{
     cap::{CapError, Capability, CapabilityKind, Held, Rights},
     hal::Timer,
     ipc::{self, header::MessageHeader},
-    mm::{AddressSpaceError, AddressSpaceManager, AsHandle, MapError, PageFlags, PAGE_SIZE},
+    mm::{AddressSpaceError, AddressSpaceManager, MapError, PageFlags, PAGE_SIZE},
     sched::{QosClass, Scheduler, SetQosOutcome},
     task,
 };
@@ -40,6 +40,8 @@ mod eof_scan;
 mod exec;
 mod exec_copy;
 mod exec_image;
+/// RFC-0124 §2–§3: waiting on a word, the wake through it, the loan to its owner (77/78).
+pub(crate) mod futex;
 mod ipc_call;
 pub(crate) mod ipc_ctx;
 mod ipc_msg;
@@ -58,6 +60,8 @@ mod sched_telemetry;
 pub(crate) mod swap;
 mod sync_objects;
 mod task_image;
+/// RFC-0124 §4: a thread's start on a stack the kernel made, and its end (75/76).
+mod thread;
 mod time_right;
 mod user_copy;
 mod vm_map;
@@ -81,11 +85,13 @@ pub(crate) use exec::{load_image, spawn_sealed, CopyPlan, LoadedImage};
 pub(crate) use exec_copy::run_copy_plan;
 use ipc_msg::*;
 use ipc_recv_v2::*;
+pub(crate) use process_kill::ordered_exit;
 use sched_task::*;
 pub(crate) use sync_objects::wake_after_recv;
 use sync_objects::*;
 pub(crate) use task_image::{
-    exit_current_and_release, exit_current_faulted, release_image, ExitTables, OP_CHILD_EXITED,
+    exit_current_and_release, exit_current_faulted, release_image, selftest_exit_in_two_steps,
+    ExitTables, OP_CHILD_EXITED,
 };
 use vm_map::*;
 use vmo::*;
@@ -95,14 +101,14 @@ use vmo_seal::*;
 pub(crate) use sched_task::{selftest_sched_op, service_id_from_name};
 
 use super::{
-    Args, Error, SysResult, SyscallTable, SYSCALL_AS_SELF, SYSCALL_BOOT_MODE, SYSCALL_CAP_QUERY,
+    Args, Error, SysResult, SyscallTable, SYSCALL_BOOT_MODE, SYSCALL_CAP_QUERY,
     SYSCALL_CAP_TRANSFER, SYSCALL_CAP_TRANSFER_TO, SYSCALL_DEBUG_PUTC, SYSCALL_DEBUG_WRITE,
     SYSCALL_DEVICE_CAP_CREATE, SYSCALL_EXEC_VMO, SYSCALL_EXIT, SYSCALL_IPC_CALL_V1,
     SYSCALL_IPC_ENDPOINT_CREATE, SYSCALL_IPC_RECV_V1, SYSCALL_IPC_REPLY_RECV_V1,
     SYSCALL_IPC_SEND_V1, SYSCALL_MMIO_MAP_AUTO, SYSCALL_NSEC, SYSCALL_RECV, SYSCALL_SCHED,
-    SYSCALL_SEND, SYSCALL_SPAWN, SYSCALL_SPAWN_LAST_ERROR, SYSCALL_TASK_QOS, SYSCALL_TASK_RESUME,
-    SYSCALL_TIMER_CANCEL, SYSCALL_TIMER_CREATE, SYSCALL_TIMER_SET, SYSCALL_VMO_CREATE,
-    SYSCALL_VMO_WRITE, SYSCALL_VM_MAP, SYSCALL_VM_UNMAP, SYSCALL_WAIT, SYSCALL_YIELD,
+    SYSCALL_SEND, SYSCALL_TASK_QOS, SYSCALL_TASK_RESUME, SYSCALL_TIMER_CANCEL,
+    SYSCALL_TIMER_CREATE, SYSCALL_TIMER_SET, SYSCALL_VMO_CREATE, SYSCALL_VMO_WRITE, SYSCALL_VM_MAP,
+    SYSCALL_VM_UNMAP, SYSCALL_WAIT, SYSCALL_YIELD,
 };
 
 /// Execution context shared across syscalls.
@@ -220,7 +226,10 @@ pub fn install_handlers(table: &mut SyscallTable) {
     table.register(crate::syscall::SYSCALL_VMO_RUNS, vmo_runs::sys_vmo_runs);
     table.register(crate::syscall::SYSCALL_VMO_CLEAN, vmo_clean::sys_vmo_clean);
     table.register(crate::syscall::SYSCALL_MM_STATS, mm_stats::sys_mm_stats);
-    table.register(SYSCALL_SPAWN, sys_spawn);
+    table.register(crate::syscall::SYSCALL_THREAD_SPAWN, thread::sys_thread_spawn);
+    table.register(crate::syscall::SYSCALL_THREAD_EXIT, thread::sys_thread_exit);
+    table.register(crate::syscall::SYSCALL_FUTEX_WAIT, futex::sys_futex_wait);
+    table.register(crate::syscall::SYSCALL_FUTEX_WAKE, futex::sys_futex_wake);
     table.register(SYSCALL_CAP_TRANSFER, sys_cap_transfer);
     table.register(SYSCALL_CAP_TRANSFER_TO, sys_cap_transfer_to);
     table.register(SYSCALL_EXIT, sys_exit);
@@ -242,7 +251,6 @@ pub fn install_handlers(table: &mut SyscallTable) {
     table.register(crate::syscall::SYSCALL_GETPID, sys_getpid);
     table.register(SYSCALL_TASK_QOS, sys_task_qos);
     table.register(SYSCALL_SCHED, sys_sched);
-    table.register(SYSCALL_AS_SELF, sys_as_self);
     table.register(SYSCALL_TASK_RESUME, process_ctl::sys_task_resume);
     table.register(crate::syscall::SYSCALL_TASK_SUSPEND, process_ctl::sys_task_suspend);
     table.register(crate::syscall::SYSCALL_TASK_KILL, process_ctl::sys_task_kill);
@@ -265,7 +273,6 @@ pub fn install_handlers(table: &mut SyscallTable) {
     table.register(crate::syscall::SYSCALL_FENCE_SIGNAL, sys_fence_signal);
     table.register(crate::syscall::SYSCALL_FENCE_WAIT, sys_fence_wait);
     table.register(crate::syscall::SYSCALL_IPC_RECV_V2, sys_ipc_recv_v2);
-    table.register(SYSCALL_SPAWN_LAST_ERROR, sys_spawn_last_error);
     table.register(SYSCALL_DEBUG_PUTC, sys_debug_putc);
     table.register(SYSCALL_DEBUG_WRITE, sys_debug_write);
     table.register(SYSCALL_BOOT_MODE, sys_boot_mode);

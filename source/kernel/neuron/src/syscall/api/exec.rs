@@ -473,7 +473,7 @@ pub(crate) fn spawn_sealed(
         let bootstrap_slot = SlotIndex::decode(0);
         let guard_va = info_va.checked_add(PAGE_SIZE).ok_or(AddressSpaceError::InvalidArgs)?;
 
-        let parent = ctx.tasks.current_pid();
+        let parent = ctx.tasks.current_process();
         let pid = ctx.tasks.spawn(
             parent,
             entry_pc,

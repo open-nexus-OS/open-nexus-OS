@@ -80,8 +80,8 @@ fn look(
     let view = region.map(|r| RegionView {
         rights: rights(PageFlags::from_bits_truncate(r.flags)),
         // A region between two holds of an unmap or of a map is filled by no fault
-        // (`VaRegion::unsettled`).
-        lazy: r.lazy && !r.unsettled,
+        // (`VaRegion::unsettled`); a thread stack's guard page by none ever (RFC-0124 §4).
+        lazy: r.lazy && !r.unsettled && !r.guards(page),
     });
     match classify(view, pte, access) {
         Verdict::Spurious => {

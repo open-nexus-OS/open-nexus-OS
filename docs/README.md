@@ -88,6 +88,7 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 | [memory-locks.md](kernel/memory-locks.md) | reference | Memory and its locks |
 | [scheduler.md](kernel/scheduler.md) | reference | The scheduler |
 | [smp.md](kernel/smp.md) | guide | SMP and IPIs |
+| [threads.md](kernel/threads.md) | reference | Threads of a process |
 | [topology.md](kernel/topology.md) | reference | The machine's CPUs: topology, CPU sets, per-hart state |
 
 **network/**
@@ -133,6 +134,7 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 |---|---|---|
 | [README.md](services/README.md) | guide | Services guide |
 | [bundlemgrd.md](services/bundlemgrd.md) | guide | bundlemgrd |
+| [runtime.md](services/runtime.md) | reference | The runtime of a service: threads, locks, the heap, the pool |
 | [samgr.md](services/samgr.md) | guide | Service manager (samgrd + samgr) |
 
 **standards/**

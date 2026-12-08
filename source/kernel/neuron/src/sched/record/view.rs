@@ -24,9 +24,27 @@ use crate::mm::AsHandle;
 use crate::sched::QosClass;
 use crate::sync::ranked::RankedGuard;
 use crate::task::life::Refused;
-use crate::task::{BlockReason, SpawnFailReason, UserGuardInfo};
+use crate::task::{BlockReason, UserGuardInfo};
 use crate::trap::TrapDomainId;
 use crate::types::Pid;
+
+/// The waiters of every word of every address space (RFC-0124 §2).
+pub static WORDS: crate::futex::FutexTable = crate::futex::FutexTable::new();
+
+/// Where the table finds a waiter's node: the thread's record. Id 0 names nobody.
+pub struct Words;
+
+impl crate::futex::Nodes for Words {
+    fn node(&self, id: u32) -> Option<&crate::futex::Node> {
+        get(Pid::from_raw(id)).filter(|_| id != 0).map(Record::word)
+    }
+}
+
+/// Thread `pid` waits on no word any more — its deadline passed, it dies, or its own call
+/// ends. A mark a wake left stays. Whether it was waiting.
+pub fn leave_word(pid: Pid) -> bool {
+    WORDS.unlink(&Words, pid.as_raw())
+}
 
 /// Every task — live, dying, a tombstone — in pid order, each record as it is now: a diagnostic
 /// walk reads them one lock at a time, or none. The first block not allocated ends it.
@@ -64,6 +82,18 @@ impl Record {
     pub fn set_born(&self) {
         self.born.store(true, Ordering::Release);
         HELD.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The process it is a task of (ADR-0105): its leader's pid — its own, unless it is a
+    /// thread. The principal: whose table its capabilities are in, who owns what it creates,
+    /// whose children its children are. A word, so a lookup of the table takes one lock.
+    pub fn process_pid(&self) -> Pid {
+        Pid::from_raw(self.process_pid.load(Ordering::Acquire))
+    }
+
+    /// Its process, written once in its birth's holds, before `set_born`.
+    pub fn set_process_pid(&self, leader: Pid) {
+        self.process_pid.store(leader.as_raw(), Ordering::Release);
     }
 
     /// The trap domain (syscall table) it was spawned into.
@@ -158,9 +188,14 @@ impl Record {
         self.process.try_lock()
     }
 
-    /// The process lock, held for the capability table alone.
+    /// Its process's capability table (ADR-0105): the leader's process lock, held for the table
+    /// alone — one lock, whoever asks; a thread's own process lock is not taken, so the order
+    /// "a leader's before its thread's" is never met here. A process whose exit is claimed has
+    /// no table any more: its threads still running elsewhere find an empty one that takes
+    /// nothing (`CapTable::grow`).
     pub fn caps(&self) -> Caps<'_> {
-        Caps(self.process.lock())
+        let leader = get(self.process_pid()).unwrap_or(self);
+        Caps(leader.process.lock())
     }
 
     /// Whether the task lives: born, and its exit not claimed.
@@ -246,15 +281,5 @@ impl Record {
     /// The slot that seeded its bootstrap endpoint, if any.
     pub fn bootstrap_slot(&self) -> Option<usize> {
         self.process().life.estate.bootstrap_slot
-    }
-
-    /// Its last spawn failed for `reason`.
-    pub fn set_last_spawn_fail_reason(&self, reason: SpawnFailReason) {
-        self.process().life.estate.last_spawn_fail_reason = Some(reason);
-    }
-
-    /// Why its last spawn failed, once.
-    pub fn take_last_spawn_fail_reason(&self) -> Option<SpawnFailReason> {
-        self.process().life.estate.last_spawn_fail_reason.take()
     }
 }

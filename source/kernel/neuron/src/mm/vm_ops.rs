@@ -245,6 +245,33 @@ pub fn map_lazy(
     Ok(va)
 }
 
+/// A thread's stack (RFC-0124 §4) in the space `handle`: `stack_len` bytes of lazy memory above
+/// one guard page at a kernel-chosen va, over a new object nothing names but the region — it
+/// goes with the region ([`release_stack`]) or with the space. Answers the region `(va, len)`:
+/// its lowest page is the guard (`VaRegion::guards`), its end the stack's top.
+pub fn map_stack(
+    spaces: &AddressSpaceManager,
+    handle: super::AsHandle,
+    stack_len: usize,
+) -> Result<(usize, usize), VmOpError> {
+    let len = stack_len + crate::thread_rules::GUARD;
+    let reach = crate::dma_reach::DmaReach::ALL;
+    // Held by this call until the region names it; then by the region alone.
+    let (vmo, first) = super::vmo::create(len, super::vmo::VmoKind::Lazy, &reach)
+        .map_err(|_| VmOpError::Map(MapError::OutOfMemory))?;
+    let flags = PageFlags::VALID | PageFlags::USER | PageFlags::READ | PageFlags::WRITE;
+    let gone = |_| VmOpError::Va(VaError::NotFound);
+    let mapped = spaces
+        .get(handle)
+        .map_err(gone)
+        .and_then(|mut space| map_lazy(&mut space, len, flags, RegionKind::Stack, vmo, 0));
+    drop(first);
+    if mapped.is_err() {
+        super::reclaim::orphans(&[vmo], "thread");
+    }
+    mapped.map(|va| (va, len))
+}
+
 /// `sfence.vma` for one address space after its PTEs changed — invalid→valid included:
 /// RISC-V lets the walker cache a miss, so the next access could fault on a page that is
 /// mapped (Linux's `update_mmu_cache` fences for the same reason). QEMU never caches a
@@ -346,6 +373,24 @@ pub fn unmap_range(
         // A space that is gone has no such region.
         let mut space = spaces.get(handle).map_err(|_| VmOpError::Va(VaError::NotFound))?;
         (space.raw(), Clear::begin(&mut space, va, len)?)
+    };
+    take_down(spaces, handle, raw, clear)
+}
+
+/// The kernel's release of the thread stack `(va, len)` of the space `handle` at its thread's
+/// reap (RFC-0124 §4) — [`unmap_range`] for the one region userspace may not take down. Answers
+/// the stack's object, the caller's to judge; a space that is gone has no such region.
+pub fn release_stack(
+    spaces: &AddressSpaceManager,
+    handle: super::AsHandle,
+    va: usize,
+    len: usize,
+) -> Result<u32, VmOpError> {
+    let (raw, clear) = {
+        let mut space = spaces.get(handle).map_err(|_| VmOpError::Va(VaError::NotFound))?;
+        let region =
+            space_regions::begin_stack_release(&mut space, va, len).map_err(VmOpError::Va)?;
+        (space.raw(), Clear::of(region.va, region.len))
     };
     take_down(spaces, handle, raw, clear)
 }

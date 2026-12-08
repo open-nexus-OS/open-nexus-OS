@@ -198,26 +198,49 @@ installed is revoked again.
 ### Amendments 2026-12-07 (TASK-0365 P4, TASK-0364 P3)
 
 - **An exhausted budget is an event for the supervisor (`Watch`).** The holder of right P binds an
-  endpoint to it. When a reservation bound from a right at or below a child of P runs out, the
-  nearest watched ancestor's endpoint receives one `OP_BUDGET_EXHAUSTED { child right under P,
-  task, overruns since the last frame }`. A child holds its own right but never its parent's, so it
-  can watch only what it derived — it cannot take its own exhaustion away from its supervisor. The
-  walk up is at most the tree's depth (8).
+  endpoint to it: `Watch` (op 6) with P's slot and a slot it may send through; the slot value
+  `usize::MAX` ends the watch. When a reservation bound from a right BELOW P runs out, P's
+  endpoint is owed one frame `OP_BUDGET_EXHAUSTED` (0x74, 17 bytes: `op u8, task u32le,
+  run_outs u32le, right u64le` — the task whose reservation ran out, that reservation's run-outs
+  since it was bound, and P's child the reservation lies under). EVERY watched strict ancestor of
+  the reservation's right is owed its frame, not only the nearest: the walk starts at the parent
+  of the reservation's right and goes to the root, at most the tree's depth (8). A child holds
+  its own right but never its parent's, so it can watch only what it holds or derived — a watch
+  it sets there takes nothing from the watchers above it, and a holder never hears of what it
+  bound from its own right itself.
   - One frame per episode: when a reservation runs out after a period in which it did not; further
-    exhausted periods only count. A full endpoint drops the frame and keeps the count and the
-    pending mark — the count is the truth, the frame is a wake.
-  - Delivery is the pressure notice's pattern (`mm/pressure_endpoint.rs`): the mark is set where
-    the overrun is counted (`reserve::charged`), after the queue lock; the send happens where the
-    hart next leaves the kernel, with no lock held, one delivery at a time.
-  - init derives a third right beside the chain's and the apps' — the supervision right — binds a
-    reservation for itself and the services a restart needs, as rows of the one topology table;
-    it watches the apps' and the chain's rights and logs `init: budget exhausted svc=<name> n=`.
-    What a supervisor does about it (demote, revoke) is not built here.
-  - `test_reject_watch_of_a_right_not_held`, `test_reject_a_child_watches_its_own_exhaustion_away`.
-- **A lock's owner borrows its waiter's time right** (RFC-0124 §3). A `FUTEX_WAIT` with the `OWNER`
-  flag lends the waiter's right to the thread the word names, with the loan's refusals; the owner
-  must be a live thread of the waiter's process (R1); a wake takes reserved waiters first, earliest
-  deadline first (R2); a wake by a borrower gives the loan back in the same step (R3).
+    periods that run out in a row only count. The count is the truth and the frame a wake: an
+    endpoint that could not take the frame is owed it again at the next delivery, and a watcher
+    reads the count's difference, never the number of frames.
+  - Delivery is the pressure notice's pattern (`mm/pressure_endpoint.rs`): the debt is marked
+    where the run-out is counted (`reserve::charged`), after the queue lock; the send happens
+    where a hart next leaves the kernel, with no lock held, one delivery at a time.
+  - Known limits: a notice whose reservation was unbound before its delivery is dropped (the
+    task it would name holds nothing any more); a watch set in the middle of an episode hears
+    from the next episode on.
+  - init derives a third right beside the chain's and the apps' — the supervision right
+    (50 000 ppm in a 10 ms period) — and binds it to itself; it watches the ROOT, so it hears
+    of every reservation below, its own included (bound from a right below the root). It proves
+    the path on every boot (`init: budget exhausted event ok (us= n=)`) and names each task
+    once per boot, the first time (`init: budget exhausted svc=<name> pid= n=`); the kernel's
+    count goes on in every frame. What a supervisor does about it (demote, revoke) is not built
+    here.
+  - `test_reject_watch_of_a_right_not_held`, `test_reject_a_child_watches_its_own_exhaustion_away`,
+    `test_reject_watch_of_a_revoked_right`; `KSELFTEST: budget exhausted event ok`.
+- **A lock's owner borrows its waiter's time right** (RFC-0124 §3). A `FUTEX_WAIT` (77) with the
+  `OWNER` flag lends the waiter's right to the thread the word names, with the loan's refusals;
+  the owner must be another live thread of the waiter's process (R1, else `ESRCH`); a wake takes
+  waiters with a time right first, earliest deadline first (R2); a wake by a borrower whose
+  lender still waits on the word gives the loan back in the same step (R3).
+  - The loan is the call's loan (`sched::loan`), made by `lend_to_owner`. Unlike a server that
+    is woken by its call, a lock's owner is usually runnable already: it is re-stamped where it
+    is queued (`reserve::arrive`, the queue's `set_res`) and runs by the waiter's deadline and
+    budget from its next pick.
+  - The loan ends by the waiter's wake (as a call's by its reply), by R3, by every way out of
+    the wait (a changed word, a deadline, an order), by the waiter's unbind and by its exit.
+  - A waiter that lent reads its word again before it sleeps, so an owner that let go between
+    the first read and the loan keeps nothing (RFC-0124 §3).
+  - `KSELFTEST: futex pi ok` (`selftest/smp_sched/word.rs`); `test_reject_futex_owner_outside_the_process`.
 
 ### Security of the surface
 
@@ -297,6 +320,9 @@ Kernel markers (multi-hart lanes and the board; `selftest/smp_sched/time_right.r
   its caller's reservation to the server it wakes (ADR-0102, `selftest/smp_sched/loan.rs`): the
   server runs its budgets, the loan ends with the reply, the server's next wait, the lender's
   unbind or exit; nobody is lent what they must not reach.
+- `KSELFTEST: futex pi ok` — a lock's owner borrows its waiter's reservation (RFC-0124 §3,
+  `selftest/smp_sched/word.rs`): queued behind a hog it runs the waiter's budgets from the
+  moment the waiter links, and none once its wake took the waiter; R2's order and R3's return.
 - `KSELFTEST: test_reject_an_app_claims_more_than_app_host_holds ok` — a right handed down: the
   child binds and derives no more than it, nothing finer than its grain; a stranger is handed
   nothing; the parent's revoke ends it.

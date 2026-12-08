@@ -7,24 +7,9 @@
 
 #[cfg(nexus_env = "os")]
 use super::*;
-/// C (Phase C): returns the caller's own address-space handle (raw).
-#[cfg(nexus_env = "os")]
-#[must_use = "as_self result must be handled"]
-pub fn as_self() -> SysResult<u32> {
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    {
-        const SYSCALL_AS_SELF: usize = 49;
-        let raw = unsafe { ecall0(SYSCALL_AS_SELF) };
-        decode_syscall(raw).map(|v| v as u32)
-    }
-    #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
-    {
-        Err(AbiError::Unsupported)
-    }
-}
-
 // `as_create`/`as_map` (9/10) are RETIRED (ADR-0091): a process's space comes from `exec_vmo`
-// only, and a task maps into its own space only (`vm_map`).
+// only, and a task maps into its own space only (`vm_map`). The call that answered the
+// caller's own space as a raw handle (49) went with the spawn that took one (RFC-0124 §4).
 
 // ——— VMO userland wrappers (OS build) ———
 

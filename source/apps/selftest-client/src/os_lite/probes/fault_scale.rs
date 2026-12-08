@@ -26,13 +26,13 @@ use crate::markers::{emit_bytes, emit_line, emit_u64};
 const PAGE: usize = 4096;
 /// Fresh pages one thread touches in a round.
 const PAGES: usize = 1024;
-/// The most threads a round runs (the stacks below are for the others, this thread is one).
+/// The most threads a round runs (this thread is one of them).
 const MAX_THREADS: usize = 8;
+/// A round thread's stack: the kernel makes it (RFC-0124 §4), this names its size.
 const STACK: usize = 16 * 1024;
 /// How long this thread waits for the others, a round.
 const WAIT_NS: u64 = 5_000_000_000;
 
-static mut STACKS: [[u8; STACK]; MAX_THREADS - 1] = [[0; STACK]; MAX_THREADS - 1];
 /// The mapping's base; share `i` is its pages `i * PAGES ..`.
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static READY: AtomicUsize = AtomicUsize::new(0);
@@ -106,7 +106,7 @@ fn reached(counter: &AtomicUsize, target: usize, spin: bool) -> bool {
     true
 }
 
-/// `true` once the thread is reaped — its stack free for the next round.
+/// `true` once the thread is joined — the kernel gave its stack back.
 fn reap(pid: nexus_abi::Pid) -> bool {
     for _ in 0..4096 {
         if nexus_abi::wait(pid as i32).is_ok() {
@@ -118,7 +118,7 @@ fn reap(pid: nexus_abi::Pid) -> bool {
 }
 
 /// One thread on share 0, then one per CPU on shares 1..=threads, doing `mode`'s work: the two
-/// times. `None`: a thread that did not start, finish or end (its stack is not reused then).
+/// times. `None`: a thread that did not start, finish or end.
 fn rounds(threads: usize, mode: usize) -> Option<(u64, u64)> {
     MODE.store(mode, Ordering::Release);
     for counter in [&READY, &GO, &DONE] {
@@ -134,10 +134,7 @@ fn rounds(threads: usize, mode: usize) -> Option<(u64, u64)> {
     let mut pids = [0 as nexus_abi::Pid; MAX_THREADS - 1];
     let mut spawned = 0;
     for (i, pid) in pids.iter_mut().enumerate().take(threads - 1) {
-        // SAFETY: stack `i` is used by the one thread spawned here, reaped before the round
-        // ends (a round whose thread is not reaped ends the bench: no stack is reused).
-        let stack = unsafe { &mut (*core::ptr::addr_of_mut!(STACKS))[i] };
-        match nexus_abi::thread::spawn_thread(worker, i + 2, stack) {
+        match nexus_abi::thread::spawn(worker, i + 2, STACK) {
             Ok(spawned_pid) => {
                 *pid = spawned_pid;
                 spawned += 1;

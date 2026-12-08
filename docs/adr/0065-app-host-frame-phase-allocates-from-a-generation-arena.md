@@ -236,3 +236,15 @@ that is not the base heap's never enters a list. The rule's proofs are host test
 through the lists. The allocation-free designs across the services stay — no per-request or
 per-frame allocation keeps a service's cost and memory deterministic — only the reason "the heap
 never frees" is gone.
+
+**Amendment 2026-12-08 (TASK-0366 P2, RFC-0124) — the heap is used by more than one thread.**
+Two things follow. *A scope belongs to the thread that opened it:* "an open scope answers every
+allocation" was a rule for a process of one thread; a worker allocating during the UI thread's
+scope would be handed arena memory that the scope's reset frees under it. Each region's scope
+names its thread; only that thread is placed in it, only it closes or abandons it, and anyone
+else gets the base heap (`scope_owner.rs`, `test_reject_arena_placement_from_another_thread`).
+*The class lists get a magazine per thread:* an allocation pops and a free pushes in the
+thread's control block without the heap's lock; the central lists are where threads exchange
+blocks. The double-free refusal is one atomic bit per block slot, set exactly while the block is
+not handed out (`magazine.rs`, `freelist.rs`, `test_reject_double_free_across_threads`).
+Reference: `docs/services/runtime.md`.

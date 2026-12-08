@@ -52,6 +52,19 @@ pub enum RegionKind {
     /// maps. NOT unmappable from userspace — the loader's memory is kernel
     /// property.
     Fixed,
+    /// A thread's stack with its guard page (RFC-0124 §4): kernel-placed in the managed
+    /// window over a lazy object; the region's LOWEST page is the guard — recorded, so its va
+    /// is nobody else's, and never committed. Not unmappable from userspace: the kernel takes
+    /// it down when the thread is reaped ([`VaSpace::begin_stack_release`]).
+    Stack,
+}
+
+impl VaRegion {
+    /// Whether `page` is a page of this region no touch ever fills: a thread stack's guard.
+    #[must_use]
+    pub fn guards(&self, page: usize) -> bool {
+        self.kind == RegionKind::Stack && page & !(PAGE - 1) == self.va
+    }
 }
 
 /// One tracked mapping.
@@ -347,20 +360,42 @@ impl VaSpace {
     /// the TLB, and only THEN forgets the region — a region must never
     /// disappear from the record while its PTEs are still live.
     pub fn peek_exact(&self, va: usize, len: usize) -> Result<VaRegion, VaError> {
-        if len == 0 || va % PAGE != 0 || len % PAGE != 0 {
-            return Err(VaError::BadInput);
-        }
-        let at = self.regions.partition_point(|r| r.va < va);
-        let Some(region) = self.regions.get(at).copied().filter(|r| r.va == va) else {
-            return Err(VaError::NotFound);
-        };
-        if region.kind == RegionKind::Fixed {
+        let region = self.starting_at(va, len)?;
+        if matches!(region.kind, RegionKind::Fixed | RegionKind::Stack) {
             return Err(VaError::FixedRegion);
         }
         if region.len != len {
             return Err(VaError::LenMismatch);
         }
         Ok(region)
+    }
+
+    /// The region recorded at exactly `va`, whatever its kind.
+    fn starting_at(&self, va: usize, len: usize) -> Result<VaRegion, VaError> {
+        if len == 0 || va % PAGE != 0 || len % PAGE != 0 {
+            return Err(VaError::BadInput);
+        }
+        let at = self.regions.partition_point(|r| r.va < va);
+        self.regions.get(at).copied().filter(|r| r.va == va).ok_or(VaError::NotFound)
+    }
+
+    /// The kernel's release of a thread's stack at its reap (RFC-0124 §4): the first step of
+    /// its unmap, as [`Self::begin_unmap`] for the one kind userspace may not take down.
+    /// Anything but one settled `Stack` region at exactly `(va, len)` is `NotFound`.
+    pub fn begin_stack_release(&mut self, va: usize, len: usize) -> Result<VaRegion, VaError> {
+        let region = self.starting_at(va, len)?;
+        if region.kind != RegionKind::Stack || region.len != len || region.unsettled {
+            return Err(VaError::NotFound);
+        }
+        self.mark_unsettled(va);
+        Ok(region)
+    }
+
+    fn mark_unsettled(&mut self, va: usize) {
+        let at = self.regions.partition_point(|r| r.va < va);
+        if let Some(recorded) = self.regions.get_mut(at) {
+            recorded.unsettled = true;
+        }
     }
 
     /// The first step of an unmap: the region at exactly `(va, len)` stays recorded — its va
@@ -375,10 +410,7 @@ impl VaSpace {
         if region.unsettled {
             return Err(VaError::NotFound);
         }
-        let at = self.regions.partition_point(|r| r.va < va);
-        if let Some(recorded) = self.regions.get_mut(at) {
-            recorded.unsettled = true;
-        }
+        self.mark_unsettled(va);
         Ok(region)
     }
 
@@ -399,7 +431,13 @@ impl VaSpace {
     /// Unmap bookkeeping: removes the region at exactly `(va, len)`.
     /// Returns the removed region so the shell can clear its PTEs.
     pub fn remove_exact(&mut self, va: usize, len: usize) -> Result<VaRegion, VaError> {
-        let region = self.peek_exact(va, len)?;
+        let region = match self.starting_at(va, len)? {
+            // A stack in its release is the kernel's to forget (`begin_stack_release`).
+            stack if stack.kind == RegionKind::Stack && stack.unsettled && stack.len == len => {
+                stack
+            }
+            _ => self.peek_exact(va, len)?,
+        };
         let at = self.regions.partition_point(|r| r.va < va);
         self.regions.remove(at);
         Ok(region)

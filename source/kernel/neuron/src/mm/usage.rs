@@ -165,7 +165,8 @@ pub fn space_usage(
             usage.rss += committed as u64;
             usage.reserved += region.len.saturating_sub(committed) as u64;
         }
-        RegionKind::Fixed => usage.rss += region.len as u64,
+        // (A thread's stack is lazy: the arm above.)
+        RegionKind::Fixed | RegionKind::Stack => usage.rss += region.len as u64,
         RegionKind::Vmo => {
             usage.rss += region.len as u64;
             if super::vmo::is_contiguous(region.vmo) {

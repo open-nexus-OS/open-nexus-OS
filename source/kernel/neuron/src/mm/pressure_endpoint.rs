@@ -140,9 +140,12 @@ pub fn holder() -> Option<task::Pid> {
     BINDER.load(Ordering::Acquire).checked_sub(1).map(task::Pid::from_raw)
 }
 
-/// Whether a level or a swap notice waits for a sink.
+/// Whether a level, a swap notice or a budget notice (TASK-0365 P4: the same dispatch carries
+/// the scheduler's `OP_BUDGET_EXHAUSTED` frames to their watchers) waits for a sink.
 pub fn pending() -> bool {
-    PENDING.load(Ordering::Acquire) != 0 || super::swap::pending()
+    PENDING.load(Ordering::Acquire) != 0
+        || super::swap::pending()
+        || crate::sched::reserve::notices_pending()
 }
 
 /// The boot proof's injector: leave `level` pending as a change would.
@@ -167,7 +170,7 @@ const SETTLE_SPINS: u32 = 10_000_000;
 
 /// One frame (its first byte the op) into the sink `endpoint`, its waiter woken. `false`: the
 /// sink is full (or gone) — the caller keeps what it could not send.
-pub(super) fn send_frame(
+pub(crate) fn send_frame(
     router: &ipc::Router,
     tasks: &mut task::TaskTable,
     scheduler: &mut Scheduler,
@@ -209,6 +212,8 @@ pub fn dispatch(router: &ipc::Router) {
         }
         // After the level: a purge the level ran may have dropped swapped pages.
         super::swap::deliver(router, &mut tasks, &mut scheduler);
+        // The scheduler's notices ride the same single delivery (RFC-0120, `Watch`).
+        crate::sched::reserve::deliver_notices(router, &mut tasks, &mut scheduler);
         // 1 → 0: nobody asked, done. 2 → 1: another hart asked meanwhile, once more.
         if FLIGHT.fetch_sub(1, Ordering::SeqCst) == 1 {
             return;

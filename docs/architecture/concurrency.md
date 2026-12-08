@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/sync, source/kernel/neuron/src/core/trap/ipc_entry.rs, source/kernel/neuron/src/core/trap/budgets.rs, source/kernel/neuron/src/core/smp, source/libs/nexus-sync]
 contracts: [RFC-0021, RFC-0102, ADR-0102, ADR-0104]
-verified: 2026-12-06
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -81,8 +81,8 @@ Every `unsafe impl Send/Sync` carries a `SAFETY` comment naming the invariant an
 ## Userspace
 
 Services are no_std processes; shared-memory locking is the exception. `source/libs/nexus-sync/`
-provides a plain `SpinLock` (Acquire/Release, non-reentrant). Cross-process data moves by IPC and
-VMOs, not shared mutable state. `parking_lot` is forbidden in the OS graph (RFC-0009).
+has the locks and threads; none spins ([runtime](../services/runtime.md)). Cross-process data
+moves by IPC and VMOs. `parking_lot` is forbidden in the OS graph (RFC-0009).
 
 ## Anti-patterns
 

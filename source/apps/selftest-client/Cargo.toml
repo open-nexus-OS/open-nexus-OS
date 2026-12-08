@@ -26,6 +26,7 @@ os-lite = [
     "dep:nexus-service-entry",
     "dep:nexus-abi",
     "dep:nexus-workpool",
+    "dep:nexus-sync",
     "dep:pinched",
     "dep:nexus-svg",
     "dep:nexus-paint-kernels",
@@ -89,6 +90,8 @@ nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-fdt = { path = "../../libs/nexus-fdt" }
 nexus-wire = { path = "../../libs/nexus-wire" }
 nexus-workpool = { path = "../../../source/libs/nexus-workpool", optional = true }
+# TASK-0366 P1: the runtime's locks and threads, proven on the device.
+nexus-sync = { path = "../../../source/libs/nexus-sync", optional = true }
 pinched = { path = "../../../source/services/pinched", optional = true, default-features = false }
 nexus-svg = { path = "../../../userspace/ui/svg", optional = true, default-features = false }
 nexus-paint-kernels = { path = "../../../userspace/ui/paint-kernels", optional = true }

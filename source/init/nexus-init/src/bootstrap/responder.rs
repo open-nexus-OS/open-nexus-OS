@@ -47,7 +47,11 @@ pub(crate) fn run_responder_loop(
     // child's control endpoint; a scheduled respawn through the one-shot timer armed at its due
     // time. No idle cadence, no safety net: nothing pending means zero wakes.
     let mut clock = responder_clock::ResponderClock::new();
-    let waitset = responder_clock::build_ctrl_waitset(&ctrl_channels, clock.notify_ep());
+    // TASK-0365 P4: init holds the supervision right and hears of every budget that runs out
+    // below the root — bound and proven here, before the first wait.
+    let mut budgets = crate::bootstrap::budget_watch::BudgetWatch::start(&ctrl_channels);
+    let waitset =
+        responder_clock::build_ctrl_waitset(&ctrl_channels, clock.notify_ep(), budgets.ep());
     // TASK-0049B: init is the ONLY possible reaper of its service children
     // (`wait` is parent-bound) — one bounded sweep per round announces every
     // death with kernel truth; the one-shot probe proves the sweep each boot.
@@ -505,6 +509,7 @@ pub(crate) fn run_responder_loop(
         clock.arm(next_due);
         responder_clock::responder_idle(waitset);
         clock.drain();
+        budgets.drain(&ctrl_channels);
         if let Some(limit) = watchdog {
             ticks = ticks.saturating_add(1);
             if ticks >= limit {

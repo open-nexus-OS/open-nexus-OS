@@ -63,6 +63,14 @@ pub const CHAIN: &[(&str, Option<Reservation>)] = &[
     ("imed", None),
 ];
 
+/// The supervision path's time (RFC-0120 amendment 2026-12-07, TASK-0365 P4): init binds it to
+/// itself from a right of its own, the third beside the chain's and the apps' — a twentieth of
+/// a CPU every 10 ms. A service that spins through its budget runs on in the fair class, where
+/// it competes with everything fair; init's reservation runs before all of that, so a restart
+/// starts within one period whatever spins. A service a restart calls runs with it on loan
+/// (ADR-0102), so the path needs no second holder.
+pub const SUPERVISION: Reservation = Reservation { share_ppm: 50_000, period_ns: 10_000_000 };
+
 /// `name`'s row of the chain.
 const fn chain_row(name: &str) -> Option<usize> {
     let mut i = 0;
@@ -114,10 +122,11 @@ pub const APP_SPAWNER: &str = "execd";
 pub const APPS_GRAIN_PPM: u32 = 50_000;
 
 /// What the apps' right holds on a machine whose root right is `root_ppm`: a quarter of what
-/// the display chain leaves, in whole grains — it scales with the CPUs, never a fixed number.
+/// the display chain and the supervision path leave, in whole grains — it scales with the CPUs, never a fixed number.
 /// Zero (no right: every app runs in the fair class) when that is less than one grain.
 pub const fn apps_time_ppm(root_ppm: u32) -> u32 {
-    let quarter = root_ppm.saturating_sub(display_time_ppm()) / 4;
+    let rest = root_ppm.saturating_sub(display_time_ppm() + SUPERVISION.share_ppm);
+    let quarter = rest / 4;
     quarter - quarter % APPS_GRAIN_PPM
 }
 

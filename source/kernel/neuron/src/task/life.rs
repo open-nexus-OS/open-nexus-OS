@@ -540,6 +540,17 @@ mod rule {
     }
 
     #[test]
+    fn test_reject_join_a_thread_of_another_process() {
+        // ADR-0105: a thread is its own process's to join — not even its process's parent's.
+        let (mut other, mut leader, mut thread) = family();
+        assert_eq!(Life::birth(&mut leader, 2, &mut thread, 3, true), Ok(Some(2)));
+        assert!(thread.claim_exit().is_some());
+        assert_eq!(Life::publish(&mut thread, 3, Some(&mut leader), 0, 0), Ok(Published::Zombie));
+        assert_eq!(Life::reap(&mut other, 1, &mut thread, 3), Err(Refused::NotYours));
+        assert_eq!(Life::reap(&mut leader, 2, &mut thread, 3), Ok((0, 0)));
+    }
+
+    #[test]
     fn test_reject_a_hold_against_the_pid_order_and_a_second_birth() {
         let (mut parent, mut child, mut unborn) = family();
         assert_eq!(Life::birth(&mut child, 3, &mut unborn, 3, false), Err(Refused::Order));

@@ -3,8 +3,8 @@
 
 //! CONTEXT: Scheduling/task-lifecycle syscalls split out of the former
 //! single-file api.rs: sys_task_qos (born-at-class QoS policy + audit),
-//! sys_sched (affinity/shares), sys_yield, sys_exit/sys_wait, sys_as_self,
-//! sys_spawn/sys_task_resume/sys_spawn_last_error and selftest_sched_op.
+//! sys_sched (affinity/shares), sys_yield, sys_exit/sys_wait and selftest_sched_op. A thread's
+//! start and end are `thread.rs`'s (75/76); `exit` here ends the process from any thread.
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -14,49 +14,6 @@
 use super::*;
 
 // Typed decoders for the Decode→Check→Execute syscall discipline
-
-#[derive(Copy, Clone)]
-pub(super) struct SpawnArgsTyped {
-    entry_pc: VirtAddr,
-    stack_sp: Option<VirtAddr>,
-    as_handle: Option<AsHandle>,
-    bootstrap_slot: SlotIndex,
-    global_pointer: usize,
-}
-
-impl SpawnArgsTyped {
-    #[inline]
-    fn decode(args: &Args) -> Result<Self, Error> {
-        let entry_pc =
-            VirtAddr::instr_aligned(args.get(0)).ok_or(AddressSpaceError::InvalidArgs)?;
-        let stack_raw = args.get(1);
-        let stack_sp = if stack_raw == 0 {
-            None
-        } else {
-            // Accept a normal stack pointer (not necessarily page aligned), but require a canonical VA.
-            Some(VirtAddr::new(stack_raw).ok_or(AddressSpaceError::InvalidArgs)?)
-        };
-        let raw_handle = args.get(2) as u32;
-        let as_handle = AsHandle::from_raw(raw_handle);
-        let bootstrap_slot = SlotIndex::decode(args.get(3));
-        let global_pointer = args.get(4);
-        Ok(Self { entry_pc, stack_sp, as_handle, bootstrap_slot, global_pointer })
-    }
-
-    /// ADR-0091: a spawned thread runs in an address space (the caller's own, checked by
-    /// [`sys_spawn`]) on a stack the caller names. A task without a space would run in
-    /// supervisor mode — starting one is the kernel's alone, never userspace's.
-    #[inline]
-    fn check(&self) -> Result<(), Error> {
-        if self.as_handle.is_none() {
-            return Err(Error::Capability(CapError::PermissionDenied));
-        }
-        if self.stack_sp.is_none() {
-            return Err(AddressSpaceError::InvalidArgs.into());
-        }
-        Ok(())
-    }
-}
 
 pub(super) const TASK_QOS_OP_GET_SELF: usize = 0;
 pub(super) const TASK_QOS_OP_SET: usize = 1;
@@ -346,13 +303,6 @@ pub(super) fn sys_sched(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> 
     }
 }
 
-pub(super) fn sys_spawn_last_error(ctx: &mut Context<'_>, _args: &Args) -> SysResult<usize> {
-    let pid = ctx.tasks.current_pid();
-    let reason =
-        ctx.tasks.take_last_spawn_fail_reason(pid).unwrap_or(crate::task::SpawnFailReason::Unknown);
-    Ok(reason.as_u8() as usize)
-}
-
 /// `SYSCALL_YIELD` (0), the trap entry's body (TASK-0330 P4): counted, and the hart given up
 /// at the trap's exit (`Outcome::Yielded`) under its queue lock alone. A deadline that is due
 /// asks for the table's handler — the walk that wakes its waiter is `sys_yield`'s, so a task
@@ -385,10 +335,11 @@ pub(super) fn sys_yield(ctx: &mut Context<'_>, _args: &Args) -> SysResult<usize>
 /// endpoints close, the objects and the image return, the peers wake, the hart leaves the
 /// task's space, and only then the exit is published and the parent hears (RFC-0005, RFC-0075
 /// 8e, RFC-0079, TASK-0333 6a). Each step works on its object's own lock; the body of both
-/// entries.
+/// entries. ADR-0105: `exit` is the PROCESS's, from whichever of its threads calls it — the
+/// leader publishes `status`, the other threads go with it (`thread_exit` ends one thread).
 pub(super) fn exit(ipc: &ipc_ctx::Ipc<'_>, args: &Args) -> ipc_ctx::IpcResult {
     let status = args.get(0) as i32;
-    super::exit_current_and_release(
+    super::process_kill::exit_process_and_release(
         &mut task::TaskTable::facade(),
         ipc.router,
         &mut Scheduler::unlocked(),
@@ -444,70 +395,6 @@ pub(super) fn wait(ipc: &ipc_ctx::Ipc<'_>, args: &Args) -> ipc_ctx::IpcResult {
 pub(super) fn sys_wait(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let out = wait(&ctx.ipc()?, args);
     ipc_ctx::locked(ctx, out)
-}
-
-// CRITICAL: ABI surface for userspace spawn. Keep Decode→Check→Execute and rights checks stable.
-/// C (Phase C): the caller's own AS handle (raw, non-zero). Threads are
-/// spawned by passing this handle to SYSCALL_SPAWN — the new task shares the
-/// address space (and gets an EMPTY capability table: compute-only threads
-/// by construction, per the TASK-0276 policy).
-pub(super) fn sys_as_self(ctx: &mut Context<'_>, _args: &Args) -> SysResult<usize> {
-    let pid = ctx.tasks.current_pid();
-    let handle = ctx
-        .tasks
-        .task(pid)
-        .and_then(|t| t.address_space())
-        .ok_or(Error::AddressSpace(AddressSpaceError::InvalidHandle))?;
-    Ok(handle.to_raw() as usize)
-}
-
-/// `SYSCALL_SPAWN` (7): a thread in the caller's OWN address space (`as_self`), on the stack
-/// the caller names, left suspended for its parent (ADR-0091). Another process's space, or no
-/// space (a supervisor task), is `EPERM`; processes come from `exec_vmo` (ADR-0080).
-pub(super) fn sys_spawn(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
-    let typed = SpawnArgsTyped::decode(args)?;
-    let sp_raw = typed.stack_sp.map(|v| v.raw()).unwrap_or(0);
-    let as_raw = typed.as_handle.map(|h| h.to_raw()).unwrap_or(0);
-    // RFC-0068: process-spawn is a runtime event → DEBUG (off by default; NEXUS_LOG=sys=debug).
-    log_debug!(
-        target: "sys",
-        "SPAWN: entry=0x{:x} sp=0x{:x} as={} slot={} gp=0x{:x}",
-        typed.entry_pc.raw(),
-        sp_raw,
-        as_raw,
-        typed.bootstrap_slot.0,
-        typed.global_pointer
-    );
-    typed.check()?;
-    // ADR-0091: the only space a task may start a thread in is its own — a raw handle naming
-    // another process's space would run the caller's choice of entry inside it.
-    if typed.as_handle != ctx.tasks.current_task().address_space() {
-        return Err(Error::Capability(CapError::PermissionDenied));
-    }
-
-    let parent = ctx.tasks.current_pid();
-    let pid = match ctx.tasks.spawn(
-        parent,
-        typed.entry_pc,
-        typed.stack_sp,
-        typed.as_handle,
-        typed.global_pointer,
-        typed.bootstrap_slot,
-        ctx.scheduler,
-        ctx.router,
-        ctx.address_spaces,
-    ) {
-        Ok(pid) => pid,
-        Err(err) => {
-            let reason = crate::task::spawn_fail_reason(&err);
-            ctx.tasks.set_last_spawn_fail_reason(parent, reason);
-            return Err(err.into());
-        }
-    };
-
-    // A spawned thread stays suspended until its parent resumes it (`task_resume`), so the
-    // parent can hand it capabilities first.
-    Ok(pid.as_index())
 }
 
 /// RFC-0081: non-blocking reap. Reaps ONE ready zombie child of the caller and

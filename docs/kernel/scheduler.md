@@ -4,8 +4,8 @@ title: "The scheduler"
 role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/sched, source/kernel/neuron/src/task/wake.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/libs/nexus-sched/src/time_right.rs]
-contracts: [RFC-0120, RFC-0021, ADR-0052, ADR-0096, ADR-0101]
-verified: 2026-12-06
+contracts: [RFC-0120, RFC-0124, RFC-0021, ADR-0052, ADR-0096, ADR-0101]
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -165,5 +165,16 @@ server that calls on lends what it runs with, and taking back follows the chain.
 was not waiting when the request arrived borrows nothing. Markers:
 `KSELFTEST: time right loan ok (budgets= of_us= ran_us= after_return= lent=)`,
 `KSELFTEST: test_reject_time_right_loan ok`.
+
+**A lock's owner borrows its waiter's time right** (RFC-0124 §3, `loan::lend_to_owner`). A
+`futex_wait` with the owner flag names the thread that holds the lock in the word's low 30
+bits; the waiter lends it what it runs with, under the call's refusals. Unlike a server woken
+by its call, the owner is usually runnable already: it is re-stamped where it is queued and
+runs by the waiter's deadline and budget from its next pick. Three rules: the owner is another
+live thread of the waiter's process, else the wait is refused (R1); a wake takes the waiters
+with a time right first, earliest deadline first (R2); an owner that wakes while its lender
+still waits on the word gives the right back in that wake (R3). The loan also ends by the
+waiter's wake and by every other way out of its wait. Marker:
+`KSELFTEST: futex pi ok (budgets= of_us= ran_us= after_wake= lent=)`.
 `KINIT: yield top` — the three tasks that yield most (`sched/yield_stats.rs`). Both print at the
 boot-end fence and in the observer's 10 s windows (`core/trap/baseline.rs`).

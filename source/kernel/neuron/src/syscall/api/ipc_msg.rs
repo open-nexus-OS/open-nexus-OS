@@ -245,9 +245,12 @@ pub(super) fn send(ipc: &Ipc<'_>, args: &Args, lends: bool) -> IpcResult {
 
     let cap_move_slot = if cap_move { Some(user_hdr.src as usize) } else { None };
 
-    // Sender attribution: kernel sets `dst` to the sender PID so receivers can attribute messages.
-    // `src` is reserved for CAP_MOVE return value on receive.
-    let header = MessageHeader::new(0, me, user_hdr.ty, user_hdr.flags, typed.payload_len as u32);
+    // Sender attribution: kernel sets `dst` to the sender PID so receivers can attribute messages
+    // — the sender's PROCESS (ADR-0105): a thread is not a principal, and a receiver that keys
+    // on the pid sees one sender whichever thread wrote. `src` is reserved for CAP_MOVE return
+    // value on receive.
+    let from = ipc.process().as_raw();
+    let header = MessageHeader::new(0, from, user_hdr.ty, user_hdr.flags, typed.payload_len as u32);
 
     if !nonblock && typed.deadline_ns != 0 {
         crate::trap::arm_wakeup(ipc.timer, typed.deadline_ns);

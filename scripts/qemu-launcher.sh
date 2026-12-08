@@ -587,7 +587,7 @@ monitor_uart_stream() {
   while IFS= read -r line; do
     echo "$line"
     case "$line" in
-      *"KSELFTEST: spawn reasons ok"*) saw_kself_ok=1 ;;
+      *"KSELFTEST: resource sentinel ok"*) saw_kself_ok=1 ;;
       *"init: start"*) saw_init_start=1 ;;
       *"init: ready"*) saw_ready=1 ;; 
       *"windowd: interactive scene ready"*)

@@ -52,14 +52,18 @@ pub(crate) fn run_free(rec: &Record) -> bool {
     let mut tasks = task::TaskTable::facade();
     let mut scheduler = Scheduler::unlocked();
     match order {
-        Pending::Kill => crate::syscall::api::exit_current_and_release(
-            &mut tasks,
-            router,
-            &mut scheduler,
-            tables,
-            -9,
-            crate::task::ExitReason::Killed,
-        ),
+        Pending::Kill => {
+            // A thread of this process that ended it left the exit to publish (ADR-0105).
+            let (status, reason) = crate::syscall::api::ordered_exit(&tasks);
+            crate::syscall::api::exit_current_and_release(
+                &mut tasks,
+                router,
+                &mut scheduler,
+                tables,
+                status,
+                reason,
+            )
+        }
         // Thawed since the order was left: the task runs on.
         Pending::Freeze => {
             if !tasks.freeze_current(&mut scheduler, crate::sched::class::off_space) {

@@ -78,6 +78,10 @@ pub fn route_with_nonce(name: &[u8], mismatch_budget: NonceMismatchBudget) -> Ro
 
     static ROUTE_NONCE: AtomicU32 = AtomicU32::new(1);
     let nonce = ROUTE_NONCE.fetch_add(1, Ordering::Relaxed);
+    // One ask at a time per process (TASK-0366 P1): the loop below drops every control frame
+    // that is not its answer, so two threads asking side by side would drop each other's.
+    static ASKING: nexus_sync::Mutex<()> = nexus_sync::Mutex::new(());
+    let _one_ask = ASKING.lock();
 
     let mut req = [0u8; 5 + nexus_abi::routing::MAX_SERVICE_NAME_LEN + 4];
     let base_len = match nexus_abi::routing::encode_route_get(name, &mut req[..5 + name.len()]) {

@@ -87,8 +87,35 @@ fn the_display_chains_time_is_admitted_on_one_cpu_within_the_contracts_bounds() 
     }
 }
 
-/// The apps' right: a quarter of what the chain leaves, in whole grains, on every machine —
-/// and with the chain's right never more than the root holds. Its grain bounds the slots the
+/// TASK-0365 P4: the supervision path's time is a right of its own beside the chain's — init
+/// binds it to itself, on the one CPU of the smallest machine too, within the contract's
+/// bounds; its boot proof binds the same share in the shortest period, which is a budget the
+/// contract still admits.
+#[test]
+fn the_supervision_right_is_admitted_beside_the_chain_on_one_cpu() {
+    use nexus_sched::time_right::{TimeRights, BUDGET_MIN_NS, PERIOD_MIN_NS};
+    const CAPACITY_PPM: u32 = 800_000;
+    let s = super::SUPERVISION;
+    assert!(u64::from(s.share_ppm) * PERIOD_MIN_NS / 1_000_000 >= BUDGET_MIN_NS, "the probe");
+    for cpus in [1usize, 2, 8] {
+        let mut rights = TimeRights::<16, 8, 8>::EMPTY;
+        rights.reset(cpus, CAPACITY_PPM);
+        let root = rights.root();
+        let chain = rights.derive(root, super::display_time_ppm(), 0).expect("the chain");
+        for (name, r) in holders() {
+            let own = rights.derive(chain, r.share_ppm, 0).expect(name);
+            assert!(rights.bind(own, r.share_ppm, r.period_ns, 0, 0).is_ok(), "{name}");
+        }
+        let supervision = rights.derive(root, s.share_ppm, 0).expect("the supervision right");
+        assert!(rights.bind(supervision, s.share_ppm, s.period_ns, 0, 0).is_ok(), "{cpus} cpus");
+        let apps = super::apps_time_ppm(CAPACITY_PPM * cpus as u32);
+        assert!(rights.derive(root, apps, super::APPS_GRAIN_PPM).is_ok(), "{cpus} cpus: apps");
+        assert!(rights.audit(0));
+    }
+}
+
+/// The apps' right: a quarter of what the chain and the supervision path leave, in whole grains,
+/// on every machine — and with the chain's right never more than the root holds. Its grain bounds the slots the
 /// apps can fill, however they divide it, far below the kernel's 64.
 #[test]
 fn the_apps_right_scales_with_the_machine_and_fills_a_bounded_number_of_slots() {
@@ -102,7 +129,8 @@ fn the_apps_right_scales_with_the_machine_and_fills_a_bounded_number_of_slots() 
         assert!(apps >= super::APPS_GRAIN_PPM, "{cpus} cpus: at least one app holds time");
     }
     assert_eq!(super::apps_time_ppm(0), 0, "no root: no apps' right");
-    assert_eq!(super::apps_time_ppm(super::display_time_ppm() + 100_000), 0, "less than a grain");
+    let spoken_for = super::display_time_ppm() + super::SUPERVISION.share_ppm;
+    assert_eq!(super::apps_time_ppm(spoken_for + 100_000), 0, "less than a grain");
     // Eight CPUs, as init divides them: an app takes crumbs until the right is spent.
     let mut rights = TimeRights::<64, 64, 8>::new(CAPACITY_PPM);
     let apps = super::apps_time_ppm(8 * CAPACITY_PPM);

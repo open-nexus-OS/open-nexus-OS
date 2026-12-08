@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-08 (the runtime uses every hart: locks that sleep, a heap with a magazine per thread, the compute pool on two words — TASK-0366 P1–P3; RFC-0124)
+
+- **Locks and threads for every service** (`nexus-sync`): `Mutex`, `Condvar`, `Once`,
+  `thread::spawn` → `JoinHandle`. A lock without contention is one atomic operation and no
+  syscall; a contended one sleeps on its word and names its holder, which then runs with the
+  waiter's time right. One algorithm on the device and on the host. Every thread has a control
+  block named by `tp` (`nexus_abi::thread::Tcb`): its id, a reply channel, its heap words.
+  Retired: `nexus_sync::SpinLock` — no userspace lock spins.
+- **A reply inbox per thread**: the declared `@reply` inbox is the first thread's; any other
+  thread that calls a service gets a reply channel of its own, minted at its first exchange and
+  closed at its end. An exchange that names the shared inbox from another thread is refused, and
+  so is a thread whose process may not mint. Route asks are serialised per process.
+- **The service heap scales with the harts**: per size class a magazine in the thread's control
+  block — an allocation pops, a free pushes, no lock; the central lists under the heap's `Mutex`
+  are the exchange, a thread's end gives everything back. One atomic bit per block refuses a
+  double free whichever threads are involved. A frame-arena scope belongs to the thread that
+  opened it: another thread's allocations go to the base heap.
+- **The compute pool on two words** (`nexus-workpool`): workers sleep on a job word, the caller
+  on a done word; the pool holds no kernel object and runs the same code on the host. Removed:
+  its two fences, `PoolError::{AbiFence, Abi}` (`AbiSpawn` is `Spawn`), the fence probes.
+- Proof: `SELFTEST: thread lib ok`, `thread reply inbox ok`, `heap steady ok`, `workpool
+  determinism ok`; bench lines `alloc scale`, `workpool scale` (read on the board); host:
+  `nexus-sync`, `nexus-service-entry` (also under miri), `nexus-workpool` on real pools of 1–16
+  workers. Reference: `docs/services/runtime.md`.
+- Board (8 harts, a 64-window stress): every marker above green, no hang, no refused free, no
+  poisoned pool; the pool runs a compute job 7.7 times as fast as one thread, the allocator
+  serves 8 threads 3.5 times as fast as one.
+
+### Added - 2026-12-08 (threads of a process: one capability table, a guarded stack and join, the wait on a word — TASK-0364 P2–P4; an exhausted budget is an event — TASK-0365 P4; RFC-0124, RFC-0120, ADR-0105)
+
+- **A process owns its capabilities, its children and its identity; a thread is not a
+  principal** (ADR-0105): the threads of a process use its one capability table under its one
+  service id, a capability is transferred to a process and never into a thread, and a thread of
+  a dying process reaches no table.
+- **`thread_spawn` (75) and `thread_exit` (76)**: the kernel makes a thread's stack — a guard
+  page below it, pages committed where they are touched, 16 KiB to 8 MiB, a size outside is
+  refused — and takes it back at the join (`wait`). A thread starts with `tp = 0` and keeps its
+  own. `exit` and a fault of any thread end the process. Library: `nexus_abi::thread::spawn(entry,
+  arg, stack_bytes)` / `thread::exit(status)`. Retired: syscalls 7, 29 and 49, caller-made
+  stacks and their canary.
+- **`futex_wait` (77) and `futex_wake` (78)**: a thread waits while a 32-bit word of its
+  process's memory holds a value, until a wake through that word or a deadline; a wake takes
+  the waiters with a time right first. The kernel reads the word with no lock held, never
+  writes it, and names it by the caller's address space — no wake crosses spaces. With the
+  owner flag the word names the lock's holder, which runs with its waiter's time right until it
+  lets go (RFC-0124 §3, RFC-0120's loan); an owner that is no other live thread of the process
+  is refused. Library: `nexus_abi::futex::{wait, wait_for_owner, wake}`.
+- **An exhausted budget is an event for the supervisor** (RFC-0120 `Watch`, op 6): the holder
+  of a time right binds an endpoint to it and is sent one frame per episode when a reservation
+  below it runs out; init holds a supervision right of its own, watches the root and names each
+  task once per boot.
+- Proof: `SELFTEST: thread caps shared ok`, `thread tls ok`, `thread join ok`, `thread stack
+  bounds ok`, `thread stack guard ok`, `thread exit ends process ok`, `futex ok`, `futex
+  refusals ok`, `futex owner ok`; `KSELFTEST: futex pi ok`, `budget exhausted event ok`; the
+  kernel's host tests (the wake order, no lost wake over every interleaving of a waiter and a
+  waker).
+
 ### Changed - 2026-12-07 (a DSL service call never blocks the window — TASK-0367 P5; lane L's contracts — RFC-0124, ADR-0105)
 
 - **A DSL effect's service call is sent without waiting**: a `call` step may answer later; the

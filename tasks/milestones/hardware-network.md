@@ -311,19 +311,22 @@ steps:
   - key: L7
     section: L
     story: "SMP, the dynamic kernel: n harts from the device tree, hard float and vectors, the scheduler with time rights, IPC and address spaces off the lock, the kernel lock deleted, threads of a process"
-    state: active
+    state: done
+    done: 2026-12-08
     tasks: [TASK-0330, TASK-0306, TASK-0362, TASK-0363, TASK-0364]
     gate: "KSELFTEST: smp online ok harts=8 clusters=2; retired-name gate for KERNEL_LOCK; KSELFTEST: lock budgets ok at 8 harts"
   - key: L8.3
     section: L
     story: "placement by load, cluster-aware: the display chain holds a time right and runs on several harts, no program names a hart"
-    state: active
+    state: done
+    done: 2026-12-08
     tasks: [TASK-0365]
     gate: "per-hart utilisation gate on QEMU and the board; the chain on >= 3 harts within a frame"
   - key: L9.1
     section: L
     story: "the runtime and app-host use every hart, unseen by the DSL: threads, a scaling allocator, the workpool, row bands in parallel"
-    state: active
+    state: done
+    done: 2026-12-08
     tasks: [TASK-0366, TASK-0367]
     gate: "board: <= 10 ns per painted pixel at 8 harts; apphost: ux launch ok (<= 300 ms) for every system app"
   - key: L9.2

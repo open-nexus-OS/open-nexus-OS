@@ -158,6 +158,9 @@ fn wake_expired(
         BlockReason::Fence { fence_id, .. } => {
             fences.remove_waiter(crate::fence::FenceId(fence_id), pid.as_raw());
         }
+        BlockReason::Futex { .. } => {
+            let _ = record::leave_word(pid);
+        }
         _ => {}
     }
     crate::sched::ready::deadline_wakes(pid);

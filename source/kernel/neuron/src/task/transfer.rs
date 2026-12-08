@@ -60,8 +60,13 @@ impl TaskTable {
         mode: TransferMode,
     ) -> Result<usize, TransferError> {
         let giver = self.task(parent).ok_or(TransferError::InvalidParent)?;
-        let derived = giver.caps().dup(parent_slot, rights)?;
         let receiver = self.task(child).ok_or(TransferError::InvalidChild)?;
+        // ADR-0105: a capability is handed to a process. A thread has no table of its own —
+        // the one it reaches is its process's, the giver's own when it is the giver's thread.
+        if receiver.process_pid() != child {
+            return Err(TransferError::InvalidChild);
+        }
+        let derived = giver.caps().dup(parent_slot, rights)?;
         // A gift is given in a hold that reads the receiver `Live` (TASK-0330 P10): its exit's
         // claim takes its table in a hold of the same lock, so no capability lands in a table
         // nobody tears down. The refused capability is dropped after the hold.

@@ -83,8 +83,15 @@ impl TaskTable {
         };
         let _ = rec.orders().take();
         // A fence's lock ranks below the thread's (RFC-0102): left outside that hold.
-        if let Some(BlockReason::Fence { fence_id, .. }) = reason {
-            fences.remove_waiter(crate::fence::FenceId(fence_id), pid.as_raw());
+        match reason {
+            Some(BlockReason::Fence { fence_id, .. }) => {
+                fences.remove_waiter(crate::fence::FenceId(fence_id), pid.as_raw());
+            }
+            // A word's bucket is an IPC lock too: the waiter leaves it here, in its exit.
+            Some(BlockReason::Futex { .. }) => {
+                let _ = crate::sched::record::leave_word(pid);
+            }
+            _ => {}
         }
         // TASK-0333 6f-3: a half console line the task left is ended at its death.
         crate::hal::console_line::task_exited(pid.as_raw());

@@ -3,7 +3,8 @@
 
 //! CONTEXT: ADR-0091's negative proofs at boot, through the syscall table every process uses —
 //! `KSELFTEST: ambient authority reject ok (`. The retired `as_create`/`as_map` numbers answer
-//! nothing; `spawn` refuses another process's space and a supervisor task; a lazy object larger
+//! nothing, nor do the spawn numbers RFC-0124 §4 retired; `thread_spawn` refuses the kernel's
+//! own task and a flag no kernel defines; a lazy object larger
 //! than the memory that could back it is `EINVAL`; sixty-four pool-sized lazy objects cost the
 //! kernel heap their chunk tables only and give them back (ADR-0093: reserving costs nothing per
 //! page); a size no arena of the heap could hold is refused without asking the pool — never a
@@ -16,10 +17,12 @@
 use super::*;
 use crate::cap::CapError;
 use crate::mm::AsHandle;
-use crate::syscall::{SYSCALL_SPAWN, SYSCALL_VMO_DESTROY};
+use crate::syscall::{SYSCALL_THREAD_SPAWN, SYSCALL_VMO_DESTROY};
 
-/// The numbers ADR-0091 retired: a fresh address space, a fixed-VA map into any space.
-const RETIRED: [usize; 2] = [9, 10];
+/// The numbers ADR-0091 retired — a fresh address space, a fixed-VA map into any space — and
+/// the ones RFC-0124 §4 did: a spawn into a space named by raw handle, its last error, the
+/// caller's own handle.
+const RETIRED: [usize; 5] = [7, 9, 10, 29, 49];
 /// Pool-sized lazy objects reserved at once: more than any heap could hold the words of (64 MiB
 /// of them for a 1 GiB pool), a quarter MiB of chunk tables since ADR-0093.
 const MAX_HEAP_PROBES: usize = 64;
@@ -53,14 +56,23 @@ pub(super) fn run_ambient_authority_selftest(ctx: &mut Context<'_>, foreign: AsH
         })
         .count();
 
+    // A thread is started in the caller's own space and nowhere else: `thread_spawn` takes no
+    // handle — the old call's foreign handle is only a word the thread would start with — and
+    // the kernel's own task starts none through it (userspace never makes a supervisor's
+    // thread). A flag no kernel defines is refused before anything is made.
     let denied = |r: Result<usize, SysError>| {
         matches!(r, Err(SysError::Capability(CapError::PermissionDenied)))
     };
-    let into_foreign = Args::new([0x1000, 0x4000_0000, foreign.to_raw() as usize, 0, 0, 0]);
-    let supervisor = Args::new([0x1000, 0, 0, 0, 0, 0]);
-    let spawn_refused =
-        usize::from(denied(table.dispatch(SYSCALL_SPAWN, &mut sys_ctx, &into_foreign)))
-            + usize::from(denied(table.dispatch(SYSCALL_SPAWN, &mut sys_ctx, &supervisor)));
+    let by_the_kernel_task = Args::new([0x1000, 0, foreign.to_raw() as usize, 0x4000, 0, 0]);
+    let unknown_flag = Args::new([0x1000, 0, 0, 0x4000, 1, 0]);
+    let spawn_refused = usize::from(denied(table.dispatch(
+        SYSCALL_THREAD_SPAWN,
+        &mut sys_ctx,
+        &by_the_kernel_task,
+    ))) + usize::from(matches!(
+        table.dispatch(SYSCALL_THREAD_SPAWN, &mut sys_ctx, &unknown_flag),
+        Err(SysError::AddressSpace(AddressSpaceError::InvalidArgs))
+    ));
 
     let pool_bytes =
         crate::mm::frame_pool::stats().map_or(0, |stats| stats.total.saturating_mul(PAGE_SIZE));

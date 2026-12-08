@@ -16,7 +16,7 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use nexus_sync::SpinLock;
+use nexus_sync::Mutex;
 
 use crate::os_lite::emit_line;
 use crate::os_lite::trusted::{finish, vmo_capacity, POOL_READY};
@@ -26,7 +26,7 @@ use crate::{INET_ARENA_NODES, MAX_INET_DEPTH};
 /// The in-flight interaction-net round. Same publish discipline as SVG_JOB:
 /// the server stores the Arc before signalling the job fence; workers clone
 /// it and reduce their deterministic chunk of the round's redex list.
-static INET_ROUND: SpinLock<Option<Arc<InetRound>>> = SpinLock::new(None);
+static INET_ROUND: Mutex<Option<Arc<InetRound>>> = Mutex::new(None);
 
 struct InetRound {
     net: Arc<nexus_inet::Arena>,
@@ -34,7 +34,7 @@ struct InetRound {
     /// Next-round redexes, merged under a short lock (TASK-0277: locked
     /// deques, no lock-free experiments). Confluence keeps the RESULT
     /// independent of merge order.
-    next: SpinLock<alloc::vec::Vec<nexus_inet::Redex>>,
+    next: Mutex<alloc::vec::Vec<nexus_inet::Redex>>,
     /// Interaction counters (the dispatch proof) — the first chunk's worker and all the
     /// others' together, however many the machine gives — and a sticky error flag (any
     /// rule failure fails the whole job, loudly).
@@ -80,7 +80,7 @@ fn run_inet_round(
     let round = Arc::new(InetRound {
         net: net.clone(),
         redexes: redexes.to_vec(),
-        next: SpinLock::new(alloc::vec::Vec::new()),
+        next: Mutex::new(alloc::vec::Vec::new()),
         reductions: [const { AtomicU32::new(0) }; 2],
         failed: AtomicBool::new(false),
     });

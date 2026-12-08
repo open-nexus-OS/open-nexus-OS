@@ -75,17 +75,22 @@ impl CapTransferToArgsTyped {
 }
 
 /// RFC-0112 (amendment 2026-11-02): a capability goes only into the caller's own table or into
-/// one of its direct children — the parent that wires a child (init → its services, execd → its
-/// apps, a work pool → its threads). Into a stranger it would take an empty slot the stranger's
-/// parent was about to pin a route into: a forged route.
+/// one of its child processes — the parent that wires a child (init → its services, execd → its
+/// apps). Into a stranger it would take an empty slot the stranger's parent was about to pin a
+/// route into: a forged route. `caller` is the calling task's process; a thread is no target
+/// (ADR-0105).
 fn check_transfer_target(
     tasks: &task::TaskTable,
     caller: task::Pid,
     child: task::Pid,
 ) -> Result<(), Error> {
     let target = tasks.task(child).ok_or(Error::Transfer(task::TransferError::InvalidChild))?;
-    let parent = target.parent().map(task::Pid::as_raw);
-    if !crate::cap_rules::transfer_target_allowed(caller.as_raw(), child.as_raw(), parent) {
+    let target = crate::cap_rules::Target {
+        pid: child.as_raw(),
+        parent: target.parent().map(task::Pid::as_raw),
+        process: target.process_pid().as_raw(),
+    };
+    if !crate::cap_rules::transfer_target_allowed(caller.as_raw(), target) {
         return Err(Error::Transfer(task::TransferError::Capability(CapError::PermissionDenied)));
     }
     Ok(())
@@ -147,7 +152,9 @@ pub(super) fn sys_ipc_endpoint_create_v2(ctx: &mut Context<'_>, args: &Args) -> 
     if depth == 0 || depth > 256 {
         return Err(AddressSpaceError::InvalidArgs.into());
     }
-    let current = ctx.tasks.current_pid();
+    // ADR-0105: the endpoint is the process's, whichever thread makes it — it closes with the
+    // process, not with that thread.
+    let current = ctx.tasks.current_process();
     factory_authority(ctx, factory_slot)?;
     let id = super::ipc_reclaim::create_endpoint(ctx, depth, Some(current.as_raw()))?;
     let ep_cap = ctx.router.mint(id, Rights::SEND | Rights::RECV | Rights::MANAGE)?;
@@ -164,15 +171,16 @@ pub(super) fn sys_ipc_endpoint_create_for(ctx: &mut Context<'_>, args: &Args) ->
     }
 
     // Validate factory authority in the current task.
-    let current = ctx.tasks.current_pid();
+    let current = ctx.tasks.current_process();
     factory_authority(ctx, factory_slot)?;
 
-    // Even with an EndpointFactory, a task creates endpoints owned by itself or by one of its
-    // own live children only (`Life::authority`, read under the child's process lock): never
-    // on behalf of an unrelated pid, and never for a child that is dying or dead — whose exit
-    // has closed its endpoints already and would never close this one.
+    // Even with an EndpointFactory, a process creates endpoints owned by itself or by one of
+    // its own live child processes only (`Life::authority`, read under the child's process
+    // lock): never on behalf of an unrelated pid, never for a thread (ADR-0105: a process
+    // owns its endpoints), and never for a child that is dying or dead — whose exit has closed
+    // its endpoints already and would never close this one.
     let owner_lives = |tasks: &task::TaskTable| {
-        owner_pid == current || tasks.is_live_child_of(owner_pid, current)
+        owner_pid == current || tasks.is_live_child_process_of(owner_pid, current)
     };
     if !owner_lives(ctx.tasks) {
         return Err(Error::Capability(CapError::PermissionDenied));
@@ -229,12 +237,12 @@ pub(super) fn cap_close(ipc: &ipc_ctx::Ipc<'_>, args: &Args) -> ipc_ctx::IpcResu
         }
         CapabilityKind::Fence(id) => {
             drop(held);
-            // Fence caps are transferable (workpool workers hold the parent's fences): only the
-            // creator's close frees the kernel object; a non-owner close drops just the slot.
+            // Fence caps are transferable (a parent hands a child a fence): only the creating
+            // process's close frees the kernel object; a non-owner close drops just the slot.
             // A fence's id is never another fence's (`sync::slot_table`): the look and the free
             // need no common hold.
             let fence_id = crate::fence::FenceId(id);
-            if ipc.fences.owned_by(fence_id, ipc.me.as_raw()) {
+            if ipc.fences.owned_by(fence_id, ipc.process().as_raw()) {
                 let _ = ipc.fences.free(fence_id);
             }
         }
@@ -345,7 +353,8 @@ pub(super) fn sys_cap_query(ctx: &mut Context<'_>, args: &Args) -> SysResult<usi
 pub(super) fn sys_cap_transfer(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let typed = CapTransferArgsTyped::decode(args)?;
     let rights = typed.check()?;
-    let parent = ctx.tasks.current_pid();
+    // ADR-0105: the process hands a capability down, whichever of its threads calls.
+    let parent = ctx.tasks.current_process();
     #[cfg(feature = "ipc_trace_ring")]
     {
         if let Ok(parent_caps) =
@@ -389,7 +398,7 @@ pub(super) fn sys_cap_transfer(ctx: &mut Context<'_>, args: &Args) -> SysResult<
 
 /// RFC-0005 phase 2 (hardening): a transfer carries `MANAGE` only for the kinds whose `MANAGE`
 /// is the holder's to hand on (`cap_rules::manage_travels`) — the endpoint factory (init holds
-/// the authority to make endpoints), a fence (a work pool hands its fences to its own threads)
+/// the authority to make endpoints), a fence (signalling or awaiting it harms nobody)
 /// and a time right (RFC-0120: a parent hands a child the right it derived for it). Never an
 /// endpoint's.
 fn check_manage_travels(
@@ -419,7 +428,7 @@ fn check_manage_travels(
 pub(super) fn sys_cap_transfer_to(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let typed = CapTransferToArgsTyped::decode(args)?;
     let rights = typed.check()?;
-    let parent = ctx.tasks.current_pid();
+    let parent = ctx.tasks.current_process();
     check_manage_travels(ctx.tasks, parent, typed.parent_slot.0, rights)?;
 
     // Phase-2 hardening (factory distribution): EndpointFactory is not a general transferable cap.

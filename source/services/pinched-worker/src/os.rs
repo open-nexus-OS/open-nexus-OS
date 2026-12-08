@@ -33,10 +33,10 @@ fn paint(band: &Band<'_>, first_row: usize, rows: &mut [u8]) {
 
 impl Bands for Pool {
     fn run(&self, rows: &mut [u8], stride: usize, band_rows: usize, band: Band<'_>) {
-        if nexus_workpool::paint_bands(rows, stride, band_rows.max(1), &band, paint).is_err() {
-            // A pool thread ran through its stack's floor: this process's memory is suspect.
-            nexus_abi::exit(4);
-        }
+        // It cannot fail: a pool that does not take the job leaves this thread painting every
+        // band. (A pool thread that overflows its stack faults on its guard page: the kernel
+        // ends this process, and the broker hears its death.)
+        let _painters = nexus_workpool::paint_bands(rows, stride, band_rows.max(1), &band, paint);
     }
 }
 

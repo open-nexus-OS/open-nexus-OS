@@ -2528,6 +2528,9 @@ dependencies = [
 [[package]]
 name = "nexus-sync"
 version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+]
 
 [[package]]
 name = "nexus-text-baked"
@@ -2987,6 +2990,7 @@ version = "0.1.0"
 dependencies = [
  "nexus-abi",
  "nexus-sched",
+ "nexus-sync",
 ]
 
 [[package]]
@@ -4248,6 +4252,7 @@ dependencies = [
  "nexus-service-entry",
  "nexus-service-topology",
  "nexus-svg",
+ "nexus-sync",
  "nexus-vfs",
  "nexus-vfs-types",
  "nexus-vmo",

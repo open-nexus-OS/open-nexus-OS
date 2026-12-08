@@ -23,7 +23,7 @@ use nexus_abi::{self, AbiError, IpcError, Rights};
 
 // Split out by the structure-gate; re-exported so existing import paths
 // (`helpers::abi_error_label` in os_payload) stay valid.
-pub(crate) use super::labels::{abi_error_label, spawn_fail_reason_label};
+pub(crate) use super::labels::abi_error_label;
 use nexus_log::{LineBuilder, StrRef};
 
 pub(crate) fn watchdog_limit_ticks() -> Option<usize> {
@@ -499,12 +499,6 @@ pub fn describe_init_error(line: &mut LineBuilder<'_, '_>, err: &InitError) {
         InitError::Abi(code) => {
             line.text("abi:");
             line.text(abi_error_label(*code));
-            if *code == AbiError::SpawnFailed {
-                if let Ok(reason) = nexus_abi::spawn_last_error() {
-                    line.text(" reason=");
-                    line.text(spawn_fail_reason_label(reason));
-                }
-            }
         }
         InitError::Ipc(code) => {
             line.text("ipc:");

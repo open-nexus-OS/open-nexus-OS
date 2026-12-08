@@ -65,6 +65,30 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     // thread has an empty cap table by construction (compute-only contract).
     probes::soaks::thread_spawn_proof();
 
+    // TASK-0364 P4 (RFC-0124 §4): what a thread owns and how it starts and ends — its thread
+    // pointer across yields and CPUs, the status its join answers and the stack the kernel
+    // takes back there, and the bounds of the stack the kernel makes.
+    probes::thread_life::tls_proof();
+    probes::thread_life::join_proof();
+    probes::thread_life::stack_bounds_proof();
+
+    // TASK-0364 P3 (RFC-0124 §2–§3): waiting on a word and waking through it — the counts of
+    // a wake, a deadline, what a wait is refused for, and a wait on a lock word that names
+    // its holder.
+    probes::word_wait::wait_wake_proof();
+    probes::word_wait::refusals_proof();
+    probes::word_wait::owner_proof();
+
+    // TASK-0366 P1: the runtime's threads and locks as every service uses them — a mutex, a
+    // condition, a once, a join — and a reply inbox per thread.
+    probes::thread_lib::locks_proof();
+    probes::thread_lib::reply_inbox_proof();
+
+    // TASK-0366 P2: every service's heap with a magazine per thread — steady under threads
+    // that free each other's blocks, and how it scales over the CPUs.
+    probes::heap_threads::steady_proof();
+    probes::heap_threads::scale();
+
     // TASK-0330 P3: fresh pages touched by one thread, then by one per CPU — how the kernel's
     // fault path scales (a bench line, judged on the board).
     probes::fault_scale::run();
@@ -82,7 +106,7 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     // Phase C3 (SMP track): THE process workpool — deterministic parallel
     // compute with fence coordination; result must equal the sequential
     // reference (workers=1 ≡ workers=N contract, TASK-0276).
-    probes::soaks::workpool_proof();
+    probes::workpool::workpool_proof();
     crate::os_lite::probes::pinched::pinched_selftest();
 
     // logd handle is needed for crash-log verification inside this phase.
@@ -154,6 +178,28 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             emit_line(crate::markers::M_SELFTEST_CACHE_MAINTENANCE_REFUSED_OK)
         }
         _ => emit_line(crate::markers::M_SELFTEST_CACHE_MAINTENANCE_REFUSED_FAIL),
+    }
+
+    // TASK-0364 P4 (RFC-0124 §4, ADR-0105): a thread ends its PROCESS. One child's thread
+    // writes the lowest byte of its stack, says so, and writes the byte below — the guard page
+    // the kernel put there: reason=fault (tag 2), cause a store page fault (15); a guard that
+    // took the write lets the leader exit 7. Another child's thread calls `exit(42)` under a
+    // leader that yields for ever: the process ends with the thread's status (tag 1, its own
+    // exit with a status that is not 0).
+    const STORE_PAGE_FAULT: u8 = 15;
+    let overflow_pid =
+        services::execd::execd_spawn_image(&execd_client, "selftest-client", IMG_THREAD_OVERFLOW)?;
+    match services::execd::wait_for_pid_with_reason(&execd_client, overflow_pid) {
+        Some((_code, 2, STORE_PAGE_FAULT)) => {
+            emit_line(crate::markers::M_SELFTEST_THREAD_STACK_GUARD_OK)
+        }
+        _ => emit_line(crate::markers::M_SELFTEST_THREAD_STACK_GUARD_FAIL),
+    }
+    let exit_pid =
+        services::execd::execd_spawn_image(&execd_client, "selftest-client", IMG_THREAD_EXIT)?;
+    match services::execd::wait_for_pid_with_reason(&execd_client, exit_pid) {
+        Some((42, 1, _)) => emit_line(crate::markers::M_SELFTEST_THREAD_EXIT_ENDS_PROCESS_OK),
+        _ => emit_line(crate::markers::M_SELFTEST_THREAD_EXIT_ENDS_PROCESS_FAIL),
     }
 
     // TASK-0018: Minidump v1 proof. Spawn a deterministic non-zero exit (42), then
@@ -365,6 +411,9 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     Ok(())
 }
 
+/// The children a thread ends, in execd's table (`IMG_THREAD_OVERFLOW`, `IMG_THREAD_EXIT`).
+const IMG_THREAD_OVERFLOW: u8 = 9;
+const IMG_THREAD_EXIT: u8 = 10;
 /// The VMO holder image in execd's table (`IMG_VMO_HOLDER`).
 const IMG_VMO_HOLDER: u8 = 6;
 /// Holders spawned in a row.

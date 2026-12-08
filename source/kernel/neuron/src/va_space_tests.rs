@@ -402,6 +402,28 @@ fn test_reject_begin_unmap_of_what_is_not_one_unmappable_region() {
     assert_eq!(s.find(BASE).map(|r| r.unsettled), Some(false), "a refusal changes nothing");
 }
 
+/// RFC-0124 §4: a thread's stack is the kernel's — userspace neither unmaps nor forgets it, its
+/// lowest page is the guard, and only the kernel's release takes it down, once.
+#[test]
+fn test_reject_a_user_unmap_of_a_thread_stack() {
+    let mut s = space();
+    let stack = VaRegion { kind: RegionKind::Stack, vmo: 7, lazy: true, ..vmo(BASE, 5 * PAGE, 0) };
+    s.insert(stack).unwrap();
+    assert!(stack.guards(BASE) && stack.guards(BASE + PAGE - 1), "the lowest page");
+    assert!(!stack.guards(BASE + PAGE), "the stack above it is filled on touch");
+    assert!(!vmo(BASE, PAGE, 0).guards(BASE), "no other kind has a guard");
+    assert_eq!(s.begin_unmap(BASE, 5 * PAGE), Err(VaError::FixedRegion));
+    assert_eq!(s.remove_exact(BASE, 5 * PAGE), Err(VaError::FixedRegion));
+    assert_eq!(s.find_hole(PAGE, PAGE, 0), Some(BASE + 5 * PAGE), "the guard's va is taken");
+    assert_eq!(s.begin_stack_release(BASE, 4 * PAGE), Err(VaError::NotFound));
+    assert_eq!(s.begin_stack_release(BASE, 5 * PAGE).map(|r| r.vmo), Ok(7));
+    assert_eq!(s.begin_stack_release(BASE, 5 * PAGE), Err(VaError::NotFound), "once");
+    assert_eq!(s.remove_exact(BASE, 5 * PAGE).map(|r| r.vmo), Ok(7));
+    // The release is a stack's alone.
+    s.insert(VaRegion { vmo: 8, lazy: true, ..vmo(BASE, PAGE, 0) }).unwrap();
+    assert_eq!(s.begin_stack_release(BASE, PAGE), Err(VaError::NotFound));
+}
+
 /// ⑧ The invariant's negative test: a caller-chosen (fixed) VA inside the
 /// managed window is refused — that is what keeps the hole-finder sound
 /// without ever consulting the page table.

@@ -4,7 +4,7 @@
 //! The band entry's host model (TASK-0367 P2), run under miri as well: the real `Job` (cursor,
 //! claims, band slices, the erased painter) and the real `drive`, with crews that inject the
 //! interleavings — claims a worker makes before the caller starts and paints only in the join,
-//! start refusals of every kind, a dead canary — and a crew of real threads.
+//! start refusals of every kind — and a crew of real threads.
 
 use super::*;
 use std::cell::{Cell, RefCell};
@@ -66,7 +66,6 @@ struct Scripted<'j> {
     /// The join paints the claims it holds (`false`: a join that returns early — the broken
     /// entry the oracle must catch).
     finish: bool,
-    intact: bool,
     held: RefCell<Vec<Claim>>,
     started: Cell<bool>,
     worker_bands: Cell<usize>,
@@ -81,7 +80,6 @@ impl<'j> Scripted<'j> {
             early: 0,
             defer: false,
             finish: true,
-            intact: true,
             held: RefCell::new(Vec::new()),
             started: Cell::new(false),
             worker_bands: Cell::new(0),
@@ -112,7 +110,7 @@ impl Crew for Scripted<'_> {
         Ok(self.workers)
     }
 
-    fn join(&self) -> Intact {
+    fn join(&self) {
         if self.finish {
             for claim in self.held.borrow_mut().drain(..).rev() {
                 self.job.paint(claim);
@@ -123,7 +121,6 @@ impl Crew for Scripted<'_> {
                 self.worker_bands.set(self.worker_bands.get() + self.job.take());
             }
         }
-        Intact(self.intact)
     }
 }
 
@@ -148,27 +145,15 @@ impl Crew for Threads<'_, '_> {
         Ok(self.workers)
     }
 
-    fn join(&self) -> Intact {
+    fn join(&self) {
         while self.done.load(Ordering::Acquire) < self.workers {
             std::thread::yield_now();
         }
-        Intact(true)
     }
 }
 
 /// The pass lengths the model cuts: one row, short passes, a partial last row, tall passes.
 const LENS: [usize; 6] = [STRIDE, 7 * STRIDE, 8 * STRIDE + 5, 9 * STRIDE, 33 * STRIDE, 70 * STRIDE];
-
-fn retryable(r: Result<usize, PoolError>) -> bool {
-    matches!(
-        r,
-        Err(PoolError::Busy
-            | PoolError::Poisoned
-            | PoolError::NotReady
-            | PoolError::Abi
-            | PoolError::Timeout)
-    )
-}
 
 #[test]
 fn bands_shape_holds_its_bounds() {
@@ -229,7 +214,7 @@ fn test_reject_a_band_taken_twice() {
                         let crew = Scripted { early, defer, ..Scripted::new(&job, workers) };
                         let got = drive(&job, &crew);
                         let at = format!("len={len} ask={ask} workers={workers} early={early}");
-                        assert!(got.is_ok(), "{at}: {got:?}");
+                        assert!(got <= workers + 1, "{at}: {got} painters");
                         assert!(rec.once(), "{at}: a row painted twice or skipped");
                         assert!(is_golden(&rows), "{at}: bytes");
                     }
@@ -251,7 +236,7 @@ fn test_reject_returning_before_every_taken_band_is_done() {
             let erased = Erased { ctx: &rec, f: paint };
             let job = Job::new(&mut rows, STRIDE, 8, &erased);
             let crew = Scripted { early: 1, defer: true, ..Scripted::new(&job, workers) };
-            assert!(drive(&job, &crew).is_ok());
+            let _painters = drive(&job, &crew);
             assert!(rec.once(), "len={len} workers={workers}: returned before a held band");
             assert!(is_golden(&rows));
         }
@@ -261,7 +246,7 @@ fn test_reject_returning_before_every_taken_band_is_done() {
     let erased = Erased { ctx: &rec, f: paint };
     let job = Job::new(&mut rows, STRIDE, 8, &erased);
     let broken = Scripted { early: 2, defer: true, finish: false, ..Scripted::new(&job, 3) };
-    assert!(drive(&job, &broken).is_ok());
+    let _painters = drive(&job, &broken);
     assert!(!rec.once(), "a join that returns early leaves held bands unpainted");
 
     // Real threads that yield between rows: at the return every row is painted.
@@ -279,22 +264,22 @@ fn test_reject_returning_before_every_taken_band_is_done() {
             assert_eq!(done.load(Ordering::Acquire), workers);
             got
         });
-        assert_eq!(got, Ok(workers + 1));
+        assert_eq!(got, workers + 1);
         assert!(rec.once(), "{workers} workers");
         assert!(is_golden(&rows));
     }
 }
 
 /// A start refused for any reason publishes nothing: the caller paints every band and the call
-/// is `Ok(1)`. After a start the outcome is `Ok(painters)` or — a dead canary, the bands complete
-/// and never repainted — `Err(StackOverflow)`; never an error that invites painting again.
+/// is 1. After a start the outcome is the painters' count; the call has no error, so nothing
+/// ever invites painting a band again.
 #[test]
-fn test_reject_a_retryable_err_after_a_band_was_taken() {
+fn test_reject_a_repaint_after_a_refused_or_a_started_job() {
     let refusals = [
         PoolError::Busy,
         PoolError::Poisoned,
         PoolError::NotReady,
-        PoolError::Abi,
+        PoolError::Spawn,
         PoolError::Timeout,
         PoolError::AlreadyInitialized,
     ];
@@ -307,27 +292,23 @@ fn test_reject_a_retryable_err_after_a_band_was_taken() {
             let job = Job::new(&mut rows, STRIDE, 8, &erased);
             let crew = Scripted { refuse: Some(refuse), early: 3, ..Scripted::new(&job, 4) };
             let got = drive(&job, &crew);
-            assert_eq!(got, Ok(if bands == 0 { 0 } else { 1 }), "{refuse:?}");
+            assert_eq!(got, if bands == 0 { 0 } else { 1 }, "{refuse:?}");
             assert_eq!(crew.worker_bands.get(), 0, "{refuse:?}: a worker painted after a refusal");
             assert!(rec.once(), "{refuse:?}");
             assert!(is_golden(&rows));
         }
-        for intact in [true, false] {
-            for early in [0usize, 1, 3] {
-                let rec = Rec::new(len, false);
-                let mut rows = vec![0u8; len];
-                let erased = Erased { ctx: &rec, f: paint };
-                let job = Job::new(&mut rows, STRIDE, 8, &erased);
-                let crew = Scripted { intact, early, defer: true, ..Scripted::new(&job, 3) };
-                let got = drive(&job, &crew);
-                assert!(!retryable(got), "len={len}: {got:?} after bands were taken");
-                match (bands, intact) {
-                    (0 | 1, _) => assert!(got.is_ok() && !crew.started.get()),
-                    (_, true) => assert_eq!(got, Ok(4)),
-                    (_, false) => assert_eq!(got, Err(PoolError::StackOverflow)),
-                }
-                assert!(rec.once(), "len={len} intact={intact}: never a repaint");
+        for early in [0usize, 1, 3] {
+            let rec = Rec::new(len, false);
+            let mut rows = vec![0u8; len];
+            let erased = Erased { ctx: &rec, f: paint };
+            let job = Job::new(&mut rows, STRIDE, 8, &erased);
+            let crew = Scripted { early, defer: true, ..Scripted::new(&job, 3) };
+            let got = drive(&job, &crew);
+            match bands {
+                0 | 1 => assert!(got == bands && !crew.started.get()),
+                _ => assert_eq!(got, 4),
             }
+            assert!(rec.once(), "len={len} early={early}: never a repaint");
         }
     }
 }
@@ -338,7 +319,7 @@ fn bands_paint_inline_without_the_pool() {
     let len = 70 * STRIDE + 3;
     let rec = Rec::new(len, false);
     let mut rows = vec![0u8; len];
-    assert_eq!(paint_bands(&mut rows, STRIDE, 8, &rec, paint), Ok(1));
+    assert_eq!(paint_bands(&mut rows, STRIDE, 8, &rec, paint), 1);
     assert!(rec.once() && is_golden(&rows));
-    assert_eq!(paint_bands(&mut [], STRIDE, 8, &rec, paint), Ok(0));
+    assert_eq!(paint_bands(&mut [], STRIDE, 8, &rec, paint), 0);
 }

@@ -32,7 +32,8 @@ const PAGE_IN_FAULT: u8 = 0xF2;
 
 /// The pressure sink's holder — the pager (ADR-0086/0088) — or `EPERM`.
 fn pager(ctx: &Context<'_>) -> SysResult<()> {
-    if crate::mm::pressure_endpoint::holder() == Some(ctx.tasks.current_pid()) {
+    // The sink is a process's (ADR-0105): any of its threads is the pager.
+    if crate::mm::pressure_endpoint::holder() == Some(ctx.tasks.current_process()) {
         Ok(())
     } else {
         Err(Error::Capability(CapError::PermissionDenied))
@@ -77,7 +78,8 @@ pub(super) fn sys_swap_export(ctx: &mut Context<'_>, args: &Args) -> SysResult<u
     if from_va % PAGE_SIZE != 0 || buf_len < wire::EXPORT_MIN_BUF {
         return Err(AddressSpaceError::InvalidArgs.into());
     }
-    if pid == ctx.tasks.current_pid() {
+    let own = ctx.tasks.current_process();
+    if ctx.tasks.task(pid).is_some_and(|task| task.process_pid() == own) {
         return Err(Error::InvalidTarget);
     }
     ensure_user_range(ctx, buf_ptr, buf_len, UserAccess::Write)?;
@@ -168,10 +170,12 @@ pub(super) fn sys_swap_page_in(ctx: &mut Context<'_>, args: &Args) -> SysResult<
     }
 }
 
-/// Kill every thread parked on `token`: its page cannot come back. Answers how many.
+/// Kill the process of every thread parked on `token`: its page cannot come back, and a
+/// process does not run on without one of its threads (ADR-0105). Answers how many parked.
 fn kill_parked(ctx: &mut Context<'_>, token: u64) -> usize {
     let parked = crate::mm::swap::parked_on(ctx.tasks, token);
-    for &pid in &parked {
+    for &thread in &parked {
+        let Some(pid) = ctx.tasks.task(thread).map(|task| task.process_pid()) else { continue };
         let tables = ExitTables {
             hart_timers: ctx.hart_timers,
             waitsets: ctx.waitsets,

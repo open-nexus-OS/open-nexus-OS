@@ -65,6 +65,23 @@ pub fn lend(caller: TaskId, server: TaskId) {
     }
 }
 
+/// `waiter` is about to wait on a word whose lock `owner` holds (RFC-0124 §3): the owner runs
+/// with the waiter's time right until the waiter is woken — [`lend`], with its refusals. A
+/// call's server is about to be woken and is placed by the loan then; a lock's owner runs or
+/// is queued somewhere already, so its entry takes the right at once, wherever it is (as a bind
+/// does). Whether the owner borrows from the waiter now.
+pub fn lend_to_owner(waiter: TaskId, owner: TaskId) -> bool {
+    lend(waiter, owner);
+    let lent = record::get(owner).is_some_and(|rec| rec.loan().lender() == waiter.as_raw());
+    if lent {
+        let snapshot = reserve::arrive(owner.as_raw(), ready::now_ticks());
+        for cpu in 0..RUN_QUEUES.len() {
+            let _ = meter::metered(cpu, |q| q.set_res(owner.as_raw(), snapshot));
+        }
+    }
+    lent
+}
+
 /// `lender` runs again — it was woken, its call returned, its reservation changes or it exits:
 /// what it lent is its own again, and what its borrower lent on with it.
 pub fn take_back(lender: TaskId) {

@@ -31,6 +31,7 @@ mod bench;
 mod plumbing;
 mod security;
 mod soak;
+mod threads;
 
 pub(crate) use bench::{
     ipc_bench_probe, ipc_call_bench_probe, ipc_call_budget_probe, BenchResult, CallBudget,
@@ -42,3 +43,4 @@ pub(crate) use security::{
     reply_recv_probe, sender_pid_probe, sender_service_id_probe,
 };
 pub(crate) use soak::ipc_soak_probe;
+pub(crate) use threads::thread_caps_shared_probe;

@@ -44,7 +44,7 @@ mod process;
 mod view;
 
 pub use process::{Caps, Estate, Life, Process};
-pub use view::{born, held, note_released};
+pub use view::{born, held, leave_word, note_released, Words, WORDS};
 
 /// Records a block holds.
 const BLOCK: usize = 64;
@@ -80,6 +80,8 @@ pub struct Record {
     /// A time right on loan: the one it runs with while it serves a call, the task it lent its
     /// own to (`sched::loan`).
     loan: Loan,
+    /// Its place among the waiters of a word (RFC-0124 §2; `view::WORDS`).
+    word: crate::futex::Node,
     /// Its home CPU — where a wake starts looking for a hart — and the CPUs it may run on (B,
     /// TASK-0042, RFC-0118; bit N = logical CPU N). Words, not the thread lock's content: a
     /// thief reads them under a victim's queue lock, which ranks above the thread lock.
@@ -96,6 +98,9 @@ pub struct Record {
     pending: Orders,
     /// The pid is a task's (`view::is_born`): a lookup's whole question. Set once, at the birth.
     born: AtomicBool,
+    /// The process it is a task of (ADR-0105): its leader's pid — its own, unless it is a
+    /// thread. Written once, in its birth, before `born`; read with no lock (`view`).
+    process_pid: AtomicU32,
     /// Written before the task runs, read by the hart that runs it: its trap domain, and its
     /// guard pages for a fault report (0: none).
     trap_domain: AtomicUsize,
@@ -218,12 +223,14 @@ impl Record {
             shares: AtomicU32::new(100),
             reservation: AtomicU64::new(0),
             loan: Loan::new(),
+            word: crate::futex::Node::new(),
             home: AtomicU32::new(0),
             affinity: AtomicU64::new(0),
             service_id: AtomicU64::new(0),
             received_ns: AtomicU64::new(0),
             pending: Orders::new(),
             born: AtomicBool::new(false),
+            process_pid: AtomicU32::new(0),
             trap_domain: AtomicUsize::new(0),
             stack_guard: AtomicUsize::new(0),
             info_guard: AtomicUsize::new(0),
@@ -340,6 +347,11 @@ impl Record {
     /// Its part in a loan of a time right.
     pub fn loan(&self) -> &Loan {
         &self.loan
+    }
+
+    /// Its place among the waiters of a word.
+    pub fn word(&self) -> &crate::futex::Node {
+        &self.word
     }
 
     /// The task now owns space `view` (the manager's `attach`, in the space's lock).
@@ -547,7 +559,15 @@ impl From<NoRecord> for crate::task::SpawnError {
 /// (a pid given back is claimed again by its next spawn): free, holding `frame`.
 pub fn claim(pid: Pid, frame: TrapFrame) -> Result<&'static Record, NoRecord> {
     let block = pid.as_index() / BLOCK;
-    let slot = BLOCKS_AT.get(block).ok_or(NoRecord)?;
+    let Some(slot) = BLOCKS_AT.get(block) else {
+        // A pid is one task's for the life of the kernel, a thread's as much as a process's:
+        // the directory's size is the number of spawns a boot has. Said once, by name.
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            log_error!(target: "task", "KINIT: task records spent (spawns={})", BLOCKS * BLOCK);
+        }
+        return Err(NoRecord);
+    };
     if block != 0 && slot.load(Ordering::Acquire).is_null() {
         let mut fresh = alloc::vec::Vec::new();
         fresh.try_reserve_exact(BLOCK).map_err(|_| NoRecord)?;

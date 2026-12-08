@@ -61,6 +61,13 @@ pub enum BlockReason {
     PageIn {
         token: u64,
     },
+    /// Blocked in `futex_wait` on the word at `addr` of its own address space (RFC-0124 §2):
+    /// linked among the word's waiters through its record (`sched::record::WORDS`). A wake
+    /// through the word takes it out and marks it; the deadline takes it out unmarked.
+    Futex {
+        addr: usize,
+        deadline_ns: u64,
+    },
 }
 
 impl BlockReason {
@@ -70,7 +77,8 @@ impl BlockReason {
             Self::IpcRecv { deadline_ns, .. }
             | Self::IpcSend { deadline_ns, .. }
             | Self::Waitset { deadline_ns, .. }
-            | Self::Fence { deadline_ns, .. } => Some(deadline_ns),
+            | Self::Fence { deadline_ns, .. }
+            | Self::Futex { deadline_ns, .. } => Some(deadline_ns),
             Self::WaitChild { .. } | Self::IpcCall { .. } | Self::PageIn { .. } => None,
         }
     }

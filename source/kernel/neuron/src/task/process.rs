@@ -81,10 +81,18 @@ pub(super) fn note_frozen_ran(pid: Pid) {
 }
 
 impl TaskTable {
-    /// Whether `pid` is a live child of `parent` (the authority check of every process order).
+    /// Whether `pid` is a live child of the process `parent` — a child process, or a thread of
+    /// `parent` itself (ADR-0105: the process is the parent of both).
     pub fn is_live_child_of(&self, pid: Pid, parent: Pid) -> bool {
         pid != parent
             && self.task(pid).is_some_and(|t| t.process().life.authority(parent.as_raw()).is_ok())
+    }
+
+    /// Whether `pid` is a live child PROCESS of the process `parent` (the authority check of
+    /// every process order): an order names a process, never a thread of the caller's own —
+    /// which would freeze, squeeze or end the process that asks.
+    pub fn is_live_child_process_of(&self, pid: Pid, parent: Pid) -> bool {
+        self.task(pid).is_some_and(|t| t.process_pid() == pid) && self.is_live_child_of(pid, parent)
     }
 
     /// Whether every live task of `pid`'s process is frozen and off every hart — parked, so a
@@ -100,20 +108,16 @@ impl TaskTable {
 
     /// Whether a capability to the VMO `id` is held outside `pid`'s process — by another task,
     /// or travelling in a message: its memory is then not that process's alone (ADR-0087). The
-    /// object counts every capability held to it (RFC-0102); what the process's own tables
-    /// hold — each in its turn — is its own.
+    /// object counts every capability held to it (RFC-0102); what the process's one table
+    /// holds (ADR-0105) is its own.
     pub fn vmo_named_outside(&self, pid: Pid, id: u32) -> bool {
-        let own: usize = self
-            .process_of(pid)
-            .into_iter()
-            .filter_map(|pid| self.caps_of(pid).map(|caps| caps.vmo_ref_count(id)))
-            .sum();
+        let own = self.caps_of(pid).map_or(0, |caps| caps.vmo_ref_count(id));
         crate::mm::vmo::held(id) > own
     }
 
     /// The leader of the process `pid` is a task of: itself, unless it is a thread.
     fn leader_of(&self, pid: Pid) -> Option<(Pid, &'static Record)> {
-        let leader = self.task(pid)?.leader().unwrap_or(pid);
+        let leader = self.task(pid)?.process_pid();
         Some((leader, self.task(leader)?))
     }
 
@@ -133,11 +137,25 @@ impl TaskTable {
     }
 
     /// Says whether `pid`'s process is frozen: the flag a thread that joins from now on reads
-    /// in its leader's hold. A dying leader refuses it — its threads are killed.
-    fn set_process_frozen(&self, pid: Pid, frozen: bool) {
-        if let Some((_, leader)) = self.leader_of(pid) {
-            let _ = leader.process().life.set_frozen(frozen);
+    /// in its leader's hold — and, in that hold, the mark on the process's receive endpoints
+    /// (a send that would park on a frozen one is refused): once, a process has one table
+    /// (ADR-0105). Refused — nothing is marked — for a process that is not `by`'s live child
+    /// in this hold, and by a dying leader: its threads are killed.
+    fn set_process_frozen(
+        &self,
+        pid: Pid,
+        frozen: bool,
+        by: Pid,
+        router: &crate::ipc::Router,
+    ) -> bool {
+        let Some((_, leader)) = self.leader_of(pid) else { return false };
+        let mut held = leader.process();
+        if held.life.authority(by.as_raw()).and_then(|()| held.life.set_frozen(frozen)).is_err() {
+            return false;
         }
+        let recv = crate::cap::Rights::RECV;
+        held.caps.each_endpoint_with(recv, |id| router.set_endpoint_frozen(id, frozen));
+        true
     }
 
     /// Leaves an order for a task running on another hart — and wakes it: a task that is
@@ -191,30 +209,32 @@ impl TaskTable {
         None
     }
 
-    /// Freezes the process `target` belongs to: the leader and every thread. A task running on
-    /// another hart gets a `Pending::Freeze` and a resched IPI. The receive endpoints of every
-    /// member are marked frozen in `router` (a send that would park on them is refused).
+    /// Freezes the process `target` — a live child of the process `by` — leads: the leader and
+    /// every thread. A task running on another hart gets a `Pending::Freeze` and a resched IPI.
+    /// The process's receive endpoints are marked frozen in `router` (a send that would park
+    /// on them is refused).
     pub fn freeze_process(
         &mut self,
         target: Pid,
+        by: Pid,
         scheduler: &mut Scheduler,
         router: &crate::ipc::Router,
     ) -> FreezeOutcome {
         let mut out = FreezeOutcome::default();
         let Some((leader, _)) = self.leader_of(target) else { return out };
-        self.set_process_frozen(target, true);
+        if !self.set_process_frozen(target, true, by, router) {
+            return out;
+        }
         for pid in self.process_of(target) {
             let Some(task) = self.task(pid) else { continue };
             // One hold of the task's process lock, its thread's under it: still this process's
-            // task, its receive endpoints marked, and — no hart runs it — parked for good: out
-            // of every run queue, a block it holds kept (its wake only ends it).
+            // task, and — no hart runs it — parked for good: out of every run queue, a block
+            // it holds kept (its wake only ends it).
             let running = {
                 let mut held = task.process();
                 if !member(&held, pid, leader) || task.pending() == Some(Pending::Kill) {
                     continue;
                 }
-                let recv = crate::cap::Rights::RECV;
-                held.caps.each_endpoint_with(recv, |id| router.set_endpoint_frozen(id, true));
                 if task.is_frozen() {
                     continue;
                 }
@@ -267,29 +287,32 @@ impl TaskTable {
         true
     }
 
-    /// Thaws the process `target` belongs to: the leader and every thread, their receive
-    /// endpoints unmarked. Returns how many tasks were resumed.
+    /// Thaws the process `target` — a live child of the process `by` — leads: the leader and
+    /// every thread, the process's receive endpoints unmarked. Returns how many tasks were
+    /// resumed.
     pub fn thaw_process(
         &mut self,
         target: Pid,
+        by: Pid,
         scheduler: &mut Scheduler,
         router: &crate::ipc::Router,
     ) -> Result<usize, ResumeOutcome> {
         // A thread of the caller's own process is started, alone: whether that process is
         // frozen is its parent's to say, never one of its own threads'.
-        let by = self.current_pid();
-        if self.task(target).is_some_and(|task| task.leader().is_some()) {
-            return match self.resume_task(target, Start::Thread { by }, scheduler, router) {
+        if self.task(target).is_some_and(|task| task.process_pid() != target) {
+            return match self.resume_task(target, Start::Thread { by }, scheduler) {
                 ResumeOutcome::Resumed => Ok(1),
                 refused => Err(refused),
             };
         }
-        self.set_process_frozen(target, false);
+        if !self.set_process_frozen(target, false, by, router) {
+            return Err(ResumeOutcome::TaskNotFound);
+        }
         let mut resumed = 0usize;
         for pid in self.process_of(target) {
             let start =
                 if pid == target { Start::Child { by } } else { Start::Member { of: target } };
-            match self.resume_task(pid, start, scheduler, router) {
+            match self.resume_task(pid, start, scheduler) {
                 ResumeOutcome::Resumed => resumed += 1,
                 ResumeOutcome::NotSuspended | ResumeOutcome::TaskNotFound => {}
                 ResumeOutcome::EnqueueRejected => return Err(ResumeOutcome::EnqueueRejected),
@@ -309,7 +332,6 @@ impl TaskTable {
         pid: Pid,
         start: Start,
         scheduler: &mut Scheduler,
-        router: &crate::ipc::Router,
     ) -> ResumeOutcome {
         let Some(rec) = self.task(pid) else {
             return ResumeOutcome::TaskNotFound;
@@ -327,13 +349,10 @@ impl TaskTable {
         if !owned {
             return ResumeOutcome::TaskNotFound;
         }
-        if thaws {
-            let recv = crate::cap::Rights::RECV;
-            held.caps.each_endpoint_with(recv, |id| router.set_endpoint_frozen(id, false));
-            // One AMO: a freeze alone is withdrawn; a kill left beside it stays.
-            if rec.orders().withdraw_freeze() {
-                return ResumeOutcome::Resumed;
-            }
+        // One AMO: a freeze alone is withdrawn; a kill left beside it stays. (The process's
+        // endpoints were unmarked by the thaw that reaches this member, `set_process_frozen`.)
+        if thaws && rec.orders().withdraw_freeze() {
+            return ResumeOutcome::Resumed;
         }
         let frozen_at = held.life.estate.frozen_at;
         // One hold of the thread lock (ADR-0102): thawed, and either still waiting — its wake

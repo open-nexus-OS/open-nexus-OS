@@ -164,6 +164,10 @@ still paints from.
 - A frame that **fails** is abandoned, never kept: the scope ends with `complete()` only
   when the frame is built, and a scope dropped on an early return discards its generation,
   so the frame on screen (the last one that completed) is never the one reset.
+- A scope belongs to the **thread that opened it**: only the UI thread's allocations are
+  placed in its generation. A pool worker that allocates while a frame is built gets the
+  ordinary heap — arena memory would be reset under it two frames later
+  ([../../services/runtime.md](../../services/runtime.md)).
 
 **The program is read per operation.** capnp's traversal budget belongs to a reader and
 only counts down, so the runtime keeps the checked bytes (`Program`) and reads them through
@@ -174,7 +178,8 @@ answered every later read `Malformed` (TASK-0344).
 **Durable state frees.** What the arena cannot hold — store values, the dispatch queue,
 anything that outlives a frame — lives on the service heap, which frees by size class
 (every service, ADR-0065): eight classes from 16 to 2048 bytes, LIFO reuse, O(1), no
-coalescing, so a session's working set is bounded by its peak per class. Blocks above the
+coalescing, so a session's working set is bounded by its peak per class; each thread keeps a
+small magazine per class, so allocating and freeing take no lock. Blocks above the
 largest class return to a bounded large list (first fit, neighbours merged). Each service's
 heap is one 64 MiB region the kernel maps lazily (ADR-0077): a page costs the pool only once
 touched.

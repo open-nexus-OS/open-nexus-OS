@@ -4,7 +4,9 @@
 //! CONTEXT: the sched syscall's time-right operation (RFC-0120 §Syscall surface, TASK-0363 P3):
 //! `(TIME_RIGHT_OP, op, a, b, c, d)` — claim the root (init, once), read what a right holds,
 //! derive a subset into a new slot (with a grain: the smallest part ever taken from it, what
-//! bounds the slots an untrusted holder can fill), bind a share of it to a task, unbind, revoke.
+//! bounds the slots an untrusted holder can fill), bind a share of it to a task, unbind, revoke,
+//! and watch: name the endpoint that hears, once per episode, that a reservation under the
+//! right spent its budget (TASK-0365 P4; `usize::MAX` for the slot ends the watch).
 //! A right is handed to a child as its capability (`cap_rules::manage_travels`). Authority is
 //! the `TimeRight` capability in the caller's table with `MANAGE` (its payload is a generation-
 //! checked id: a copy outliving a revoke names nothing); binding another task's reservation
@@ -126,6 +128,22 @@ fn run(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
         }
         TimeRightOp::Revoke => {
             reserve::revoke(right_at(ctx, a)?).map_err(refused)?;
+            Ok(0)
+        }
+        TimeRightOp::Watch => {
+            let right = right_at(ctx, a)?;
+            if b == usize::MAX {
+                reserve::watch(right, None).map_err(refused)?;
+                return Ok(0);
+            }
+            // The watch holds the endpoint the capability named, judged and held in one look
+            // at the slot (`cap::PinnedEndpoint`), as the pressure sink's bind does.
+            let endpoint = ctx.tasks.current_caps_mut().pin_endpoint(b, Rights::SEND)?;
+            reserve::watch(right, Some(endpoint.id())).map_err(refused)?;
+            // A dead endpoint would hold the watch with nobody to end it: its death did.
+            if !super::ipc_reclaim::stored(ctx.router, ctx.waitsets, ctx.hart_timers, &endpoint) {
+                return Err(Error::Capability(CapError::PermissionDenied));
+            }
             Ok(0)
         }
     }

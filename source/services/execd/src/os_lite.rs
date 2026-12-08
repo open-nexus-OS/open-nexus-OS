@@ -40,7 +40,7 @@ mod lifecycle;
 mod reaper;
 mod recv_wake_probe;
 pub(crate) use images::{IMG_APPHOST, IMG_HELLO};
-use images::{IMG_CACHE, IMG_EXIT0, IMG_EXIT42, IMG_FAULT, IMG_STORM, IMG_VMO_HOLDER};
+use images::{IMG_EXIT42, IMG_STORM};
 use reaper::{Death, Reaper};
 use recv_wake_probe::run_recv_wake_probe;
 
@@ -321,19 +321,6 @@ impl State {
         self.children.push(TrackedChild::new(pid, image_id, sid));
     }
 
-    fn child_name(image_id: u8) -> &'static str {
-        match image_id {
-            IMG_HELLO => "demo.hello",
-            IMG_EXIT0 => "demo.exit0",
-            IMG_APPHOST => "app.probe",
-            IMG_EXIT42 => "demo.minidump",
-            IMG_FAULT => "demo.fault",
-            IMG_VMO_HOLDER => "demo.vmo-holder",
-            IMG_CACHE => "demo.cache",
-            _ => "unknown",
-        }
-    }
-
     /// The image a tracked child runs (an app child's death is the lifecycle authority's).
     fn image_of(&self, pid: u32) -> Option<u8> {
         self.children.iter().find(|c| c.pid == pid).map(|c| c.image_id)
@@ -375,7 +362,7 @@ impl State {
         }
         let crashed = matches!(reason, ExitReason::Fault { .. } | ExitReason::Killed) || code != 0;
         if crashed {
-            let name = image_id.map(State::child_name).unwrap_or("unknown");
+            let name = image_id.map(images::child_name).unwrap_or("unknown");
             // For minidump-managed payloads, crash publication is deferred to
             // OP_REPORT_EXIT so dump metadata can be validated before markers.
             if name != "demo.minidump" {
@@ -729,7 +716,7 @@ fn handle_frame(state: &mut State, sender_service_id: u64, frame: &[u8]) -> Vec<
         let image_id = state.children.iter().find(|c| c.pid == pid).map(|c| c.image_id);
         if let Some(img) = image_id {
             if code != 0 {
-                let name = State::child_name(img);
+                let name = images::child_name(img);
                 // ADR-0056 reason as recorded at reap time (voluntary
                 // non-zero exits report as "error" when unobserved).
                 let reason_label = state

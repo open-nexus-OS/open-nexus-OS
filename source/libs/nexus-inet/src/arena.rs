@@ -6,7 +6,8 @@
 //! writes ports whose previous peer it just consumed — disjoint by protocol;
 //! atomics make that data-race-free by construction, no unsafe). The free
 //! list recycles (bump-only would exhaust under net reduction, which frees
-//! as much as it allocates) and sits behind a spin lock (TASK-0277).
+//! as much as it allocates) and sits behind the process's `Mutex` (TASK-0277;
+//! a lock that sleeps since TASK-0366).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -16,7 +17,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
 
-use nexus_sync::SpinLock;
+use nexus_sync::Mutex;
 
 /// Packed port reference: `node_index * 8 + slot`. Slot 0 is the principal
 /// port; slots 1..=2 are auxiliary.
@@ -112,10 +113,10 @@ impl Node {
 }
 
 /// The bounded net store. Shared by reference across workers: all node state
-/// is atomic, the free list is spin-locked.
+/// is atomic, the free list is behind a `Mutex`.
 pub struct Arena {
     nodes: Vec<Node>,
-    free: SpinLock<Vec<u32>>,
+    free: Mutex<Vec<u32>>,
 }
 
 impl Arena {
@@ -129,7 +130,7 @@ impl Arena {
             // Pop order = ascending indices (deterministic single-thread builds).
             free.push((capacity - 1 - i) as u32);
         }
-        Self { nodes, free: SpinLock::new(free) }
+        Self { nodes, free: Mutex::new(free) }
     }
 
     /// Allocate a node of `kind` (ports NIL). Bounded: `ArenaExhausted` when

@@ -31,6 +31,8 @@ struct Left {
     /// The objects the task named at its exit; its release adds the ones its space maps.
     orphans: Vec<u32>,
     threads_taken: u8,
+    /// A thread's stack in its process's space (RFC-0124 §4): given back before the detach.
+    stack: Option<(usize, usize)>,
 }
 
 impl Left {
@@ -42,6 +44,7 @@ impl Left {
             space: estate.space.take(),
             orphans: core::mem::take(&mut estate.orphan_vmos),
             threads_taken: estate.threads_taken,
+            stack: estate.stack.take(),
             caps: core::mem::replace(&mut held.caps, CapTable::empty()),
         }
     }
@@ -52,13 +55,14 @@ impl TaskTable {
     /// wait's two steps: it prepared before it scanned its children, so a zombie published
     /// after its scan finds the wait here (ADR-0102). A wake that meets another wait of the
     /// parent's is one it looks again after.
+    ///
+    /// ADR-0105: the parent is a process — whichever of its threads waits is woken.
     pub fn wake_parent_waiter(&mut self, parent: Pid, child: Pid, scheduler: &mut Scheduler) {
-        let Some(parent_task) = self.task(parent) else {
-            return;
-        };
-        if let Some(BlockReason::WaitChild { target }) = parent_task.wait_reason() {
+        for waiter in self.process_of(parent) {
+            let Some(task) = self.task(waiter) else { continue };
+            let Some(BlockReason::WaitChild { target }) = task.wait_reason() else { continue };
             if target.is_none() || target == Some(child) {
-                match self.wake(parent, scheduler) {
+                match self.wake(waiter, scheduler) {
                     WakeOutcome::Woken
                     | WakeOutcome::WokenNoopSelftest
                     | WakeOutcome::TaskNotBlocked
@@ -91,13 +95,20 @@ impl TaskTable {
         }
     }
 
-    /// Attempts to reap a zombie child belonging to the current task.
+    /// Attempts to reap a zombie child of the current task's process (ADR-0105): a child
+    /// process, or a thread of the process itself — the join. Any thread of the process reaps;
+    /// a thread of another process is nobody's child here (`NoSuchPid`).
     pub fn reap_child(
         &mut self,
         target: Option<Pid>,
         address_spaces: &AddressSpaceManager,
     ) -> Result<(Pid, i32, ExitReason), WaitError> {
-        let parent = self.current_pid();
+        let me = self.current_pid();
+        let parent = self.current_task().process_pid();
+        // A thread that waits for itself would wait for good.
+        if target == Some(me) {
+            return Err(WaitError::InvalidTarget);
+        }
         // The list in one hold of the parent's lock, each child in one of its own: the parent's
         // hold does not grow with its children (execd's are the open windows). The reap below
         // reads the pick again in the parent's hold and the child's.
@@ -170,10 +181,16 @@ impl TaskTable {
     /// siblings; `detach` releases this task's reference and `destroy` answers `InUse` while a
     /// co-owner lives — not an error, the space goes with the last owner.
     fn release(&self, pid: Pid, rec: &Record, left: Left, address_spaces: &AddressSpaceManager) {
-        let Left { caps, space, mut orphans, threads_taken } = left;
+        let Left { caps, space, mut orphans, threads_taken, stack } = left;
         drop(caps);
         record::note_released();
         *rec.frame_mut() = TrapFrame::default();
+        // A thread's stack goes with the thread, not with the process: a process that starts
+        // and joins threads all day holds the stacks of the living ones (RFC-0124 §4). In a
+        // space this task is the last owner of, the destroy below takes it like every region.
+        if let Some((space, stack)) = space.zip(stack) {
+            super::thread::release_stack(address_spaces, space, stack);
+        }
         // The objects the task named at its exit and the ones its space maps — freed below once
         // the space is gone, unless another table names them or another space still maps them.
         let mut freed = false;

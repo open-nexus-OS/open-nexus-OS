@@ -79,6 +79,16 @@ pub fn begin_unmap(space: &mut AddressSpace, va: usize, len: usize) -> Result<Va
     space.regions_mut().0.begin_unmap(va, len)
 }
 
+/// Marks the thread stack `(va, len)` as unsettled for the kernel's release of it
+/// (`VaSpace::begin_stack_release`).
+pub fn begin_stack_release(
+    space: &mut AddressSpace,
+    va: usize,
+    len: usize,
+) -> Result<VaRegion, VaError> {
+    space.regions_mut().0.begin_stack_release(va, len)
+}
+
 /// The region `(va, len)` a map recorded unsettled has all its leaves (`VaSpace::settle`).
 pub fn settle(space: &mut AddressSpace, va: usize, len: usize) -> Result<(), VaError> {
     space.regions_mut().0.settle(va, len)

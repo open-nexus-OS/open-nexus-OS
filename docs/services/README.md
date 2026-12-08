@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services, source/libs/nexus-service-entry, source/libs/nexus-service-topology, source/libs/nexus-wire, config/service-layout.allow]
 contracts: [ADR-0017, ADR-0051, RFC-0005, RFC-0040, RFC-0003]
-verified: 2026-12-07
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -17,7 +17,7 @@ verified: 2026-12-07
 > **Owns** — the conventions for `source/services/<name>d/`; entry, topology and wire crates in `source/libs/`
 > **Contracts** — [ADR-0017](../adr/0017-service-architecture.md) (service architecture), [ADR-0051](../adr/0051-declarative-wire-codec-nexus-wire.md) (wire codec), [RFC-0005](../rfcs/RFC-0005-kernel-ipc-capability-model.md) (IPC + capabilities), [RFC-0040](../rfcs/RFC-0040-zero-copy-vmos-v1-plumbing-host-first-os-gated.md) (VMO bulk), [RFC-0003](../rfcs/RFC-0003-unified-logging.md) (logging)
 > **Invariants** — a service is a thin adapter: domain logic lives in a host-testable crate; `<svc>: ready` only when it can serve; identity is the kernel `sender_service_id`; every input bounded before parsing.
-> **Read next** — [samgr.md](samgr.md), [bundlemgrd.md](bundlemgrd.md), [../boot-init/nexus-init.md](../boot-init/nexus-init.md), [../boot-init/lifecycle.md](../boot-init/lifecycle.md)
+> **Read next** — [runtime.md](runtime.md) (threads, locks, the heap, the pool), [samgr.md](samgr.md), [bundlemgrd.md](bundlemgrd.md), [../boot-init/nexus-init.md](../boot-init/nexus-init.md), [../boot-init/lifecycle.md](../boot-init/lifecycle.md)
 
 ## What a service is
 

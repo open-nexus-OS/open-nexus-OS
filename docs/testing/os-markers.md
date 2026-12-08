@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest/markers, source/apps/selftest-client/proof-manifest/phases.toml, tools/nx/chains/markers.txt, scripts/qemu-test.sh, scripts/check-chain-markers.sh, config/fail-marker-allow.txt, config/fail-marker-allow-mttcg.txt]
 contracts: [RFC-0013, RFC-0014, RFC-0038, RFC-0108]
-verified: 2026-12-07
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -35,20 +35,20 @@ verified: 2026-12-07
 <!-- gen:markers -->
 | # | phase | markers | declared in |
 |---|---|---|---|
-| 1 | `bringup` | 638 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
-| 2 | `ipc_kernel` | 27 | ipc_kernel.toml |
+| 1 | `bringup` | 680 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
+| 2 | `ipc_kernel` | 29 | ipc_kernel.toml |
 | 3 | `mmio` | 17 | mmio.toml |
 | 4 | `routing` | 54 | routing.toml |
 | 5 | `ota` | 73 | ota.toml |
 | 6 | `policy` | 54 | policy.toml |
-| 7 | `exec` | 74 | exec.toml |
+| 7 | `exec` | 79 | exec.toml |
 | 8 | `logd` | 56 | logd.toml |
 | 9 | `vfs` | 29 | vfs.toml |
 | 10 | `net` | 80 | net.toml |
 | 11 | `remote` | 21 | remote.toml |
 | 12 | `end` | 217 | board.toml, end.toml, ui.toml, usb.toml |
 
-1340 markers in 15 files.
+1389 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker

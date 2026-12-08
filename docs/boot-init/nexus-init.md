@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/init/nexus-init, source/libs/nexus-service-topology, scripts/system-volume-services.txt]
 contracts: [ADR-0062, ADR-0060, ADR-0081, ADR-0057, RFC-0093, RFC-0087]
-verified: 2026-12-07
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -95,6 +95,12 @@ Init reaps its children and decides restarts; details in [lifecycle.md](lifecycl
 In short: every death is announced (`init: service exit name=<svc> reason=<label> code=0x…`)
 and marked stale in the route table; respawnable services restart with backoff from the same
 sealed image and declared topology; restart counters persist at `/state/init/restarts/<svc>`.
+
+The restart path runs with a time right of its own, derived from the root beside the display
+chain's and the apps' (`init: supervision right ok (share_ppm=… period_ns=… hart=…)`). Init
+watches the root right: a reservation below it that runs out reaches init as an event — one
+frame per episode (RFC-0120 `Watch`, [../kernel/scheduler.md](../kernel/scheduler.md)). Init
+names the task (`init: budget exhausted svc=… pid=… n=…`) and decides no policy from it.
 
 ## Debugging bring-up
 

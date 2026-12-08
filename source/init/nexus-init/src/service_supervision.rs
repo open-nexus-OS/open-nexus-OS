@@ -156,14 +156,15 @@ mod tests {
     }
 
     /// TASK-0067: init's responder waits on ONE waitset — a member per control channel plus
-    /// its respawn timer. The kernel refuses members past `nexus_abi::WAITSET_MEMBERS_MAX`
+    /// its respawn timer and the endpoint its budget watch hears on. The kernel refuses members past `nexus_abi::WAITSET_MEMBERS_MAX`
     /// (mirrored, `check-ipc-bounds.sh`); at 33 services the old bound of 32 dropped the
     /// timer silently and a crashed service was never restarted. Every topology service, the
     /// timer and headroom for init's non-topology children (test payloads) must fit.
     #[test]
     fn the_responder_waitset_holds_every_service_and_the_timer() {
         const NON_TOPOLOGY_CHILDREN: usize = 8;
-        let needed = ServiceId::ALL.len() + 1 + NON_TOPOLOGY_CHILDREN;
+        // The respawn timer and the budget watch's endpoint (TASK-0365 P4).
+        let needed = ServiceId::ALL.len() + 2 + NON_TOPOLOGY_CHILDREN;
         assert!(
             needed <= nexus_abi::WAITSET_MEMBERS_MAX,
             "{needed} waitset members needed, the kernel allows {}",

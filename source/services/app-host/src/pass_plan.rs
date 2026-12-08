@@ -103,9 +103,9 @@ impl<'a> BandPass<'a> {
     }
 
     /// Paints `rows` (this pass's rows, `stride` apart) on every hart the pool has, the caller
-    /// among them; one band below [`PAR_MIN_PX`]. Returns once every row is painted
-    /// (`nexus_workpool::paint_bands`: `Err` only for a worker's dead canary — fatal).
-    pub(crate) fn paint(&self, rows: &mut [u8]) -> Result<usize, nexus_workpool::PoolError> {
+    /// among them; one band below [`PAR_MIN_PX`]. Returns once every row is painted, with how
+    /// many painters could take bands (`nexus_workpool::paint_bands`).
+    pub(crate) fn paint(&self, rows: &mut [u8]) -> usize {
         let n = rows.len().div_ceil(self.stride.max(1));
         let ask = if self.px(rows) < PAR_MIN_PX { n } else { nexus_workpool::MIN_BAND_ROWS };
         nexus_workpool::paint_bands(rows, self.stride, ask, self, paint_band)

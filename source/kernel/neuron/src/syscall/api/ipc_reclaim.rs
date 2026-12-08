@@ -44,6 +44,7 @@ pub(super) fn forget_dead(
     let _ = hart_timers.forget_endpoint(id);
     let _ = crate::irq::forget_endpoint(id);
     crate::mm::pressure_endpoint::forget_endpoint(id);
+    crate::sched::reserve::forget_endpoint(id);
 }
 
 /// Another path stored the id of `pin`'s endpoint — a waitset member, a timer's notify

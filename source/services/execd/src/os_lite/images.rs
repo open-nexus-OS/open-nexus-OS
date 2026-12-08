@@ -16,7 +16,8 @@
 
 use super::{emit_line, topo, State};
 use demo_exit0::{
-    DEMO_CACHE_ELF, DEMO_EXIT0_ELF, DEMO_FAULT_ELF, DEMO_MINIDUMP_ELF, DEMO_VMO_HOLDER_ELF,
+    DEMO_CACHE_ELF, DEMO_EXIT0_ELF, DEMO_FAULT_ELF, DEMO_MINIDUMP_ELF, DEMO_THREAD_EXIT_ELF,
+    DEMO_THREAD_OVERFLOW_ELF, DEMO_VMO_HOLDER_ELF,
 };
 use exec_payloads::HELLO_ELF;
 
@@ -39,9 +40,15 @@ pub(crate) const IMG_APPHOST: u8 = 4;
 /// TASK-0330 P10: not an image — the order to run the exit storm (`exit_storm`), answered
 /// with its verdict and no pid.
 pub(super) const IMG_STORM: u8 = 8;
+/// TASK-0364 P4 (RFC-0124 §4): a THREAD of the child writes the byte below its stack — the
+/// guard page the kernel put there; the process ends with a store fault.
+pub(super) const IMG_THREAD_OVERFLOW: u8 = 9;
+/// TASK-0364 P4 (ADR-0105): a THREAD of the child calls `exit(42)` under a leader that yields
+/// for ever; the process ends with the thread's status.
+pub(super) const IMG_THREAD_EXIT: u8 = 10;
 
-/// Image ids are 1..=7: one sealed-image slot per id.
-pub(super) const IMAGE_IDS: usize = 8;
+/// Image ids are 1..=10 (8 is an order, not an image): one sealed-image slot per id.
+pub(super) const IMAGE_IDS: usize = 11;
 
 /// An app-host's stack (TASK-0346): 8 MiB of address space, LAZY (ADR-0077) — a page costs a
 /// frame only when the stack first reaches it. The page an app renders decides how deep it goes
@@ -59,6 +66,22 @@ pub(super) fn stack_pages(image_id: u8, requested: u8) -> usize {
     }
 }
 
+/// The name a child of `image_id` is reported under (exit lines, crash records).
+pub(super) fn child_name(image_id: u8) -> &'static str {
+    match image_id {
+        IMG_HELLO => "demo.hello",
+        IMG_EXIT0 => "demo.exit0",
+        IMG_APPHOST => "app.probe",
+        IMG_EXIT42 => "demo.minidump",
+        IMG_FAULT => "demo.fault",
+        IMG_VMO_HOLDER => "demo.vmo-holder",
+        IMG_CACHE => "demo.cache",
+        IMG_THREAD_OVERFLOW => "demo.thread-overflow",
+        IMG_THREAD_EXIT => "demo.thread-exit",
+        _ => "unknown",
+    }
+}
+
 /// The embedded bytes behind a probe image id (`None`: not an embedded image).
 fn image_bytes(image_id: u8) -> Option<&'static [u8]> {
     match image_id {
@@ -68,6 +91,8 @@ fn image_bytes(image_id: u8) -> Option<&'static [u8]> {
         IMG_FAULT => Some(DEMO_FAULT_ELF),
         IMG_VMO_HOLDER => Some(DEMO_VMO_HOLDER_ELF),
         IMG_CACHE => Some(DEMO_CACHE_ELF),
+        IMG_THREAD_OVERFLOW => Some(DEMO_THREAD_OVERFLOW_ELF),
+        IMG_THREAD_EXIT => Some(DEMO_THREAD_EXIT_ELF),
         _ => None,
     }
 }

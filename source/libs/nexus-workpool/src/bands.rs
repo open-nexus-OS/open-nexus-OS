@@ -14,17 +14,17 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: `bands_tests.rs` (host, miri): the shape bounds; scripted interleavings for 1..8
 //!   painters (claims made before the caller starts, painted only in the join); real threads; the
-//!   outcome of every start error and of a dead canary.
+//!   outcome of every start error.
 //! INVARIANTS:
 //!   - Band `i` is bytes `[i * band_bytes, min((i + 1) * band_bytes, len))`: disjoint, in order,
 //!     together the whole slice. The cursor hands each index out once; a claim is consumed by its
 //!     paint (not `Clone`), so no band is painted twice and none is skipped.
 //!   - The job lives on the caller's stack; a worker touches it only between waking on the job and
 //!     its check-in. The call returns only after every worker checked in (`Crew::join`).
-//!   - A retryable error (`Busy`, `Poisoned`, `NotReady`, a failed signal) comes only from
+//!   - A retryable error (`Busy`, `Poisoned`, `NotReady`) comes only from
 //!     `Crew::start`, before anything is published: the caller then takes every band through the
-//!     same loop and the call returns `Ok(1)`. After a start the outcome is `Ok(painters)` or
-//!     `Err(StackOverflow)` (after the join: the bands are complete; the pool is poisoned).
+//!     same loop and the call returns 1. After a start the outcome is the painters' count:
+//!     the call has no error — nothing invites painting a band again.
 //!   - At most `MAX_BANDS` bands of at least `MIN_BAND_ROWS` rows (fewer rows: one band): a taller
 //!     pass takes taller bands.
 //!
@@ -191,9 +191,6 @@ impl<'a> Job<'a> {
     }
 }
 
-/// `true` when every worker's stack canary survived the job.
-pub(crate) struct Intact(pub(crate) bool);
-
 /// Who paints beside the caller.
 pub(crate) trait Crew {
     /// Publishes `job` to the workers; returns how many may take bands. `Err`: nothing was
@@ -201,8 +198,9 @@ pub(crate) trait Crew {
     fn start(&self, job: &Job<'_>) -> Result<usize, PoolError>;
 
     /// Returns only once every worker [`Crew::start`] woke is done with the job — it will not
-    /// touch it again — with whether their stacks survived. No deadline: the bands are finite.
-    fn join(&self) -> Intact;
+    /// touch it again. No deadline: the bands are finite. (A worker that overflows its stack
+    /// faults on the guard page the kernel put below it — the process ends, RFC-0124 §4.)
+    fn join(&self);
 }
 
 /// A started crew, joined when dropped — on an unwind through the caller's own bands too, so
@@ -213,29 +211,29 @@ struct Pending<'w, W: Crew> {
 }
 
 impl<W: Crew> Pending<'_, W> {
-    fn join(mut self) -> Intact {
+    fn join(mut self) {
         self.joined = true;
-        self.crew.join()
+        self.crew.join();
     }
 }
 
 impl<W: Crew> Drop for Pending<'_, W> {
     fn drop(&mut self) {
         if !self.joined {
-            let _ = self.crew.join();
+            self.crew.join();
         }
     }
 }
 
 /// The caller's side of a job: start the crew, take bands with it, join it. Returns how many
 /// painters could take bands (0: no rows).
-pub(crate) fn drive<W: Crew>(job: &Job<'_>, crew: &W) -> Result<usize, PoolError> {
+pub(crate) fn drive<W: Crew>(job: &Job<'_>, crew: &W) -> usize {
     match job.bands() {
-        0 => return Ok(0),
+        0 => return 0,
         // One band: nothing to share, no worker woken.
         1 => {
             job.take();
-            return Ok(1);
+            return 1;
         }
         _ => {}
     }
@@ -243,64 +241,52 @@ pub(crate) fn drive<W: Crew>(job: &Job<'_>, crew: &W) -> Result<usize, PoolError
         // Nothing was published and no band is taken yet: the caller takes every band — the
         // same loop, so a band can never be painted twice.
         job.take();
-        return Ok(1);
+        return 1;
     };
     let pending = Pending { crew, joined: false };
     job.take();
-    if pending.join().0 {
-        Ok(workers + 1)
-    } else {
-        // The bands are complete, but a worker ran through its stack's floor: the process's
-        // memory is suspect. Never a repaint — the caller treats it as fatal.
-        Err(PoolError::StackOverflow)
-    }
+    pending.join();
+    workers + 1
 }
 
 /// Paints `rows` (rows `stride` bytes apart; the last may be shorter) in bands of at least
 /// `band_rows` rows on every hart the pool has, the caller among the painters: `f(ctx,
 /// first_row, band)` for each band, `band` holding rows `first_row..` one after another.
 /// Returns once every band is painted, with how many painters could take bands (1: the caller
-/// alone — the pool not started, busy or poisoned, or one band; 0: no rows).
-/// `Err(StackOverflow)`: every band is painted, but a worker overflowed its stack — fatal.
+/// alone — the pool not started, busy or poisoned, or one band; 0: no rows). It cannot fail:
+/// a pool that does not take the job leaves the caller painting every band.
 pub fn paint_bands<C: Sync>(
     rows: &mut [u8],
     stride: usize,
     band_rows: usize,
     ctx: &C,
     f: fn(&C, usize, &mut [u8]),
-) -> Result<usize, PoolError> {
+) -> usize {
     let erased = Erased { ctx, f };
     let job = Job::new(rows, stride, band_rows, &erased);
     drive(&job, &here::crew())
 }
 
-/// The pool's workers as a crew.
-#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+/// The process's pool as a crew — on the device and on the host alike (a process that never
+/// started its pool, as most host tests, is refused the start: the caller paints every band).
 mod here {
-    use core::cell::Cell;
-
-    use super::{Crew, Intact, Job};
+    use super::{Crew, Job};
     use crate::pool::{self, PoolError};
 
-    pub(super) struct Pool {
-        /// The job's sequence number (set by `start`, read by `join`; the caller's thread only).
-        seq: Cell<u64>,
-    }
+    pub(super) struct Pool;
 
     pub(super) fn crew() -> Pool {
-        Pool { seq: Cell::new(0) }
+        Pool
     }
 
     impl Crew for Pool {
         fn start(&self, job: &Job<'_>) -> Result<usize, PoolError> {
             let ctx = core::ptr::from_ref(job).cast_mut().cast::<u8>();
-            let (workers, seq) = pool::submit(0, band_worker, ctx)?;
-            self.seq.set(seq);
-            Ok(workers)
+            pool::submit(0, band_worker, ctx)
         }
 
-        fn join(&self) -> Intact {
-            Intact(pool::join_scoped(self.seq.get()))
+        fn join(&self) {
+            pool::join_scoped();
         }
     }
 
@@ -311,29 +297,6 @@ mod here {
         // returned (`pool::join_scoped`). `Job` is `Sync`.
         let job = unsafe { &*ctx.cast_const().cast::<Job<'_>>() };
         job.take();
-    }
-}
-
-/// A build without the pool's threads: the caller paints every band.
-#[cfg(not(all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
-mod here {
-    use super::{Crew, Intact, Job};
-    use crate::pool::PoolError;
-
-    pub(super) struct Inline;
-
-    pub(super) fn crew() -> Inline {
-        Inline
-    }
-
-    impl Crew for Inline {
-        fn start(&self, _job: &Job<'_>) -> Result<usize, PoolError> {
-            Err(PoolError::NotReady)
-        }
-
-        fn join(&self) -> Intact {
-            Intact(true)
-        }
     }
 }
 

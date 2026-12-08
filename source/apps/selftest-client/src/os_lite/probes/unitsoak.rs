@@ -117,15 +117,16 @@ const NO_FENCE: u32 = u32::MAX;
 
 /// The CPU both threads pin themselves to (`NO_CPU`: where they are).
 static TARGET: AtomicU32 = AtomicU32::new(NO_CPU);
-/// The partner's capabilities: the fence the main thread advances to hand a round over, and
-/// the one the partner advances to hand it back.
+/// The round's two fences, slots of the process's one table (ADR-0105): the one the main
+/// thread advances to hand a round over, and the one the partner advances to hand it back.
 static PARTNER_GO: AtomicU32 = AtomicU32::new(NO_FENCE);
 static PARTNER_DONE: AtomicU32 = AtomicU32::new(NO_FENCE);
 static PARTNER_ROUNDS: AtomicU64 = AtomicU64::new(0);
 static PARTNER_DIFFERS: AtomicU64 = AtomicU64::new(0);
-static mut PARTNER_STACK: [u8; 16 * 1024] = [0; 16 * 1024];
+/// The partner's stack: the kernel makes it (RFC-0124 §4), this names its size.
+const PARTNER_STACK_BYTES: usize = 16 * 1024;
 
-fn pin(cpu: u32) -> bool {
+pub(super) fn pin(cpu: u32) -> bool {
     CpuSet::single(cpu as usize).is_some_and(|one| sched::set_affinity(one).is_ok())
 }
 
@@ -168,7 +169,7 @@ extern "C" fn partner(unit: usize) {
 }
 
 /// The next CPU of `set` after `cpu` (wrapping).
-fn next_cpu(set: u64, cpu: u32) -> u32 {
+pub(super) fn next_cpu(set: u64, cpu: u32) -> u32 {
     let above = set & !((2u64 << cpu.min(63)).wrapping_sub(1));
     if cpu < 63 && above != 0 {
         above.trailing_zeros()
@@ -177,28 +178,13 @@ fn next_cpu(set: u64, cpu: u32) -> u32 {
     }
 }
 
-/// Spawns the partner holding its two fences. `None`: no thread, or no hand-over of the
-/// capabilities — the partner, if it exists, has ended and is reaped.
+/// Spawns the partner: it names the round's two fences in the process's one capability table
+/// (ADR-0105 — nothing is handed to a thread). `None`: no thread.
 fn spawn_partner(unit: Unit, go: Cap, done: Cap) -> Option<nexus_abi::Pid> {
-    // SAFETY: the stack is used by the one thread spawned here; the soaks are sequential
-    // (spawn → soak → join).
-    let stack = unsafe { &mut *core::ptr::addr_of_mut!(PARTNER_STACK) };
-    let pid = nexus_abi::thread::spawn_thread_suspended(partner, unit as usize, stack).ok()?;
-    let rights = nexus_abi::Rights::MANAGE;
-    let slots = nexus_abi::cap_transfer(pid, go, rights)
-        .and_then(|go| nexus_abi::cap_transfer(pid, done, rights).map(|done| (go, done)));
-    // Without its fences the partner's first wait is refused and it ends at once.
-    let (partner_go, partner_done) = slots.unwrap_or((NO_FENCE, NO_FENCE));
-    PARTNER_GO.store(partner_go, Ordering::Release);
-    PARTNER_DONE.store(partner_done, Ordering::Release);
-    if nexus_abi::task_resume(pid).is_err() {
-        return None;
-    }
-    if slots.is_err() {
-        let _ = nexus_abi::wait(pid as i32);
-        return None;
-    }
-    Some(pid)
+    // Published before the start: the partner runs at once.
+    PARTNER_GO.store(go, Ordering::Release);
+    PARTNER_DONE.store(done, Ordering::Release);
+    nexus_abi::thread::spawn(partner, unit as usize, PARTNER_STACK_BYTES).ok()
 }
 
 /// One unit's soak; `true` = every register of both threads came back in every round.

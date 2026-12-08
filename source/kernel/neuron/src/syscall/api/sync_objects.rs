@@ -33,7 +33,7 @@ fn timer_id_from_cap(ipc: &Ipc<'_>, slot: usize) -> Result<crate::timer::TimerId
     match cap.kind {
         CapabilityKind::Timer(id) => {
             let timer_id = crate::timer::TimerId(id);
-            if !ipc.timers.owned_by(timer_id, ipc.me.as_raw()) {
+            if !ipc.timers.owned_by(timer_id, ipc.process().as_raw()) {
                 return Err(Error::Capability(CapError::PermissionDenied));
             }
             Ok(timer_id)
@@ -61,7 +61,7 @@ pub(super) fn sys_timer_create(ctx: &mut Context<'_>, args: &Args) -> SysResult<
     let notify = pin_bound_endpoint(ctx, notify_slot)?;
     let timer_id = ctx
         .hart_timers
-        .alloc(ctx.tasks.current_pid().as_raw(), notify.id(), interval_ns)
+        .alloc(ctx.tasks.current_process().as_raw(), notify.id(), interval_ns)
         .map_err(map_timer_error)?;
     // A timer of a dead endpoint would fire into the slot's next tenant: its death freed it.
     if !super::ipc_reclaim::stored(ctx.router, ctx.waitsets, ctx.hart_timers, &notify) {
@@ -155,8 +155,10 @@ pub(super) fn sys_child_exit_bind(ctx: &mut Context<'_>, args: &Args) -> SysResu
     } else {
         Some(ctx.tasks.current_caps_mut().pin_endpoint(endpoint_slot, Rights::SEND)?)
     };
-    // Its own: a task that runs this syscall lives.
-    ctx.tasks.current_task().set_exit_notify(endpoint).map_err(|_| Error::InvalidTarget)?;
+    // Its process's (ADR-0105: the process is the parent, whichever thread binds). A leader
+    // whose exit is claimed takes no binding: the endpoint's pin goes with the refusal.
+    let process = ctx.tasks.current_process_task();
+    process.set_exit_notify(endpoint).map_err(|_| Error::InvalidTarget)?;
     Ok(0)
 }
 
@@ -167,7 +169,7 @@ pub(super) fn sys_child_exit_bind(ctx: &mut Context<'_>, args: &Args) -> SysResu
 /// (endpoint_slot); slot `usize::MAX` clears the caller's own binding.
 pub(super) fn sys_mem_pressure_bind(ctx: &mut Context<'_>, args: &Args) -> SysResult<usize> {
     let endpoint_slot = args.get(0);
-    let pid = ctx.tasks.current_pid();
+    let pid = ctx.tasks.current_process();
     let denied = || Error::Capability(CapError::PermissionDenied);
     if endpoint_slot == usize::MAX {
         return crate::mm::pressure_endpoint::unbind(pid).map(|()| 0).map_err(|_| denied());
@@ -222,7 +224,7 @@ pub(super) fn waitset_id_from_cap(
     match cap.kind {
         CapabilityKind::Waitset(id) => {
             let ws_id = crate::waitset::WaitsetId(id);
-            if !ipc.waitsets.owned_by(ws_id, ipc.me.as_raw()) {
+            if !ipc.waitsets.owned_by(ws_id, ipc.process().as_raw()) {
                 return Err(Error::Capability(CapError::PermissionDenied));
             }
             Ok(ws_id)
@@ -235,7 +237,7 @@ pub(super) fn waitset_id_from_cap(
 /// return its capability slot. Mirrors `sys_timer_create`'s alloc-then-cap pattern,
 /// rolling back the table entry if the cap table is full.
 pub(super) fn sys_waitset_create(ctx: &mut Context<'_>, _args: &Args) -> SysResult<usize> {
-    let owner = ctx.tasks.current_pid().as_raw();
+    let owner = ctx.tasks.current_process().as_raw();
     let ws_id = ctx.waitsets.alloc(owner).map_err(map_waitset_error)?;
     let cap = Capability { kind: CapabilityKind::Waitset(ws_id.0), rights: Rights::MANAGE };
     // RFC-0069 slot discipline: a self-created object allocates from the TOP of
@@ -450,7 +452,7 @@ pub(super) fn fence_id_from_cap(
 /// `SYSCALL_FENCE_CREATE` (41): allocate a fence (value 0) owned by the caller and return
 /// its capability slot. Mirrors `sys_timer_create`'s alloc-then-cap rollback pattern.
 pub(super) fn sys_fence_create(ctx: &mut Context<'_>, _args: &Args) -> SysResult<usize> {
-    let owner = ctx.tasks.current_pid().as_raw();
+    let owner = ctx.tasks.current_process().as_raw();
     let fence_id = ctx.fences.alloc(owner).map_err(map_fence_error)?;
     // The creator may signal AND wait; a derived WAIT-only copy is what init hands its children
     // (a subset of these rights — `CapTable::derive` refuses anything wider).

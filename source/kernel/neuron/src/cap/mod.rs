@@ -315,6 +315,11 @@ impl CapTable {
     /// when the kernel heap above its reserve (ADR-0091) refuses the growth.
     fn grow(&mut self) -> Result<usize, CapError> {
         let first = self.slots.len();
+        // A table without a slot is nobody's (`empty`): what a dead process left behind, and
+        // what a thread of it that still runs elsewhere reaches (ADR-0105). It takes nothing.
+        if first == 0 {
+            return Err(CapError::NoSpace);
+        }
         let more = first.max(8);
         let bytes =
             more.checked_mul(core::mem::size_of::<Option<Held>>()).ok_or(CapError::NoSpace)?;

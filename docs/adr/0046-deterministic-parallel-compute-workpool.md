@@ -69,6 +69,16 @@ scheduling ABI.
   pool per subsystem, or replace the locked coordination with lock-free
   structures without a dedicated proof budget (TASK-0277).
 
+## Amendment 2026-12-08 (TASK-0366 P3, RFC-0124): the pool is coordinated by two words
+
+The decision's two fences are gone. A worker sleeps on a JOB word — the sequence number of the
+job posted last — and the caller on a DONE word that counts the workers checked in
+(`nexus_sync::word`, the kernel's wait on a word). The pool holds no kernel object, so its
+start can fail only where a thread cannot be started, and the same code runs on the host. What
+this ADR decides is unchanged: one pool per process, one job at a time, pure chunk bounds, a
+scoped entry that joins before it returns, `workers=1 ≡ workers=N`. Fences stay the
+cross-process sync object. Reference: `docs/services/runtime.md`.
+
 ## References
 
 - ADR-0045 (pinched), ADR-0047 (nexus-inet), ADR-0048 (integrity detectors)

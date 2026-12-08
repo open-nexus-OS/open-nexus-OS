@@ -1,63 +1,19 @@
 // Copyright 2024 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: why a spawn was refused — the kernel's errors and their stable boot-gate reason
-//! (RFC-0013). Split out of `task/mod.rs` by the structure ratchet.
+//! CONTEXT: why a spawn — a process's by `exec`, a thread's by `thread_spawn` — was refused:
+//! the kernel's errors, which the syscall answers as an errno (`trap::errno::spawn_errno`).
+//! Split out of `task/mod.rs` by the structure ratchet.
 //! OWNERS: @kernel-sched-team
 //! STATUS: Functional
-//! API_STABILITY: Unstable (the reasons' numbers are the ABI's, `SYSCALL_SPAWN_LAST_ERROR`)
-//! TEST_COVERAGE: `KSELFTEST: spawn reasons ok` (every QEMU boot)
-//! INVARIANTS: every error has a reason; a reason's number never changes
+//! API_STABILITY: Internal
+//! TEST_COVERAGE: the refusals at boot (`KSELFTEST: exec …`, `SELFTEST: thread stack bounds ok`)
+//! INVARIANTS: every error has an errno
 
 use super::life::Refused;
 use crate::cap::CapError;
 use crate::ipc;
 use crate::mm::AddressSpaceError;
-
-/// Spawn failure taxonomy used by boot gates (RFC-0013).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpawnFailReason {
-    /// Unknown/unspecified failure reason.
-    Unknown,
-    /// Allocation or memory exhaustion.
-    OutOfMemory,
-    /// Capability table exhausted.
-    CapTableFull,
-    /// IPC endpoint quota exhausted.
-    EndpointQuota,
-    /// Address space mapping or handle error.
-    MapFailed,
-    /// Invalid or malformed payload/arguments.
-    InvalidPayload,
-    /// Spawn denied by policy (if gating applies at the spawn boundary).
-    DeniedByPolicy,
-}
-
-impl SpawnFailReason {
-    pub fn as_u8(self) -> u8 {
-        match self {
-            Self::Unknown => 0,
-            Self::OutOfMemory => 1,
-            Self::CapTableFull => 2,
-            Self::EndpointQuota => 3,
-            Self::MapFailed => 4,
-            Self::InvalidPayload => 5,
-            Self::DeniedByPolicy => 6,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::OutOfMemory => "oom",
-            Self::CapTableFull => "cap-table-full",
-            Self::EndpointQuota => "endpoint-quota",
-            Self::MapFailed => "map-failed",
-            Self::InvalidPayload => "invalid-payload",
-            Self::DeniedByPolicy => "denied-by-policy",
-        }
-    }
-}
 
 /// Error returned when spawning a new task.
 #[must_use = "spawn errors must be handled explicitly"]
@@ -111,23 +67,5 @@ impl From<Refused> for SpawnError {
             Refused::NoMemory => Self::OutOfMemory,
             _ => Self::InvalidParent,
         }
-    }
-}
-
-/// Maps spawn errors into the stable boot-gate reason taxonomy (RFC-0013).
-pub fn spawn_fail_reason(err: &SpawnError) -> SpawnFailReason {
-    use SpawnError::*;
-    match err {
-        InvalidParent | InvalidEntryPoint | InvalidStackPointer | BootstrapNotEndpoint => {
-            SpawnFailReason::InvalidPayload
-        }
-        Capability(CapError::NoSpace) => SpawnFailReason::CapTableFull,
-        Capability(_) => SpawnFailReason::InvalidPayload,
-        Ipc(ipc::IpcError::NoSpace) => SpawnFailReason::EndpointQuota,
-        Ipc(_) => SpawnFailReason::InvalidPayload,
-        AddressSpace(AddressSpaceError::AsidExhausted) => SpawnFailReason::MapFailed,
-        AddressSpace(AddressSpaceError::Mapping(_)) => SpawnFailReason::MapFailed,
-        AddressSpace(_) => SpawnFailReason::InvalidPayload,
-        StackExhausted | RunQueueFull | OutOfMemory => SpawnFailReason::OutOfMemory,
     }
 }

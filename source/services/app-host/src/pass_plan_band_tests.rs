@@ -76,7 +76,7 @@ fn every_way(pass: &BandPass<'_>, rows: usize, want: &[u8], what: &str) {
     }
     let mut got = garbage(rows);
     assert!(pass.fits(&got));
-    assert!(pass.paint(&mut got).is_ok());
+    assert!(pass.paint(&mut got) >= 1);
     assert!(got == want, "{what}: through paint_bands");
 }
 

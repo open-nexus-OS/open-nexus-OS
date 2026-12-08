@@ -101,61 +101,33 @@ pub fn task_qos_set_for(target: Pid, qos: QosClass) -> SysResult<()> {
     }
 }
 
-/// Starts a thread in the caller's OWN address space (`asid` = [`as_self`]) at `entry_pc` on
-/// `stack_sp`, left suspended for [`task_resume`] (ADR-0091). Another process's space, or none,
-/// is `PermissionDenied`; a new process comes from `exec_vmo` (ADR-0080).
-#[cfg(nexus_env = "os")]
-pub fn spawn(
-    entry_pc: u64,
-    stack_sp: u64,
-    asid: u64,
-    bootstrap_ep: u32,
-    global_pointer: u64,
-) -> SysResult<Pid> {
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    {
-        const SYSCALL_SPAWN: usize = 7;
-        let raw = unsafe {
-            // SAFETY: the syscall interface expects raw register arguments and returns the new PID
-            // or a sentinel error code; all inputs are forwarded as provided by the caller.
-            ecall5(
-                SYSCALL_SPAWN,
-                entry_pc as usize,
-                stack_sp as usize,
-                asid as usize,
-                bootstrap_ep as usize,
-                global_pointer as usize,
-            )
-        };
-        // RFC-0085: ENOMEM/ENOSPC decode as OutOfMemory/NoSpace globally now;
-        // for spawn they still MEAN "spawn failed" (stack pool, run queue,
-        // cap table) — translate locally so `spawn_last_error` diagnosis
-        // keeps firing on the same signal it always did.
-        decode_syscall(raw).map(|pid| pid as Pid).map_err(|err| match err {
-            AbiError::OutOfMemory | AbiError::NoSpace => AbiError::SpawnFailed,
-            other => other,
-        })
-    }
-    #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
-    {
-        Err(AbiError::Unsupported)
-    }
-}
-
-/// C (Phase C): same-address-space threads for COMPUTE work.
+/// Threads of a process (RFC-0124, ADR-0105).
 ///
-/// Contract (v1, TASK-0276 policy):
-/// - A thread shares the parent's address space but has an EMPTY capability
-///   table — it cannot do capability IPC. Threads are for computation; the
-///   owning task keeps all service communication single-threaded.
-/// - The caller provides the stack (no guard page in v1 — document your
-///   sizes; the kernel-side spawn validates alignment only).
-/// - No TLS in v1: `tp` is free for a user-defined context pointer.
-/// - On return from `entry`, the thread exits with status 0 (trampoline).
-///   The parent reaps it via `wait(pid)`.
+/// - A thread is a task of its process: it shares the address space, the ONE capability
+///   table and the identity — a slot names the same capability on every thread, and a
+///   receiver sees the process, whichever thread sent. Nothing is handed to a thread
+///   (`cap_transfer` into one is `EPERM`); what a thread creates is the process's and
+///   outlives the thread.
+/// - The kernel makes the stack: [`spawn`] names its size, the kernel maps it with a guard
+///   page below — an overflow is a fault that names the thread, never a write into what lies
+///   under it — commits its pages where they are touched, and gives it back at the join.
+/// - `tp` is the thread's own register: zero at its start, kept across every switch and
+///   hart. The kernel reads nothing in it.
+/// - The thread runs at once. On return from `entry` it ends with status 0; [`exit`] ends it
+///   with another. Any thread of the process joins it with [`super::wait`]`(id)`.
+/// - `super::exit` and a fault end the PROCESS, from whichever thread.
 #[cfg(nexus_env = "os")]
 pub mod thread {
+    use core::cell::UnsafeCell;
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
     use super::*;
+
+    /// The smallest and the largest stack the kernel makes for a thread (bytes; a size
+    /// between them is rounded up to pages, one outside is refused — never clamped).
+    pub const STACK_MIN: usize = 16 * 1024;
+    /// See [`STACK_MIN`].
+    pub const STACK_MAX: usize = 8 * 1024 * 1024;
 
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]
     core::arch::global_asm!(
@@ -164,73 +136,223 @@ pub mod thread {
         .globl __nexus_thread_trampoline
         .align 2
     __nexus_thread_trampoline:
-        /* stack top layout (set up by spawn_thread): [entry, arg] */
-        ld    t0, 0(sp)
-        ld    a0, 8(sp)
-        addi  sp, sp, 16
+        /* the kernel starts a thread with a0 = entry, a1 = arg (thread_spawn's two words)
+           and tp = 0 */
+        mv    t0, a0
+        mv    t1, tp
+        /* the thread's control block: the top of its stack, zeroed, and tp names it */
+        li    t2, {tcb}
+        sub   sp, sp, t2
+        mv    tp, sp
+        mv    t3, sp
+        add   t2, sp, t2
+    1:  sd    zero, 0(t3)
+        addi  t3, t3, 8
+        bltu  t3, t2, 1b
+        sd    t1, 0(tp)
+        mv    a0, a1
         jalr  ra, t0, 0
-        /* entry returned: exit(0) */
-        li    a7, 11
+        /* entry returned: the thread ends with status 0 */
         li    a0, 0
-        ecall
-    1:  j 1b
-    "#
+        call  __nexus_thread_end
+    2:  j 2b
+    "#,
+        tcb = const core::mem::size_of::<Tcb>(),
     );
+
+    /// Where the trampoline goes when a thread's entry returns.
+    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+    #[no_mangle]
+    extern "C" fn __nexus_thread_end(status: i32) -> ! {
+        exit(status)
+    }
+
+    /// Words of a thread's control block that are the allocator's: its per-thread caches
+    /// (`nexus-service-entry` lays them out and asserts they fit).
+    pub const TCB_HEAP_WORDS: usize = 128;
+
+    /// A thread's control block — the ONE definition the locks, the heap and the IPC client
+    /// share (RFC-0124 §4: `tp` is a thread's own register; this is what the runtime keeps
+    /// there). A started thread's lies at the top of its stack and ends with it; the
+    /// process's first thread uses a static one.
+    #[repr(C, align(16))]
+    pub struct Tcb {
+        /// What `tp` held when the kernel started the thread (the trampoline writes it;
+        /// offset 0).
+        tp_at_start: usize,
+        /// The thread's id, asked of the kernel once (0: not yet).
+        id: AtomicU32,
+        /// The reply channel that is this thread's own: its SEND and RECV slots (0: none).
+        reply: [AtomicU32; 2],
+        heap: UnsafeCell<[usize; TCB_HEAP_WORDS]>,
+    }
+
+    // SAFETY: every field but `heap` is atomic or written once before the thread runs; `heap`
+    // is reached only through `heap_words`, whose caller is the block's own thread.
+    unsafe impl Sync for Tcb {}
+
+    static FIRST: Tcb = Tcb {
+        tp_at_start: 0,
+        id: AtomicU32::new(0),
+        reply: [AtomicU32::new(0), AtomicU32::new(0)],
+        heap: UnsafeCell::new([0; TCB_HEAP_WORDS]),
+    };
+
+    /// What a thread's end runs before the kernel takes it (the allocator gives the thread's
+    /// caches back): one hook for the process, a `fn(&Tcb)` or 0.
+    static AT_EXIT: AtomicUsize = AtomicUsize::new(0);
+
+    /// Registers the process's one end-of-thread hook. It runs on the ending thread, with
+    /// that thread's block, before `thread_exit` — not for the first thread, whose end is
+    /// the process's.
+    pub fn at_exit(hook: fn(&Tcb)) {
+        AT_EXIT.store(hook as usize, Ordering::Release);
+    }
+
+    /// The calling thread's control block. It is the calling thread's: hand it to no other
+    /// thread — a started thread's block ends with its stack.
+    #[must_use]
+    pub fn current() -> &'static Tcb {
+        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+        {
+            let mut at: usize;
+            // SAFETY: reads one register; no memory, no stack.
+            unsafe {
+                core::arch::asm!("mv {0}, tp", out(reg) at, options(nomem, nostack, preserves_flags));
+            }
+            if at == 0 {
+                // The process's first thread: the kernel started it with `tp = 0` and every
+                // other thread got its block from the trampoline.
+                at = core::ptr::addr_of!(FIRST) as usize;
+                // SAFETY: `tp` is the thread's own register (RFC-0124 §4) and nothing this
+                // program compiles keeps anything else in it.
+                unsafe {
+                    core::arch::asm!("mv tp, {0}", in(reg) at, options(nomem, nostack, preserves_flags));
+                }
+            }
+            // SAFETY: `tp` names the first thread's static block or the block the trampoline
+            // made at the top of this thread's stack, which lives as long as the thread.
+            unsafe { &*(at as *const Tcb) }
+        }
+        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+        {
+            &FIRST
+        }
+    }
+
+    impl Tcb {
+        /// The thread's id — what `spawn` answered its starter and a lock's owner word names.
+        /// Asked of the kernel once per thread.
+        #[must_use]
+        pub fn id(&self) -> u32 {
+            match self.id.load(Ordering::Relaxed) {
+                0 => {
+                    let id = super::pid().unwrap_or(0);
+                    self.id.store(id, Ordering::Relaxed);
+                    id
+                }
+                id => id,
+            }
+        }
+
+        /// Whether this is the process's first thread — the one its declared inboxes belong to.
+        #[must_use]
+        pub fn is_first(&self) -> bool {
+            core::ptr::eq(self, &FIRST)
+        }
+
+        /// What `tp` held when the kernel started the thread: 0 (RFC-0124 §4).
+        #[must_use]
+        pub fn tp_at_start(&self) -> usize {
+            self.tp_at_start
+        }
+
+        /// The reply channel that is this thread's own (SEND slot, RECV slot), if it has one.
+        #[must_use]
+        pub fn reply(&self) -> Option<(Cap, Cap)> {
+            let pair =
+                (self.reply[0].load(Ordering::Acquire), self.reply[1].load(Ordering::Acquire));
+            (pair.0 != 0 && pair.1 != 0).then_some(pair)
+        }
+
+        /// Makes `send`/`recv` this thread's own reply channel; its end closes both.
+        pub fn set_reply(&self, send: Cap, recv: Cap) {
+            self.reply[0].store(send, Ordering::Release);
+            self.reply[1].store(recv, Ordering::Release);
+        }
+
+        /// The allocator's words of this block.
+        ///
+        /// # Safety
+        /// The caller is the thread this block belongs to, and holds no other reference into
+        /// the words.
+        #[must_use]
+        pub unsafe fn heap_words(&self) -> *mut [usize; TCB_HEAP_WORDS] {
+            self.heap.get()
+        }
+    }
 
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]
     extern "C" {
         fn __nexus_thread_trampoline();
     }
 
-    /// Spawns a compute thread into the caller's address space, running
-    /// `entry(arg)` on the provided stack. Returns the thread's task id;
-    /// reap it with [`super::wait`] after it exits.
+    /// Starts a thread of the caller's process running `entry(arg)` on a stack of
+    /// `stack_bytes` the kernel makes. Returns the thread's id; join it with
+    /// [`super::wait`]. `InvalidArgument`: a stack outside [`STACK_MIN`]`..=`[`STACK_MAX`].
     #[must_use = "thread spawn result must be handled"]
-    pub fn spawn_thread(
-        entry: extern "C" fn(usize),
-        arg: usize,
-        stack: &mut [u8],
-    ) -> SysResult<Pid> {
-        let pid = spawn_thread_suspended(entry, arg, stack)?;
-        task_resume(pid)?;
-        Ok(pid)
-    }
-
-    /// Like [`spawn_thread`] but leaves the thread SUSPENDED so the parent
-    /// can transfer capabilities (e.g. fence caps for a workpool) into the
-    /// thread's empty cap table before releasing it via [`super::task_resume`].
-    #[must_use = "thread spawn result must be handled"]
-    pub fn spawn_thread_suspended(
-        entry: extern "C" fn(usize),
-        arg: usize,
-        stack: &mut [u8],
-    ) -> SysResult<Pid> {
+    pub fn spawn(entry: extern "C" fn(usize), arg: usize, stack_bytes: usize) -> SysResult<Pid> {
         #[cfg(all(target_arch = "riscv64", target_os = "none"))]
         {
-            if stack.len() < 1024 {
-                return Err(AbiError::InvalidArgument);
-            }
-            let top = (stack.as_ptr() as usize + stack.len()) & !15usize;
-            let sp = top - 16;
-            // SAFETY: sp/sp+8 lie inside the caller-provided stack slice.
-            unsafe {
-                core::ptr::write(sp as *mut usize, entry as usize);
-                core::ptr::write((sp + 8) as *mut usize, arg);
-            }
-            let gp: usize;
-            // SAFETY: reading gp is side-effect free; the thread shares our
-            // address space and must use the same global pointer.
-            unsafe {
-                core::arch::asm!("mv {g}, gp", g = out(reg) gp, options(nomem, nostack, preserves_flags));
-            }
-            let handle = as_self()?;
-            // Same-AS spawns start suspended by kernel contract.
-            spawn(__nexus_thread_trampoline as usize as u64, sp as u64, handle as u64, 0, gp as u64)
+            const SYSCALL_THREAD_SPAWN: usize = 75;
+            // SAFETY: raw register arguments; the kernel validates every one of them and
+            // starts the thread at the trampoline above with `entry` and `arg` in a0/a1.
+            let raw = unsafe {
+                ecall5(
+                    SYSCALL_THREAD_SPAWN,
+                    __nexus_thread_trampoline as usize,
+                    entry as usize,
+                    arg,
+                    stack_bytes,
+                    0,
+                )
+            };
+            decode_syscall(raw).map(|pid| pid as Pid)
         }
         #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
         {
-            let _ = (entry, arg, stack);
+            let _ = (entry, arg, stack_bytes);
             Err(AbiError::Unsupported)
+        }
+    }
+
+    /// Ends the calling thread with `status` for whoever joins it. The process runs on; from
+    /// its first thread this is the process's exit.
+    pub fn exit(status: i32) -> ! {
+        let me = current();
+        if !me.is_first() {
+            let hook = AT_EXIT.load(Ordering::Acquire);
+            if hook != 0 {
+                // SAFETY: the word is 0 or a `fn(&Tcb)` stored by `at_exit`.
+                let hook: fn(&Tcb) = unsafe { core::mem::transmute(hook) };
+                hook(me);
+            }
+            if let Some((send, recv)) = me.reply() {
+                me.set_reply(0, 0);
+                let _ = super::cap_close(send);
+                let _ = super::cap_close(recv);
+            }
+        }
+        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+        // SAFETY: the call does not return; its argument is a plain word.
+        unsafe {
+            const SYSCALL_THREAD_EXIT: usize = 76;
+            let _ = ecall1(SYSCALL_THREAD_EXIT, status as usize);
+        }
+        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+        let _ = status;
+        loop {
+            core::hint::spin_loop();
         }
     }
 }
@@ -293,21 +415,6 @@ pub fn task_kill(pid: Pid) -> SysResult<()> {
     }
 }
 
-/// Returns the last spawn failure reason for the current task (RFC-0013).
-#[cfg(nexus_env = "os")]
-pub fn spawn_last_error() -> SysResult<SpawnFailReason> {
-    #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    {
-        const SYSCALL_SPAWN_LAST_ERROR: usize = 29;
-        let raw = unsafe { ecall0(SYSCALL_SPAWN_LAST_ERROR) };
-        decode_syscall(raw).map(|v| SpawnFailReason::from_u8(v as u8))
-    }
-    #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
-    {
-        Err(AbiError::Unsupported)
-    }
-}
-
 /// Makes a process from a SEALED image (ADR-0080, syscall 63) — the one loader. `image` is a
 /// `Vmo`/`VmoRo` capability of an object sealed with [`crate::vmo_seal`] (or made by
 /// [`crate::sealed_image`]); the kernel maps the image's read-only and executable segments
@@ -352,7 +459,8 @@ pub fn exec_vmo(
     }
 }
 
-/// Terminates the current task with the provided exit `status`.
+/// Ends the PROCESS with the exit `status`, from whichever of its threads calls it (ADR-0105):
+/// every other thread goes with it. One thread ends itself with [`thread::exit`].
 #[cfg(nexus_env = "os")]
 pub fn exit(status: i32) -> ! {
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]

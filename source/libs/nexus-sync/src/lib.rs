@@ -2,81 +2,76 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #![cfg_attr(not(test), no_std)]
-//! CONTEXT: Simple spin lock primitives for no_std userland
+//! CONTEXT: The locks and threads of a process (TASK-0366 P1, RFC-0124): `Mutex`, `Condvar`,
+//! `Once`, `thread::spawn` → `JoinHandle`. One algorithm on the device and on the host; only
+//! where a thread sleeps differs (`park`): the kernel's wait on a word (`futex_wait` 77 /
+//! `futex_wake` 78) on the device, a waiter table over the standard library on the host — so
+//! the host tests run the locks the device runs.
+//!
+//! An uncontended lock and unlock are one atomic operation each in the process's own memory:
+//! no syscall ([`kernel_waits`] counts the ones made). A lock's word names its holder, so the
+//! kernel lets the holder run with a waiter's time right (RFC-0124 §3).
+//!
+//! No lock here spins: a holder that is preempted stalls nobody's hart.
 //! OWNERS: @runtime
-//! PUBLIC API: SpinLock, SpinLockGuard
-//! DEPENDS_ON: core::sync::atomic
-//! INVARIANTS: Acquire/Release semantics; non-reentrant; minimal spinning
+//! STATUS: Functional
+//! API_STABILITY: Unstable
+//! PUBLIC API: Mutex, MutexGuard, Condvar, Once, thread::{spawn, spawn_with_stack, JoinHandle,
+//!   current_id}, word::{wait, wake, now_ns, Woke}, kernel_waits
+//! DEPENDS_ON: nexus-abi (futex, thread)
+//! TEST_COVERAGE: `src/tests.rs` (host threads: exclusion, condition, once, join),
+//!   `tests/uncontended.rs` (no kernel call without contention); `SELFTEST: thread lib ok`
 //! ADR: docs/adr/0016-kernel-libs-architecture.md
+//! RFC: docs/rfcs/RFC-0124-threads-of-a-process-one-capability-table-waiting-on-a-word-an-owner-that-borrows-a-guarded-stack-join.md
 
-use core::cell::UnsafeCell;
-use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, Ordering};
+extern crate alloc;
+#[cfg(not(all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
+extern crate std;
 
-/// A simple spin lock for environments without blocking primitives.
-pub struct SpinLock<T: ?Sized> {
-    flag: AtomicBool,
-    value: UnsafeCell<T>,
-}
+mod condvar;
+mod mutex;
+mod once;
+mod park;
+pub mod thread;
 
-unsafe impl<T: ?Sized + Send> Send for SpinLock<T> {}
-unsafe impl<T: ?Sized + Send> Sync for SpinLock<T> {}
+pub use condvar::Condvar;
+pub use mutex::{Mutex, MutexGuard};
+pub use once::Once;
 
-impl<T> SpinLock<T> {
-    pub const fn new(value: T) -> Self {
-        Self { flag: AtomicBool::new(false), value: UnsafeCell::new(value) }
+/// Waiting on a word of the process's own memory, for a runtime structure that is not a lock
+/// (the workpool's job word and done word): the seam the locks themselves sleep through, so
+/// such a structure runs the same on the device and on the host.
+pub mod word {
+    use core::sync::atomic::AtomicU32;
+
+    pub use crate::park::Woke;
+
+    /// Sleeps while `word` holds `expected`, until a wake or `deadline_ns` (a time of
+    /// [`now_ns`]; 0: none). The check and the sleep are one step: a wake that follows a
+    /// change of the word is never lost. A return says nothing by itself — the caller looks
+    /// at its condition again.
+    pub fn wait(word: &AtomicU32, expected: u32, deadline_ns: u64) -> Woke {
+        crate::park::wait(word, expected, deadline_ns, false)
     }
 
-    pub fn lock(&self) -> SpinLockGuard<'_, T> {
-        while self.flag.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err()
-        {
-            core::hint::spin_loop();
-        }
-        SpinLockGuard { lock: self }
+    /// Wakes up to `n` threads that sleep on `word`; how many.
+    pub fn wake(word: &AtomicU32, n: usize) -> usize {
+        crate::park::wake(word, n)
     }
-}
 
-impl<T: ?Sized> SpinLock<T> {
-    fn unlock(&self) {
-        self.flag.store(false, Ordering::Release);
-    }
-}
-
-pub struct SpinLockGuard<'a, T: ?Sized> {
-    lock: &'a SpinLock<T>,
-}
-
-impl<T: ?Sized> Deref for SpinLockGuard<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        unsafe { &*self.lock.value.get() }
+    /// The clock a deadline is a time of, in nanoseconds.
+    #[must_use]
+    pub fn now_ns() -> u64 {
+        crate::park::now_ns()
     }
 }
 
-impl<T: ?Sized> DerefMut for SpinLockGuard<'_, T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        unsafe { &mut *self.lock.value.get() }
-    }
-}
-
-impl<T: ?Sized> Drop for SpinLockGuard<'_, T> {
-    fn drop(&mut self) {
-        self.lock.unlock();
-    }
+/// How often a lock of this process went to the kernel — to sleep or to wake — since it
+/// started. An uncontended lock and unlock add nothing.
+#[must_use]
+pub fn kernel_waits() -> usize {
+    park::calls()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::SpinLock;
-
-    #[test]
-    fn guard_provides_mut_access() {
-        let lock = SpinLock::new(1_u32);
-        {
-            let mut guard = lock.lock();
-            *guard += 1;
-        }
-        assert_eq!(*lock.lock(), 2);
-    }
-}
+mod tests;

@@ -29,6 +29,12 @@ mod generation;
 mod freelist;
 #[cfg(any(test, all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
 mod large;
+// TASK-0366 P2: the heap scales with the harts — a thread's own magazines of class blocks, and
+// an arena scope that belongs to the thread that opened it.
+#[cfg(any(test, all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
+mod magazine;
+#[cfg(any(test, all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
+mod scope_owner;
 
 mod cursor_tripwire;
 mod debug_write;
@@ -144,7 +150,7 @@ pub mod os {
     use nexus_abi::exit;
     #[cfg(feature = "alloc-log")]
     use nexus_log;
-    use nexus_sync::SpinLock;
+    use nexus_sync::Mutex;
 
     /// Result type expected from service OS entry functions.
     pub type ServiceResult<E> = core::result::Result<(), E>;
@@ -187,8 +193,9 @@ pub mod os {
         /// `BaseHeap` and nothing changes.
         gens: [crate::generation::Generations; crate::generation::Region::COUNT],
         /// Size-class free lists for DURABLE state (ADR-0065, TASK-0077C P3) —
-        /// every service's (TASK-0333 6b-3), a double free refused.
-        lists: crate::freelist::FreeLists<ON_LIST_WORDS>,
+        /// every service's (TASK-0333 6b-3). The central ones: a thread's magazine
+        /// (`crate::magazine`) refills from them and spills to them under this lock.
+        lists: crate::freelist::Central,
         /// Freed blocks above the largest class (TASK-0344) — a frame's spill
         /// among them, which otherwise never came back.
         large: crate::large::LargeList,
@@ -197,6 +204,15 @@ pub mod os {
     /// The free lists' bitmap over the base heap: one bit per class block slot.
     const ON_LIST_WORDS: usize = HEAP_SIZE / crate::freelist::BLOCK_ALIGN / 64;
 
+    /// The base heap's blocks that are not handed out (TASK-0366 P2) — atomic, outside the
+    /// heap's lock: a free claims its block's bit, so a double free is refused whichever
+    /// threads are involved. 512 KiB of `.bss`, touched as sparsely as the heap.
+    static ON_LIST: crate::freelist::OnList<ON_LIST_WORDS> = crate::freelist::OnList::empty();
+
+    /// The thread each arena region's open scope belongs to (TASK-0366 P2): only its
+    /// allocations are placed there.
+    static SCOPES: crate::scope_owner::ScopeOwners = crate::scope_owner::ScopeOwners::none();
+
     impl Bump {
         const fn empty() -> Self {
             Self {
@@ -204,7 +220,7 @@ pub mod os {
                 end: 0,
                 current: 0,
                 gens: [crate::generation::Generations::empty(); crate::generation::Region::COUNT],
-                lists: crate::freelist::FreeLists::empty(),
+                lists: crate::freelist::Central::empty(),
                 large: crate::large::LargeList::empty(),
             }
         }
@@ -214,7 +230,7 @@ pub mod os {
                 self.start = base;
                 self.end = base + size;
                 self.current = base;
-                self.lists.init(base);
+                ON_LIST.init(base);
                 // Split the region evenly between the phases.
                 #[allow(static_mut_refs)]
                 unsafe {
@@ -261,34 +277,24 @@ pub mod os {
             }
         }
 
-        /// A block a free list can hand back for this (class-rounded) layout,
-        /// if one is parked: its class's, or the large list's.
-        fn reuse(&mut self, class: Option<usize>, layout: Layout) -> Option<*mut u8> {
-            let addr = match class {
-                // SAFETY: only `dealloc` pushes, only with blocks this
-                // allocator carved for that class and that nothing references.
-                Some(c) => unsafe { self.lists.pop(c) },
-                None if layout.align() <= crate::large::LARGE_ALIGN => {
-                    self.large.take(layout.size())
-                }
-                None => None,
-            };
-            addr.map(|a| a as *mut u8)
+        /// A block the large list can hand back for this (granule-rounded) layout, if one
+        /// is parked. (A class block comes from the caller's magazine or the central lists —
+        /// `global_alloc.rs`.)
+        fn reuse_large(&mut self, layout: Layout) -> Option<*mut u8> {
+            if layout.align() > crate::large::LARGE_ALIGN {
+                return None;
+            }
+            self.large.take(layout.size()).map(|addr| addr as *mut u8)
         }
 
-        /// The arena's answer for this layout, or `None` when the base heap
-        /// below should serve it (no scope open, no arena, or a spill).
-        fn arena_alloc(&mut self, layout: Layout) -> Option<*mut u8> {
-            // Whichever region has a scope open answers; at most one does, and
-            // outside every scope this is two predictable branches.
-            for pair in &mut self.gens {
-                if let crate::generation::Place::Arena(addr) =
-                    pair.place(layout.size(), layout.align())
-                {
-                    return Some(addr as *mut u8);
-                }
+        /// The arena's answer for this layout of thread `me`, or `None` when the base heap
+        /// below should serve it: no scope of ITS OWN is open (another thread's scope is not
+        /// its to allocate in — `crate::scope_owner`), no arena, or a spill.
+        fn arena_alloc(&mut self, layout: Layout, me: u32) -> Option<*mut u8> {
+            match SCOPES.place(&mut self.gens, me, layout.size(), layout.align()) {
+                crate::generation::Place::Arena(addr) => Some(addr as *mut u8),
+                crate::generation::Place::BaseHeap => None,
             }
-            None
         }
 
         fn alloc(&mut self, layout: Layout) -> *mut u8 {
@@ -317,13 +323,16 @@ pub mod os {
     }
 
     struct LockedBump {
-        inner: SpinLock<Bump>,
+        /// The process's `Mutex`, not a spin lock: a holder that is preempted stalls no hart,
+        /// and its word names it — the kernel lets it run with a waiter's time right
+        /// (RFC-0124 §3).
+        inner: Mutex<Bump>,
         ready: AtomicBool,
     }
 
     impl LockedBump {
         const fn new() -> Self {
-            Self { inner: SpinLock::new(Bump::empty()), ready: AtomicBool::new(false) }
+            Self { inner: Mutex::new(Bump::empty()), ready: AtomicBool::new(false) }
         }
 
         fn ensure_init(&self) {
@@ -335,6 +344,9 @@ pub mod os {
                         let base = HEAP.as_mut_ptr() as usize;
                         bump.init(base, HEAP_SIZE);
                     }
+                    // A thread that ends gives its parked blocks back and abandons a scope
+                    // it left open (TASK-0366 P2).
+                    nexus_abi::thread::at_exit(global_alloc::thread_ends);
                     self.ready.store(true, Ordering::Release);
                 }
                 drop(bump);

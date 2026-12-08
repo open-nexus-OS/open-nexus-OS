@@ -5,3 +5,8 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+# The kernel's wait on a word and its threads (RFC-0124): where a lock sleeps on the device.
+nexus-abi = { path = "../nexus-abi" }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }

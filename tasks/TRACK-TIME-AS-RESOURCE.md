@@ -98,11 +98,17 @@ them.
 ## Candidate work (extract only when gates clear)
 
 - CAND-TIME-000: budget-right object model + derivation/revoke semantics (RFC).
+  **Closed** — RFC-0120 (TASK-0363).
 - CAND-TIME-010: supervision-path reservation as the first consumer
   (RFC-0087 §2 upgrade: right-of-way policy → conserved right).
+  **Closed 2026-12-08** — TASK-0365 P4: the supervision path holds a time right of its own
+  (`init: supervision right ok`).
 - CAND-TIME-020: display-path reservation (init → windowd/gpud delegation).
+  **Closed** — TASK-0365 P1.
 - CAND-TIME-030: exhaustion→event wiring from budget expiry (constructive
   timeout exception to the supervisor).
+  **Closed 2026-12-08** — TASK-0365 P4: one frame per exhaustion episode on the endpoint the
+  holder bound to the right; the kernel decides no policy.
 
 ## Non-goals
 

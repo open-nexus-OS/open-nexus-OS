@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/core/idle.rs, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/own_deadlines.rs, source/kernel/neuron/src/core/trap/runtime.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/kernel/neuron/src/core/smp/runtime.rs, source/kernel/neuron/src/task/deadline_rule.rs, source/kernel/neuron/src/timer.rs, source/kernel/neuron/src/mm/pressure_endpoint.rs, source/kernel/neuron/src/task/wake.rs]
 contracts: [ADR-0052, RFC-0021]
-verified: 2026-12-06
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -31,9 +31,11 @@ A hart without a task sleeps in WFI (`core/idle.rs`, TASK-0363 P4). It wakes for
 - **a device line** — the external interrupt, a stashed line;
 - **the safety net** — `IDLE_SAFETY_NS` (500 ms) after it fell asleep, for a wake nobody sent.
 
-The boot hart sleeps too; its net is the 500 ms heartbeat of its idle delivery. Memory pressure
-and the swap stage's notices wake it as events (`mm::pressure_endpoint::kick`). It is no
-backstop for the other harts' deadlines.
+The boot hart sleeps too; its net is the 500 ms heartbeat of its idle delivery. A memory level,
+a swap notice or a budget's exhaustion (RFC-0120 `Watch`) wakes no hart: the hart that left it
+pending sends it at its next point with no lock held — a syscall's entry and end, a fault's end,
+its idle loop (`mm::pressure_endpoint::dispatch`). The boot hart is no backstop for the other
+harts' deadlines.
 
 ## Own deadlines
 
@@ -49,9 +51,9 @@ bound in the hold that makes the wait visible: no deadline is in neither word. E
 delivers what is due on it (`idle::deliver` → `trap::deliver_idle`,
 TASK-0330 P4): the deadline walk (one at a time; a hart that finds a walk running leaves the
 expiries to it), the fired timer caps, its device lines, interrupts masked; it looks again only
-if that delivered something, else it sleeps on its own floor (the gates are global lower bounds). The lock is left for a pick the record cannot start and, on the boot hart, a
-stall's dump, the witness's look or a pressure level (`idle::lock_due`; `KINIT: idle delivery`
-times both). A hart that delivered re-arms to its own floor (`trap/timer_events.rs`); before, it
+if that delivered something, else it sleeps on its own floor (the gates are global lower bounds). The boot hart also
+looks for a stall and takes the witness's sample before it sleeps, with no kernel lock
+(`idle::watch`); `KINIT: idle delivery` times the delivery. A hart that delivered re-arms to its own floor (`trap/timer_events.rs`); before, it
 re-armed to the global earliest — another hart's deadline, which then woke two harts, the second
 for nothing.
 

@@ -18,6 +18,8 @@ use crate::{log_error, log_info};
 
 mod loan;
 mod time_right;
+mod watch;
+mod word;
 
 /// TASK-0363 P5: the placement rule (`placement::place`) on this machine's topology — as many
 /// tasks as there are harts, woken in a row by the boot hart and homed there, are placed on as
@@ -103,7 +105,9 @@ fn run_meter_selftest(ctx: &mut Context<'_>, boot: CpuId) {
 pub(super) fn run_steal_selftests(ctx: &mut Context<'_>, boot: CpuId, target: CpuId) {
     run_meter_selftest(ctx, boot);
     time_right::run(ctx, boot);
+    watch::run(ctx, boot);
     loan::run(ctx, boot, target);
+    word::run(ctx, boot);
     run_spread_selftest(boot);
     // Deterministic work-stealing probe:
     // - put one runnable task only on CPU1

@@ -415,13 +415,13 @@ pub mod deadline_rule;
 pub mod life;
 #[cfg(target_os = "none")]
 mod timer;
-// RFC-0033: the waitset table — its pure logic host-tested; only its id mapping is gated.
+// Host-tested tables: RFC-0033's waitsets and timeline fences, RFC-0124 §2's waiters of a word.
+mod fence;
+mod futex;
 mod waitset;
 // TASK-0362 P1 (RFC-0119): a thread's floating-point registers — the pure rules, host-tested.
 #[path = "core/trap/fp_rule.rs"]
 pub mod fp_rule;
-// RFC-0033: the timeline fence table — host-tested like `waitset`.
-mod fence;
 // RFC-0075 8e: a process image's blocks (pure ranges, host-tested): recorded by `exec`, freed at teardown.
 mod image_allocs;
 // TASK-0286 M1 P1 (RFC-0098 C4): the page-frame allocator's pure index logic, host-tested.
@@ -477,16 +477,16 @@ pub mod pressure;
 /// One console line at a time across harts — the pure owner logic (TASK-0327B P4 H0d), host-tested.
 pub mod console_line;
 mod ipc_eof;
-// RFC-0112: the capability-transfer rules (parent-only, REPLACE_DEAD) — pure, host-tested.
+// Pure, host-tested: RFC-0112's capability-transfer rules, RFC-0124 §4's bounds of a thread's start.
 mod cap_rules;
+mod thread_rules;
 // TASK-0054C P1 (RFC-0096): the pure IPC-path counters, host-tested; fed by send/recv.
 #[path = "ipc/stats.rs"]
 mod ipc_stats;
 // TASK-0330 P8 (RFC-0118): where a line's interrupt is enabled — pure, host-tested.
 #[path = "core/irq_route.rs"]
 pub mod irq_route;
-// TASK-0330 P0, P10: what a hart is in the kernel for, as one id, and the idle delivery's
-// parts — host-tested.
+// TASK-0330 P0, P10: what a hart is in the kernel for (one id), the idle delivery's parts — host-tested.
 #[path = "core/trap/lock_share.rs"]
 mod lock_share;
 #[path = "sched/ready_stats.rs"]

@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [source/libs/nexus-abi/src/syscall/memory.rs, source/libs/nexus-wire/src/payload_vmo.rs, userspace/nexus-ipc/src/armed_vmo.rs, userspace/memory]
 contracts: [RFC-0100, RFC-0097, RFC-0040, ADR-0077, ADR-0080, ADR-0079]
-verified: 2026-12-07
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

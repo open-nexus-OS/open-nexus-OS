@@ -45,6 +45,10 @@ pub enum By {
     Leader(Pid),
     /// The kernel's own: a page cannot come back.
     Kernel,
+    /// A thread ends its own process (ADR-0105): the target is the leader of the process the
+    /// caller is a thread of. A leader on another hart finds the exit it is to publish in its
+    /// estate (`Estate::ended`), written in the hold that left it the order.
+    Thread,
 }
 
 /// What the one hold found.
@@ -84,13 +88,17 @@ pub(crate) fn kill_task(
         };
         // Parked — off its queue, and no wake starts it again — and claimed here; or left to
         // the hart that runs it (`TaskTable::park`).
-        refused.unwrap_or_else(|| match TaskTable::park(target, scheduler) {
+        let look = refused.unwrap_or_else(|| match TaskTable::park(target, scheduler) {
             Some(cpu) => Look::Running(cpu),
             None => {
                 claimed = Claimed::take(&mut held);
                 Look::Parked
             }
-        })
+        });
+        if matches!((&look, by), (Look::Running(_), By::Thread)) {
+            held.life.estate.ended = Some((status, reason));
+        }
+        look
     };
     match (look, claimed) {
         (Look::Denied, _) => KillOutcome::Denied,
@@ -108,6 +116,34 @@ pub(crate) fn kill_task(
         }
         (Look::Gone | Look::Parked, _) => KillOutcome::Gone,
     }
+}
+
+/// The current task ends its PROCESS with `(status, reason)` (ADR-0105, RFC-0124 §4): `exit`
+/// from any thread, a fault of any thread — a process that lost a thread to a fault would run
+/// on with a lock that thread held and a job nobody finishes. From the leader this is its own
+/// exit, which takes the threads. From a thread: the leader is killed with that exit — here
+/// if no hart runs it, by its own hart otherwise — and takes the other threads; then the
+/// caller's own exit, which nobody waits for.
+pub fn exit_process_and_release(
+    tasks: &mut TaskTable,
+    router: &crate::ipc::Router,
+    scheduler: &mut Scheduler,
+    tables: ExitTables<'_>,
+    status: i32,
+    reason: ExitReason,
+) {
+    let process = tasks.current_process();
+    if process != tasks.current_pid() {
+        let _ = kill_task(tasks, router, scheduler, tables, process, By::Thread, status, reason);
+    }
+    super::exit_current_and_release(tasks, router, scheduler, tables, status, reason);
+}
+
+/// The exit a kill order ends the current task with: the one a thread of its process left it
+/// (`By::Thread`), else a kill's own.
+pub(crate) fn ordered_exit(tasks: &TaskTable) -> (i32, ExitReason) {
+    let left = tasks.current_task().process().life.estate.ended.take();
+    left.unwrap_or((-9, ExitReason::Killed))
 }
 
 /// `leader` died: every thread of its process (`members`, the list its exit's claim took) is

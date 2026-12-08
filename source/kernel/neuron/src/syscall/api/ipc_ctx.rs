@@ -51,6 +51,8 @@ pub enum Waits {
     Send(ipc::EndpointId),
     Waitset(crate::waitset::WaitsetId),
     Fence(crate::fence::FenceId),
+    /// A word (RFC-0124 §2): linked among its waiters through the caller's record.
+    Word,
     /// A child's exit: registered nowhere — the exit finds the wait in the waiter's record.
     Child,
 }
@@ -87,9 +89,16 @@ pub enum Slept {
 }
 
 impl Ipc<'_> {
-    /// The caller's capability table, for one look or one change.
+    /// The caller's capability table — its process's (ADR-0105) — for one look or one change.
     pub fn caps(&self) -> task::Caps {
         self.rec.caps()
+    }
+
+    /// The process the caller is a task of (ADR-0105): the principal. `me` is the thread —
+    /// what blocks, wakes and is charged; this is who owns what the call creates, whose
+    /// children it orders and reaps.
+    pub fn process(&self) -> task::Pid {
+        self.rec.process_pid()
     }
 
     /// The root of the caller's page table, if it has a space. The hart is about to read
@@ -230,6 +239,7 @@ impl Waits {
                 super::sync_objects::deregister_members(ipc.router, &buf[..n], pid);
             }
             Self::Fence(id) => ipc.fences.remove_waiter(id, pid),
+            Self::Word => drop(crate::sched::record::leave_word(ipc.me)),
             Self::Child => {}
         }
     }
@@ -523,6 +533,12 @@ pub(crate) fn body(nr: usize) -> Option<Body> {
         // TASK-0330 P10: a process's exit, its parent's wait and the parent's orders — each
         // task's own locks (its process, its thread), each object the funnel frees under its.
         nrs::SYSCALL_EXIT => sched_task::exit,
+        // TASK-0364 P4: a thread's stack is a region of its process's space behind that
+        // space's lock, its birth the process's lock and its own.
+        nrs::SYSCALL_THREAD_SPAWN => thread::thread_spawn,
+        nrs::SYSCALL_THREAD_EXIT => thread::thread_exit,
+        nrs::SYSCALL_FUTEX_WAIT => futex::wait,
+        nrs::SYSCALL_FUTEX_WAKE => futex::wake,
         nrs::SYSCALL_WAIT => sched_task::wait,
         nrs::SYSCALL_WAIT_NOHANG => sched_task::wait_nohang,
         nrs::SYSCALL_TASK_KILL => process_ctl::task_kill,

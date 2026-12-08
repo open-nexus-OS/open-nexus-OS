@@ -95,6 +95,7 @@ pub(crate) fn apply_qos(chan_name: &str, pid: u32) {
 static ROOT_RIGHT: AtomicU32 = AtomicU32::new(0);
 static CHAIN_RIGHT: AtomicU32 = AtomicU32::new(0);
 static APPS_RIGHT: AtomicU32 = AtomicU32::new(0);
+static SUPERVISION_RIGHT: AtomicU32 = AtomicU32::new(0);
 static SERVICE_RIGHTS: [AtomicU32; crate::service_topology::CHAIN.len()] =
     [const { AtomicU32::new(0) }; crate::service_topology::CHAIN.len()];
 static TIME_HANDED: AtomicUsize = AtomicUsize::new(0);
@@ -107,7 +108,7 @@ fn held_right(cell: &AtomicU32) -> Option<nexus_abi::Cap> {
 }
 
 /// The machine's root right: claimed at the first ask.
-fn root_right() -> Option<nexus_abi::Cap> {
+pub(crate) fn root_right() -> Option<nexus_abi::Cap> {
     held_right(&ROOT_RIGHT).or_else(|| {
         let root = nexus_abi::time_right::claim_root().ok()?;
         ROOT_RIGHT.store(root + 1, Ordering::Relaxed);
@@ -128,6 +129,13 @@ fn derived(
         cell.store(right + 1, Ordering::Relaxed);
         Some(right)
     })
+}
+
+/// The supervision right (TASK-0365 P4): the third right init derives from the root, beside
+/// the chain's and the apps' — the time the restart path runs with (`budget_watch`).
+pub(crate) fn supervision_right() -> Option<nexus_abi::Cap> {
+    let share = crate::service_topology::SUPERVISION.share_ppm;
+    derived(&SUPERVISION_RIGHT, root_right(), share, 0)
 }
 
 /// Hands `right` down to the child `pid`, into the fleet's slot.

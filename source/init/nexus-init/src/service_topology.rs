@@ -19,7 +19,7 @@ pub use nexus_service_topology::*;
 /// `core/trap/runtime.rs` refer to this by name).
 pub use crate::affinity::{
     apps_time_ppm, display_time_ppm, placement_for, reservation_for, soft_realtime, Reservation,
-    APPS_GRAIN_PPM, APP_SPAWNER, CHAIN,
+    APPS_GRAIN_PPM, APP_SPAWNER, CHAIN, SUPERVISION,
 };
 
 #[cfg(test)]

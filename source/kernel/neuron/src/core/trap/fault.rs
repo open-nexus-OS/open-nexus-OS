@@ -268,22 +268,14 @@ pub fn describe_cause(scause: usize) -> &'static str {
 mod tests_guard_diag {
     use crate::task::UserGuardInfo;
 
-    fn classify(stval: usize, info: UserGuardInfo) -> Option<&'static str> {
-        if stval == info.stack_guard_va {
-            Some("STACK")
-        } else if info.info_guard_va == Some(stval) {
-            Some("BOOTINFO")
-        } else {
-            None
-        }
-    }
-
     #[test]
     fn guard_classifier_recognizes_stack_and_bootinfo() {
         let info = UserGuardInfo { stack_guard_va: 0x2000_1000, info_guard_va: Some(0x2000_3000) };
-        assert_eq!(classify(0x2000_1000, info), Some("STACK"));
-        assert_eq!(classify(0x2000_3000, info), Some("BOOTINFO"));
-        assert_eq!(classify(0x1234_5678, info), None);
+        assert_eq!(info.tag(0x2000_1000), Some("STACK"));
+        assert_eq!(info.tag(0x2000_1ff8), Some("STACK"), "anywhere in the page");
+        assert_eq!(info.tag(0x2000_2000), None, "the stack above it");
+        assert_eq!(info.tag(0x2000_3000), Some("BOOTINFO"));
+        assert_eq!(info.tag(0x1234_5678), None);
     }
 }
 

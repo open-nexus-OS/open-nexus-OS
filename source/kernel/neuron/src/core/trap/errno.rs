@@ -72,6 +72,13 @@ pub(super) fn encode_error(err: SysError) -> usize {
         SysError::RunQueueFull => errno(ENOSPC),
         SysError::Va(va) => va_errno(&va),
         SysError::ResourceBusy => errno(EBUSY),
+        // RFC-0124 §2: exhaustive — a new refusal names its errno here.
+        SysError::Word(refused) => match refused {
+            crate::futex::Refused::Address => errno(EFAULT),
+            crate::futex::Refused::Flags => errno(EINVAL),
+            crate::futex::Refused::Changed => errno(EAGAIN),
+            crate::futex::Refused::OwnerGone => errno(ESRCH),
+        },
     }
 }
 

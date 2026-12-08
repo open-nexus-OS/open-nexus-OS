@@ -57,6 +57,14 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
         emit_line(crate::markers::M_SELFTEST_IPC_SENDER_SERVICE_ID_FAIL);
     }
 
+    // ADR-0105 (TASK-0364 P2): a thread is not a principal — a second thread sends on the
+    // process's capability, and the receiver sees the process.
+    if probes::ipc_kernel::thread_caps_shared_probe().is_ok() {
+        emit_line(crate::markers::M_SELFTEST_THREAD_CAPS_SHARED_OK);
+    } else {
+        emit_line(crate::markers::M_SELFTEST_THREAD_CAPS_SHARED_FAIL);
+    }
+
     // RFC-0068 exec migration retired the TASK-0031 VMO-share floor (the producer blocked on a
     // consumer child that no longer ran). Its unscheduled probe and hand-built consumer ELF — which
     // shared a fixed child slot by convention — were deleted in TASK-0324 P4f-6; a restored proof

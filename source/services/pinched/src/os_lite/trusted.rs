@@ -18,7 +18,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use nexus_sync::SpinLock;
+use nexus_sync::Mutex;
 
 use super::emit_line;
 use crate::broker::mix_u32;
@@ -38,7 +38,7 @@ pub(crate) static POOL_READY: AtomicBool = AtomicBool::new(false);
 /// Arc BEFORE signalling the job fence and clears it after the done fence;
 /// workers take the lock only long enough to clone the Arc (read-only share,
 /// no lock held across the raster loop).
-static SVG_JOB: SpinLock<Option<Arc<SvgJob>>> = SpinLock::new(None);
+static SVG_JOB: Mutex<Option<Arc<SvgJob>>> = Mutex::new(None);
 
 struct SvgJob {
     plan: nexus_svg::RasterPlan,

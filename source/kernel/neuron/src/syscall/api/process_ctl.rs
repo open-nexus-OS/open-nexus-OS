@@ -4,7 +4,8 @@
 //! CONTEXT: process control of a CHILD (TASK-0333 6d, ADR-0082, RFC-0111): `task_resume` (32),
 //! `task_suspend` (65), `task_kill` (66) and `task_squeeze` (69, 6f-1, ADR-0087). The authority
 //! is parentage, checked here for all four — before 6d `task_resume` enqueued any pid. An order
-//! names a process: the child and every thread of it. `task_kill` additionally needs the child's
+//! names a process: the child and every thread of it; the parent is a process too (ADR-0105) —
+//! whichever of its threads asks, and never over a thread of its own. `task_kill` additionally needs the child's
 //! `killable` bit, which its parent set at `exec_vmo` (apps yes, services no); the kernel's last
 //! resort (6e) honours the same bit. `task_squeeze` needs the child parked (every task frozen
 //! and off every hart) and takes only the objects that are the child's alone.
@@ -20,16 +21,19 @@ use super::ipc_ctx::{Ipc, IpcResult, Outcome};
 use super::*;
 use crate::task::{ExitReason, ResumeOutcome};
 
-/// The child the order names, or `InvalidTarget` (ESRCH): not a live child of the caller.
+/// The child process the order names, or `InvalidTarget` (ESRCH): not a live child process of
+/// the caller's process.
 fn child_of_caller(ctx: &Context<'_>, args: &Args) -> SysResult<task::Pid> {
-    child_of(ctx.tasks.current_pid(), args)
+    child_of(ctx.tasks.current_process(), args)
 }
 
-/// [`child_of_caller`] for a body that takes no kernel lock. Only a parent reaps its child, so
-/// the answer holds for the caller's whole syscall: the pid is no other task's meanwhile.
-fn child_of(me: task::Pid, args: &Args) -> SysResult<task::Pid> {
+/// [`child_of_caller`] for a body that takes no kernel lock: `process` is the caller's process
+/// (ADR-0105: the process is the parent, whichever thread asks), and the order names a
+/// process — never a thread of the caller's own. Only a parent reaps its child, so the answer
+/// holds for the caller's whole syscall: the pid is no other task's meanwhile.
+fn child_of(process: task::Pid, args: &Args) -> SysResult<task::Pid> {
     let pid = task::Pid::from_raw(args.get(0) as u32);
-    if !task::TaskTable::facade().is_live_child_of(pid, me) {
+    if !task::TaskTable::facade().is_live_child_process_of(pid, process) {
         return Err(Error::InvalidTarget);
     }
     Ok(pid)
@@ -38,9 +42,13 @@ fn child_of(me: task::Pid, args: &Args) -> SysResult<task::Pid> {
 /// Resumes (or thaws) a child process: the child and every thread of it — or starts one thread
 /// of the caller's own process. With no kernel lock (TASK-0330 P10): each task's own locks.
 pub(super) fn task_resume(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
-    let pid = child_of(ipc.me, args)?;
+    let process = ipc.process();
+    let pid = task::Pid::from_raw(args.get(0) as u32);
     let mut tasks = task::TaskTable::facade();
-    match tasks.thaw_process(pid, &mut Scheduler::unlocked(), ipc.router) {
+    if !tasks.is_live_child_of(pid, process) {
+        return Err(Error::InvalidTarget);
+    }
+    match tasks.thaw_process(pid, process, &mut Scheduler::unlocked(), ipc.router) {
         Ok(resumed) => Ok(Outcome::Done(resumed)),
         Err(ResumeOutcome::EnqueueRejected) => Err(Error::RunQueueFull),
         Err(_) => Err(Error::InvalidTarget),
@@ -56,9 +64,10 @@ pub(super) fn sys_task_resume(ctx: &mut Context<'_>, args: &Args) -> SysResult<u
 /// here (a running one parks where its hart next passes the order). Idempotent. With no
 /// kernel lock, as `task_resume`.
 pub(super) fn task_suspend(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
-    let pid = child_of(ipc.me, args)?;
+    let process = ipc.process();
+    let pid = child_of(process, args)?;
     let mut tasks = task::TaskTable::facade();
-    let outcome = tasks.freeze_process(pid, &mut Scheduler::unlocked(), ipc.router);
+    let outcome = tasks.freeze_process(pid, process, &mut Scheduler::unlocked(), ipc.router);
     Ok(Outcome::Done(outcome.frozen + outcome.deferred))
 }
 
@@ -145,7 +154,7 @@ pub(super) fn task_kill(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
         &mut Scheduler::unlocked(),
         ipc.exit_tables(),
         pid,
-        By::Parent(ipc.me),
+        By::Parent(ipc.process()),
         -9,
         ExitReason::Killed,
     ) {

@@ -19,7 +19,7 @@ use crate::image_allocs::ImageAllocs;
 use crate::mm::AsHandle;
 use crate::sync::ranked::RankedGuard;
 use crate::task::life;
-use crate::task::{ExitReason, SpawnFailReason};
+use crate::task::ExitReason;
 
 /// What the process lock holds. In this order: the table beside the lock's own word — an IPC
 /// path takes the lock for a slot and touches nothing behind it.
@@ -55,6 +55,12 @@ pub struct Estate {
     pub orphan_vmos: Vec<u32>,
     /// The slot that seeded its bootstrap endpoint.
     pub bootstrap_slot: Option<usize>,
+    /// A thread's stack region in its process's space (RFC-0124 §4: the guard page and the
+    /// stack above it, `mm::vm_ops::map_stack`), released when the thread is reaped.
+    pub stack: Option<(usize, usize)>,
+    /// The exit a thread of this process asked for it (`exit`, a fault — ADR-0105), left for
+    /// the leader's own hart when the leader runs elsewhere: what its kill order ends it with.
+    pub ended: Option<(i32, ExitReason)>,
     /// ADR-0082: its parent may `task_kill` it and the kernel's last resort may take it. Set by
     /// the parent at `exec_vmo`, never by the task about itself.
     pub killable: bool,
@@ -63,8 +69,6 @@ pub struct Estate {
     /// ADR-0082: when its parent froze it (`Thread::frozen` is the flag) — the proof line's
     /// clock.
     pub frozen_at: u64,
-    /// Why its last spawn failed (RFC-0013 boot gates), until it asks.
-    pub last_spawn_fail_reason: Option<SpawnFailReason>,
 }
 
 impl Estate {
@@ -76,10 +80,11 @@ impl Estate {
             image_allocs: ImageAllocs::new(),
             orphan_vmos: Vec::new(),
             bootstrap_slot: None,
+            stack: None,
+            ended: None,
             killable: false,
             threads_taken: 0,
             frozen_at: 0,
-            last_spawn_fail_reason: None,
         }
     }
 }

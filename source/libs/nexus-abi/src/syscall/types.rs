@@ -1,7 +1,7 @@
 // Copyright 2024 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Shared syscall types — Rights, Pid/Cap/Handle, SysResult, AbiError, SpawnFailReason, QosClass
+//! CONTEXT: Shared syscall types — Rights, Pid/Cap/Handle, SysResult, AbiError, QosClass
 //! (Mechanical split out of the former lib.rs monolith — ADR-0051 hygiene
 //! pass; behavior and syscall IDs unchanged.)
 
@@ -54,8 +54,6 @@ pub enum AbiError {
     CapabilityDenied,
     /// Kernel-side IPC machinery reported a routing error.
     IpcFailure,
-    /// Kernel rejected process creation.
-    SpawnFailed,
     /// Kernel rejected capability transfer.
     TransferFailed,
     /// Caller does not have any children to wait on.
@@ -77,11 +75,9 @@ pub enum AbiError {
     /// The address itself is bad (EFAULT) — outside the canonical range.
     BadAddress,
     /// Memory/window exhausted (ENOMEM) — RFC-0085: `vm_map` found no hole
-    /// of the requested size. Formerly collapsed into `SpawnFailed`; the
-    /// spawn wrappers now translate locally instead.
+    /// of the requested size; a process or a thread the kernel has no memory to make.
     OutOfMemory,
     /// A bounded table/quota is full (ENOSPC) — RFC-0085: the region table.
-    /// Formerly collapsed into `SpawnFailed` (spawn wrappers translate).
     NoSpace,
     /// Nothing there (ENOENT) — RFC-0085: `vm_unmap` of an unmapped va.
     NotFound,
@@ -163,26 +159,6 @@ impl ExitReason {
     }
 }
 
-/// Spawn failure reasons reported by the kernel (RFC-0013).
-#[cfg(nexus_env = "os")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpawnFailReason {
-    /// Unknown/unspecified reason.
-    Unknown = 0,
-    /// Allocation or memory exhaustion.
-    OutOfMemory = 1,
-    /// Capability table exhausted.
-    CapTableFull = 2,
-    /// IPC endpoint quota exhausted.
-    EndpointQuota = 3,
-    /// Address-space map or handle failure.
-    MapFailed = 4,
-    /// Invalid or malformed payload/arguments.
-    InvalidPayload = 5,
-    /// Spawn denied by policy (if gating applies).
-    DeniedByPolicy = 6,
-}
-
 /// Scheduler quality-of-service hint classes (stable wire values).
 #[cfg(nexus_env = "os")]
 #[repr(u8)]
@@ -213,22 +189,6 @@ impl QosClass {
 }
 
 #[cfg(nexus_env = "os")]
-impl SpawnFailReason {
-    /// Decodes a reason token into the enum, defaulting to Unknown.
-    pub fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::OutOfMemory,
-            2 => Self::CapTableFull,
-            3 => Self::EndpointQuota,
-            4 => Self::MapFailed,
-            5 => Self::InvalidPayload,
-            6 => Self::DeniedByPolicy,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-#[cfg(nexus_env = "os")]
 impl AbiError {
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]
     pub(crate) fn from_raw(value: usize) -> Option<Self> {
@@ -242,17 +202,15 @@ impl AbiError {
             22 => Some(Self::InvalidArgument),  // EINVAL
             10 => Some(Self::ChildUnavailable), // ECHILD
             3 => Some(Self::NoSuchPid),         // ESRCH
-            // RFC-0085: 12/28 stop collapsing into SpawnFailed — the spawn
-            // wrappers translate locally, everyone else gets the identity.
-            12 => Some(Self::OutOfMemory),   // ENOMEM
-            28 => Some(Self::NoSpace),       // ENOSPC
-            110 => Some(Self::TimedOut),     // ETIMEDOUT
-            11 => Some(Self::WouldBlock),    // EAGAIN
-            17 => Some(Self::AlreadyExists), // EEXIST (ADR-0054: map overlap)
-            14 => Some(Self::BadAddress),    // EFAULT (ADR-0054: VA out of range)
-            2 => Some(Self::NotFound),       // ENOENT (RFC-0085: unmap miss)
-            16 => Some(Self::Busy),          // EBUSY (RFC-0085: destroy w/ live maps)
-            35 => Some(Self::Frozen),        // EDEADLK (ADR-0082: frozen receiver)
+            12 => Some(Self::OutOfMemory),      // ENOMEM
+            28 => Some(Self::NoSpace),          // ENOSPC
+            110 => Some(Self::TimedOut),        // ETIMEDOUT
+            11 => Some(Self::WouldBlock),       // EAGAIN
+            17 => Some(Self::AlreadyExists),    // EEXIST (ADR-0054: map overlap)
+            14 => Some(Self::BadAddress),       // EFAULT (ADR-0054: VA out of range)
+            2 => Some(Self::NotFound),          // ENOENT (RFC-0085: unmap miss)
+            16 => Some(Self::Busy),             // EBUSY (RFC-0085: destroy w/ live maps)
+            35 => Some(Self::Frozen),           // EDEADLK (ADR-0082: frozen receiver)
             // Fail closed: an unknown NEGATIVE code is an error, never a
             // success value (Phase C: -ETIMEDOUT used to decode as Ok and
             // turned every fence/waitset timeout into a silent pseudo-Ok).

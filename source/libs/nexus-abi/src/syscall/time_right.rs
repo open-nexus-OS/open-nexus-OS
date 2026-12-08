@@ -97,3 +97,23 @@ pub fn unbind_for(right: Cap, pid: u32) -> SysResult<()> {
 pub fn revoke(right: Cap) -> SysResult<()> {
     op(TimeRightOp::Revoke, right as usize, 0, 0, 0).map(|_| ())
 }
+
+/// Binds `endpoint` (a capability with SEND) to `right`: a reservation bound from a right
+/// derived from it — at any depth — that runs out of its budget writes one
+/// [`OP_BUDGET_EXHAUSTED`] frame there per episode (the first period it runs out after one in
+/// which it did not; further periods in a row only count). A holder hears of what lies BELOW
+/// its right — never of what it bound from the right itself — and a watch set further down
+/// takes nothing from it: a child cannot hide its own exhaustion from its supervisor.
+/// One endpoint per right; a new one replaces the old.
+#[must_use = "an unwatched right reports nothing"]
+pub fn watch(right: Cap, endpoint: Cap) -> SysResult<()> {
+    op(TimeRightOp::Watch, right as usize, endpoint as usize, 0, 0).map(|_| ())
+}
+
+/// Ends the watch on `right`.
+#[must_use = "sched outcomes must be handled"]
+pub fn unwatch(right: Cap) -> SysResult<()> {
+    op(TimeRightOp::Watch, right as usize, usize::MAX, 0, 0).map(|_| ())
+}
+
+pub use nexus_sched::time_right::{decode_budget_exhausted, OP_BUDGET_EXHAUSTED};

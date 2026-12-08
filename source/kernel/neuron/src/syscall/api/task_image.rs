@@ -114,6 +114,24 @@ pub fn exit_task_and_release(
     funnel(tasks, router, scheduler, tables, Dying { pid: exiting, status, reason }, claimed);
 }
 
+/// The boot proof's exit in its two steps (ADR-0105): the claim, then `between` — what a
+/// thread of the process finds while the funnel has its table — then the funnel. `false`: the
+/// task was not `Live`.
+pub(crate) fn selftest_exit_in_two_steps(
+    tasks: &mut TaskTable,
+    router: &crate::ipc::Router,
+    scheduler: &mut Scheduler,
+    tables: ExitTables<'_>,
+    exiting: Pid,
+    between: impl FnOnce(&mut TaskTable),
+) -> bool {
+    let Some(claimed) = tasks.claim_exit(exiting) else { return false };
+    between(tasks);
+    let dying = Dying { pid: exiting, status: 0, reason: crate::task::ExitReason::Voluntary };
+    funnel(tasks, router, scheduler, tables, dying, claimed);
+    true
+}
+
 /// The task a funnel tears down, and the exit it publishes.
 #[derive(Clone, Copy)]
 pub(super) struct Dying {
@@ -273,7 +291,8 @@ fn notify_parent(
 }
 
 /// Trap-handler funnel: the kernel killed the current task on a trap
-/// (`ExitReason::Fault`, cause = scause low byte or a synthetic ≥0xF0 code).
+/// (`ExitReason::Fault`, cause = scause low byte or a synthetic ≥0xF0 code). A thread's fault
+/// is its process's (ADR-0105): the process ends with it.
 pub fn exit_current_faulted(
     tasks: &mut TaskTable,
     router: &crate::ipc::Router,
@@ -281,7 +300,7 @@ pub fn exit_current_faulted(
     tables: ExitTables<'_>,
     cause: u8,
 ) {
-    exit_current_and_release(
+    super::process_kill::exit_process_and_release(
         tasks,
         router,
         scheduler,

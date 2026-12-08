@@ -84,12 +84,15 @@ pub mod process;
 mod spawn;
 mod spawn_error;
 mod stack_pool;
+/// A thread's birth on a stack the kernel made (RFC-0124 §4).
+mod thread;
+pub use thread::ThreadStart;
 mod transfer;
 /// Waking a blocked task (TASK-0054C P4c-2: the runqueue half is measured here).
 pub mod wake;
 pub use self::{life::Pending, wake::set_current_here};
 pub use crate::life;
-pub use spawn_error::{spawn_fail_reason, SpawnError, SpawnFailReason};
+pub use spawn_error::SpawnError;
 pub use transfer::TransferError;
 /// The reap: the parent's `wait` and the release of a thread whose process is gone.
 mod reap;
@@ -103,6 +106,21 @@ pub struct UserGuardInfo {
     pub stack_guard_va: usize,
     /// Base VA of the bootstrap-info guard page (unmapped).
     pub info_guard_va: Option<usize>,
+}
+
+impl UserGuardInfo {
+    /// The guard page a fault at `stval` hit, as the fault line names it: any address in the
+    /// page — a frame pushed past the stack's end lands somewhere in it, not on its base.
+    pub fn tag(&self, stval: usize) -> Option<&'static str> {
+        let page = stval & !(crate::mm::PAGE_SIZE - 1);
+        if page == self.stack_guard_va {
+            Some("STACK")
+        } else if self.info_guard_va == Some(page) {
+            Some("BOOTINFO")
+        } else {
+            None
+        }
+    }
 }
 
 /// The tasks, as a facade over their scheduling records (TASK-0330 P10: a task is its record).
@@ -176,6 +194,18 @@ impl TaskTable {
         record::get(self.current_pid()).expect("the running task has a record")
     }
 
+    /// The process the task running on this hart is a task of (ADR-0105): the principal — the
+    /// owner of what the task creates, the parent of what it spawns, whose children it orders
+    /// and waits for. Its own pid unless it is a thread.
+    pub fn current_process(&self) -> Pid {
+        self.current_task().process_pid()
+    }
+
+    /// The record of that process (its leader's): where the estate a process has one of lives.
+    pub fn current_process_task(&self) -> &'static Record {
+        record::get(self.current_process()).unwrap_or_else(|| self.current_task())
+    }
+
     /// The task `pid`, if a task ever had it: a lookup is a load. Whether it lives, and whose
     /// child it is, is a look under its process lock.
     pub fn task(&self, pid: Pid) -> Option<&'static Record> {
@@ -195,16 +225,6 @@ impl TaskTable {
     /// The capability table of `pid` under its process lock.
     pub fn caps_of_mut(&mut self, pid: Pid) -> Option<Caps> {
         self.caps_of(pid)
-    }
-
-    pub fn set_last_spawn_fail_reason(&mut self, pid: Pid, reason: SpawnFailReason) {
-        if let Some(task) = self.task(pid) {
-            task.set_last_spawn_fail_reason(reason);
-        }
-    }
-
-    pub fn take_last_spawn_fail_reason(&mut self, pid: Pid) -> Option<SpawnFailReason> {
-        self.task(pid).and_then(|task| task.take_last_spawn_fail_reason())
     }
 
     /// Hands `pid` the frame-pool blocks backing its process image (`exec`), leaving `allocs`

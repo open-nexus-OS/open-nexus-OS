@@ -24,14 +24,11 @@ pub(super) use collect::dump_text_runs as collect_dump_text_runs;
 /// The scroll views a pass places covered content at.
 type Views<'a> = &'a [nexus_scene_raster::ScrollView];
 
-/// The exit status of an app-host whose workpool overflowed a stack: its memory is suspect, so
-/// it exits for execd to respawn instead of painting again.
-const EXIT_POOL_STACK: i32 = 87;
-
 /// Paints `rows` as `pass` says on every hart the pool has (TASK-0367 P2). The pool starts on
 /// the first pass of at least [`PAR_MIN_PX`] (lazy, once: a pool that does not start leaves the
 /// UI thread painting alone). `false` when the rows do not hold the pass's columns (past the
-/// slot). A worker's dead canary is fatal: a marker and an exit, never a repaint.
+/// slot). A worker that overflows its stack faults on its guard page: the kernel ends the
+/// process and execd hears it — nothing here paints over suspect memory.
 fn paint_pass(pass: &BandPass<'_>, rows: &mut [u8]) -> bool {
     static ASKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     if !pass.fits(rows) {
@@ -43,13 +40,8 @@ fn paint_pass(pass: &BandPass<'_>, rows: &mut [u8]) -> bool {
             Err(e) => raw_marker(&alloc::format!("apphost: workpool off ({e:?})")),
         }
     }
-    match pass.paint(rows) {
-        Ok(_) => true,
-        Err(e) => {
-            raw_marker(&alloc::format!("APPHOST: FAIL workpool ({e:?}) - exiting"));
-            nexus_abi::exit(EXIT_POOL_STACK)
-        }
-    }
+    let _painters = pass.paint(rows);
+    true
 }
 
 /// What a pass's rows read beside the picked boxes, resolved once per pass: the animated nodes'

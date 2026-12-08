@@ -58,9 +58,10 @@ pub const SYSCALL_RECV: usize = 3;
 /// (TASK-0246 P1). A contiguous object needs its device.
 pub const SYSCALL_VMO_CREATE: usize = 5;
 pub const SYSCALL_VMO_WRITE: usize = 6;
-/// Starts a thread in the caller's OWN address space (`as_self`), suspended (ADR-0091): a task
-/// never names another space, and userspace never starts a supervisor task.
-pub const SYSCALL_SPAWN: usize = 7;
+// 7: `spawn` — a thread started on a stack and in a space the caller named by raw handle —
+// RETIRED by RFC-0124 §4 (`thread_spawn`, 75: the kernel makes the stack, the caller names no
+// space); never reused. With it 29 (the last spawn's failure reason, which nothing set but 7)
+// and 49 (the caller's own space as a raw handle, which nothing took but 7).
 pub const SYSCALL_CAP_TRANSFER: usize = 8;
 // 9/10: `as_create`/`as_map` — a fresh address space and a fixed-VA map into ANY space named by
 // a raw handle (ambient authority) — RETIRED by ADR-0091; never reused. Spaces come from
@@ -74,9 +75,6 @@ pub const SYSCALL_IPC_SEND_V1: usize = 14;
 pub const SYSCALL_TASK_QOS: usize = 15;
 /// B (TASK-0042): multiplexed scheduling-attribute syscall (affinity + shares).
 pub const SYSCALL_SCHED: usize = 48;
-/// C (Phase C): returns the caller's own address-space handle (raw) so a
-/// task can spawn threads into its OWN address space.
-pub const SYSCALL_AS_SELF: usize = 49;
 // 17: exec loader v2 (name ptr/len) — RETIRED by ADR-0080 (`exec_vmo`, 63); never reused.
 /// Debug UART putc for userspace (best-effort, no permissions required).
 pub const SYSCALL_DEBUG_PUTC: usize = 16;
@@ -269,8 +267,27 @@ pub const SYSCALL_SWAP_PAGE_IN: usize = 73;
 pub const SYSCALL_VMO_CLEAN: usize = 74;
 /// Transfers a capability into a specific slot in the child task.
 pub const SYSCALL_CAP_TRANSFER_TO: usize = 31;
-/// Returns the last spawn failure reason for the current task (RFC-0013).
-pub const SYSCALL_SPAWN_LAST_ERROR: usize = 29;
+/// RFC-0124 §4: starts a thread of the caller's process on a stack the kernel makes — a guard
+/// page below it, its pages committed where they are touched. Args: (entry, arg0, arg1,
+/// stack_bytes, flags = 0). The thread begins at `entry` with `a0 = arg0`, `a1 = arg1`, the
+/// caller's `gp`, `tp = 0`. Answers its id, which `wait` joins. `EINVAL`: a set flag bit, a
+/// stack outside the kernel's bounds (`thread_rules`), an entry that is no user address.
+pub const SYSCALL_THREAD_SPAWN: usize = 75;
+/// RFC-0124 §4: ends the calling thread with `status` for whoever joins it; its stack is given
+/// back at the join. The process runs on (`exit`, 11, ends the process from any thread). From
+/// the process's first thread this is the process's exit. Args: (status).
+pub const SYSCALL_THREAD_EXIT: usize = 76;
+/// RFC-0124 §2: waits while the 32-bit word at `addr` of the caller's space holds `expected`,
+/// until a wake through that word or `deadline_ns` (0: none). Args: (addr, expected,
+/// deadline_ns, flags). Flag bit 0: the word's low 30 bits name the thread that will wake the
+/// caller — it runs with the caller's time right meanwhile (§3). Answers 0 (woken; a wake may
+/// be spurious, the caller looks again). `EAGAIN`: the word holds another value. `ETIMEDOUT`.
+/// `EFAULT`: no readable user word. `ESRCH`: the owner is no other live thread of the process.
+pub const SYSCALL_FUTEX_WAIT: usize = 77;
+/// RFC-0124 §2: wakes up to `n` threads that wait on the word at `addr` of the caller's space
+/// — those that wait with a time right first, earliest deadline first. Args: (addr, n).
+/// Answers how many it woke.
+pub const SYSCALL_FUTEX_WAKE: usize = 78;
 
 /// Error returned by the dispatcher and handler stack.
 #[must_use = "kernel syscall errors must be handled explicitly"]
@@ -318,6 +335,9 @@ pub enum Error {
     /// parks the caller on `token` (the pager is asked for `slot`) and the syscall re-executes
     /// once the page is back, like `Reschedule`.
     PageIn { token: u64, slot: u32 },
+    /// RFC-0124 §2: a wait on a word or a wake through it is refused — each refusal its own
+    /// errno (ADR-0054).
+    Word(crate::futex::Refused),
 }
 
 impl From<mm::vm_ops::VmOpError> for Error {

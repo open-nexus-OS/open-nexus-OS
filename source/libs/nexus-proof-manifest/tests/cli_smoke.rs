@@ -118,14 +118,16 @@ fn list_markers_full_is_byte_identical_lower_bound() {
     // kernel's exit and EOF rungs, the reaper, the memory loops) and TASK-0334
     // (the UX contract's judged lines); ~1070 after TASK-0346–0348 (the keys
     // and the caret, the security rungs, the surfaces by reference, the
-    // windows that grow and the compositor's restart). If it drifts outside the
-    // range, the harness must be told.
+    // windows that grow and the compositor's restart); ~1167 after the SMP
+    // lane up to TASK-0364 (time rights and their loans, the frame path's
+    // budgets, pictures, threads of a process and the wait on a word). If it
+    // drifts outside the range, the harness must be told.
     let (code, stdout, stderr) = run(&["list-markers", "--profile=full", &manifest_arg()]);
     assert_eq!(code, 0, "stderr=`{stderr}`");
     let count = stdout.lines().filter(|l| !l.is_empty()).count();
     assert!(
-        (1000..=1160).contains(&count),
-        "list-markers full produced {count} markers; expected ~1070 (range 1000..=1160)"
+        (1100..=1260).contains(&count),
+        "list-markers full produced {count} markers; expected ~1167 (range 1100..=1260)"
     );
 }
 

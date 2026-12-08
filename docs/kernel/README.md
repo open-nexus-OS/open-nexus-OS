@@ -4,8 +4,8 @@ title: "NEURON kernel"
 role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src, source/kernel/neuron-boot/src]
-contracts: [RFC-0005, RFC-0021, RFC-0085, RFC-0098, RFC-0100, RFC-0119, ADR-0049, ADR-0104, ADR-0073, ADR-0077, ADR-0080, ADR-0082, ADR-0091]
-verified: 2026-12-06
+contracts: [RFC-0005, RFC-0021, RFC-0085, RFC-0098, RFC-0100, RFC-0119, RFC-0124, ADR-0049, ADR-0104, ADR-0105, ADR-0073, ADR-0077, ADR-0080, ADR-0082, ADR-0091]
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -17,7 +17,7 @@ verified: 2026-12-06
 > **Owns** — `source/kernel/neuron/`, `source/kernel/neuron-boot/`
 > **Contracts** — [RFC-0005](../rfcs/RFC-0005-kernel-ipc-capability-model.md), [RFC-0021](../rfcs/RFC-0021-kernel-smp-v1-percpu-runqueues-ipi-contract.md), [RFC-0085](../rfcs/RFC-0085-kernel-owned-va-allocation.md), [RFC-0098](../rfcs/RFC-0098-board-support-contract-fdt-truth-boot-chain.md), [RFC-0100](../rfcs/RFC-0100-memory-object-model-v2-commit-on-touch-unified-gpu-memory-pressure.md)
 > **Invariants** — the kernel holds only scheduling, memory, IPC and capabilities; drivers and policy live in userspace. The device tree is the only hardware truth. Syscall numbers are never reused.
-> **Read next** — [smp.md](smp.md), [scheduler.md](scheduler.md), [idle.md](idle.md), [hart-spaces.md](hart-spaces.md), [float-state.md](float-state.md), [../storage/vmo.md](../storage/vmo.md), [../security/capabilities.md](../security/capabilities.md), [../boot-init/boot.md](../boot-init/boot.md)
+> **Read next** — [smp.md](smp.md), [scheduler.md](scheduler.md), [idle.md](idle.md), [threads.md](threads.md), [hart-spaces.md](hart-spaces.md), [float-state.md](float-state.md), [../storage/vmo.md](../storage/vmo.md), [../security/capabilities.md](../security/capabilities.md), [../boot-init/boot.md](../boot-init/boot.md)
 
 ## What the kernel owns
 
@@ -71,7 +71,6 @@ retired numbers stay retired.
 | 3 | `recv` |  |
 | 5 | `vmo_create` | Creates a VMO. |
 | 6 | `vmo_write` |  |
-| 7 | `spawn` | Starts a thread in the caller's OWN address space (`as_self`), suspended (ADR-0091): a task never names anot… |
 | 8 | `cap_transfer` |  |
 | 11 | `exit` |  |
 | 12 | `wait` |  |
@@ -88,7 +87,6 @@ retired numbers stay retired.
 | 25 | `getpid` | Returns the current task PID. |
 | 26 | `ipc_recv_v2` | Receives an IPC message and additionally returns sender service identity metadata (v2). |
 | 28 | `cap_query` | Queries a capability slot and writes (kind_tag, base, len) to a user buffer. |
-| 29 | `spawn_last_error` | Returns the last spawn failure reason for the current task (RFC-0013). |
 | 30 | `device_cap_create` | Creates a DeviceMmio capability in the caller's cap table (privileged; init-only). |
 | 31 | `cap_transfer_to` | Transfers a capability into a specific slot in the child task. |
 | 32 | `task_resume` | Resume a suspended task (enqueue into scheduler). |
@@ -108,7 +106,6 @@ retired numbers stay retired.
 | 46 | `vmo_destroy` | Releases a sole-owned VMO back to the kernel arena (task #124). |
 | 47 | `vmo_read` | Reads bytes out of a VMO into a caller buffer (mirror of `SYSCALL_VMO_WRITE`). |
 | 48 | `sched` | B (TASK-0042): multiplexed scheduling-attribute syscall (affinity + shares). |
-| 49 | `as_self` | C (Phase C): returns the caller's own address-space handle (raw) so a task can spawn threads into its OWN ad… |
 | 51 | `vmo_share_ro` | RFC-0080: derive a READ-ONLY alias (`VmoRo`) of a VMO for shared read-only mapping (the glyph atlas). |
 | 52 | `wait_nohang` | RFC-0081: non-blocking reap of ONE ready zombie child. |
 | 53 | `vm_map` | RFC-0085: maps a whole VMO range at a KERNEL-CHOSEN va inside the managed user window and returns that va. |
@@ -133,6 +130,10 @@ retired numbers stay retired.
 | 72 | `swap_commit` | ADR-0088: the pager wrote the record of `token` sealed under `ctr` to `slot` — the page is swapped, its reco… |
 | 73 | `swap_page_in` | ADR-0088: the pager's answer to `OP_PAGE_IN` (or its prefetch): the sealed record of `token` from `slot`, op… |
 | 74 | `vmo_clean` | ADR-0092 (ADR-0079's deferred call): clean the CPU caches over `[offset, offset + len)` of an object the cal… |
+| 75 | `thread_spawn` | RFC-0124 §4: starts a thread of the caller's process on a stack the kernel makes — a guard page below it, it… |
+| 76 | `thread_exit` | RFC-0124 §4: ends the calling thread with `status` for whoever joins it; its stack is given back at the join. |
+| 77 | `futex_wait` | RFC-0124 §2: waits while the 32-bit word at `addr` of the caller's space holds `expected`, until a wake thro… |
+| 78 | `futex_wake` | RFC-0124 §2: wakes up to `n` threads that wait on the word at `addr` of the caller's space — those that wait… |
 <!-- /gen:syscalls -->
 
 ## Scheduling
@@ -180,8 +181,9 @@ retired numbers stay retired.
 
 - **One loader.** `exec_vmo` makes a process from a sealed image object (ADR-0080): text and
   read-only data mapped from the image's frames, data copied, `.bss` and stack lazy.
-- **Own space only** (ADR-0091). `spawn` starts a thread in the caller's own space, suspended for
-  its parent; any other space is `EPERM`, and no task maps into another's.
+- **Own space only** (ADR-0091). No task maps into another's space.
+- **A thread is not a principal** (ADR-0105, RFC-0124): one capability table and one identity
+  per process, a kernel-made stack, join, a wait on a word — [threads.md](threads.md).
 - **A process is its address space** (ADR-0082). The parent orders it whole — `task_resume`,
   `task_suspend`, `task_kill` — and a leader's exit takes its threads.
 - **Death is an event** (ADR-0073). Every kernel object dies with its last capability; a child's

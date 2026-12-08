@@ -98,6 +98,6 @@ pub(super) fn spawn_kernel_task(ctx: &mut api::Context<'_>, entry: usize) -> Opt
         )
         .ok()?;
     let start = crate::task::process::Start::Child { by: parent };
-    let _ = ctx.tasks.resume_task(pid, start, ctx.scheduler, ctx.router);
+    let _ = ctx.tasks.resume_task(pid, start, ctx.scheduler);
     Some(pid.as_index())
 }

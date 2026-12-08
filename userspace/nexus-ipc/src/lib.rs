@@ -132,6 +132,9 @@ pub mod audit;
 pub mod budget;
 /// The ONE request/reply exchange: no timeout — the reply or the peer's death ends the wait.
 pub mod exchange;
+/// Which reply inbox a thread's exchange is answered on (the decision; `exchange` applies it).
+#[cfg(any(test, all(nexus_env = "os", feature = "os-lite")))]
+mod reply_rule;
 
 /// Kernel timers on declared notify endpoints + waitsets (TASK-0054C P2-b): pacing and device
 /// watchdogs without a receive deadline.

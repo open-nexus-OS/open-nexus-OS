@@ -30,8 +30,17 @@
 //! | [`send_request`] + [`recv_response`] | nothing | for queue space / the answer | a `SharedResponse` route: the server answers on its OWN endpoint |
 //! | [`send_request`] + [`recv_response_with_cap`] | nothing out, DATA back | for queue space / the answer | a `SharedResponse` route whose answer GRANTS an object (gpud's framebuffer: the mode rides the frame, the object the cap slot) |
 //!
-//! Nothing here PARKS a frame for a later exchange: no service in the fleet spawns a thread,
-//! so no client ever has two exchanges in flight, and a frame that is not this exchange's
+//! **A reply inbox belongs to one thread** (TASK-0366 P1, RFC-0124). The declared inbox is the
+//! process's FIRST thread's — the one that runs its loop. Any other thread that starts an
+//! exchange uses a reply channel of its own, kept in its control block
+//! (`nexus_abi::thread::Tcb`), minted from init's factory at its first call and closed at its
+//! end: [`call_into`], [`call_matching`] and [`send_call`] put it in place of the pair they
+//! are given ([`reply_of`]). Two threads waiting on one inbox would receive each other's
+//! answers. A thread whose process may not mint (`@mint-pair` is allow-listed per identity) is
+//! REFUSED the exchange — it never falls back to the shared inbox.
+//!
+//! Nothing here PARKS a frame for a later exchange: a thread has one exchange in flight on its
+//! inbox, and a frame that is not this exchange's
 //! answer belongs to another leg of a shared inbox. `nexus_ipc::reqrep` — the nonce generator,
 //! the reply buffer and the frame stash that used to park them — is deleted (RFC-0019's
 //! contract survives as `call_matching`'s predicate; RFC-0096 records why).
@@ -39,13 +48,39 @@
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: QEMU — `SELFTEST: exec child eof on exit ok` proves the death wake; every
-//!   exchange in the ladder runs through here.
+//!   exchange in the ladder runs through here. The inbox rule: `reply_rule.rs` (host,
+//!   `test_reject_two_threads_share_a_reply_inbox`) and `SELFTEST: thread reply inbox ok`.
 
 #![cfg(all(nexus_env = "os", feature = "os-lite"))]
 
 use nexus_service_topology::SlotPair;
 
 use crate::{IpcError, Result};
+
+/// The reply channel an exchange of the CALLING thread answers on: `declared` for the process's
+/// first thread, the thread's own for every other — minted at its first exchange, closed at
+/// its end. `Err(Unsupported)`: this thread has none and init gives its process none.
+///
+/// The split form names it itself: `let reply = reply_of(REPLY)?; send_call(.., reply, ..)?;
+/// recv_reply(reply.recv, ..)`.
+pub fn reply_of(declared: SlotPair) -> Result<SlotPair> {
+    let me = nexus_abi::thread::current();
+    let mint = || {
+        mint_reply_channel(crate::budget::NonceMismatchBudget::new(64))
+            .map(|own| (own.send, own.recv))
+    };
+    let ((send, recv), minted) = crate::reply_rule::inbox_of(
+        me.is_first(),
+        (declared.send, declared.recv),
+        me.reply(),
+        mint,
+    )
+    .map_err(|_| IpcError::Unsupported)?;
+    if minted {
+        me.set_reply(send, recv);
+    }
+    Ok(SlotPair::new(send, recv))
+}
 
 /// Sends `frame` to `send_slot` with a fresh SEND clone of `reply` moved along, then waits for
 /// the reply on `reply.recv` into the caller's buffer (alloc-free; the length is the reply's).
@@ -57,6 +92,7 @@ pub fn call_into(send_slot: u32, reply: SlotPair, frame: &[u8], out: &mut [u8]) 
     // the capability it moves, and a reply within `IPC_SHORT_MAX` comes home in registers — the
     // caller never re-enters the kernel to collect it. The two-trap shape below it
     // (`send_call` + `recv_reply`) stays for the exchange whose answer is collected LATER.
+    let reply = reply_of(reply)?;
     let clone = nexus_abi::cap_clone(reply.send).map_err(|_| IpcError::Unsupported)?;
     let hdr =
         nexus_abi::MsgHeader::new(clone, 0, 0, nexus_abi::ipc_hdr::CAP_MOVE, frame.len() as u32);
@@ -82,6 +118,11 @@ pub fn call_into(send_slot: u32, reply: SlotPair, frame: &[u8], out: &mut [u8]) 
 /// removed — use [`send_nonblocking`] (no cap moves, no answer exists) or [`send_with_cap`]
 /// (the cap is data) when nothing is to be awaited.
 pub fn send_call(send_slot: u32, reply: SlotPair, frame: &[u8]) -> Result<()> {
+    // The caller collects the answer on the pair it named: from a thread that is not the
+    // first, that must be the thread's own (`reply_of`) — the shared inbox is refused.
+    if reply_of(reply)? != reply {
+        return Err(IpcError::Unsupported);
+    }
     let clone = nexus_abi::cap_clone(reply.send).map_err(|_| IpcError::Unsupported)?;
     let hdr =
         nexus_abi::MsgHeader::new(clone, 0, 0, nexus_abi::ipc_hdr::CAP_MOVE, frame.len() as u32);
@@ -131,6 +172,7 @@ pub fn call_matching<T>(
     out: &mut [u8],
     mut accept: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<T> {
+    let reply = reply_of(reply)?;
     let mut n = call_into(send_slot, reply, frame, out)?;
     loop {
         let len = core::cmp::min(n, out.len());

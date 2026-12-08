@@ -24,6 +24,13 @@ phase = "ipc_kernel"
 [marker."SELFTEST: ipc sender service_id ok"]
 phase = "ipc_kernel"
 
+[marker."SELFTEST: thread caps shared ok"]
+phase = "ipc_kernel"
+proves = "a second thread of the harness sends on a capability of the process that nobody handed it, and the receiver sees one principal: the kernel-attested sender pid and service id are those of the first thread's frame — the process's, never the thread's own"
+
+[marker."SELFTEST: thread caps shared FAIL"]
+phase = "ipc_kernel"
+
 [marker."dbg: phase ipc_kernel skipped"]
 phase = "ipc_kernel"
 

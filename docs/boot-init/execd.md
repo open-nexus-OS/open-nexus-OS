@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services/execd, source/kernel/neuron/src/syscall/api/exec.rs, source/libs/nexus-wire/src/execd.rs]
 contracts: [ADR-0080, ADR-0081, ADR-0091, ADR-0073, RFC-0081, RFC-0111]
-verified: 2026-12-07
+verified: 2026-12-08
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -39,7 +39,7 @@ It has no ELF loader of its own and no `nexus-loader` dependency.
 |---|---|
 | `exec_vmo` (syscall 63) makes a process from a sealed VMO: read-only and executable segments mapped from the image's own frames (shared by every process of that image), data copied, `.bss` and stack lazy. The task starts suspended. | ADR-0080 |
 | The pointer-and-length loaders (syscalls 13 and 17, among them `exec_v2`) are deleted, their numbers retired. | ADR-0080 |
-| `spawn` (7) starts a thread only in the caller's own address space; `as_create`/`as_map` are retired. | ADR-0091 |
+| A thread is started only in the caller's own process, on a stack the kernel makes (`thread_spawn`, 75); `spawn` (7), `as_create` and `as_map` are retired. | ADR-0091, RFC-0124 |
 | The bootfs files are born sealed; init hands execd the app-host's and recv-wake probe's objects in declared slots at its spawn. | ADR-0081 |
 | `killable` is the parent's one-time choice at `exec_vmo`: execd marks every child killable, boot services are not. | ADR-0082 |
 

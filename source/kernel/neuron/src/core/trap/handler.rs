@@ -154,7 +154,9 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
                 // lines. The lines are the backstop for a line that asserted in an S-mode window.
                 if super::deliver::deliver_here().is_some() {
                     // ADR-0085: a memory level or a swap notice that no trap's end delivered
-                    // goes out within one tick, with no kernel lock.
+                    // goes out within one tick, with no kernel lock. A budget notice a full
+                    // sink did not take is tried again from here (TASK-0365 P4).
+                    crate::sched::reserve::retry_notices();
                     if crate::mm::pressure_endpoint::pending() {
                         if let Some((router, _)) = super::ipc_entry::exit_objects() {
                             crate::mm::pressure_endpoint::dispatch(router);
@@ -381,13 +383,8 @@ extern "C" fn __trap_rust(frame: &mut TrapFrame) {
                         let current_pid = tasks.current_pid();
                         if let Some(task) = tasks.task(current_pid) {
                             if let Some(info) = task.user_guard_info() {
-                                let guard_tag: &[u8] = if stval_now == info.stack_guard_va {
-                                    b"STACK"
-                                } else if info.info_guard_va == Some(stval_now) {
-                                    b"BOOTINFO"
-                                } else {
-                                    b""
-                                };
+                                let guard_tag: &[u8] =
+                                    info.tag(stval_now).map_or(b"", str::as_bytes);
                                 if !guard_tag.is_empty() {
                                     for &b in b"[USER-PF] guard=" {
                                         write_byte(b);

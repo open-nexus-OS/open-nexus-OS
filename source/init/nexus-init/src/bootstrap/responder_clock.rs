@@ -1,7 +1,7 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //! CONTEXT: the responder's wait (TASK-0324 P8): ONE waitset over every control channel plus
-//! init's own timer-notify endpoint. A child's death reaches it through the kernel's EOF latch
+//! init's own timer-notify endpoint and the endpoint its budget watch hears on (TASK-0365 P4). A child's death reaches it through the kernel's EOF latch
 //! on that child's control endpoint; a scheduled respawn through the one-shot timer armed at
 //! its due time. No idle cadence, no safety net: nothing pending means zero wakes.
 //! OWNERS: @runtime
@@ -15,6 +15,7 @@ use crate::bootstrap::CtrlChannel;
 pub(crate) fn build_ctrl_waitset(
     ctrl_channels: &[CtrlChannel],
     timer_ep: Option<u32>,
+    budget_ep: Option<u32>,
 ) -> Option<nexus_abi::Cap> {
     let ws = nexus_abi::waitset_create().ok()?;
     // The respawn timer FIRST: when the set is too small it must never be the member that
@@ -24,6 +25,12 @@ pub(crate) fn build_ctrl_waitset(
     if let Some(ep) = timer_ep {
         if nexus_abi::waitset_add(ws, ep).is_err() {
             crate::os_payload::debug_write_bytes(b"init: FAIL responder waitset add (timer)\n");
+        }
+    }
+    // The budget watch's endpoint (TASK-0365 P4): an exhausted budget below the root wakes init.
+    if let Some(ep) = budget_ep {
+        if nexus_abi::waitset_add(ws, ep).is_err() {
+            crate::os_payload::debug_write_bytes(b"init: FAIL responder waitset add (budget)\n");
         }
     }
     for chan in ctrl_channels {
@@ -40,6 +47,7 @@ pub(crate) fn build_ctrl_waitset(
 pub(crate) fn build_ctrl_waitset(
     _ctrl_channels: &[CtrlChannel],
     _timer_ep: Option<u32>,
+    _budget_ep: Option<u32>,
 ) -> Option<u32> {
     None
 }

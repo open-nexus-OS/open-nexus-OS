@@ -31,46 +31,11 @@ pub const BUDGET_MIN_NS: u64 = 50_000;
 /// Shares a hart still holds for reservations that left it, per hart (merged beyond it).
 const LEAVING: usize = 4;
 
-/// The sched syscall's time-right operation (RFC-0120 §Syscall surface): registers
-/// `(TIME_RIGHT_OP, op, a, b, c, d)` in, one register out; `a` is a capability slot holding a
-/// `TimeRight` for every op but [`TimeRightOp::ClaimRoot`].
-pub const TIME_RIGHT_OP: usize = 8;
+mod op;
+mod watch;
 
-/// What a time-right call does (the second register).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(usize)]
-pub enum TimeRightOp {
-    /// The root right into a new slot — once, for init. Returns the slot.
-    ClaimRoot = 0,
-    /// What right `a` was given and still holds: `(total << 32) | own`, in ppm.
-    Held = 1,
-    /// A right of `b` ppm derived from right `a` into a new slot, with grain `c` ppm (0: the
-    /// parent's). Returns the slot.
-    Derive = 2,
-    /// `c` ppm of right `a` with period `d` ns bound to task `b` (0: the caller). Returns the
-    /// hart it is admitted on.
-    Bind = 3,
-    /// Ends task `b`'s reservation if right `a` bound it.
-    Unbind = 4,
-    /// Revokes right `a` and everything derived from it.
-    Revoke = 5,
-}
-
-impl TimeRightOp {
-    /// The op a register names; `None` for one no op has.
-    #[must_use]
-    pub const fn from_raw(raw: usize) -> Option<Self> {
-        Some(match raw {
-            0 => Self::ClaimRoot,
-            1 => Self::Held,
-            2 => Self::Derive,
-            3 => Self::Bind,
-            4 => Self::Unbind,
-            5 => Self::Revoke,
-            _ => return None,
-        })
-    }
-}
+pub use op::{TimeRightOp, TIME_RIGHT_OP};
+pub use watch::{decode_budget_exhausted, encode_budget_exhausted, Notice, OP_BUDGET_EXHAUSTED};
 
 /// A time right: a slot of the tree and the generation it was made in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +66,12 @@ macro_rules! raw_id {
             #[must_use]
             pub const fn from_raw(raw: u64) -> Self {
                 Self { slot: (raw & 0xffff) as u16, gen: (raw >> 16) as u32 }
+            }
+
+            /// The table slot the id names — what a side table of the caller's is indexed by.
+            #[must_use]
+            pub const fn slot(self) -> usize {
+                self.slot as usize
             }
         }
     };
@@ -156,6 +127,8 @@ struct Node {
     own: u32,
     /// The smallest part a derive or a bind may take from it — never finer than its parent's.
     grain: u32,
+    /// What its holder bound to hear of budgets that run out below it (0: nothing; `watch`).
+    watch: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -168,6 +141,21 @@ struct Reservation {
     hart: u16,
     deadline_ns: u64,
     left_ns: u64,
+    /// Its budget ran out in this period, and in the one before (`watch`: an episode).
+    out: bool,
+    before: bool,
+    /// Budgets that ran out since it was bound.
+    run_outs: u32,
+    /// The depths of the watched ancestors still owed a notice of this episode.
+    owed: u8,
+}
+
+impl Reservation {
+    /// A new period starts; `skipped`: at least one whole period passed without one.
+    fn turn(&mut self, skipped: bool) {
+        self.before = self.out && !skipped;
+        self.out = false;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -177,7 +165,7 @@ struct Hart {
 }
 
 const NO_NODE: Node =
-    Node { live: false, gen: 0, parent: None, depth: 0, total: 0, own: 0, grain: 0 };
+    Node { live: false, gen: 0, parent: None, depth: 0, total: 0, own: 0, grain: 0, watch: 0 };
 const NO_RESERVATION: Reservation = Reservation {
     live: false,
     gen: 0,
@@ -187,6 +175,10 @@ const NO_RESERVATION: Reservation = Reservation {
     hart: 0,
     deadline_ns: 0,
     left_ns: 0,
+    out: false,
+    before: false,
+    run_outs: 0,
+    owed: 0,
 };
 
 /// The time rights of a system of at most `H` harts: `R` rights, `V` reservations.
@@ -230,8 +222,7 @@ impl<const R: usize, const V: usize, const H: usize> TimeRights<R, V, H> {
         let total = capacity.saturating_mul(online as u32);
         self.nodes = [NO_NODE; R];
         if let Some(root) = self.nodes.first_mut() {
-            let grain = SHARE_MIN_PPM;
-            *root = Node { live: true, gen: 1, parent: None, depth: 0, total, own: total, grain };
+            *root = Node { live: true, gen: 1, total, own: total, grain: SHARE_MIN_PPM, ..NO_NODE };
         }
         self.reservations = [NO_RESERVATION; V];
         self.harts = [Hart { leaving: [(0, 0); LEAVING] }; H];
@@ -301,7 +292,7 @@ impl<const R: usize, const V: usize, const H: usize> TimeRights<R, V, H> {
         let gen = self.nodes[slot].gen.wrapping_add(1);
         self.nodes[p].own -= share_ppm;
         let (parent, total, own) = (Some(parent), share_ppm, share_ppm);
-        self.nodes[slot] = Node { live: true, gen, parent, depth, total, own, grain };
+        self.nodes[slot] = Node { live: true, gen, parent, depth, total, own, grain, watch: 0 };
         Ok(RightId { slot: slot as u16, gen })
     }
 
@@ -313,6 +304,7 @@ impl<const R: usize, const V: usize, const H: usize> TimeRights<R, V, H> {
         let parent = self.nodes[n].parent.ok_or(TimeRightError::Root)?;
         let total = self.nodes[n].total;
         self.nodes[n].live = false;
+        self.nodes[n].watch = 0;
         self.nodes[n].gen = self.nodes[n].gen.wrapping_add(1);
         self.nodes[usize::from(parent.slot)].own += total;
         Ok(())
@@ -381,6 +373,7 @@ impl<const R: usize, const V: usize, const H: usize> TimeRights<R, V, H> {
             hart: hart as u16,
             deadline_ns: now.saturating_add(period_ns),
             left_ns: budget,
+            ..NO_RESERVATION
         };
         Ok(ReservationId { slot: slot as u16, gen })
     }
@@ -464,6 +457,7 @@ impl<const R: usize, const V: usize, const H: usize> TimeRights<R, V, H> {
         if u128::from(r.left_ns) * u128::from(PPM) > u128::from(r.share) * u128::from(window) {
             r.deadline_ns = now.saturating_add(r.period_ns);
             r.left_ns = Self::budget(r.share, r.period_ns);
+            r.turn(false);
         }
         r.hart = to as u16;
         self.reservations[slot] = r;
@@ -500,6 +494,7 @@ impl<const R: usize, const V: usize, const H: usize> TimeRights<R, V, H> {
         let periods = (now - r.deadline_ns) / r.period_ns + 1;
         r.deadline_ns = r.deadline_ns.saturating_add(periods.saturating_mul(r.period_ns));
         r.left_ns = Self::budget(r.share, r.period_ns);
+        r.turn(periods > 1);
         Ok(r.deadline_ns)
     }
 
@@ -559,6 +554,7 @@ impl<const R: usize, const V: usize, const H: usize> TimeRights<R, V, H> {
         if now >= r.deadline_ns
             || u128::from(r.left_ns) * u128::from(PPM) > u128::from(r.share) * u128::from(window)
         {
+            r.turn(now >= r.deadline_ns.saturating_add(r.period_ns));
             r.deadline_ns = now.saturating_add(r.period_ns);
             r.left_ns = Self::budget(r.share, r.period_ns);
         }

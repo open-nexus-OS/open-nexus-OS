@@ -7,16 +7,18 @@
 //! CONTEXT: nexus-workpool — THE process-wide deterministic compute pool
 //! (TASK-0276 sanctioned implementation; one shared pool, never one per
 //! subsystem). A worker per CPU the process may run on (asked of the kernel, never
-//! named), fence-coordinated same-AS compute threads, deterministic partition →
-//! compute → canonical reduce with the `workers=1 ≡ workers=N` equality contract.
+//! named): threads of the process that sleep on a job word, their caller on a done word
+//! (TASK-0366 P3) — deterministic partition → compute → canonical reduce with the
+//! `workers=1 ≡ workers=N` equality contract.
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: host tests (partition math, the sizing rule, equality matrix); QEMU markers
+//! TEST_COVERAGE: host tests (partition math, the sizing rule; `pool_tests.rs`: the equality
+//!   matrix and the bounded contract on real pools of 1..16 workers); QEMU markers
 //!   `SELFTEST: workpool determinism ok` / `… bounded ok` / `… sized ok`.
 //! PUBLIC API: init(), run(), paint_bands() (the safe scoped band entry, TASK-0367 P2),
 //!   MIN_BAND_ROWS, MAX_BANDS, workers(), workers_for(), chunk_bounds(), PoolError
-//! DEPENDS_ON: nexus-abi (thread spawn, fences, cap transfer, the kernel's CPU answers),
+//! DEPENDS_ON: nexus-sync (threads, waiting on a word), nexus-abi (the kernel's CPU answers),
 //!   nexus-sched (the CPU set)
 //! ADR: docs/adr/0046-deterministic-parallel-compute-workpool.md
 
@@ -29,33 +31,7 @@ pub use partition::chunk_bounds;
 pub use pool::{init, run, workers, workers_for, JobFn, PoolError};
 
 #[cfg(test)]
-mod equality_matrix {
-    //! TASK-0276 proof: for a pure per-element job, the result is identical
-    //! for every worker count — including REAL std threads on the host.
-
-    use super::chunk_bounds;
-
-    fn transform(i: usize) -> u64 {
-        (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(13) ^ 0xA5A5
-    }
-
-    fn run_with_threads(total: usize, workers: usize) -> Vec<u64> {
-        let out: Vec<std::sync::atomic::AtomicU64> =
-            (0..total).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
-        std::thread::scope(|scope| {
-            for idx in 0..workers {
-                let out = &out;
-                scope.spawn(move || {
-                    let (start, end) = chunk_bounds(total, workers, idx);
-                    for i in start..end {
-                        out[i].store(transform(i), std::sync::atomic::Ordering::Relaxed);
-                    }
-                });
-            }
-        });
-        out.iter().map(|v| v.load(std::sync::atomic::Ordering::Relaxed)).collect()
-    }
-
+mod sizing {
     /// A worker per CPU the process may run on, among the online ones — on one CPU as on
     /// sixty-four, and one where the kernel answers nothing.
     #[test]
@@ -71,19 +47,5 @@ mod equality_matrix {
         // A set naming a CPU that is not online counts the online ones.
         assert_eq!(super::workers_for(CpuSet::first(8), CpuSet::first(4)), 4);
         assert_eq!(super::workers_for(CpuSet::EMPTY, CpuSet::EMPTY), 1);
-    }
-
-    #[test]
-    fn every_worker_count_a_machine_can_give_produces_identical_results() {
-        for total in [1usize, 7, 64, 1000] {
-            let reference = run_with_threads(total, 1);
-            for workers in [2usize, 3, 4, 7, 8, 16, 64] {
-                assert_eq!(
-                    run_with_threads(total, workers),
-                    reference,
-                    "equality violated at total={total} workers={workers}"
-                );
-            }
-        }
     }
 }

@@ -193,6 +193,24 @@ proves = "the lock-free user copy lands a range that straddles two writable user
 phase = "bringup"
 proves = "task_resume, task_suspend and task_kill of a task that is not the caller's child are refused (ESRCH) and task_kill of a child not made killable at exec is refused (EPERM); a suspended child is Suspended and frozen, its receive endpoint marked, the frame that fits its queue is taken and the one that would park the sender is refused with Frozen; a frozen killable child is killed into a zombie"
 
+# ADR-0105 (TASK-0364 P2): a thread is not a principal. Through the real syscall table and the
+# records; the rules are host-tested in `cap_rules`, `cap/tests_prop.rs` and `task::life`.
+[marker."KSELFTEST: thread shares the process ok ("]
+phase = "bringup"
+proves = "a thread reads its process's one capability table and carries its process's name; a fence it creates is owned by the process, the task it spawns is the process's child, and it orders that child with the process's authority"
+
+[marker."KSELFTEST: test_reject_cap_transfer_into_a_thread ok"]
+phase = "bringup"
+proves = "a capability that lands in the process's child process is refused (EPERM) into a thread — by the thread's own process and by that process's parent — and a process order that names a thread of the caller's own is refused (ESRCH)"
+
+[marker."KSELFTEST: test_reject_join_a_thread_of_another_process ok"]
+phase = "bringup"
+proves = "a wait for a thread of another process is refused: a thread is its own process's to join"
+
+[marker."KSELFTEST: test_reject_a_thread_of_a_dying_process_reaches_its_table ok"]
+phase = "bringup"
+proves = "between the claim of a process's exit and its funnel a thread of it finds no capability and puts none into a table nobody tears down; the exit takes the thread and frees what the thread created for the process"
+
 [marker."KSELFTEST: mem pressure notify ok ("]
 phase = "bringup"
 proves = "TASK-0333 6e-0 (ADR-0085, RFC-0100 §3): a task that binds its endpoint with mem_pressure_bind hears the level of the moment as one OP_MEMORY_PRESSURE frame with the pool's free and total frames, an injected warn as the next frame, a second process's bind is refused with EPERM while the first holds the sink, and the holder's clear frees it"
@@ -252,11 +270,7 @@ proves = "kernel selftest: WRITE+EXECUTE leaf refused by the page table every us
 
 [marker."KSELFTEST: ambient authority reject ok ("]
 phase = "bringup"
-proves = "TASK-0347 (ADR-0091): no ambient authority over address spaces and no kernel panic from a caller's size — the retired as_create/as_map numbers (9/10) answer nothing (retired=2), spawn refuses another process's space and a supervisor task with EPERM (spawn=2), a lazy object larger than the memory that could back it is EINVAL (bound=1); and since ADR-0093 (TASK-0352 P6) sixty-four pool-sized lazy objects cost the kernel heap their chunk tables only and give them back (sparse=1, heap_delta= under a quarter MiB), while a size no arena of the heap could hold is refused without asking the pool (refused=1)"
-
-[marker."KSELFTEST: spawn reasons ok"]
-phase = "bringup"
-proves = "kernel selftest: spawn-reason classification"
+proves = "TASK-0347 (ADR-0091): no ambient authority over address spaces and no kernel panic from a caller's size — the retired numbers answer nothing (retired=5: as_create/as_map 9/10, and since RFC-0124 §4 the spawn into a space named by raw handle with its two helpers, 7/29/49), thread_spawn takes no space and refuses the kernel's own task with EPERM and a flag no kernel defines with EINVAL (spawn=2), a lazy object larger than the memory that could back it is EINVAL (bound=1); and since ADR-0093 (TASK-0352 P6) sixty-four pool-sized lazy objects cost the kernel heap their chunk tables only and give them back (sparse=1, heap_delta= under a quarter MiB), while a size no arena of the heap could hold is refused without asking the pool (refused=1)"
 
 [marker."KSELFTEST: resource sentinel ok"]
 phase = "bringup"
@@ -278,7 +292,7 @@ proves = "workpool rejects a run before init and a second init (bounded contract
 [marker."SELFTEST: workpool determinism ok"]
 phase = "bringup"
 emit_when = { profile = "headless" }
-proves = "fence-coordinated parallel compute equals the sequential reference (workers=1 == workers=N)"
+proves = "parallel compute on the pool — its workers woken through the job word, its caller through the done word — equals the sequential reference (workers=1 == workers=N)"
 
 # TASK-0365 P2: no program names a CPU or a count of them. The pool has a worker per CPU its
 # process may run on (the set its role was given, among the online ones); a worker pins itself
@@ -545,7 +559,63 @@ proves = "memset/memcpy builtins are exact across pointer-alignment x length com
 [marker."SELFTEST: thread spawn ok"]
 phase = "bringup"
 emit_when = { profile = "headless" }
-proves = "same-AS compute thread: spawn via as_self+SYSCALL_SPAWN, trampoline entry/exit, sentinel visible in shared AS, reaped via wait"
+proves = "same-AS compute thread: thread_spawn (75) on a stack the kernel makes, trampoline entry and thread_exit (76), sentinel visible in shared AS, reaped via wait"
+
+# TASK-0364 P4 (RFC-0124 §4): what a thread owns and how it starts and ends, on threads of the
+# harness (`probes/thread_life.rs`).
+[marker."SELFTEST: thread tls ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "the thread pointer is a thread's own: the kernel starts two threads with tp 0, the runtime points each at its control block on its own stack, and each reads the same value after every one of 512 yields while it hops over the CPUs it may run on — three threads, three blocks, and the first thread's tp is what it was"
+
+[marker."SELFTEST: thread join ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "thread_exit (76) ends one thread and wait answers its status (7, then 9); the kernel takes the stack back at the join — the next thread of the same size starts on the same pages"
+
+[marker."SELFTEST: thread stack bounds ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "the kernel makes a thread's stack and bounds the size asked for: 0, one page below the floor, one byte above the ceiling and usize::MAX are refused with EINVAL and start nothing (never clamped); the ceiling itself (8 MiB, committed when touched) starts a thread that runs and is joined"
+
+# TASK-0364 P3 (RFC-0124 §2–§3): waiting on a word and waking through it (syscalls 77/78), from
+# threads of the harness.
+[marker."SELFTEST: futex ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "futex_wait (77) and futex_wake (78): a wait on a word that holds another value is told so (EAGAIN); a wait with a deadline ends there and not before, one whose deadline has passed ends at once (ETIMEDOUT); three threads sleep on one word that holds the expected value throughout — a wake of one wakes exactly one and no second comes back, a wake of the rest wakes two, a wake of nobody counts zero, all three are joined"
+
+[marker."SELFTEST: futex refusals ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "test_reject_futex_on_unmapped_word and test_reject_futex_owner_outside_the_process through the syscall: a wait on an unmapped address, on null, on an unaligned address and on a kernel address is refused (EFAULT); a wait on an owner word that names nobody, the caller itself, a thread of another process or a thread that has ended is refused (ESRCH) — no loan leaves the process and nobody waits on a lock nobody holds"
+
+[marker."SELFTEST: futex owner ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "a thread waits on a lock word that names its holder (flag bit 0): the holder's wake counts it and it comes back woken, while the word still names the holder"
+
+# TASK-0366 P1 (RFC-0124): the runtime's threads and locks (`nexus-sync`) and a reply inbox per
+# thread, from threads of the harness.
+[marker."SELFTEST: thread lib ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "the runtime's locks on the device: four threads add 2000 times each under one Mutex — no update lost, no second holder, their ids distinct — a Once runs once for all of them, a thread sleeps on a Condvar until the first thread's notify and its join returns its value; a lock without contention (lock, unlock, a notify to nobody, a done Once, 2000 rounds) goes to the kernel zero times"
+
+[marker."SELFTEST: thread reply inbox ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "test_reject_two_threads_share_a_reply_inbox: two threads and the first thread call samgrd side by side, 64 exchanges each, and every answer carries its caller's nonce; each of the two has a reply channel of its own — minted at its first exchange, different from the other's and from the process's declared inbox — and an exchange that names the declared inbox from such a thread is refused"
+
+# TASK-0366 P2 (RFC-0124): the service heap with a magazine per thread.
+[marker."SELFTEST: heap steady ok"]
+phase = "bringup"
+emit_when = { profile = "headless" }
+proves = "the service heap is steady under threads: with the working set reached (256 blocks of every class), three passes of four threads that allocate, free their own blocks and free each other's — 600 rounds each — move the base heap's cursor by zero bytes, no free is refused, and every block still holds its allocator's bytes when it is freed; what a thread parked in its magazines is the next thread's once it ended"
+
+# A bench line (the board judges its value; a multi-hart emulation shares host cores).
+[marker."SELFTEST: alloc scale (threads="]
+phase = "bringup"
 
 [marker."KSELFTEST: sched affinity reject ok"]
 phase = "bringup"
@@ -1046,6 +1116,36 @@ phase = "bringup"
 emit_when = { profile = "smp" }
 proves = "a task holding a right its parent handed down binds and derives no more than that right, takes no part finer than its grain and cannot refine the grain; a task that is not the holder's child is handed nothing; the parent's revoke leaves the child's capability naming nothing and its reservation ended, and the root holds what it held"
 
+# TASK-0365 P4 (RFC-0120 amendment 2026-12-07): an exhausted budget is an event for the
+# supervisor. Through the syscall table (`Watch`) and the kernel's own delivery; the rule is
+# host-tested in `nexus-sched/tests/watch.rs`.
+[marker."KSELFTEST: test_reject_watch_of_a_right_not_held ok"]
+phase = "bringup"
+emit_when = { profile = "smp" }
+proves = "a watch takes its authority from a TimeRight capability with MANAGE and a sink the caller may send to: a slot that holds no right, a view of one, a slot of another kind and a sink that is no endpoint are refused"
+
+[marker."KSELFTEST: test_reject_a_child_watches_its_own_exhaustion_away ok"]
+phase = "bringup"
+emit_when = { profile = "smp" }
+proves = "a child that watches the right it holds hears nothing of its own reservation running out, and its supervisor — watching the right above — still does"
+
+[marker."KSELFTEST: budget exhausted event ok ("]
+phase = "bringup"
+emit_when = { profile = "smp" }
+proves = "a reservation that runs out below a watched right puts one OP_BUDGET_EXHAUSTED frame on the watcher's endpoint, naming the holder's task, its right and its count; a second run-out in the same episode is counted and sends no second frame; the watches end and the root holds what it held"
+
+[marker."init: supervision right ok ("]
+phase = "bringup"
+proves = "init derived the supervision right from the root — the third beside the chain's and the apps' — and bound it to itself: the restart path runs before everything fair (share, period and the hart that admitted it are on the line)"
+
+[marker."init: budget exhausted event ok ("]
+phase = "bringup"
+proves = "the whole path of an exhausted budget on every boot, nothing staged: init binds the supervision share in the shortest period, runs through it, and hears its own OP_BUDGET_EXHAUSTED frame on the endpoint it bound to the root right (microseconds until heard and the count are on the line)"
+
+[marker."init: budget exhausted svc="]
+phase = "bringup"
+proves = "diagnostic: a reservation below the root ran out of its budget (each task is named once per boot, the first time, with service, task and count; the kernel's count goes on in every frame)"
+
 # TASK-0330 P2 (ADR-0102): a call lends its caller's time right. Through the kernel's own paths —
 # the lend a call's send makes, the wake and the block's first step, the arrival and the meter.
 [marker."KSELFTEST: test_reject_time_right_loan ok"]
@@ -1057,6 +1157,13 @@ proves = "a time right is lent to nobody it must not reach: a caller that runs w
 phase = "bringup"
 emit_when = { profile = "smp" }
 proves = "a server lent its caller's reservation is placed on that reservation's hart and, against a hog of eight times its weight, runs twenty of its budgets in full, counted where a holder's are — and none once the lender took the right back; the loan ends by the lender's wake, by the borrower's wait for anything but the answer to a call of its own, down a chain of calls, by the lender's unbind and by its exit; the root holds what it held and the books balance"
+
+# TASK-0364 P3 (RFC-0124 §3): a lock's owner borrows its waiter's time right. Through the kernel's
+# own paths — the word's waiters, the loan a wait makes, the wake's body, the meter.
+[marker."KSELFTEST: futex pi ok"]
+phase = "bringup"
+emit_when = { profile = "smp" }
+proves = "an owner already queued behind a hog of eight times its weight runs twenty budgets in full from the moment a waiter that holds a fifth of the hart links on its word and lends — and none once its wake took that waiter; a waiter with no time right lends none; a waiter's rank is its right's deadline and a wake takes the earlier deadline first (R2); an owner that borrows from a waiter still on the word gives the right back in its wake (R3); a wake leaves its mark in each waiter once; a waiter that left its word is found there no more; the root holds what it held and the books balance"
 
 [marker."KSELFTEST: sched spread ok"]
 phase = "bringup"
@@ -1604,25 +1711,91 @@ phase = "bringup"
 [marker."SELFTEST: thread spawn FAIL (spawn)"]
 phase = "bringup"
 
+[marker."SELFTEST: thread tls FAIL (threads)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread tls FAIL (not zero at start)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread tls FAIL (lost)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread join FAIL (status)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread join FAIL (stack not given back)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread stack bounds FAIL (not refused)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread stack bounds FAIL (ceiling)"]
+phase = "bringup"
+
+[marker."SELFTEST: futex FAIL (changed word)"]
+phase = "bringup"
+
+[marker."SELFTEST: futex FAIL (timeout)"]
+phase = "bringup"
+
+[marker."SELFTEST: futex FAIL (wake count)"]
+phase = "bringup"
+
+[marker."SELFTEST: futex refusals FAIL (word)"]
+phase = "bringup"
+
+[marker."SELFTEST: futex refusals FAIL (owner)"]
+phase = "bringup"
+
+[marker."SELFTEST: futex owner FAIL (not waiting)"]
+phase = "bringup"
+
+[marker."SELFTEST: futex owner FAIL (not woken)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread lib FAIL (mutex)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread lib FAIL (condvar)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread lib FAIL (uncontended)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread reply inbox FAIL (route)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread reply inbox FAIL (shared)"]
+phase = "bringup"
+
+[marker."SELFTEST: thread reply inbox FAIL (answers)"]
+phase = "bringup"
+
+[marker."SELFTEST: heap steady FAIL (warm up)"]
+phase = "bringup"
+
+[marker."SELFTEST: heap steady FAIL (block)"]
+phase = "bringup"
+
+[marker."SELFTEST: heap steady FAIL (moved)"]
+phase = "bringup"
+
+[marker."SELFTEST: heap steady FAIL (refused)"]
+phase = "bringup"
+
+[marker."SELFTEST: alloc scale FAIL"]
+phase = "bringup"
+
 [marker."SELFTEST: workpool sized FAIL"]
 phase = "bringup"
 
 [marker."SELFTEST: workpool bounded FAIL"]
 phase = "bringup"
 
-[marker."SELFTEST: workpool bounded FAIL (fence)"]
-phase = "bringup"
-
 [marker."SELFTEST: workpool bounded FAIL (init)"]
 phase = "bringup"
 
-[marker."SELFTEST: workpool bounded FAIL (resume)"]
-phase = "bringup"
-
 [marker."SELFTEST: workpool bounded FAIL (spawn)"]
-phase = "bringup"
-
-[marker."SELFTEST: workpool bounded FAIL (transfer)"]
 phase = "bringup"
 
 [marker."SELFTEST: workpool determinism FAIL (both, alive=0)"]
@@ -1640,19 +1813,20 @@ phase = "bringup"
 [marker."SELFTEST: workpool determinism FAIL (both, done=1)"]
 phase = "bringup"
 
-[marker."SELFTEST: workpool determinism FAIL (done fence satisfied unsignalled)"]
-phase = "bringup"
-
 [marker."SELFTEST: workpool determinism FAIL (hi chunk)"]
 phase = "bringup"
 
 [marker."SELFTEST: workpool determinism FAIL (lo chunk)"]
 phase = "bringup"
 
-[marker."SELFTEST: workpool determinism FAIL (run, woke=0 selfsig=FAIL)"]
+[marker."SELFTEST: workpool determinism FAIL (run, woke=0)"]
 phase = "bringup"
 
-[marker."SELFTEST: workpool determinism FAIL (run, woke=0 selfsig=ok)"]
+# TASK-0366 P3: a bench line (the board judges its value).
+[marker."SELFTEST: workpool scale (workers="]
+phase = "bringup"
+
+[marker."SELFTEST: workpool scale FAIL"]
 phase = "bringup"
 
 # TASK-0049B supervision sweep (init emits these every boot — KNOWN or
