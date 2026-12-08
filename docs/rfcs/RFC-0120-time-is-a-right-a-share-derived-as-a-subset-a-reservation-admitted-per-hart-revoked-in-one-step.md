@@ -166,6 +166,7 @@ register back. One definition on both sides (`nexus_sched::TimeRightOp`; userspa
 | 3 `Bind` | slot, task (0 = the caller), share, period ns | the hart that admitted it | the capability; another task: the standing that sets its class |
 | 4 `Unbind` | slot, task (0 = the caller) | 0 | the capability that bound it; another task as above |
 | 5 `Revoke` | slot | 0 | the capability |
+| 6 `Watch` | slot, endpoint slot | 0 | the capability (amendment 2026-12-07, TASK-0365 P4) |
 
 A slot that is empty, of another kind or without `MANAGE` is refused before anything is read
 from the table. The contract's refusals map to three errors: `Revoked`, `Root` and `BeyondHeld`
@@ -193,6 +194,30 @@ installed is revoked again.
 - **What is counted.** `overruns`: budgets that ran out under their holder. `misses`: periods in
   which a runnable holder did not get its budget — what a guarantee is judged by. Both print in
   `KINIT: time rights`; the holders' waits in `KINIT: ready latency class=reserved`.
+
+### Amendments 2026-12-07 (TASK-0365 P4, TASK-0364 P3)
+
+- **An exhausted budget is an event for the supervisor (`Watch`).** The holder of right P binds an
+  endpoint to it. When a reservation bound from a right at or below a child of P runs out, the
+  nearest watched ancestor's endpoint receives one `OP_BUDGET_EXHAUSTED { child right under P,
+  task, overruns since the last frame }`. A child holds its own right but never its parent's, so it
+  can watch only what it derived — it cannot take its own exhaustion away from its supervisor. The
+  walk up is at most the tree's depth (8).
+  - One frame per episode: when a reservation runs out after a period in which it did not; further
+    exhausted periods only count. A full endpoint drops the frame and keeps the count and the
+    pending mark — the count is the truth, the frame is a wake.
+  - Delivery is the pressure notice's pattern (`mm/pressure_endpoint.rs`): the mark is set where
+    the overrun is counted (`reserve::charged`), after the queue lock; the send happens where the
+    hart next leaves the kernel, with no lock held, one delivery at a time.
+  - init derives a third right beside the chain's and the apps' — the supervision right — binds a
+    reservation for itself and the services a restart needs, as rows of the one topology table;
+    it watches the apps' and the chain's rights and logs `init: budget exhausted svc=<name> n=`.
+    What a supervisor does about it (demote, revoke) is not built here.
+  - `test_reject_watch_of_a_right_not_held`, `test_reject_a_child_watches_its_own_exhaustion_away`.
+- **A lock's owner borrows its waiter's time right** (RFC-0124 §3). A `FUTEX_WAIT` with the `OWNER`
+  flag lends the waiter's right to the thread the word names, with the loan's refusals; the owner
+  must be a live thread of the waiter's process (R1); a wake takes reserved waiters first, earliest
+  deadline first (R2); a wake by a borrower gives the loan back in the same step (R3).
 
 ### Security of the surface
 

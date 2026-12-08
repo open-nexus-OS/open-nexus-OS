@@ -2,7 +2,7 @@
 schema: 1
 id: TASK-0351
 title: "Layer 8 on the GPU: an occluded window costs nothing, bindings grow, a fullscreen app is scanned out directly and apps render with the GPU"
-status: in_progress
+status: done
 owner: ["@ui", "@gpu"]
 created: 2026-11-03
 updated: 2026-12-07
@@ -12,12 +12,16 @@ kind: service
 novelty: first
 estimate: 3
 started: 2026-11-03
+done: 2026-12-07
+active_days: 8
 dates_source: recorded
+variance_note: "8 of 3 days: twenty-one phases as each board cycle named the next cost (occlusion, groups, damage, GPU apps); closed best effort on 2026-12-07 with the polish phases dropped"
 goal:
   metric: "windows one frame can hold; GPU bindings per board context; apps that render with the GPU; GPU ns per textured pixel; frame p99 and drops on the board"
   baseline: "64 layers per frame (topmost 62 windows, occluded bodies still drawn); 128 bindings per board GPU context; 0 GPU-rendered apps; no direct scanout (TASK-0348 'Not doing here'); 13 ns/px median, 25 ms GPU frame median (cycle 61) against the stock compositor's 1.9-3.7 ns/px"
   target: "occluded windows cost 0 draws; bindings grow past 128; a fullscreen app scanned out without a compose; one app renders with the GPU; <= 4 ns/px median; frame p99 <= 16.7 ms with glass and 0 of 32 frames dropped during a transition"
   instrument: "gpud: gpu gate scene ok · gpud: gpu work (ns_per_px=) · windowd frame line (drawn=, occluded=) · ux frame p99 line"
+  result: "occluded windows cost 0 draws; bindings grew past 128 on the board (in_use=134 of=256, 0 refused binds, board--2026-12-01T11-10-44); board 2026-12-07: GPU frame 4.6 ms median, worst frame 11.7 ms median / 30.7 ms p90 per window, 53 of 69 windows without a dropped frame (best effort). Direct scanout (P9) and the opaque band (P14) dropped as later optimisations; ns per textured pixel not re-measured"
 consumer: TASK-0336
 depends_on: [TASK-0348]
 links:
@@ -172,8 +176,12 @@ phases:
     note: "2026-11-20 board--2026-11-20T12-38-17 instruments: 53 single-pass traces, all readable (cut 0); the 41 ms ones cover 10.3 Mpx in one pass (5x the 2.07 Mpx screen) at 4 ns/px with gap_us ~1 ms — the GPU is busy with overdraw, not a late wake. glass writes by: zero 342 (key-0 damage, the largest cause; windowd damage zero from present-rect and present-whole), stray 79, moved 231, rest 230, below 134. rest misses: moved 139, set 51, own 4, drew 4, epoch 0 → C-r is the moved band. 2026-11-20 board--2026-11-20T15-34-30: windowd raise id=desktop 81 → 0; glass writes zero 342 → 83 (gate <= 30), stray 79 → 26, below 134 → 277 (named now); rest misses set 51 → 83, moved 136, band 17 (D3's rest bands); launcher single pass 10.3 → 9.65 Mpx, 41.4 → 35.2 ms; one 24.9 Mpx / 64 ms pass in the 22-window block. 2026-11-21 board--2026-11-21T07-37-47: rest misses set 110, moved 74, own 11, band 5; whole rest writes by first condition base 2 / owe 165 / new 0 / shape 0 — the owe (the hold's collected change or the owe is the whole glass) decides the rule for B2. Launcher-class single passes 9.68 -> 8.72 Mpx, 36.6 -> 33.1 ms. 2026-11-22 board--2026-11-22T11-03-14: whole rest writes from the owe 165 -> 0 (P19-e), rest misses written as a band 5 -> 120 of 202, slow frames with a whole glass write 79 -> 40 (gate <= 45 met); glass-writing frames' GPU p50 37.6 ms (gate <= 19 not met: the loaded desktop's glass passes); single-pass traces readable (met). 2026-11-23 cycle 1 (build/logs/board--2026-11-23T11-02-57, C1+C2+C3): glass-writing frames' GPU p50 37.6 -> 22.2 ms (gate <= 19), slow frames with a whole glass write 37 (gate <= 45 met); C5 (runs) next. 2026-11-23 cycle 2 (board--2026-11-23T17-39-14): glass-writing GPU p50 22.2 -> 19.2 ms (gate <= 19), whole-glass slow frames 43 (<= 45); the runs (C5) never ran: both run planes refused as Vm(Unaligned) — 8 386 560 bytes, half a page over; fixed (frame_limits.rs RUN_PLANE_BYTES in whole pages + const-assert); proof in cycle 3. 2026-11-23 package C close (board--2026-11-23T18-35-25, cycle 3): glass-writing GPU p50 37.6 -> 19.2-22.1 ms over cycles 2-3 (gate <= 19, the series heavier: 50 windows); whole-glass 39 (<= 45 met). C5 runs: planes live (n=2), but in 1024 frames the below run was taken once and the group run never (groups=0, apart=1) — finding: the group-run trigger (a motion group of more than one layer at opacity < 255) does not fit the launcher, likely one motion layer; next package. 2026-11-23 split at package C's commit: whole writes and readable traces done; GPU p50 <= 19 and the group run -> P21."
   - id: P20
     story: "a board GPU context's binding table grows past its first 128 bindings when the windows need more, without a failure"
-    state: planned
+    state: done
     gate: "board: gpud: bindings (… of=) past 128 with more windows than 128 bindings hold, 0 binding failures"
+    started: 2026-12-07
+    done: 2026-12-07
+    evidence: "build/logs/board--2026-12-01T11-10-44/uart.log:4958"
+    note: "2026-12-07: the board stress of 12-01 grew the table past its reserve (gpud: bindings in_use=134 of=256), 0 'gpud: FAIL surface alloc' in that log; mechanism VmSpace::bind (reuse a freed entry, else try_reserve), host test a_space_binds_past_its_reserve_and_reuses_a_freed_entry; no code"
   - id: P21
     story: "a glass-writing frame on the loaded desktop fits the GPU budget, and a fading motion group is drawn back as one run (the launcher's group run forms)"
     state: dropped

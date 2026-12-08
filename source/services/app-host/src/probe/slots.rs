@@ -36,14 +36,16 @@ pub(super) const PINCHED_SEND_SLOT: u32 = nexus_service_topology::slots::app_chi
 pub(super) const JOBS: nexus_service_topology::SlotPair =
     nexus_service_topology::slots::app_child::JOBS;
 
-/// The loop's ONE waitset: the event channel, the timer-notify endpoint and the jobs
-/// endpoint. The first two are the loop's own; an app whose jobs endpoint was not granted
-/// waits on them alone (and shows no picture from a file).
+/// The loop's ONE waitset: the event channel, the timer-notify endpoint, the jobs endpoint (a
+/// picture's answers) and the `@reply` inbox (a service's replies). The first two are the
+/// loop's own; an app whose jobs endpoint was not granted shows no picture from a file.
 pub(super) fn waitset(events_recv: u32) -> Option<nexus_abi::Cap> {
     let ws = nexus_abi::waitset_create().ok()?;
     nexus_abi::waitset_add(ws, events_recv).ok()?;
     nexus_abi::waitset_add(ws, TIMER.recv).ok()?;
     let _ = nexus_abi::waitset_add(ws, JOBS.recv);
+    // The `@reply` inbox: a DSL effect's service reply arrives here (TASK-0367 P5).
+    let _ = nexus_abi::waitset_add(ws, crate::svc_call::REPLY_RECV);
     Some(ws)
 }
 

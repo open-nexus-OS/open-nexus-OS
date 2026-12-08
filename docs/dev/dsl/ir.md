@@ -81,6 +81,21 @@ dispatches and a result slot), `dispatch`, `query` (a `QuerySpec` page request) 
 general code. A call binds its result on Ok and continues; on Err it dispatches `onErr`
 and stops. A service call carries no client timeout ([services.md](services.md)).
 
+A call or a query may complete later: the plan waits at that step, the dispatch that
+started it returns, and the answer continues the plan at the next step with the same
+`Ok` / `Err` rule. Three consequences are part of the semantics:
+
+- The steps after the call read the stores as they are when the answer arrives, not as
+  they were when the call was made. The plan's own bindings (the trigger's payload, earlier
+  results) are kept with the waiting plan and are unaffected by what ran in between.
+- A newer trigger of the same event case cancels an older plan of it that waits on an
+  answer: when that answer arrives no arm runs — neither `onOk` nor `onErr` — and no store
+  changes. This is the rule that already drops an older trigger's queued follow-ups
+  ([state.md](state.md), effect cancellation), so at most one run of each plan waits at a
+  time.
+- A host that answers at once runs the plan in one piece; the result is the same as for
+  an answer that arrives later with nothing in between.
+
 ## Stable node identity
 
 Every layout-relevant view node carries a persisted 64-bit id:

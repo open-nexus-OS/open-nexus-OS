@@ -19,8 +19,8 @@
 #![cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 
 use super::effect_host::{
-    call_reply, int_of, raw_marker, str_of, AppEffectHost, ERR_SVC_DENIED, ERR_SVC_SHAPE,
-    ERR_SVC_UNAVAILABLE, ERR_SVC_UNKNOWN,
+    int_of, raw_marker, str_of, AppEffectHost, ERR_SVC_DENIED, ERR_SVC_SHAPE, ERR_SVC_UNAVAILABLE,
+    ERR_SVC_UNKNOWN,
 };
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -43,7 +43,7 @@ impl AppEffectHost {
 
     fn clipboard_exchange(&self, req: &[u8], resp: &mut [u8]) -> Result<usize, u32> {
         let send_slot = Self::svc_send_slot("clipboard").ok_or(ERR_SVC_UNKNOWN)?;
-        call_reply(send_slot, req, resp).ok_or_else(|| {
+        self.call_reply(send_slot, req, resp)?.ok_or_else(|| {
             raw_marker("apphost: dsl svc clipboard FAIL (clipboardd unreachable)");
             ERR_SVC_UNAVAILABLE
         })

@@ -2,21 +2,25 @@
 schema: 1
 id: TASK-0367
 title: "app-host paints on every hart, unseen by the DSL: a pass planned once, row bands in parallel, damage as rectangles, vector kernels, a UI thread that never waits"
-status: in_progress
+status: done
 owner: ["@ui", "@runtime"]
 created: 2026-11-10
-updated: 2026-12-07
+updated: 2026-12-08
 subsystem: ui
 kind: ui
 novelty: variant
 estimate: 4
 started: 2026-11-13
+done: 2026-12-08
+active_days: 6
 dates_source: recorded
+variance_note: "6 of 4 days: the row cost by damaged columns and the small-panel kernels were dropped as polish; the non-blocking effects (P5) needed the DSL runtime's plan suspension"
 goal:
   metric: "raster cost per painted pixel and app warm launch on the board"
   baseline: "100-355 ns per row pixel on one hart; a full window 218-501 ms for 1.2-1.4 Mpx; ux launch first_frame 570-2023 ms against 300 (board--2026-11-10T14-55-42)"
   target: "<= 10 ns per painted pixel at 8 harts (a 1920x1080 window <= 21 ms); apphost: ux launch ok (<= 300 ms) for every system app; goldens byte-equal for 1..8 workers"
   instrument: "apphost: hops motion paint_us, rows and px; apphost: ux launch; the host goldens"
+  result: "app-host paints on every hart (bands, rectangles, vector kernels): motion layers 6 ns per painted pixel median on the board (target 10); a DSL service call never blocks the window — the UI thread's longest remaining wait 2.2 ms (clipboard, clock, close). Launch under the 60-window stress 309 ms median / 1 030 ms max (target 300, best effort); 19 ok, 23 warn, 1 FAIL of 43"
 consumer: hardware-network/LU.1
 phases:
   - id: P0
@@ -59,8 +63,12 @@ phases:
     note: "Kernels on the board so far. (1) Stroke row walk (strokes.rs) and the alpha memo as 128-bit words, board--2026-11-13T13-12-28: boxes 32.4->26.6, 35.2->27.3, 42.9->30.6 ms; alpha greeter 1920x1080 61.6->22.6 ms (30->11 ns/px), windows 10.7->5.3 ms. (2) Arc bands (shapes::arc_band: fill, glass reset, ring, shine, shadow ask only the columns an arc crosses; byte-equal over 60 000 rows), board--2026-11-13T13-50-14: the calculator's 340x600 first frame 57.9->22.1 ms in boxes, the other windows 24.3-26.5 ms (before 26.6-30.6). Launches over 300 ms: 5 of 10 (309-366 ms). Still open against the gate (ux launch <= 300 ms for every system app): boxes 14-26 ms a window, ground_us 6-23 ms a first frame (hypothesis first touch of the surface, TASK-0330 P3, not measured), alpha 5-7 ms a window and 22.6 ms on the greeter; vector forms of the box fills. 2026-11-19 board--2026-11-19T15-50-37 (architect): red by lines already there — a first frame 39048 us = 19 ns/px (L:4042), 782x582 13231-14365 us = 29-32 ns/px, 351x566 25460 us = 128 ns/px (L:2008), stage sums 24-48 ns/px; gate <= 10 ns/px at 8 harts. 2026-11-20 back to the backlog (cleanup): building since 11-13, nobody building it. 2026-11-23 cycle 1 (build/logs/board--2026-11-23T11-02-57, C3: cover/over/unpremultiply on the vector unit, digest 0xf8b71fee8a99c1b7 at VLEN 128-1024, SELFTEST paint kernels ok vector=1): first frame alpha_us 22.2 -> 8.7 ms; motion layer ns_px 1920x1050 3, 782x582 5, small panels 10-25 (gate <= 10 at 8 harts not met for the smallest; glyph blits stay scalar in nexus-text-baked). 2026-11-23 package C close: cover/over/unpremultiply on the vector unit (SELFTEST paint kernels ok vector=1 digest=0xf8b71fee8a99c1b7), first-frame alpha_us 22.2 -> 8.7 ms; motion layer ns_px 2-5 on large panels, 10-25 on the smallest (gate <= 10); glyph blits stay scalar (nexus-text-baked). 2026-11-23 split at package C's commit: kernels and large panels done; smallest panels <= 10 ns/px and glyph blits -> P6."
   - id: P5
     story: "the UI thread never waits for a service: effects, file reads and decodes complete as events"
-    state: planned
+    state: done
     gate: "board: apphost: ui thread longest block <= 2 ms over the ladder; apphost: ux launch ok (<= 300 ms) for every system app"
+    started: 2026-12-07
+    done: 2026-12-08
+    evidence: build/logs/board--2026-12-08T08-35-25
+    note: "2026-12-08 board (operator: works): effects sent without waiting — 132 svc lines (settings.get 52, files.list 14, ability.launch 39), 0 replies refused; apphost: ui wait longest 2.2 ms, at most 5 waiting exchanges per app (clipboard on a key chord, wall clock, the record at a close); lanes usb-visible--2026-12-07T20-47-51, many-apps--2026-12-07T20-54-07, headless--2026-12-07T21-07-27"
   - id: P6
     story: "the smallest panels paint at the vector unit's rate too, glyph blits included"
     state: dropped

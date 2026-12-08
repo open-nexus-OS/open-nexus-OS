@@ -89,6 +89,23 @@ The error is a stable CODE, never a formatted string. Chaining does not need a
 sequence of effects joined by events — which is also what gives you latest-wins
 cancellation for free.
 
+### A service call never blocks the window
+
+A call does not hold the app while the service works (TASK-0367 P5). The host sends the
+request and the window goes on drawing and taking input; the reply continues the plan at the
+step after the call, with the same `Ok` / `Err` arms ([ir.md](ir.md), effect semantics). Two
+things follow for the page author, and nothing in the source changes:
+
+- the steps after a call read the stores as they are when the reply arrives — show a
+  `loading` state before the call and clear it in both arms, as the pattern above does;
+- triggering the same event case again while a call is out cancels the older plan: its late
+  reply runs no arm. The newest request wins.
+
+On the device app-host sends each call on the app's one reply inbox and keeps one call in
+flight per service; a reply is accepted only from the service it asked, by the kernel's
+sender id. `apphost: ui wait (longest_us= site= blocking= pending_max=)` counts what the
+window still waited for itself.
+
 ### No client timeout on a service call
 
 A service call carries no `timeoutMs:`. The exchange ends with the reply or with

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-07 (a DSL service call never blocks the window — TASK-0367 P5; lane L's contracts — RFC-0124, ADR-0105)
+
+- **A DSL effect's service call is sent without waiting**: a `call` step may answer later; the
+  runtime keeps the waiting plan and the answer continues it at the next step with the same
+  `Ok`/`Err` arms (`Answer`, `Ticket`, `View::resume`, `userspace/dsl/runtime/src/effects/`). A
+  newer trigger of the same event case cancels an older waiting plan. On the device app-host
+  sends the request on the app's reply inbox, keeps one call in flight per service and accepts
+  a reply only from the service it asked, by the kernel's sender id (`svc_calls.rs`); an effect
+  that makes several calls runs again with the replies it has (`effect_replay.rs`). The line
+  `apphost: ui wait (longest_us= site= blocking= pending_max=)` counts what the window still
+  waits for itself (the app record at a close, the wall clock). DSL sources do not change.
+- RFC-0124 (threads of a process: one capability table, waiting on a word, an owner that
+  borrows, a guarded stack, join) and ADR-0105 (a process owns its capabilities, its children and
+  its identity) seeded; RFC-0120 amended (`Watch`: an exhausted budget is an event for the
+  supervisor; a lock's owner borrows its waiter's time right).
+- Planning: time and frame targets are best effort from 2026-12-07 — a phase whose architecture
+  is final closes with its measured value; TASK-0351, 0354, 0355, 0335, 0336, 0373 closed, their
+  polish phases dropped; `nx ledger plan <task> -` takes a task out of a sprint.
+
 ### Added - 2026-12-07 (pictures: own decoders, decoded beside the frame, the Images app — TASK-0369, TASK-0368, RFC-0123, RFC-0122, ADR-0074)
 
 - **The compute broker, second version** (`pinched`): sessions by the kernel's sender identity,

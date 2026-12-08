@@ -7,12 +7,23 @@
 //! binds its result slot on Ok and **continues**, dispatches `onErr` (if set)
 //! and **stops** on Err; `dispatch` steps enqueue follow-up events. Effects
 //! never mutate state directly — everything re-enters through the queue.
+//!
+//! A `call` or `query` step may be answered later (TASK-0367 P5): the host
+//! says [`Answer::Pending`], [`run_plan`] reports where the plan waits, and
+//! the runtime re-enters it at that step with the answer (`suspend`). The
+//! answer is bound by the same function whether it arrives at once or later.
+
+mod suspend;
+
+pub(crate) use suspend::Suspended;
+pub use suspend::{Answer, ResumeAnswer, Ticket};
 
 use crate::reduce::{eval, EvalCtx};
 use crate::store::{StoreSlot, Value};
-use crate::{DeviceEnv, EffectHost, LocaleSource, QueryCall, RtError};
+use crate::{DeviceEnv, EffectHost, LocaleSource, QueryCall, QueryPage, RtError};
 use alloc::{string::String, vec::Vec};
 use nexus_dsl_ir::ui_ir_capnp as ir;
+use suspend::StepKind;
 
 /// A queued follow-up dispatch produced by an effect.
 pub(crate) struct Pending {
@@ -39,24 +50,65 @@ pub(crate) struct EffectCtx<'a> {
     pub root: ir::ui_program::Reader<'a>,
 }
 
+/// Where a plan run starts.
+pub(crate) enum Entry<'a> {
+    /// At the first step, with the trigger's payload bound.
+    Trigger(&'a [Value]),
+    /// With the answer to step `step` — the one the plan waits at — and on
+    /// with the step after it. The caller hands in the plan's own locals.
+    Resume { step: u32, answer: ResumeAnswer },
+}
+
+/// How a plan run ended.
+pub(crate) enum Outcome {
+    /// Ran to its end, or stopped on an Err answer — by contract.
+    Done,
+    /// The host answers step `step` later, under `ticket`.
+    Waiting { ticket: Ticket, step: u32, kind: StepKind },
+}
+
 pub(crate) fn run_plan(
     ctx: &mut EffectCtx<'_>,
     plan: ir::effect_plan::Reader<'_>,
-    trigger_payload: &[Value],
+    entry: Entry<'_>,
     queue: &mut Vec<Pending>,
-) -> Result<(), RtError> {
-    // Bind the trigger payload.
-    let binds = plan.get_binds().map_err(|_| RtError::Malformed)?;
-    for (i, value) in trigger_payload.iter().enumerate() {
-        if i < binds.len() as usize {
-            let slot = binds.get(i as u32) as usize;
-            *ctx.locals.get_mut(slot).ok_or(RtError::MissingLocal)? = Some(value.clone());
+) -> Result<Outcome, RtError> {
+    use ir::effect_step::Which;
+    let steps = plan.get_steps().map_err(|_| RtError::Malformed)?;
+    let start = match entry {
+        Entry::Trigger(payload) => {
+            let binds = plan.get_binds().map_err(|_| RtError::Malformed)?;
+            for (i, value) in payload.iter().enumerate() {
+                if i < binds.len() as usize {
+                    let slot = binds.get(i as u32) as usize;
+                    *ctx.locals.get_mut(slot).ok_or(RtError::MissingLocal)? = Some(value.clone());
+                }
+            }
+            0
         }
-    }
+        Entry::Resume { step, answer } => {
+            if step >= steps.len() {
+                return Err(RtError::Malformed);
+            }
+            let which = steps.get(step).which().map_err(|_| RtError::Malformed)?;
+            let goes_on = match (which, answer) {
+                (Which::Call(call), ResumeAnswer::Call(result)) => {
+                    bind_call(ctx, call.map_err(|_| RtError::Malformed)?, result, queue)?
+                }
+                (Which::Query(qstep), ResumeAnswer::Query(result)) => {
+                    bind_query(ctx, qstep.map_err(|_| RtError::Malformed)?, result, queue)?
+                }
+                _ => return Err(RtError::TypeMismatch),
+            };
+            if !goes_on {
+                return Ok(Outcome::Done);
+            }
+            step + 1
+        }
+    };
 
-    for step in plan.get_steps().map_err(|_| RtError::Malformed)?.iter() {
-        use ir::effect_step::Which;
-        match step.which().map_err(|_| RtError::Malformed)? {
+    for index in start..steps.len() {
+        match steps.get(index).which().map_err(|_| RtError::Malformed)? {
             Which::Call(call) => {
                 let call = call.map_err(|_| RtError::Malformed)?;
                 let service = symbol(ctx.symbols, call.get_service())?;
@@ -66,33 +118,14 @@ pub(crate) fn run_plan(
                 for arg in args_list.iter() {
                     args.push(eval_in(ctx, arg)?);
                 }
-                match ctx.host.call(service, method, &args) {
-                    Ok(result) => {
-                        let slot = call.get_result_slot();
-                        if slot != u32::MAX {
-                            *ctx.locals.get_mut(slot as usize).ok_or(RtError::MissingLocal)? =
-                                Some(result.clone());
-                        }
-                        if call.has_on_ok() {
-                            let ok = call.get_on_ok().map_err(|_| RtError::Malformed)?;
-                            enqueue(ctx, ok, queue)?;
+                match ctx.host.begin_call(service, method, &args) {
+                    Answer::Now(result) => {
+                        if !bind_call(ctx, call, result, queue)? {
+                            return Ok(Outcome::Done);
                         }
                     }
-                    Err(code) => {
-                        if call.has_on_err() {
-                            // The error code is available to the onErr payload
-                            // via a reserved local (slot = resultSlot).
-                            let slot = call.get_result_slot();
-                            if slot != u32::MAX {
-                                *ctx.locals
-                                    .get_mut(slot as usize)
-                                    .ok_or(RtError::MissingLocal)? =
-                                    Some(Value::Int(i64::from(code)));
-                            }
-                            let err = call.get_on_err().map_err(|_| RtError::Malformed)?;
-                            enqueue(ctx, err, queue)?;
-                        }
-                        return Ok(()); // stop the plan on Err — by contract
+                    Answer::Pending(ticket) => {
+                        return Ok(Outcome::Waiting { ticket, step: index, kind: StepKind::Call });
                     }
                 }
             }
@@ -102,24 +135,65 @@ pub(crate) fn run_plan(
             }
             Which::Query(qstep) => {
                 let qstep = qstep.map_err(|_| RtError::Malformed)?;
-                if !run_query_step(ctx, qstep, queue)? {
-                    return Ok(()); // stop the plan on Err — by contract
+                match begin_query_step(ctx, qstep)? {
+                    Answer::Now(result) => {
+                        if !bind_query(ctx, qstep, result, queue)? {
+                            return Ok(Outcome::Done);
+                        }
+                    }
+                    Answer::Pending(ticket) => {
+                        return Ok(Outcome::Waiting { ticket, step: index, kind: StepKind::Query });
+                    }
                 }
             }
         }
     }
-    Ok(())
+    Ok(Outcome::Done)
 }
 
-/// Executes one query step: resolve the spec against the step's args, hand
-/// the flattened [`QueryCall`] to the host, bind rows/next (Ok) or the error
-/// code (Err), enqueue the follow-up dispatch. Returns `false` when the plan
-/// must stop (the Err path).
-fn run_query_step(
+/// Binds a call's answer — at once or late, the same way: Ok fills the result
+/// slot and enqueues `onOk`; Err puts the code in the result slot for `onErr`
+/// and enqueues it. Returns `false` when the plan must stop (the Err path).
+fn bind_call(
     ctx: &mut EffectCtx<'_>,
-    qstep: ir::query_step::Reader<'_>,
+    call: ir::call_step::Reader<'_>,
+    result: Result<Value, u32>,
     queue: &mut Vec<Pending>,
 ) -> Result<bool, RtError> {
+    let slot = call.get_result_slot();
+    match result {
+        Ok(value) => {
+            if slot != u32::MAX {
+                *ctx.locals.get_mut(slot as usize).ok_or(RtError::MissingLocal)? = Some(value);
+            }
+            if call.has_on_ok() {
+                let ok = call.get_on_ok().map_err(|_| RtError::Malformed)?;
+                enqueue(ctx, ok, queue)?;
+            }
+            Ok(true)
+        }
+        Err(code) => {
+            if call.has_on_err() {
+                // The error code is available to the onErr payload via a
+                // reserved local (slot = resultSlot).
+                if slot != u32::MAX {
+                    *ctx.locals.get_mut(slot as usize).ok_or(RtError::MissingLocal)? =
+                        Some(Value::Int(i64::from(code)));
+                }
+                let err = call.get_on_err().map_err(|_| RtError::Malformed)?;
+                enqueue(ctx, err, queue)?;
+            }
+            Ok(false)
+        }
+    }
+}
+
+/// Starts one query step: resolve the spec against the step's args and hand
+/// the flattened [`QueryCall`] to the host. [`bind_query`] takes its answer.
+fn begin_query_step(
+    ctx: &mut EffectCtx<'_>,
+    qstep: ir::query_step::Reader<'_>,
+) -> Result<Answer<QueryPage>, RtError> {
     let specs = ctx.root.get_query_specs().map_err(|_| RtError::Malformed)?;
     let spec_idx = qstep.get_spec();
     if spec_idx >= specs.len() {
@@ -169,7 +243,19 @@ fn run_query_step(
         }
     }
 
-    match ctx.host.query(&call) {
+    Ok(ctx.host.begin_query(&call))
+}
+
+/// Binds a query's answer — at once or late, the same way: rows/next (Ok) or
+/// the error code (Err), then the follow-up dispatch. Returns `false` when
+/// the plan must stop (the Err path).
+fn bind_query(
+    ctx: &mut EffectCtx<'_>,
+    qstep: ir::query_step::Reader<'_>,
+    result: Result<QueryPage, u32>,
+    queue: &mut Vec<Pending>,
+) -> Result<bool, RtError> {
+    match result {
         Ok(page) => {
             let rows_slot = qstep.get_rows_slot() as usize;
             let next_slot = qstep.get_next_slot() as usize;

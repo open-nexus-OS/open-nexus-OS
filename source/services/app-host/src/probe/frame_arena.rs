@@ -90,6 +90,7 @@ impl super::DslApp {
                 format_args!("apphost: heap steady (layouts={n} base={base} peak={peak})"),
             );
             raw_marker(&m);
+            crate::ui_wait::report();
         }
     }
 

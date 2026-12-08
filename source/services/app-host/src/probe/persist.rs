@@ -19,7 +19,7 @@
 //! lane (`apphost: persist saved (…)`, `SELFTEST: app restore ok (…)`)
 
 use super::{raw_marker, DslApp};
-use crate::svc_call::call_reply;
+use crate::svc_call::call_blocking;
 use alloc::vec::Vec;
 use statefs::protocol as proto;
 
@@ -62,7 +62,7 @@ pub(super) fn load() -> Option<Vec<u8>> {
     let slot = state_slot()?;
     let req = proto::encode_key_only_request(proto::OP_GET, KEY).ok()?;
     let mut resp = [0u8; REPLY_BUF];
-    let len = call_reply(slot, &req, &mut resp)?;
+    let len = call_blocking(slot, &req, &mut resp)?;
     match proto::decode_get_response(&resp[..len]) {
         Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_SNAPSHOT_BYTES => Some(bytes),
         Ok(_) => None,
@@ -89,7 +89,7 @@ pub(super) fn save(runtime: &nexus_dsl_runtime::Runtime<'_>, reason: Reason) {
     let fields = entries(&bytes);
     let Ok(req) = proto::encode_put_request(KEY, &bytes) else { return };
     let mut resp = [0u8; 64];
-    let Some(len) = call_reply(slot, &req, &mut resp) else {
+    let Some(len) = call_blocking(slot, &req, &mut resp) else {
         raw_marker("apphost: persist FAIL (state route unreachable)");
         return;
     };

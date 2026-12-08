@@ -44,6 +44,7 @@ pub use anim::{
     LOOP_SHIMMER, LOOP_SWEEP,
 };
 pub use bind::{next_value, Interaction};
+pub use effects::{Answer, ResumeAnswer, Ticket};
 pub use emit::{Damage, Dep};
 pub use fixture_env::FixtureEnv;
 pub use focus::{EditResult, TextFocusSnapshot};
@@ -136,6 +137,18 @@ pub trait EffectHost {
         let _ = call;
         Err(ERR_QUERY_UNSUPPORTED)
     }
+
+    /// What the runtime asks for a `call` step: the result at once, or a
+    /// [`Ticket`] for a result delivered later through [`Runtime::resume`].
+    /// The default answers at once with [`Self::call`].
+    fn begin_call(&mut self, service: &str, method: &str, args: &[Value]) -> Answer<Value> {
+        Answer::Now(self.call(service, method, args))
+    }
+
+    /// As [`Self::begin_call`], for a `query` step and [`Self::query`].
+    fn begin_query(&mut self, call: &QueryCall) -> Answer<QueryPage> {
+        Answer::Now(self.query(call))
+    }
 }
 
 /// A host that fails every call — for programs whose effects must not run.
@@ -172,6 +185,8 @@ pub struct Runtime<'p> {
     /// that trigger are dropped when dequeued (latest wins — the async
     /// recipe contract, docs/dev/dsl/state.md).
     generations: BTreeMap<(u32, u32), u32>,
+    /// Plans waiting on an answer, by the host's ticket (`effects/suspend.rs`).
+    suspended: BTreeMap<Ticket, effects::Suspended>,
 }
 
 impl<'p> Runtime<'p> {
@@ -243,6 +258,7 @@ impl<'p> Runtime<'p> {
             locals: vec![None; max_locals],
             changed: Vec::new(),
             generations: BTreeMap::new(),
+            suspended: BTreeMap::new(),
         })
     }
 
@@ -431,30 +447,8 @@ impl<'p> Runtime<'p> {
         payload: Vec<Value>,
     ) -> Result<Vec<ChangedField>, RtError> {
         self.changed.clear();
-        // FIFO: follow-up dispatches run in the order effects produced them
-        // (a LIFO Vec::pop would reverse sibling dispatches — observed-order
-        // determinism is part of the written semantics).
-        let mut queue: Vec<Pending> = vec![Pending { event, case, payload, origin: None }];
-        let mut steps = 0usize;
-        while !queue.is_empty() {
-            let pending = queue.remove(0);
-            steps += 1;
-            if steps > MAX_DISPATCH_CASCADE {
-                return Err(RtError::Budget);
-            }
-            // Cancellation: a follow-up whose originating trigger has been
-            // re-fired since it was enqueued is stale — latest wins.
-            if let Some((oe, oc, ogen)) = pending.origin {
-                if self.generations.get(&(oe, oc)).copied().unwrap_or(0) != ogen {
-                    continue;
-                }
-            }
-            self.dispatch_one(instance, env, locale, host, &pending, &mut queue)?;
-        }
-        // Deterministic order + dedup.
-        self.changed.sort_by_key(|c| (c.store, c.field));
-        self.changed.dedup();
-        Ok(core::mem::take(&mut self.changed))
+        let queue: Vec<Pending> = vec![Pending { event, case, payload, origin: None }];
+        self.drain(instance, env, locale, host, queue)
     }
 
     fn dispatch_one(
@@ -510,30 +504,7 @@ impl<'p> Runtime<'p> {
 
         // 2. Effects (post-commit; follow-ups enter the queue). Firing this
         // trigger bumps its generation — older in-flight follow-ups die.
-        let generation = {
-            let slot = self.generations.entry((pending.event, pending.case)).or_insert(0);
-            *slot += 1;
-            *slot
-        };
-        for plan in root.get_effects().map_err(|_| RtError::Malformed)?.iter() {
-            if plan.get_event() != pending.event || plan.get_case() != pending.case {
-                continue;
-            }
-            self.locals.fill(None);
-            let mut ctx = effects::EffectCtx {
-                instance,
-                origin: (pending.event, pending.case, generation),
-                stores: &self.stores,
-                locals: &mut self.locals,
-                device: env,
-                locale,
-                host,
-                symbols: &self.symbols,
-                root,
-            };
-            effects::run_plan(&mut ctx, plan, &pending.payload, queue)?;
-        }
-        Ok(())
+        self.run_trigger_plans(root, instance, env, locale, host, pending, queue)
     }
 }
 

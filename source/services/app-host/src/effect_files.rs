@@ -20,9 +20,10 @@
 #![cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 
 use super::effect_host::{
-    call_reply, raw_marker, AppEffectHost, ERR_SVC_SHAPE, ERR_SVC_UNAVAILABLE, ERR_SVC_UNKNOWN,
+    raw_marker, AppEffectHost, ERR_SVC_SHAPE, ERR_SVC_UNAVAILABLE, ERR_SVC_UNKNOWN,
     FILES_REPLY_BUF, REPLY_BUF,
 };
+use crate::effect_replay::SUSPENDED;
 use alloc::string::String;
 use alloc::vec::Vec;
 use nexus_dsl_runtime::Value;
@@ -80,7 +81,7 @@ impl AppEffectHost {
         req.push(nexus_vfs_types::fileops::OP_READDIR);
         req.extend_from_slice(&payload);
         let mut resp = alloc::vec![0u8; FILES_REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc files readdir FAIL (vfsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -105,7 +106,7 @@ impl AppEffectHost {
             at += 1;
             let page = match self.readdir_page(&folder, 0) {
                 Ok(page) => page,
-                Err(code) if at == 1 => return Err(code),
+                Err(code) if at == 1 || code == SUSPENDED => return Err(code),
                 Err(_) => continue,
             };
             for entry in page.entries {
@@ -144,7 +145,11 @@ impl AppEffectHost {
                 nexus_vfs_types::FileKind::Dir if entry.name != "Papierkorb" => {
                     let mut sub_path = String::from("/");
                     sub_path.push_str(&entry.name);
-                    if let Ok(sub) = self.readdir_page(&sub_path, 0) {
+                    let sub = match self.readdir_page(&sub_path, 0) {
+                        Err(SUSPENDED) => return Err(SUSPENDED),
+                        sub => sub,
+                    };
+                    if let Ok(sub) = sub {
                         for file in sub.entries {
                             if file.kind == nexus_vfs_types::FileKind::File {
                                 let mut name = entry.name.clone();
@@ -341,7 +346,7 @@ impl AppEffectHost {
         req.push(opcode);
         req.extend_from_slice(&payload);
         let mut resp = [0u8; 16];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc files write FAIL (vfsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -374,7 +379,7 @@ impl AppEffectHost {
         req.push(nexus_vfs_types::fileops::OP_RENAME);
         req.extend_from_slice(&payload);
         let mut resp = [0u8; 16];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc files.rename FAIL (vfsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -406,7 +411,7 @@ impl AppEffectHost {
         req.push(nexus_vfs_types::fileops::OP_COPY);
         req.extend_from_slice(&payload);
         let mut resp = [0u8; 16];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc files.copy FAIL (vfsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -439,7 +444,7 @@ impl AppEffectHost {
         req.push(nexus_vfs_types::fileops::OP_STAT);
         req.extend_from_slice(path.as_bytes());
         let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc files.stat FAIL (vfsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };

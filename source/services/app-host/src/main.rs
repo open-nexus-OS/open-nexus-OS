@@ -157,10 +157,22 @@ mod proof_line;
 mod picture_flow;
 #[cfg(test)]
 mod picture_flow_tests;
+// A DSL effect's service call sent without waiting (TASK-0367 P5) — the same one-cfg shape: the
+// probe sends and receives, the order of calls is tested on the host.
+#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+mod effect_args;
+#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+mod effect_replay;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod svc_call;
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod svc_calls;
+#[cfg(test)]
+mod svc_calls_tests;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod time_client;
+#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+mod ui_wait;
 
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod probe;

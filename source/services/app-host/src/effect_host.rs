@@ -25,10 +25,10 @@
 
 #![cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 
-pub(crate) use crate::svc_call::call_reply;
+pub(crate) use crate::effect_args::{bool_of, int_of, send_fire_and_forget, str_of};
 use alloc::string::String;
 use alloc::vec::Vec;
-use nexus_dsl_runtime::{EffectHost, QueryCall, QueryPage, Value};
+use nexus_dsl_runtime::{Answer, EffectHost, QueryCall, QueryPage, Value};
 use nexus_sdk_routes::route_for_svc;
 
 /// Stable effect error codes (surfaced to the DSL `Err(e)` arm) — the same
@@ -52,6 +52,8 @@ pub(crate) use crate::proof_line::raw_marker;
 /// The DSL service host for a launched app. Holds the field symbol ids the
 /// record shapes need (resolved once from the program's symbol table).
 pub(crate) struct AppEffectHost {
+    /// The record an effect runs against and its calls in flight (`effect_replay.rs`).
+    pub(crate) replay: crate::effect_replay::Replay,
     pub(crate) id_sym: Option<u32>,
     pub(crate) label_sym: Option<u32>,
     pub(crate) key_sym: Option<u32>,
@@ -163,6 +165,7 @@ impl AppEffectHost {
             screencap: crate::effect_screencap::CaptureSyms::new(symbols),
             shortcuts: crate::effect_shortcuts::ShortcutSyms::new(symbols),
             surface_id: 0,
+            replay: crate::effect_replay::Replay::new(),
         }
     }
 
@@ -184,7 +187,7 @@ impl AppEffectHost {
         let mut req = [0u8; 4];
         nexus_abi::bundlemgrd::encode_list_apps(&mut req);
         let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc bundlemgr.enumerate FAIL (registry unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -267,7 +270,7 @@ impl AppEffectHost {
         let mut req = [0u8; 4];
         nexus_abi::sessiond::encode_get_state(&mut req);
         let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc session.users FAIL (sessiond unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -295,7 +298,7 @@ impl AppEffectHost {
         let mut req = [0u8; 4];
         nexus_abi::sessiond::encode_get_state(&mut req);
         let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req, &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
             raw_marker("apphost: dsl svc session.active FAIL (sessiond unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -317,7 +320,7 @@ impl AppEffectHost {
             return Err(ERR_SVC_SHAPE);
         };
         let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req[..n], &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req[..n], &mut resp)? else {
             raw_marker("apphost: dsl svc session.login FAIL (sessiond unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -384,7 +387,7 @@ impl AppEffectHost {
         let mut req = [0u8; 300];
         let n = sw::encode_get_req(key, &mut req).ok_or(ERR_SVC_SHAPE)?;
         let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req[..n], &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req[..n], &mut resp)? else {
             raw_marker("apphost: dsl svc settings.get FAIL (settingsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -417,7 +420,7 @@ impl AppEffectHost {
         let mut req = [0u8; 300];
         let n = sw::encode_set_req(key, value, &mut req).ok_or(ERR_SVC_SHAPE)?;
         let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = call_reply(send_slot, &req[..n], &mut resp) else {
+        let Some(len) = self.call_reply(send_slot, &req[..n], &mut resp)? else {
             raw_marker("apphost: dsl svc settings.set FAIL (settingsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
@@ -588,6 +591,10 @@ impl EffectHost for AppEffectHost {
         }
     }
 
+    fn begin_call(&mut self, service: &str, method: &str, args: &[Value]) -> Answer<Value> {
+        self.begin(service, method, args)
+    }
+
     fn call(&mut self, service: &str, method: &str, args: &[Value]) -> Result<Value, u32> {
         // No client timer bounds a service call (RFC-0093 §7, TASK-0054C P2-a): the
         // exchange ends with the reply or the service's death. The DSL's `timeoutMs:`
@@ -689,37 +696,4 @@ impl EffectHost for AppEffectHost {
             _ => Err(ERR_SVC_UNKNOWN),
         }
     }
-}
-
-pub(crate) fn int_of(v: &Value) -> Option<i64> {
-    match v {
-        Value::Int(n) => Some(*n),
-        _ => None,
-    }
-}
-
-pub(crate) fn str_of(v: &Value) -> Option<&str> {
-    match v {
-        Value::Str(s) => Some(s.as_str()),
-        _ => None,
-    }
-}
-
-/// A `Bool` argument. Strict: a non-Bool yields `None` so the caller's
-/// `unwrap_or` default applies, rather than coercing an Int and quietly
-/// meaning something the app did not write.
-pub(crate) fn bool_of(v: &Value) -> Option<bool> {
-    match v {
-        Value::Bool(b) => Some(*b),
-        _ => None,
-    }
-}
-
-/// Bounded fire-and-forget send on a provisioned SEND slot (no reply awaited).
-fn send_fire_and_forget(send_slot: u32, req: &[u8]) -> bool {
-    let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, req.len() as u32);
-    // KERNEL-PARKED on a full queue, no deadline (RFC-0093 §7): queue space or the
-    // peer's death ends the wait — the old NONBLOCK + yield_() spin is the
-    // syscall-storm pattern RFC-0083 removes everywhere.
-    nexus_abi::ipc_send_v1(send_slot, &hdr, req, 0, 0).is_ok()
 }

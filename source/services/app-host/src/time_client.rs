@@ -5,7 +5,8 @@
 //! `OP_GET_WALLTIME` round-trip to timed over the `svc.time` SDK route.
 //! Split out of `effect_host.rs` (structure gate).
 
-use crate::effect_host::{call_reply, AppEffectHost};
+use crate::effect_host::AppEffectHost;
+use crate::svc_call::call_blocking;
 
 /// RFC-0076: one bounded `OP_GET_WALLTIME` round-trip to timed over the
 /// `svc.time` route (slot presence-probed like every SDK route). `None` =
@@ -20,7 +21,7 @@ pub(crate) fn walltime_now() -> Option<u64> {
     req[3] = 4; // OP_GET_WALLTIME
     req[4..8].copy_from_slice(&0x4157_0001u32.to_le_bytes());
     let mut resp = [0u8; 64];
-    let len = call_reply(send_slot, &req, &mut resp)?;
+    let len = call_blocking(send_slot, &req, &mut resp)?;
     let rsp = &resp[..len];
     if rsp.len() != 17
         || rsp[0] != b'T'

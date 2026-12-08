@@ -187,10 +187,12 @@ impl DslApp {
     /// endpoint. Reads what arrived, repaints the boxes it is for, tells the page. `false`:
     /// a wake for nothing.
     pub(super) fn woke(&mut self, fired: bool) -> bool {
+        // A service's reply resumes the effect plan that asked (`probe/calls.rs`).
+        let answered = self.calls_woke();
         let (mut arrived, mut known) = (Vec::new(), false);
         let heard = self.pictures.io.drain(&mut arrived, &mut known);
         if !fired && !heard {
-            return false;
+            return answered;
         }
         if fired {
             self.timer_fired();

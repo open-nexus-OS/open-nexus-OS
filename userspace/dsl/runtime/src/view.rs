@@ -560,4 +560,28 @@ impl<'p> View<'p> {
             self.runtime.dispatch_in(instance, device, locale, host, event, case, payload)?;
         self.apply_changes(tokens, device, locale, &changes)
     }
+
+    /// Delivers a late answer ([`crate::Runtime::resume`]) and re-emits like a
+    /// dispatch: an unknown or cancelled ticket changes nothing.
+    ///
+    /// # Errors
+    /// As [`Self::dispatch`].
+    pub fn resume(
+        &mut self,
+        ticket: crate::Ticket,
+        answer: crate::ResumeAnswer,
+        tokens: &dyn Tokens,
+        device: &dyn DeviceEnv,
+        locale: &dyn LocaleSource,
+        host: &mut dyn EffectHost,
+    ) -> Result<Damage, RtError> {
+        let changes = self.runtime.resume(ticket, answer, device, locale, host)?;
+        self.apply_changes(tokens, device, locale, &changes)
+    }
+
+    /// How many effect plans wait on an answer right now.
+    #[must_use]
+    pub fn pending_plans(&self) -> usize {
+        self.runtime.pending_plans()
+    }
 }

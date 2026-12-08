@@ -27,6 +27,7 @@ mod anim;
 mod band;
 mod base_ink;
 mod boot;
+mod calls;
 mod clock;
 mod damage;
 mod drag;
@@ -281,6 +282,8 @@ pub(super) fn run() -> Result<(), &'static str> {
     let (mut rejoin_due, mut surface_lost) = (false, false);
     let mut replay: Option<reconnect::Replay> = None;
     raw_marker("APPHOST: event loop armed");
+    // From now on a DSL effect's service call is sent without waiting (TASK-0367 P5).
+    crate::ui_wait::arm();
     // The app is up: fold the bring-up markers into their verdict line.
     nexus_abi::service_verdict_flush("app-host");
     loop {
@@ -314,9 +317,14 @@ pub(super) fn run() -> Result<(), &'static str> {
             if let (Some(t), Some(dsl)) = (timer.as_mut(), app.as_ref()) {
                 t.arm_at(dsl.timer_deadline_ns());
             }
+            // A call an effect asked goes out before the loop sleeps: the wait is skipped, the
+            // recv finds nothing and the wake path below sends it (`probe/calls.rs`).
+            let owed = app.as_ref().is_some_and(|dsl| dsl.calls_owed());
             let wait = match waitset {
                 Some(ws) => {
-                    let _ = nexus_abi::waitset_wait(ws, 0);
+                    if !owed {
+                        let _ = nexus_abi::waitset_wait(ws, 0);
+                    }
                     Wait::NonBlocking
                 }
                 None => Wait::Blocking,
