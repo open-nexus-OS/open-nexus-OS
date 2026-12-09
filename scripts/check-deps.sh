@@ -158,7 +158,7 @@ head_ "Rust toolchain (pinned: $NIGHTLY)"
 if ! command -v rustup >/dev/null 2>&1; then
   bad "rustup missing" "scripts/install-deps.sh"
 elif ! command -v cargo >/dev/null 2>&1; then
-  bad "cargo missing (rustup present)" "rustup toolchain install stable --profile minimal"
+  bad "cargo missing (rustup present)" "rustup toolchain install $NIGHTLY --profile minimal"
 else
   if [ "$PATH_HAS_CARGO_BIN" = 1 ]; then
     ok "rustup + cargo on PATH"
@@ -213,14 +213,14 @@ else
     ok "cargo-deny $(cargo deny --version 2>/dev/null | awk '{print $2}')"
   else
     bad "cargo-deny missing — 'just check' / 'just deny-check' cannot run" \
-        "cargo +stable install --locked cargo-deny@0.18.9"
+        "cargo +$NIGHTLY install --locked cargo-deny@0.18.9"
   fi
 
   if command -v cargo-nextest >/dev/null 2>&1; then
     ok "cargo-nextest"
   else
     soft "cargo-nextest missing — 'make test' falls back to plain 'cargo test'" \
-         "cargo +stable install --locked cargo-nextest"
+         "cargo +$NIGHTLY install --locked cargo-nextest"
   fi
 fi
 

@@ -41,7 +41,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -248,10 +248,10 @@ pub fn seal_into(
     out.extend_from_slice(&hdr);
     out.extend_from_slice(plaintext);
     let tag: Tag = cipher
-        .encrypt_in_place_detached(
+        .encrypt_inout_detached(
             &ctx.nonce(txn_id, chunk_idx),
             &aad[..aad_len],
-            &mut out[SEALED_HEADER_LEN..],
+            (&mut out[SEALED_HEADER_LEN..]).into(),
         )
         .map_err(|_| StatefsError::IntegrityViolation)?;
     out.extend_from_slice(&tag);
@@ -279,9 +279,14 @@ pub fn open(ctx: &EncContext, key_path: &str, sealed: &[u8]) -> Result<Vec<u8>, 
     let ct_end = sealed.len() - TAG_LEN;
     let mut buf = Vec::with_capacity(ct_end - SEALED_HEADER_LEN);
     buf.extend_from_slice(&sealed[SEALED_HEADER_LEN..ct_end]);
-    let tag = Tag::clone_from_slice(&sealed[ct_end..]);
+    let tag = Tag::try_from(&sealed[ct_end..]).map_err(|_| StatefsError::IntegrityViolation)?;
     cipher
-        .decrypt_in_place_detached(&ctx.nonce(txn_id, chunk_idx), &aad[..aad_len], &mut buf, &tag)
+        .decrypt_inout_detached(
+            &ctx.nonce(txn_id, chunk_idx),
+            &aad[..aad_len],
+            buf.as_mut_slice().into(),
+            &tag,
+        )
         .map_err(|_| StatefsError::IntegrityViolation)?;
     Ok(buf)
 }

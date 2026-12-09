@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-07
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

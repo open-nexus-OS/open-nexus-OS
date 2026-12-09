@@ -21,7 +21,7 @@ impl OsTcpStream {
         let sock = inner.sockets.get::<smoltcp::socket::tcp::Socket>(self.handle);
         let ep = sock.remote_endpoint()?;
         match ep.addr {
-            IpAddress::Ipv4(ip) => Some(NetSocketAddrV4::new(ip.0, ep.port)),
+            IpAddress::Ipv4(ip) => Some(NetSocketAddrV4::new(ip.octets(), ep.port)),
             #[allow(unreachable_patterns)]
             _ => None,
         }

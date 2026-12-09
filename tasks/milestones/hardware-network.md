@@ -178,13 +178,14 @@ steps:
   - key: B3.6
     section: B3
     story: "the toolchain moves to the engine's compiler cycle and the dependencies it held back follow"
-    state: active
+    state: done
+    done: 2026-12-09
     tasks: [TASK-0374]
     gate: "just check green on the last 1.101.0-nightly; the pin-tied deny exceptions gone"
   - key: B3.7
     section: B3
     story: "every service waits on events: one service loop, declared deadlines, no yield and no clock-bound wait"
-    state: planned
+    state: active
     tasks: [TASK-0370]
     gate: "wait-not-poll rules 5-8 PASS: 0 yield sites outside the selftest ratchet, 0 IpcError::Timeout, 0 periodic timers"
   - key: B3.8

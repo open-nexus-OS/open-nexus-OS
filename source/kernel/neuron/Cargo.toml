@@ -67,7 +67,7 @@ nexus-compress = { path = "../../libs/nexus-compress" }
 # RFC-0100 §5 (ADR-0088): the seal of a record that leaves the kernel for the swap partition —
 # ChaCha20-Poly1305, pure Rust, in place, no `getrandom` (default features off); the same audited
 # crate the Noise channel uses.
-chacha20poly1305 = { version = "0.10", default-features = false }
+chacha20poly1305 = { version = "0.11", default-features = false }
 
 [target.'cfg(all(target_arch = "riscv64", target_os = "none"))'.dependencies]
 sbi-rt = { version = "0.0.2", default-features = false }

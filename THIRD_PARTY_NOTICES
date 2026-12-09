@@ -111,7 +111,6 @@ Each of these is unmodified unless its directory says otherwise, and its licence
   resources/fonts/inter/      the user-interface typeface (LICENSE.txt)
   resources/icons/lucide/     the line-icon set (LICENSE)
   resources/cursors/mocu/     the pointer cursors (LICENSE.txt)
-  vendor/smoltcp/             the network stack (LICENSE-0BSD.txt)
   tools/qemu-src/             the emulator the host lanes build and run (COPYING, LICENSE); a
                               host tool, never part of the OS image
 

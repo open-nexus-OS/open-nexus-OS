@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tests/e2e, tests/e2e_policy, tests/logd_e2e, tests/remote_e2e, tests/vfs_e2e]
 contracts: [RFC-0014, RFC-0010, RFC-0011, RFC-0031]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

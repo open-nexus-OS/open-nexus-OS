@@ -5,7 +5,7 @@ role: spec
 subsystem: devx
 sources: [source/libs/nexus-evidence, tools/seal-evidence.sh, tools/verify-evidence.sh, tools/gen-ci-key.sh, tools/gen-bringup-key.sh, keys/README.md]
 contracts: [RFC-0038, ADR-0027]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

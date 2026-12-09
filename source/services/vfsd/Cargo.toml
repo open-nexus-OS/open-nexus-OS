@@ -48,7 +48,7 @@ nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-fe
 nexus-vfs-types = { path = "../../../userspace/vfs-types" }
 nexus-packagefs = { path = "../../../userspace/nexus-packagefs", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 [target.'cfg(nexus_env = "os")'.dependencies]
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }

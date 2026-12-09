@@ -20,7 +20,7 @@
 //! INVARIANTS: a record is entered only after its tag verified under the page's own counter and
 //!   identity; the key never leaves this type.
 
-use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
 
 /// The key's bytes.
@@ -46,7 +46,7 @@ impl Sealer {
     /// A sealer under `key`.
     #[must_use]
     pub fn new(key: &[u8; KEY_LEN]) -> Self {
-        Self(ChaCha20Poly1305::new(Key::from_slice(key)))
+        Self(ChaCha20Poly1305::new(&Key::from(*key)))
     }
 
     /// Seal the record in `buf[..len]` in place and put the tag after it, for page `index` of
@@ -65,7 +65,7 @@ impl Sealer {
         let (record, rest) = buf.split_at_mut(len);
         let tag = self
             .0
-            .encrypt_in_place_detached(&nonce(ctr), &identity(object, index), record)
+            .encrypt_inout_detached(&nonce(ctr), &identity(object, index), record.into())
             .map_err(|_| SealError::Short)?;
         rest[..TAG_LEN].copy_from_slice(tag.as_slice());
         Ok(len + TAG_LEN)
@@ -84,11 +84,11 @@ impl Sealer {
         let mut tag = [0u8; TAG_LEN];
         tag.copy_from_slice(&buf[len..]);
         self.0
-            .decrypt_in_place_detached(
+            .decrypt_inout_detached(
                 &nonce(ctr),
                 &identity(object, index),
-                &mut buf[..len],
-                Tag::from_slice(&tag),
+                (&mut buf[..len]).into(),
+                &Tag::from(tag),
             )
             .map_err(|_| SealError::Forged)?;
         Ok(len)
@@ -99,7 +99,7 @@ impl Sealer {
 fn nonce(ctr: u64) -> Nonce {
     let mut bytes = [0u8; 12];
     bytes[..8].copy_from_slice(&ctr.to_le_bytes());
-    *Nonce::from_slice(&bytes)
+    Nonce::from(bytes)
 }
 
 /// The associated data: the page's identity.

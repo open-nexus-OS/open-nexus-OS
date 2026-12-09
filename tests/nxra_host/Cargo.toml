@@ -9,5 +9,5 @@ description = "Host DoD matrix for .nxra recovery action tokens (TASK-0053)"
 [dependencies]
 
 [dev-dependencies]
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 nxra = { path = "../../userspace/nxra" }

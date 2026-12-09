@@ -5,8 +5,8 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "pkcs8"] }
-sha2 = "0.10"
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "pkcs8"] }
+sha2 = "0.11"
 thiserror = "2"
 hex = "0.4"
 base64 = "0.22"

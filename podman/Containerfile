@@ -45,15 +45,13 @@ ENV CARGO_HOME=/home/${USER}/.cargo
 ENV PATH=${CARGO_HOME}/bin:${PATH}
 
 ARG CARGO_DENY_VERSION=0.18.9
-ARG DENY_TOOLCHAIN=1.88.0
 
-RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain stable
+# One toolchain (rust-toolchain.toml): the pinned nightly is the default too, and it builds the
+# cargo-installed tools (cargo-deny needs >= 1.88; the pin is 1.101).
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain nightly-2026-11-07
 RUN rustup target add riscv64gc-unknown-none-elf riscv64imac-unknown-none-elf --toolchain nightly-2026-11-07
 RUN rustup component add rust-src --toolchain nightly-2026-11-07
-RUN rustup toolchain install nightly-2026-11-07 --profile minimal
-RUN rustup target add riscv64gc-unknown-none-elf riscv64imac-unknown-none-elf --toolchain stable
-RUN rustup toolchain install ${DENY_TOOLCHAIN} --profile minimal
-RUN cargo +${DENY_TOOLCHAIN} install --locked cargo-deny --version ${CARGO_DENY_VERSION}
+RUN cargo install --locked cargo-deny --version ${CARGO_DENY_VERSION}
 RUN cargo install --locked cargo-nextest cargo-fuzz
 RUN chmod -R a+rx /home/${USER}/.rustup /home/${USER}/.cargo && \
     ln -sf /home/${USER}/.cargo/bin/* /usr/local/bin/

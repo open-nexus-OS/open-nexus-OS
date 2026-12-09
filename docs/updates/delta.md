@@ -5,7 +5,7 @@ role: guide
 subsystem: updates
 sources: [userspace/nxdelta, userspace/updates/src/delta_apply.rs, userspace/updates/src/bundle_delta.rs, tools/nx/src/commands/image_ota.rs, source/services/updated/src/delta_os.rs]
 contracts: [RFC-0090, RFC-0089]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

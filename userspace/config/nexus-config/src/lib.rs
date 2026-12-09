@@ -303,7 +303,7 @@ pub fn build_effective_snapshot(inputs: LayerInputs) -> Result<EffectiveSnapshot
 pub fn version_from_capnp_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn decode_effective_capnp(bytes: &[u8]) -> Result<EffectiveConfig, ConfigError> {

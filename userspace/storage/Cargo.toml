@@ -30,7 +30,7 @@ nexus-driverkit = { path = "../../source/libs/nexus-driverkit" }
 nexus-hal = { path = "../../source/libs/nexus-hal" }
 # TASK-0246 P4b: the boot-disk record resolves against the device tree.
 nexus-fdt = { path = "../../source/libs/nexus-fdt" }
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 # The behavioural SDHCI controller + eMMC the block face is proven against.

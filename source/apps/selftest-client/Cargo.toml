@@ -41,7 +41,6 @@ os-lite = [
     "updates/os-lite",
     "dep:ed25519-dalek",
     "dep:sha2",
-    "dep:net-virtio",
     "dep:nexus-noise-xk",
     "dep:statefs",
     "dep:crash",
@@ -59,7 +58,7 @@ os-lite = [
 ]
 # Optional: legacy/bounded smoltcp-over-virtio probe for bring-up debugging.
 # Keep off by default to avoid marker drift and unused-code warnings.
-smoltcp-probe = ["dep:smoltcp", "dep:nexus-net-os"]
+smoltcp-probe = ["dep:smoltcp", "dep:net-virtio"]
 
 [package.metadata.nexus-service]
 stack_pages = 0
@@ -84,9 +83,9 @@ nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, f
 nexus-log = { path = "../../../source/libs/nexus-log", default-features = false, features = ["sink-logd"], optional = true }
 nexus-metrics = { path = "../../../userspace/nexus-metrics", default-features = false, features = ["os-lite"], optional = true }
 exec-payloads = { path = "../../../userspace/exec-payloads", optional = true }
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"], optional = true }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"], optional = true }
 # .nxra break-glass proof (RFC-0088, TASK-0053): mints proof tokens in-guest.
-sha2 = { version = "0.10", default-features = false, optional = true }
+sha2 = { version = "0.11", default-features = false, optional = true }
 nexus-noise-xk = { path = "../../libs/nexus-noise-xk", optional = true }
 statefs = { path = "../../../userspace/statefs", default-features = false, optional = true }
 crash = { path = "../../../userspace/crash", default-features = false, optional = true }
@@ -94,8 +93,7 @@ windowd = { path = "../../../source/services/windowd", optional = true }
 systemui = { path = "../../../source/services/systemui", optional = true }
 ime-ranker = { path = "../../../userspace/ime-ranker", optional = true }
 input-live-protocol = { path = "../../../userspace/input-live-protocol", optional = true }
-smoltcp = { version = "0.10", default-features = false, features = ["alloc", "proto-ipv4", "socket-icmp", "socket-udp", "medium-ethernet"], optional = true }
-nexus-net-os = { path = "../../../userspace/nexus-net-os", default-features = false, features = ["os-lite"], optional = true }
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "socket-icmp", "socket-udp", "medium-ethernet"], optional = true }
 
 [build-dependencies]
 # P4-03: marker manifest is the SSOT for the QEMU ladder; build.rs generates
@@ -107,6 +105,8 @@ nexus-proof-manifest = { path = "../../libs/nexus-proof-manifest" }
 input-live-protocol = { path = "../../../userspace/input-live-protocol" }
 
 [target.'cfg(nexus_env = "os")'.dependencies]
+# The bring-up probe's own virtio-net driver (feature `smoltcp-probe`).
+net-virtio = { path = "../../drivers/net/virtio", optional = true }
 nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-fdt = { path = "../../libs/nexus-fdt" }
@@ -132,6 +132,5 @@ touchd = { path = "../../../source/services/touchd", optional = true }
 keymaps = { path = "../../../userspace/keymaps", optional = true }
 nexus-net = { path = "../../../userspace/nexus-net", optional = true }
 updates = { path = "../../../userspace/updates", default-features = false, optional = true }
-net-virtio = { path = "../../drivers/net/virtio", optional = true }
 nexus-vmo = { path = "../../../userspace/memory", default-features = false, features = ["os-lite"], optional = true }
 inputd = { path = "../../../source/services/inputd", optional = true }

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-09 (the crates the old pin held back are current — TASK-0374 P2)
+
+- **One generation of the crypto crates**: sha2 0.11, ed25519-dalek 3, curve25519-dalek 5.1,
+  chacha20poly1305 0.11, hmac and hkdf 0.13, blake2 0.11 and snow 0.10.3 (the fix of its handshake
+  rollback advisory). The kernel's page seal, statefs encryption and the Noise XK handshake use the
+  in-out AEAD API. A known-answer vector signed with ed25519-dalek 2 is re-made byte-identical and
+  verified under 3 — an image signed before boots after (`bootfmt`). The SBOM's serial number is a
+  SHA-256 name-based UUID (version 8); sha1 left the graph.
+- **The network stack is upstream smoltcp 0.14** (heapless 0.9): the vendored 0.10 copy and its
+  patch are deleted; the stack speaks `core::net::Ipv4Addr`.
+- **`config/deny.toml` without the pin's debt**: 6 advisory exceptions left (from 17), all host-only;
+  no duplicate exception that matches nothing.
+- **One toolchain without exception**: cargo-deny and the other installed tools build on the pin;
+  the floating stable is gone from the install scripts, the container image and the dsoftbus test
+  recipes.
+
 ### Changed - 2026-12-09 (the toolchain moves to the 1.101 line — TASK-0374 P0, P1)
 
 - **One pinned nightly, `nightly-2026-11-07`** (rustc 1.101.0-nightly, the last of its line) in every

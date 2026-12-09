@@ -64,7 +64,8 @@ fn handle_inspect_nxb(args: InspectNxbArgs) -> ExecResult {
             }
             hasher.update(&buf[..read]);
         }
-        payload_sha256 = Some(format!("{:x}", hasher.finalize()));
+        payload_sha256 =
+            Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
     }
 
     let meta_dir = args.path.join("meta");

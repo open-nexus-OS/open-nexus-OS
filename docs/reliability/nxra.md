@@ -5,7 +5,7 @@ role: guide
 subsystem: security
 sources: [userspace/nxra, source/services/bootctld/src/nxra_gate.rs, tools/nx/src/commands/recovery.rs, policies/nxra-trust.toml]
 contracts: [RFC-0088, ADR-0055]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

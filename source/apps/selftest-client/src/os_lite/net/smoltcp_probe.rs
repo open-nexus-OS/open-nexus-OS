@@ -210,7 +210,7 @@ struct SmolRxToken<'a, const N: usize> {
 impl<'a, const N: usize> RxToken for SmolRxToken<'a, N> {
     fn consume<R, F>(self, f: F) -> R
     where
-        F: FnOnce(&mut [u8]) -> R,
+        F: FnOnce(&[u8]) -> R,
     {
         const HDR_LEN: usize = 10;
         let q = unsafe { &mut *self.q };

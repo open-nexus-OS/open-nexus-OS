@@ -21,7 +21,7 @@ extern crate alloc;
 
 use blake2::digest::Digest;
 use blake2::Blake2s256;
-use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Tag};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use zeroize::Zeroize;
@@ -155,11 +155,10 @@ impl CipherState {
         };
 
         out[..plaintext.len()].copy_from_slice(plaintext);
-        let key = Key::from_slice(&key_bytes);
-        let aead = ChaCha20Poly1305::new(key);
+        let aead = ChaCha20Poly1305::new(&Key::from(key_bytes));
         let nonce = make_nonce(self.nonce);
         let tag = aead
-            .encrypt_in_place_detached((&nonce).into(), ad, &mut out[..plaintext.len()])
+            .encrypt_inout_detached(&nonce.into(), ad, (&mut out[..plaintext.len()]).into())
             .map_err(|_| NoiseError::Crypto)?;
         out[plaintext.len()..plaintext.len() + TAGLEN].copy_from_slice(tag.as_slice());
         self.nonce = self.nonce.wrapping_add(1);
@@ -188,14 +187,17 @@ impl CipherState {
             return Err(NoiseError::BadLength);
         }
         out[..pt_len].copy_from_slice(&ciphertext[..pt_len]);
-        let key = Key::from_slice(&key_bytes);
-        let aead = ChaCha20Poly1305::new(key);
+        let aead = ChaCha20Poly1305::new(&Key::from(key_bytes));
         let nonce = make_nonce(self.nonce);
         let mut tag_bytes = [0u8; TAGLEN];
         tag_bytes.copy_from_slice(&ciphertext[pt_len..]);
-        let tag = Tag::from_slice(&tag_bytes);
-        aead.decrypt_in_place_detached((&nonce).into(), ad, &mut out[..pt_len], tag)
-            .map_err(|_| NoiseError::Crypto)?;
+        aead.decrypt_inout_detached(
+            &nonce.into(),
+            ad,
+            (&mut out[..pt_len]).into(),
+            &Tag::from(tag_bytes),
+        )
+        .map_err(|_| NoiseError::Crypto)?;
         self.nonce = self.nonce.wrapping_add(1);
         Ok(pt_len)
     }

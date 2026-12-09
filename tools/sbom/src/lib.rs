@@ -13,7 +13,7 @@
 
 use nexus_evidence::{scan_for_secrets_with, test_support, EvidenceError, ScanAllowlist};
 use serde::Serialize;
-use sha1::{Digest, Sha1};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 const SBOM_TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -74,7 +74,7 @@ pub fn source_date_epoch_from_env() -> Result<u64, SbomError> {
 pub fn generate_bundle_sbom_json(input: &BundleSbomInput) -> Result<Vec<u8>, SbomError> {
     validate_input(input)?;
     let timestamp = format_timestamp(input.source_date_epoch)?;
-    let serial_number = uuid_v5_like(input);
+    let serial_number = bundle_uuid(input);
     let mut components = input.components.clone();
     components.sort_by(|a, b| (&a.name, &a.version, &a.purl).cmp(&(&b.name, &b.version, &b.purl)));
 
@@ -248,8 +248,11 @@ fn civil_from_days(days_since_unix_epoch: i64) -> Result<(i32, u32, u32), SbomEr
     Ok((year_i32, month_u32, day_u32))
 }
 
-fn uuid_v5_like(input: &BundleSbomInput) -> String {
-    let mut hasher = Sha1::new();
+/// The SBOM's serial number: a name-based UUID, the same for the same bundle and payload. Its
+/// hash is SHA-256 (the one hash of this repo's graph), so by RFC 9562 it is a version 8 UUID —
+/// version 5 names SHA-1.
+fn bundle_uuid(input: &BundleSbomInput) -> String {
+    let mut hasher = Sha256::new();
     hasher.update(b"open-nexus-os:sbom:v1:");
     hasher.update(input.bundle_name.as_bytes());
     hasher.update(b":");
@@ -260,7 +263,7 @@ fn uuid_v5_like(input: &BundleSbomInput) -> String {
 
     let mut uuid = [0u8; 16];
     uuid.copy_from_slice(&digest[..16]);
-    uuid[6] = (uuid[6] & 0x0f) | 0x50;
+    uuid[6] = (uuid[6] & 0x0f) | 0x80;
     uuid[8] = (uuid[8] & 0x3f) | 0x80;
 
     format!(

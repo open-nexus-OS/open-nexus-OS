@@ -16,4 +16,4 @@ std = []
 sign = []
 
 [dependencies]
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }

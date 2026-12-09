@@ -102,7 +102,7 @@ help:
     @echo "[Developers: Host]"
     @echo "  just test-host           # run host test suite (exclude kernel)"
     @echo "  just test-e2e            # run host E2E tests (nexus-e2e + remote_e2e + logd-e2e + vfs-e2e + e2e_policy)"
-    @echo "  just fmt-check           # check formatting (stable + kernel on nightly)"
+    @echo "  just fmt-check           # check formatting (the pinned toolchain)"
     @echo "  just lint                # clippy (host cfg, exclude kernel)"
     @echo "  just miri-strict         # miri (no FS/network) for samgr,bundlemgr"
     @echo "  just miri-fs             # miri with FS isolation disabled"
@@ -583,20 +583,20 @@ test-dsoftbus-2vm-pcap:
 # TASK-0020 requirement-named host suites (deterministic contract surface).
 test-dsoftbus-mux:
     @scripts/hypothesis-log.sh H2 "justfile:test-dsoftbus-mux:start" "start target"
-    cargo +stable test -p dsoftbus --test mux_contract_rejects_and_bounds -- --nocapture
-    cargo +stable test -p dsoftbus --test mux_frame_state_keepalive_contract -- --nocapture
-    cargo +stable test -p dsoftbus --test mux_open_accept_data_rst_integration -- --nocapture
+    cargo +{{toolchain}} test -p dsoftbus --test mux_contract_rejects_and_bounds -- --nocapture
+    cargo +{{toolchain}} test -p dsoftbus --test mux_frame_state_keepalive_contract -- --nocapture
+    cargo +{{toolchain}} test -p dsoftbus --test mux_open_accept_data_rst_integration -- --nocapture
     @scripts/hypothesis-log.sh H2 "justfile:test-dsoftbus-mux:end" "target completed"
 
 # TASK-0021 targeted host QUIC proof suites (real transport + selection/reject contract).
 test-dsoftbus-quic:
-    cargo +stable test -p dsoftbus --test quic_host_transport_contract -- --nocapture
-    cargo +stable test -p dsoftbus --test quic_selection_contract -- --nocapture
+    cargo +{{toolchain}} test -p dsoftbus --test quic_host_transport_contract -- --nocapture
+    cargo +{{toolchain}} test -p dsoftbus --test quic_selection_contract -- --nocapture
 
 # Full userspace dsoftbus host regression (includes mux + reject suites).
 test-dsoftbus-host:
     @scripts/hypothesis-log.sh H2 "justfile:test-dsoftbus-host:start" "start target"
-    cargo +stable test -p dsoftbus -- --nocapture
+    cargo +{{toolchain}} test -p dsoftbus -- --nocapture
     @scripts/hypothesis-log.sh H2 "justfile:test-dsoftbus-host:end" "target completed"
 
 # `test-network` removed in TASK-0023B P4-10; use `just ci-network` for the

@@ -96,7 +96,7 @@ fn dhcp_discover_uses_standard_ports_and_broadcast() {
     impl RxToken for NoRx {
         fn consume<R, F>(self, _f: F) -> R
         where
-            F: FnOnce(&mut [u8]) -> R,
+            F: FnOnce(&[u8]) -> R,
         {
             unreachable!("no RX in this test")
         }

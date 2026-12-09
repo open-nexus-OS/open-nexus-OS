@@ -367,6 +367,46 @@ mod tests {
         }
     }
 
+    /// `nxbd::sign(&sample_nxbd(), &SEED)` as ed25519-dalek 2 made it (TASK-0374 P2, 2026-12-09):
+    /// the signed 448 bytes and the 64-byte signature. Ed25519 is deterministic, so every later
+    /// library must make these bytes and verify them — a boot image signed before still boots.
+    const NXBD_KAT: &str = concat!(
+        "4e584244303030310100000007000000c0ea210100000000abababababababababababababababababababababababab",
+        "abababababababab6465762d323032362d30382d3235000000000000000000000000000000000000ffffffffffffffff",
+        "66be7e332c7a453300000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000016e62a3a21af513757cc0b612c895f3ce630f40899c2b93a210471559ff742b7",
+        "7b102e1c59662d38c667bab63e2fd38eb503c7ddcf71011e35809bc31afd600a",
+    );
+
+    #[test]
+    fn nxbd_signature_is_the_one_ed25519_dalek_2_made_and_still_verifies() {
+        let kat: Vec<u8> = (0..NXBD_KAT.len() / 2)
+            .map(|i| u8::from_str_radix(&NXBD_KAT[2 * i..2 * i + 2], 16).unwrap_or(0))
+            .collect();
+        let sector = nxbd::sign(&sample_nxbd(), &SEED);
+        assert_eq!(&sector[..kat.len()], &kat[..], "the signature changed with the library");
+        let (pk, _) = nxbd::pubkey_id_for_seed(&SEED);
+        let mut old = [0u8; super::SECTOR];
+        old[..kat.len()].copy_from_slice(&kat);
+        assert_eq!(nxbd::verify(&old, &pk), Ok(sample_nxbd()));
+    }
+
+    #[test]
+    fn test_reject_the_known_answer_with_one_bit_flipped() {
+        let (pk, _) = nxbd::pubkey_id_for_seed(&SEED);
+        for at in [0usize, 12, 447, 448, 511] {
+            let mut sector = nxbd::sign(&sample_nxbd(), &SEED);
+            sector[at] ^= 1;
+            assert!(nxbd::verify(&sector, &pk).is_err(), "a flip at {at} verified");
+        }
+    }
+
     #[test]
     fn nxbd_sign_verify_roundtrip() {
         let d = sample_nxbd();

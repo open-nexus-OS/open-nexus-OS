@@ -21,13 +21,7 @@ exceptions = [
 ]
 
 [advisories]
-# Host/bring-up note: we keep cargo-deny strict in CI, but we temporarily ignore
-# atomic-polyfill unmaintained while smoltcp/heapless are still in bring-up.
 ignore = [
-    # atomic-polyfill is archived/unmaintained; transitively via heapless -> smoltcp.
-    # Track removal by upgrading smoltcp/heapless to a portable-atomic based stack.
-    "RUSTSEC-2023-0089",
-
     # --- HOST-ONLY advisories (2026 batch). Verified NOT in the OS/QEMU target
     # graph (cargo tree -i <crate> --target riscv64gc-unknown-none-elf
     # --no-default-features): every path reaches only host test/tooling/font
@@ -39,36 +33,9 @@ ignore = [
     # addr2line → nxsym, minidump-host, nx; crashdump_v2_host tests). The fix (0.9.1) needs an
     # `object` above 0.36, which `cargo update` cannot reach today; goes with that upgrade.
     "RUSTSEC-2026-0344",
-    "RUSTSEC-2026-0206", # rustybuzz unmaintained — host text shaping (same tree; skrifa/fontations is the successor)
     "RUSTSEC-2026-0186", # memmap2 unmaintained — host-only (font/asset mmap)
     "RUSTSEC-2026-0204", # crossbeam-epoch: invalid-ptr deref only when formatting a dangling Atomic/Shared — host dev/tooling path, not exercised
     "RUSTSEC-2026-0190", # anyhow fmt::Pointer invalid deref — host test crates only (e2e_policy/remote_e2e), needs std, never in the no_std OS binary
-    "RUSTSEC-2026-0185", # quinn-proto remote memory exhaustion — host QUIC test/dev stack only; the OS DSoftBus transport does not link quinn-proto
-    # heapless 0.7.17 unsound (FindMutView, spsc peek, IndexMap truncate, SortedLinkedList,
-    # Deque, a panicking Drop, …) — only via smoltcp 0.10, a dev-dependency of nexus-net-os
-    # (host tests); the OS graph does not link it. Fixed in heapless >= 0.9.4, which needs a
-    # smoltcp release on it; goes with that upgrade (with RUSTSEC-2023-0089 above).
-    "RUSTSEC-2026-0574",
-    "RUSTSEC-2026-0575",
-    "RUSTSEC-2026-0576",
-    "RUSTSEC-2026-0577",
-    "RUSTSEC-2026-0578",
-    "RUSTSEC-2026-0579",
-    "RUSTSEC-2026-0580",
-    "RUSTSEC-2026-0581",
-    "RUSTSEC-2026-0582",
-    # curve25519-dalek 4.1.3 (via dsoftbus and ed25519-dalek -> bootfmt): a wrong scalar
-    # multiplication in the x86 AVX-512 backend only, which 4.x picks at runtime on nightly builds
-    # on CPUs with avx512ifma + avx512vl. The RISC-V OS never compiles it; host builds on such a
-    # CPU could. Fixed in curve25519-dalek >= 5.1 (with ed25519-dalek's next major) — the
-    # dsoftbus/network lane upgrades it and removes this line (TASK-0024, operator 2026-11-30).
-    "RUSTSEC-2026-0620",
-    # snow 0.10.0 (only via userspace/dsoftbus's host transport): a failed handshake step does not
-    # roll its cipher state back (unauthenticated DoS, a possible leak of the encrypted static key).
-    # No OS binary links snow (`cargo tree -i snow` for the os-lite targets, 2026-12-08); host tests
-    # and e2e do. Fixed in snow 0.10.3, which needs rustc 1.87 — removed with the toolchain move
-    # (TASK-0374 P2), which starts next (operator 2026-12-09).
-    "RUSTSEC-2026-0626",
 ]
 
 [bans]
@@ -100,10 +67,6 @@ skip = [
     { name = "rand", version = "0.10.3" },
     { name = "rand_core", version = "0.9.5" },
     { name = "rand_core", version = "0.10.1" },
-    { name = "chacha20", version = "0.9.1" },
-    { name = "chacha20", version = "0.10.2" },
-    { name = "cpufeatures", version = "0.2.17" },
-    { name = "cpufeatures", version = "0.3.1" },
     { name = "r-efi", version = "5.3.0" },
     { name = "r-efi", version = "6.0.0" },
     # naga 28 (tools/nxgpu, host build tool only, ADR-0072) still uses rustc-hash 1.1 while the

@@ -5,7 +5,7 @@ role: reference
 subsystem: updates
 sources: [tools/nxs-pack, userspace/updates/src/system_set.rs, tools/nexus-idl/schemas/system-set.capnp]
 contracts: [RFC-0012, RFC-0089]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

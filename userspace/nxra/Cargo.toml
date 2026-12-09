@@ -10,7 +10,7 @@ description = ".nxra signed recovery action tokens (RFC-0088): parse/verify (no_
 # std is the host default (nx CLI, host tests); the on-device verifiers
 # (bootctld/statefsd) build with `default-features = false`.
 default = ["std"]
-std = ["ed25519-dalek/std"]
+std = []  # ed25519-dalek 3 builds its error types on core::error::Error: no std feature to forward
 
 [dependencies]
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }

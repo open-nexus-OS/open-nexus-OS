@@ -31,7 +31,7 @@ stack_pages = 0
 statefs = { path = "../../../userspace/statefs", optional = true, default-features = false }
 # TASK-0025 hardening: deterministic device-key signature as the HKDF ikm
 # (see src/hardening.rs). Same no_std configuration keystored ships.
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 # TASK-0049C: 1MiB heap — the 384KiB default starved on preserved-image
 # boots (journal replay + ~40 compaction generations + evidence-spill txn
 # churn on the never-freeing bump; alloc-fail killed the store mid-proof).

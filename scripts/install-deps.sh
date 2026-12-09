@@ -401,17 +401,14 @@ if ! command -v rustup >/dev/null 2>&1; then
   exit 2
 fi
 
-# stable is needed regardless of what the user defaults to: cargo-deny requires
-# a released compiler; the project pins nightly-2026-11-07 (rustc 1.101). TASK-0374 P2 builds
-# cargo-deny on the pin and deletes this floating install.
-log "installing stable toolchain (host builds + cargo-installed tools)"
-rustup toolchain install stable --profile minimal
-if ! rustup show active-toolchain >/dev/null 2>&1; then
-  rustup default stable
-fi
-
+# One toolchain (CLAUDE.md, TASK-0374 P2): the pinned nightly builds everything, the
+# cargo-installed tools below included (cargo-deny needs >= 1.88; the pin is 1.101). It is also
+# the default when the user has none.
 log "installing pinned toolchain $NIGHTLY + components"
 rustup toolchain install "$NIGHTLY" --profile minimal
+if ! rustup show active-toolchain >/dev/null 2>&1; then
+  rustup default "$NIGHTLY"
+fi
 # clippy/rustfmt/rust-src/llvm-tools-preview mirror rust-toolchain.toml; miri is
 # extra and required by `just test-all` (miri-strict / miri-fs). llvm-tools
 # supplies the llvm-objcopy that scripts/qemu-launcher.sh looks for.
@@ -420,10 +417,6 @@ rustup component add clippy rustfmt rust-src llvm-tools-preview miri --toolchain
 log "installing RISC-V cross-compilation targets ($RV_TARGETS)"
 # shellcheck disable=SC2086  # a word-split list of triples
 rustup target add $RV_TARGETS --toolchain "$NIGHTLY"
-# The Makefile's container spur builds under `rustup default stable`, so the
-# default toolchain needs the targets too.
-# shellcheck disable=SC2086
-rustup target add $RV_TARGETS || warn "could not add $RV_TARGETS to the default toolchain"
 
 # --------- post-install: cargo-installed tools ------------------------------
 # Universal fallback for anything the distro did not ship. `cargo install`
@@ -435,9 +428,7 @@ ensure_cargo_tool() {
     return 0
   fi
   log "installing $spec from crates.io (compiles, this takes a few minutes)"
-  # cargo-deny needs rustc >= 1.88 while the pinned nightly is 1.86, so these
-  # build on stable, never on the pinned nightly.
-  if ! cargo +stable install --locked "$spec"; then
+  if ! cargo +"$NIGHTLY" install --locked "$spec"; then
     warn "cargo install $spec failed — install $bin by hand"
     return 1
   fi

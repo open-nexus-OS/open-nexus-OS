@@ -561,7 +561,7 @@ fn reject_unknown_policy_sections(path: &Path, data: &str) -> Result<(), Error> 
 fn policy_version(policy: &PolicyDoc) -> Result<PolicyVersion, Error> {
     let canonical = serde_json::to_vec(policy).map_err(|err| Error::Canonical(err.to_string()))?;
     let digest = Sha256::digest(&canonical);
-    Ok(PolicyVersion(format!("{digest:x}")))
+    Ok(PolicyVersion(digest.iter().map(|b| format!("{b:02x}")).collect()))
 }
 
 fn has_toml_files(dir: &Path) -> Result<bool, Error> {

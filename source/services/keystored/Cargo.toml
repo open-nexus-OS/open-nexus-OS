@@ -48,7 +48,7 @@ thiserror = { version = "2", optional = true }
 toml = { version = "0.8", optional = true }
 hex = { version = "0.4", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"], optional = true }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"], optional = true }
 statefs = { path = "../../../userspace/statefs", optional = true, default-features = false }
 
 [[bin]]

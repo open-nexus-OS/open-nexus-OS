@@ -396,16 +396,16 @@ impl SmoltcpVirtioNetStack {
         let inner = self.inner.borrow();
         let cidr = inner.ipv4_cidr?;
         Some(DhcpConfig {
-            ip: cidr.address().0,
+            ip: cidr.address().octets(),
             prefix_len: cidr.prefix_len(),
-            gateway: inner.ipv4_gateway.map(|gw| gw.0),
+            gateway: inner.ipv4_gateway.map(|gw| gw.octets()),
         })
     }
 
     /// Apply a static IPv4 configuration (used by deterministic test harnesses when DHCP is unavailable).
     pub fn set_static_ipv4(&mut self, ip: [u8; 4], prefix_len: u8, gateway: Option<[u8; 4]>) {
         let mut inner = self.inner.borrow_mut();
-        let cidr = smoltcp::wire::Ipv4Cidr::new(smoltcp::wire::Ipv4Address(ip), prefix_len);
+        let cidr = smoltcp::wire::Ipv4Cidr::new(Ipv4Address::from(ip), prefix_len);
 
         inner.iface.update_ip_addrs(|addrs| {
             addrs.clear();
@@ -417,11 +417,11 @@ impl SmoltcpVirtioNetStack {
 
         inner.iface.routes_mut().remove_default_ipv4_route();
         if let Some(gw) = gateway {
-            let _ = inner.iface.routes_mut().add_default_ipv4_route(smoltcp::wire::Ipv4Address(gw));
+            let _ = inner.iface.routes_mut().add_default_ipv4_route(Ipv4Address::from(gw));
         }
 
         inner.ipv4_cidr = Some(cidr);
-        inner.ipv4_gateway = gateway.map(smoltcp::wire::Ipv4Address);
+        inner.ipv4_gateway = gateway.map(Ipv4Address::from);
     }
 
     /// Best-effort ICMP echo probe to the QEMU usernet gateway (10.0.2.2).
@@ -525,9 +525,9 @@ impl SmoltcpVirtioNetStack {
                     inner.ipv4_gateway = router;
 
                     Some(DhcpConfig {
-                        ip: address.address().0,
+                        ip: address.address().octets(),
                         prefix_len: address.prefix_len(),
-                        gateway: router.map(|gw| gw.0),
+                        gateway: router.map(|gw| gw.octets()),
                     })
                 } else {
                     None
@@ -566,9 +566,9 @@ impl SmoltcpVirtioNetStack {
         let inner = self.inner.borrow();
         let address = inner.dhcp_bound_ip?;
         Some(DhcpConfig {
-            ip: address.address().0,
+            ip: address.address().octets(),
             prefix_len: address.prefix_len(),
-            gateway: inner.dhcp_bound_gateway.map(|gw| gw.0),
+            gateway: inner.dhcp_bound_gateway.map(|gw| gw.octets()),
         })
     }
 
@@ -595,7 +595,7 @@ impl SmoltcpVirtioNetStack {
         let handle = inner.sockets.add(icmp);
         drop(inner);
 
-        let target = IpAddress::Ipv4(Ipv4Address::from_bytes(&target_ip));
+        let target = IpAddress::Ipv4(Ipv4Address::from(target_ip));
         let checksum = smoltcp::phy::ChecksumCapabilities::default();
         let mut sent = false;
         let mut send_time: u64 = 0;
@@ -821,7 +821,7 @@ struct SmolRx<'a, const ACTIVE: usize> {
 impl<'a, const ACTIVE: usize> RxToken for SmolRx<'a, ACTIVE> {
     fn consume<R, F>(self, f: F) -> R
     where
-        F: FnOnce(&mut [u8]) -> R,
+        F: FnOnce(&[u8]) -> R,
     {
         let d = unsafe { &mut *self.dev };
         let hdr_len = d.vnet_hdr_len;
@@ -907,7 +907,7 @@ impl UdpSocket for OsUdpSocket {
         validate_udp_payload_len(buf.len())?;
         let mut inner = self.inner.borrow_mut();
         let ep = smoltcp::wire::IpEndpoint::new(
-            IpAddress::Ipv4(Ipv4Address::from_bytes(&remote.ip.0)),
+            IpAddress::Ipv4(Ipv4Address::from(remote.ip.0)),
             remote.port,
         );
         let sock = inner.sockets.get_mut::<smoltcp::socket::udp::Socket>(self.handle);
@@ -926,7 +926,7 @@ impl UdpSocket for OsUdpSocket {
         }
         let (n, meta) = sock.recv_slice(buf).map_err(|_| NetError::Internal("udp recv"))?;
         let IpAddress::Ipv4(v4) = meta.endpoint.addr;
-        let from = NetSocketAddrV4::new(v4.0, meta.endpoint.port);
+        let from = NetSocketAddrV4::new(v4.octets(), meta.endpoint.port);
         Ok((n, from))
     }
 }
@@ -1079,7 +1079,7 @@ impl NetStack for SmoltcpVirtioNetStack {
 
     fn udp_bind(&mut self, local: NetSocketAddrV4) -> Result<Self::Udp, NetError> {
         let mut inner = self.inner.borrow_mut();
-        let ip = Ipv4Address::from_bytes(&local.ip.0);
+        let ip = Ipv4Address::from(local.ip.0);
         let ep = smoltcp::wire::IpEndpoint::new(IpAddress::Ipv4(ip), local.port);
         let rx = smoltcp::socket::udp::PacketBuffer::new(
             alloc::vec![smoltcp::socket::udp::PacketMetadata::EMPTY; 4],
@@ -1133,7 +1133,7 @@ impl NetStack for SmoltcpVirtioNetStack {
         // NOTE: this must match an address present on the interface, otherwise smoltcp rejects the connect.
         let local_ip =
             inner.ipv4_cidr.map(|c| c.address()).unwrap_or(Ipv4Address::new(10, 0, 2, 15));
-        let remote_ip = Ipv4Address::from_bytes(&remote.ip.0);
+        let remote_ip = Ipv4Address::from(remote.ip.0);
         // Deterministic ephemeral port (bring-up): avoid relying on "0 means ephemeral".
         // Capture before borrowing the iface context mutably.
         let mac_lsb = inner.mac[5];

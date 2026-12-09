@@ -51,6 +51,13 @@ just help         # full task catalog
   (the `unknown_lints` guard is required so the allow doesn't error on the
   pinned clippy). `just test-all` builds with this same toolchain, so a green
   `test-all` predicts a green `make build` / `just start` / CI.
+- **When the pin moves** (operator 2026-12-09, TASK-0374): only at a milestone-step boundary, never
+  inside a step — when the web engine's pin is above ours, a security fix needs a newer compiler, or
+  about six months (two engine bumps) have passed. Date: the last nightly of the version that became
+  the newest beta at or above the engine's pin (probe `static.rust-lang.org/dist/<date>/channel-rust-nightly.toml`).
+  A move is its own commit: measure the candidate first, then `check`, `diag`, `lint-kernel`,
+  `dep-gate`, the touched tests, `build-os-workspace`, a QEMU lane and a board cycle; from W1 on it
+  rebases the `std` patch set too.
 - Formatting: **never plain `cargo fmt`** — config lives in
   `config/rustfmt.toml`. Approved command:
   ```bash

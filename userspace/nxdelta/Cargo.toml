@@ -13,4 +13,4 @@ default = ["std"]
 std = ["dep:sha2"]
 
 [dependencies]
-sha2 = { version = "0.10", optional = true, default-features = false, features = ["std"] }
+sha2 = { version = "0.11", optional = true, default-features = false }

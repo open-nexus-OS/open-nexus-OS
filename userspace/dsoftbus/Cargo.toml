@@ -8,7 +8,7 @@ authors = ["Open Nexus OS Contributors"]
 [dependencies]
 dsoftbus-core = { path = "core" }
 capnp = "0.24"
-ed25519-dalek = { version = "2" }
+ed25519-dalek = { version = "3" }
 identity = { path = "../identity" }
 nexus-idl-runtime = { path = "../nexus-idl-runtime" }
 nexus-net = { path = "../nexus-net" }
@@ -17,9 +17,9 @@ parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 snow = "0.10"
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
-curve25519-dalek = "4"
+curve25519-dalek = "5.1"
 quinn = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio = { version = "1.51.1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time"] }
 rustls = { version = "0.23.38", default-features = false, features = ["std", "ring"] }

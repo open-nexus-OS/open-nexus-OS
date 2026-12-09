@@ -14,7 +14,7 @@ path = "src/lib.rs"
 [features]
 default = ["std", "hash-verify"]
 # Host tooling: std IO + pretty output. Off => no_std+alloc reader for in-system use.
-std = ["capnp/std", "sha2?/std"]
+std = ["capnp/std"]  # sha2 0.11 has no std feature (it is no_std throughout)
 # Writer side (used by the compiler/CLI). Reader-only builds stay minimal.
 write = ["hash-verify"]
 # programHash recomputation on validate (sha2 + capnp copy/canonicalize code).
@@ -25,7 +25,7 @@ hash-verify = ["dep:sha2"]
 
 [dependencies]
 capnp = { version = "0.24", default-features = false, features = ["alloc"] }
-sha2 = { version = "0.10", default-features = false, optional = true }
+sha2 = { version = "0.11", default-features = false, optional = true }
 
 [build-dependencies]
 capnpc = "0.24"
