@@ -63,6 +63,12 @@ ignore = [
     # CPU could. Fixed in curve25519-dalek >= 5.1 (with ed25519-dalek's next major) — the
     # dsoftbus/network lane upgrades it and removes this line (TASK-0024, operator 2026-11-30).
     "RUSTSEC-2026-0620",
+    # snow 0.10.0 (only via userspace/dsoftbus's host transport): a failed handshake step does not
+    # roll its cipher state back (unauthenticated DoS, a possible leak of the encrypted static key).
+    # No OS binary links snow (`cargo tree -i snow` for the os-lite targets, 2026-12-08); host tests
+    # and e2e do. Fixed in snow 0.10.3, which needs rustc 1.87 — removed with the toolchain move
+    # (TASK-0374 P2), which starts next (operator 2026-12-09).
+    "RUSTSEC-2026-0626",
 ]
 
 [bans]

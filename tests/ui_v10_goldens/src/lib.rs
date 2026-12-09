@@ -79,6 +79,24 @@ pub fn render_to_bgra_sized(node: &LayoutNode, w: i32, h: i32) -> SnapResult<Vec
     Ok(buf)
 }
 
+/// `node` placed the way an app places a control: inside a row that starts at the canvas's
+/// leading edge, so the control keeps its own declared size. The engine lays the ROOT out at the
+/// full canvas width whatever its own maximum, so a fixed-size control rendered as the root is a
+/// picture no app ever shows (a toggle's on layer stays its own width while the stretched track
+/// does not).
+pub fn placed(node: LayoutNode) -> LayoutNode {
+    LayoutNode::Stack(
+        Stack {
+            direction: Direction::Row,
+            align: Align::Start,
+            justify: Justify::Start,
+            ..Stack::default()
+        },
+        VisualStyle::default(),
+        vec![node],
+    )
+}
+
 /// A fixed `px`×`px` opaque content box, so container primitives lay out to a
 /// real size in fixtures and touch-target lints.
 pub fn swatch(px: i32) -> LayoutNode {

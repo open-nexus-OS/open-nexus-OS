@@ -2,10 +2,13 @@
 schema: 1
 id: TASK-0186
 title: "WebView v1.1a (host-first): CSP-Strict sanitizer + webview-core (history/find/session storage) + deterministic tests/goldens"
-status: draft
+status: superseded
+status_note: "superseded 2026-12-08: the web engine brings this itself; plan in build/agents/arch-net-web-plan-2026-12-08.md"
 owner: ["@ui"]
 created: 2025-12-27
+updated: 2026-12-08
 subsystem: storage
+superseded_by: [TASK-0113]
 links:
   - label: Vision
     target: docs/architecture/vision.md

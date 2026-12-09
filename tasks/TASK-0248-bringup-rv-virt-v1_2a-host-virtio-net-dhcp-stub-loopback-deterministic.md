@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0248
-title: "RISC-V Bring-up v1.2a (host-first): virtio-net frontend core + DHCP stub + loopback + deterministic tests"
+title: "The SDIO function and the WiFi chip's host side, host-tested against recorded frames"
 status: draft
 owner: ["@kernel"]
 created: 2025-12-29
+updated: 2026-12-08
 subsystem: networking
 links:
   - label: Vision

@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0255
-title: "Audio v0.9b (OS/QEMU): audiod service + i2sd/codecd stubs + mediasessiond hooks + `nx audio` + selftests"
+title: "audiod on the device: one owner of the output device and the mix, the device's period interrupt the only clock"
 status: draft
 owner: ["@media"]
 created: 2025-12-29
+updated: 2026-12-08
 subsystem: hardware
 tracks: [TRACK-NEXUSMEDIA-SDK]
 links:

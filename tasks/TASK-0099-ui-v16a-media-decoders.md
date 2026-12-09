@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0099
-title: "UI v16a: media decoders (WAV/Vorbis + GIF/APNG/MJPEG) for QEMU-safe CPU playback/rendering"
+title: "Media decode as stream jobs in per-client workers, video as a compositor layer"
 status: draft
 owner: ["@media"]
 created: 2025-12-23
+updated: 2026-12-08
 subsystem: ui
 tracks: [TRACK-NEXUSMEDIA-SDK]
 links:

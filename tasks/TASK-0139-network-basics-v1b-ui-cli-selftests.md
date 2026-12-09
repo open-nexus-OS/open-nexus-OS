@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0139
-title: "Network Basics v1b (offline): Settings Network page + nx-net CLI + policy gate + OS selftests/postflight + docs"
+title: "Settings' network page over the stack's link and lease events, the nx-net CLI, the policy gate"
 status: draft
 owner: ["@ui"]
 created: 2025-12-25
+updated: 2026-12-08
 subsystem: security
 links:
   - label: Vision

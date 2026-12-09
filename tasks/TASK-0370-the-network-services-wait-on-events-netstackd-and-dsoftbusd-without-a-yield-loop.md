@@ -1,30 +1,31 @@
 ---
 schema: 1
 id: TASK-0370
-title: "The network services wait on events: netstackd and dsoftbusd without a yield loop — the device interrupt and timers wake them"
+title: "Every service waits on events: one service loop, declared deadlines, no yield and no clock-bound wait in the fleet"
 status: draft
 owner: ["@runtime"]
 created: 2026-11-11
-updated: 2026-11-19
-subsystem: networking
+updated: 2026-12-08
+subsystem: app-platform
 kind: service
 novelty: variant
+estimate: 5
 goal:
-  metric: "yield call sites in netstackd and dsoftbusd; their yields per second on an idle network"
-  baseline: "66 sites in netstackd and 34 in dsoftbusd after TASK-0363 P0 removed the device probe and the halt loop (counted 2026-11-11); on the board both are withheld (no net plane), on QEMU the facade and the DHCP wait spin on yield"
-  target: "0 yield call sites in both; KINIT: yield top names neither in a QEMU lane's steady window"
-  instrument: "grep over the two services (a retired-pattern gate) and the kernel's KINIT: yield top line"
-consumer: hardware-network/N2
+  metric: "yield call sites outside the selftest; IpcError::Timeout matches; periodic kernel timers in userspace"
+  baseline: "~160 yield sites outside the selftest (netstackd 65, dsoftbusd 33, userspace/dsoftbus 5, ~25 services/init/drivers 1-5 each), 61 IpcError::Timeout matches in 47 files (dead arms), 3 periodic timers (netstackd, ingressd, blkd) — counted 2026-12-08"
+  target: "0 yield sites outside a selftest ratchet; 0 IpcError::Timeout; 0 periodic timers; every remaining timer a declared deadline source with a kind and a slack"
+  instrument: "scripts/check-wait-not-poll.sh rules 5-8; KINIT: yield top naming no service in a steady window"
+consumer: hardware-network/B3.9
 phases:
   - id: P0
-    story: "the network owner sleeps until its device or a client has something for it: the virtio-net interrupt, its timer and its request endpoint are one waitset, the DHCP wait is a timer, and a client's blocking read is parked on the socket's readiness instead of a yield loop"
+    story: "a small service, init and a driver sleep until something happens: one service loop in nexus-ipc with declared deadline sources, the dead WouldBlock/Timeout arms and IpcError::Timeout deleted, nexus_ipc::budget dissolved, init's halt and retry loops replaced, the periodic timers become deadline-derived"
     state: planned
-    gate: "QEMU: 0 yield_ call sites in source/services/netstackd (gate), KINIT: yield top does not name netstackd in the steady window, the net ladder (dhcp, icmp ping, tcp, udp) green"
-    note: "2026-11-19 (for the network lane): just test-all stops at deny-check — eight new RustSec 'unsound' advisories for heapless 0.7.17 (RUSTSEC-2026-0574..0581: FindMutView::pop, Spsc::peek ordering, IndexMap::truncate, a panicking Drop, SortedLinkedList::zeroize, Deque TryFrom/make_contiguous, the treiber stack race). heapless comes only through vendor/smoltcp (a dev-dependency of userspace/nexus-net-os); config/deny.toml already carries the sibling atomic-polyfill exception with the same follow-up. Decide with this lane's netstackd work: replace smoltcp/heapless with a portable-atomic based stack (end form), or a dated deny exception per ID until then. Log: build/agents/test-all-2026-11-19.log."
+    gate: "host: the loop's tests incl. test_reject_serve_loop_continues_after_endpoint_defect; wait-not-poll rules 5-8 PASS; QEMU headless and SMP green with KINIT: yield top naming no service but netstackd and dsoftbusd; board cycle"
+    note: "2026-12-08 recut (operator approved the plan, build/agents/arch-net-web-plan-2026-12-08.md D2): from netstackd/dsoftbusd to the whole fleet; netstackd's loop is rebuilt once in TASK-0375 P2. The heapless advisories go with TASK-0374 P2 (heapless 0.7.17 IS in the OS graph, cargo tree 2026-12-08)."
   - id: P1
-    story: "the distributed bus waits for its local address, its peers and its sessions as events: an address notification from the network owner, socket readiness and timers — no connect or discovery retry by yield"
+    story: "the distributed bus waits for its address, its peers and its sessions as events on socket contract v2 — no connect or discovery retry by yield"
     state: planned
-    gate: "QEMU: 0 yield_ call sites in source/services/dsoftbusd (gate), the dsoftbus ladder green, KINIT: yield top does not name dsoftbusd"
+    gate: "0 yield sites in dsoftbusd and userspace/dsoftbus (gate); the dsoftbus ladder green; the ratchet file names selftest-client only; KINIT: yield top names no service"
 ---
 
 <!-- `nx ledger new task` copies everything below this line; the frontmatter above shows the

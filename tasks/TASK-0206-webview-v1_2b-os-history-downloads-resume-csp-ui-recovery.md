@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0206
-title: "WebView v1.2b (OS/QEMU): persistent history + session restore + downloadd pause/resume (devnet-gated) + content:// leases + CSP report viewer + selftests/docs"
+title: "The browser's history, session restore and downloads on the transfer owner"
 status: draft
 owner: ["@ui"]
 created: 2025-12-27
+updated: 2026-12-08
 subsystem: networking
 tracks: [TRACK-DSL-V1-DEVX, TRACK-ADS-SAFETY-FAMILYMODE]
 links:

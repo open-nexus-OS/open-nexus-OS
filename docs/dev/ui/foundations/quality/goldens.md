@@ -48,5 +48,9 @@ machinery above (canonical BGRA hex compare + `UPDATE_GOLDENS=1` gate):
     This lint caught + fixed white-on-`#22c55e` (2.28) → `success` retuned to green-600 `#16a34a`.
   - **Touch target** — interactive roots must be ≥ `MIN_TOUCH` (24px desktop floor; 44 is the WCAG
     2.5.5 enhanced ideal).
-- **Regenerate:** `UPDATE_GOLDENS=1 cargo test -p ui_v10_goldens`; commit the updated `*.bgra.hex`.
-  A plain `cargo test -p ui_v10_goldens` is the drift gate.
+- **Placement:** the layout engine lays the root out at the full canvas width whatever its own
+  maximum. A fixed-size control (a toggle, a checkbox) is therefore rendered through `placed(..)` —
+  inside a leading-aligned row, as an app places it — so the golden shows the size users see.
+- **Regenerate:** `UPDATE_GOLDENS=1 cargo test -p ui_v10_goldens`; look at the changed images
+  before committing the updated `*.bgra.hex` — a mismatch after a redesign is reviewed, never
+  regenerated blind. A plain `cargo test -p ui_v10_goldens` is the drift gate.

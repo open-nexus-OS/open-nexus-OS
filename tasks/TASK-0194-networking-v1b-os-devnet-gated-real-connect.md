@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0194
-title: "Networking v1b (OS/QEMU, gated): devnet-enabled TCP/TLS plumbing + fetchd real backend + trust store + selftests/docs"
+title: "TLS in the system services on the device: a pure-Rust crypto provider, entropy from the SoC's TRNG, ingress's TLS slot"
 status: draft
 owner: ["@networking"]
 created: 2025-12-27
+updated: 2026-12-08
 subsystem: networking
 links:
   - label: Vision

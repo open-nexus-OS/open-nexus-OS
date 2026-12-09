@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0193
-title: "Networking v1a (host-first): devnet flag + resolverd hosts + rustls TLS validate/pinning + fetchd real backend + tlstestd + deterministic tests/docs"
+title: "TLS on the host first: chain validation, pinning, the trust store and a small fetch client library"
 status: draft
 owner: ["@networking"]
 created: 2025-12-27
+updated: 2026-12-08
 subsystem: networking
 links:
   - label: Vision

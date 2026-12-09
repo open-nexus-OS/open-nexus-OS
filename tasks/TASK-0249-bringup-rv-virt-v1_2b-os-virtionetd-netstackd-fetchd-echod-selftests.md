@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0249
-title: "RISC-V Bring-up v1.2b (OS/QEMU): virtionetd + netstackd + fetchd + echod + TAP setup + selftests"
+title: "The WiFi driver on the board: firmware under the provenance gate, scan, join, the link as a network device"
 status: draft
 owner: ["@kernel"]
 created: 2025-12-29
+updated: 2026-12-08
 subsystem: networking
 links:
   - label: Vision

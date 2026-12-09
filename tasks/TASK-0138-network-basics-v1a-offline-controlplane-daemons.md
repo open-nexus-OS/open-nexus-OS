@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0138
-title: "Network Basics v1a (offline): netcfgd + sim-dhcpcd + dnsd (hosts+cache) + timesyncd (local offset) + host tests"
+title: "The board's Ethernet MAC as a network device: a real lease and the resolver in the stack"
 status: draft
 owner: ["@platform"]
 created: 2025-12-25
+updated: 2026-12-08
 subsystem: devx
 links:
   - label: Vision

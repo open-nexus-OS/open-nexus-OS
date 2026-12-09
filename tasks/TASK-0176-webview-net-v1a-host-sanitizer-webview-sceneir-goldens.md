@@ -2,10 +2,13 @@
 schema: 1
 id: TASK-0176
 title: "WebView Net v1a (host-first): HTML sanitizer v2 + SanitizedDOM IR → Scene-IR WebView control + fixtures + golden snapshots"
-status: draft
+status: superseded
+status_note: "superseded 2026-12-08: the web engine brings this itself; plan in build/agents/arch-net-web-plan-2026-12-08.md"
 owner: ["@ui"]
 created: 2025-12-27
+updated: 2026-12-08
 subsystem: ui
+superseded_by: [TASK-0111]
 links:
   - label: Vision
     target: docs/architecture/vision.md

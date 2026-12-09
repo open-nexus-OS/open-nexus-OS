@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0104
-title: "UI v17b: virtual camerad + synthetic micd with permission enforcement + privacy indicators"
+title: "camerad and micd: frames by reference in shared buffers, virtual sources first, permission and indicator"
 status: draft
 owner: ["@media"]
 created: 2025-12-23
+updated: 2026-12-08
 subsystem: ui
 links:
   - label: Vision

@@ -175,6 +175,30 @@ steps:
     done: 2026-10-09
     tasks: [TASK-0068]
     gate: "board-visual: screenshot"
+  - key: B3.6
+    section: B3
+    story: "the toolchain moves to the engine's compiler cycle and the dependencies it held back follow"
+    state: planned
+    tasks: [TASK-0374]
+    gate: "just check green on the last 1.101.0-nightly; the pin-tied deny exceptions gone"
+  - key: B3.7
+    section: B3
+    story: "every service waits on events: one service loop, declared deadlines, no yield and no clock-bound wait"
+    state: planned
+    tasks: [TASK-0370]
+    gate: "wait-not-poll rules 5-8 PASS: 0 yield sites outside the selftest ratchet, 0 IpcError::Timeout, 0 periodic timers"
+  - key: B3.8
+    section: B3
+    story: "the network data path: the driver leaves the stack, packets and socket data move by reference over shared rings"
+    state: planned
+    tasks: [TASK-0375]
+    gate: "copies rx 1 / tx 1; netstackd idle wakeups 0/s; the QEMU net ladder green"
+  - key: B3.9
+    section: B3
+    story: "the distributed family below 0080 closes on two QEMU machines: discovery, QUIC reliability, discovery hardening, cross-node tracing, remote observability"
+    state: planned
+    tasks: [TASK-0331, TASK-0024, TASK-0030, TASK-0038, TASK-0040]
+    gate: "the four ledgers done on the 2-VM lane; just ci-os-os2vm, ci-os-quic and ci-network green on QEMU"
   - key: L0
     section: L
     story: "memory, GPU and SMP measured against the stock system, the FAIL gate reads the kernel"
@@ -336,18 +360,12 @@ steps:
     done: 2026-12-07
     tasks: [TASK-0368, TASK-0369]
     gate: "board-visual: images; a 24 MP JPEG fitted <= 300 ms"
-  - key: N1
-    section: NET
-    story: "WiFi: the SDIO function and a FullMAC driver associate with the desk's network"
-    state: planned
-    tasks: [TASK-0248, TASK-0249]
-    gate: "board wifid: assoc ok"
   - key: N2
     section: NET
-    story: "Ethernet and a real lease: DHCP and DNS in netstackd"
+    story: "the board's Ethernet MAC as a network device: a real lease and the resolver in the stack, the network page in Settings"
     state: planned
-    tasks: [TASK-0138, TASK-0370]
-    gate: "board: both links lease, DNS resolves; the network family's hold lifts"
+    tasks: [TASK-0138, TASK-0139]
+    gate: "board: net: link up, a lease from the desk's router, a name resolves, idle link 0 wakeups/s"
   - key: N3
     section: NET
     story: "TLS on the device, entropy from the SoC's TRNG"
@@ -362,10 +380,16 @@ steps:
     gate: "board sets real time and time zone"
   - key: N5
     section: NET
-    story: "the proof lanes and the distributed family on a real network"
+    story: "the proof lanes on a real network: board and host find each other, the Sub-80 ladders re-run on the real link"
     state: planned
-    tasks: [TASK-0331, TASK-0024, TASK-0030, TASK-0038, TASK-0040]
+    tasks: [TASK-0331]
     gate: "just ci-network green, a two-device proof"
+  - key: N1
+    section: NET
+    story: "WiFi last: the SDIO function and the chip's host side, the driver joins the desk's network as a network device"
+    state: planned
+    tasks: [TASK-0248, TASK-0249]
+    gate: "board: wifid: assoc ok, a lease over WiFi, the radio asleep on an idle link"
   - key: W1
     section: WEB
     story: "a Rust std target and a C/C++ toolchain port for isolated components"
@@ -374,16 +398,33 @@ steps:
     gate: "a cross-built std hello and a C++ test binary run on QEMU"
   - key: W2
     section: WEB
-    story: "an isolated web engine renders a page into a surface, network only through the facade"
+    story: "the web engine as an isolated component: provider, Context/Frame/Navigation, a page into surface layers"
     state: planned
-    tasks: [TASK-0111, TASK-0176, TASK-0177]
-    gate: "QEMU and board: a local page in a surface"
+    tasks: [TASK-0111]
+    gate: "QEMU and board: a local page in a surface, scrolled by the compositor; RSS and wakeups reported"
   - key: W3
     section: WEB
-    story: "the browser app: a DSL WebView, history, file chooser, persistence"
+    story: "the engine as a WebView for every app and the browser app as one embedder: DSL WebView, history, file chooser, downloads"
     state: planned
-    tasks: [TASK-0113, TASK-0186, TASK-0187, TASK-0205, TASK-0206, TASK-0139]
-    gate: "board-visual: browser"
+    tasks: [TASK-0113, TASK-0187, TASK-0206, TASK-0177]
+    gate: "board-visual: a DSL app with a WebView; board-visual: browser; a hidden WebView 0 wakeups/s"
+  - key: W4
+    section: WEB
+    story: "sound and video: one mixer, decode as stream jobs in per-client workers, video as a compositor layer, the engine's media backend"
+    state: planned
+    tasks: [TASK-0254, TASK-0255, TASK-0099, TASK-0376]
+    gate: "QEMU and board: a local segmented VP9+Opus page plays, A/V drift and fps reported; board-visual: web-video (operator-acked)"
+  - key: W5
+    section: WEB
+    story: "capture and calls: camera and microphone by reference with permission and indicator, the engine's capture streams; calls when the engine carries them"
+    state: planned
+    tasks: [TASK-0104]
+    gate: "QEMU: a loopback call on a local page; board-visual: a text session on an external chat site"
+  - key: W6
+    section: WEB
+    story: "content GPU: WebGL and WebGPU through a run-time compile worker and per-site GPU contexts"
+    state: planned
+    gate: "board: a WebGPU sample at a reported fps"
 ---
 
 # Milestone: hardware and network fast track
@@ -417,14 +458,29 @@ compile-time ceiling. The big kernel lock is decomposed in a measured order (sch
 waitsets, address spaces, timers and fences). One kernel per machine; capabilities never travel;
 distribution is pinched's job and only its seam is laid here.
 
-**N — network** (RFC-0105). WiFi first (a FullMAC driver, firmware under the provenance gate,
-`wifid`); Ethernet must not wait for it. Then DHCP and DNS, TLS on the device, the clock from
-the internet, and the distributed family on a real network.
+**P — preparation** (operator's decision 2026-12-08, steps B3.6–B3.9; plan:
+`build/agents/arch-net-web-plan-2026-12-08.md`). Before network and web: the toolchain moves to
+the web engine's compiler cycle (one pinned nightly, the held-back dependencies follow); every
+service waits on events (one service loop, declared deadlines with a slack, no `yield`, no
+clock-bound wait, no periodic timer); the network data path moves by reference (one driver
+process per network card, shared rings between driver, stack and client). The distributed family
+below 0080 then closes on two QEMU machines; its real-network proof is N5.
 
-**W — web** (RFC-0103, RFC-0104). A `std` target plus a C/C++ runtime port; the engine runs as an
-isolated component behind a Context/Frame/Navigation protocol, frames through per-app surfaces,
-network only through the facade, no device capabilities. The old sanitizer renderer is deleted
-from the plan.
+**N — network** (RFC-0105, RFC-0125). Ethernet first (operator's decision 2026-12-08): the board's
+WiFi chip is not a FullMAC part — its driver keeps the 802.11 management in the host and is the
+long pole, so WiFi (firmware under the provenance gate, `wifid`) is the last step of the lane.
+Over Ethernet: DHCP and DNS in the stack, TLS on the device, the clock from the internet, and the
+distributed family on a real network. No periodic timer; one owner per declared background
+transfer; the radio's power states belong to the WiFi driver.
+
+**W — web** (RFC-0103, RFC-0104, RFC-0126, RFC-0127). A `std` target over one POSIX-lite C library
+plus a C/C++ runtime port; the engine runs as an isolated component behind a
+Context/Frame/Navigation protocol, minted per embedding app by a provider — the browser is one
+embedder, any DSL app can embed a WebView; frames and video reach the compositor as surface
+layers by reference; network only through the socket contract, no device capabilities. Media is
+the platform's: decode in per-client workers (RFC-0122), one audio mixer, camera and microphone
+by reference; the engine's media backend speaks to them. Content GPU (WebGL/WebGPU) is the last
+step. The old sanitizer renderer is deleted from the plan.
 
 ## Hardware rules
 

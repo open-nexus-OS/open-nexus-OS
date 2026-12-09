@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0113
-title: "UI v19c: Browser app (offline) + downloads shelf + Open With html/svg + OS selftests/postflight"
+title: "The engine as a WebView for every app and the browser app as one embedder: the DSL WebView component"
 status: draft
 owner: ["@ui"]
 created: 2025-12-23
+updated: 2026-12-08
 subsystem: ui
 tracks: [TRACK-ADS-SAFETY-FAMILYMODE]
 links:

@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0177
-title: "WebView Net v1b (OS/QEMU): httpstubd + fetchd (policy-gated) + downloadd quotas/progress + sample app + nx-web + selftests/docs"
+title: "One owner for declared transfers: downloads with quotas, progress, pause and resume, outliving the app that asked"
 status: draft
 owner: ["@platform"]
 created: 2025-12-27
+updated: 2026-12-08
 subsystem: networking
 links:
   - label: Vision

@@ -18,9 +18,6 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// The frames: the first thread's, then the second's.
 const FROM_FIRST: &[u8] = b"THR1";
 const FROM_SECOND: &[u8] = b"THR2";
-/// A frame not heard within this time fails the probe (a live sender answers in microseconds).
-const HEARD_WITHIN_NS: u64 = 5_000_000_000;
-
 /// What the second thread's send answered: 0 not yet, 1 sent, 2 refused.
 static SENT: AtomicU32 = AtomicU32::new(0);
 /// The second thread's stack: the kernel makes it (RFC-0124 §4), this names its size.
@@ -36,19 +33,20 @@ extern "C" fn second(_arg: usize) {
     SENT.store(if send(FROM_SECOND) { 1 } else { 2 }, Ordering::Release);
 }
 
-/// The next frame of the bootstrap inbox as (sender pid, sender service id), if it is `frame`.
+/// The frame already queued on the bootstrap inbox as (sender pid, sender service id), if it is
+/// `frame`. No wait and no clock: every caller has finished the send before it looks (the first
+/// thread sent itself; the second thread is joined first), so an empty inbox is the failure.
 fn hear(frame: &[u8]) -> Option<(u32, u64)> {
     let mut header = nexus_abi::MsgHeader::new(0, 0, 0, 0, 0);
     let mut buf = [0u8; 16];
     let mut service = 0u64;
-    let deadline = nexus_abi::nsec().ok()?.saturating_add(HEARD_WITHIN_NS);
     let len = nexus_abi::ipc_recv_v2(
         nexus_abi::BOOTSTRAP_CAP_SLOT,
         &mut header,
         &mut buf,
         &mut service,
-        nexus_abi::IPC_SYS_TRUNCATE,
-        deadline,
+        nexus_abi::IPC_SYS_TRUNCATE | nexus_abi::IPC_SYS_NONBLOCK,
+        0,
     )
     .ok()?;
     (buf.get(..len as usize) == Some(frame)).then_some((header.dst, service))
@@ -64,9 +62,10 @@ pub(crate) fn thread_caps_shared_probe() -> core::result::Result<(), ()> {
 
     SENT.store(0, Ordering::Release);
     let thread = nexus_abi::thread::spawn(second, 0, STACK_BYTES).map_err(|_| ())?;
-    let heard = hear(FROM_SECOND);
+    // Joined first: once the thread has ended, its frame is queued or its send was refused.
     let joined = nexus_abi::wait(thread as i32).is_ok();
     let sent = SENT.load(Ordering::Acquire) == 1;
+    let heard = hear(FROM_SECOND);
 
     // One principal: the same pid and name whichever thread sent — the process's, which is
     // the first thread's pid and never the second's.

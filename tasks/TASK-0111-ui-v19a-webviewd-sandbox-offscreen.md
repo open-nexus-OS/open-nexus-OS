@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0111
-title: "UI v19a: webviewd offscreen WebView (sandboxed, offline) + URL policy + BGRA frames + find/text extraction"
+title: "The web engine as an isolated component: a provider, Context/Frame/Navigation, a page into surface layers"
 status: draft
 owner: ["@ui"]
 created: 2025-12-23
+updated: 2026-12-08
 subsystem: security
 tracks: [TRACK-DSL-V1-DEVX, TRACK-ADS-SAFETY-FAMILYMODE]
 links:

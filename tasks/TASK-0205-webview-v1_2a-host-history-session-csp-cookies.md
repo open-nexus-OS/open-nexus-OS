@@ -2,10 +2,13 @@
 schema: 1
 id: TASK-0205
 title: "WebView v1.2a (host-first): persistent history model + session crash-recovery model + CSP report format/export + cookie jar v0 (dev) + deterministic tests"
-status: draft
+status: superseded
+status_note: "superseded 2026-12-08: the web engine brings this itself; plan in build/agents/arch-net-web-plan-2026-12-08.md"
 owner: ["@ui"]
 created: 2025-12-27
+updated: 2026-12-08
 subsystem: observability
+superseded_by: [TASK-0206]
 tracks: [TRACK-ADS-SAFETY-FAMILYMODE]
 links:
   - label: Vision

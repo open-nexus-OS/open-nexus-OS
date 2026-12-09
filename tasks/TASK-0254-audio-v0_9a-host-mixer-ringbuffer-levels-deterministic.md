@@ -1,10 +1,11 @@
 ---
 schema: 1
 id: TASK-0254
-title: "Audio v0.9a (host-first): mixer + ringbuffer + levels + deterministic tests"
+title: "Audio on the host first: the mixer, a stream as a shared ring of periods, the played position as the clock"
 status: draft
 owner: ["@media"]
 created: 2025-12-29
+updated: 2026-12-08
 subsystem: media
 tracks: [TRACK-NEXUSMEDIA-SDK]
 links:

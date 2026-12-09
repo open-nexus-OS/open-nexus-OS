@@ -13,7 +13,7 @@ use nexus_widget_badge::{Badge, BadgeVariant};
 use nexus_widget_button::{ButtonVariant, GlassButton};
 use nexus_widget_card::{CardLevel, GlassCard};
 use nexus_widget_toggle::GlassToggle;
-use ui_v10_goldens::{check_golden, swatch};
+use ui_v10_goldens::{check_golden, placed, swatch};
 
 fn glass_button_variants_and_states(t: &dyn Tokens, s: &str) {
     let btn = |v: ButtonVariant, s: InteractionState| {
@@ -70,8 +70,10 @@ fn badges(t: &dyn Tokens, s: &str) {
 }
 
 fn toggles(t: &dyn Tokens, s: &str) {
-    check_golden(&format!("toggle_on{s}"), &GlassToggle::new().checked(true).build(t)).unwrap();
-    check_golden(&format!("toggle_off{s}"), &GlassToggle::new().checked(false).build(t)).unwrap();
+    // Placed as an app places it: the track keeps its own size (see `placed`).
+    let toggle = |on: bool| placed(GlassToggle::new().checked(on).build(t));
+    check_golden(&format!("toggle_on{s}"), &toggle(true)).unwrap();
+    check_golden(&format!("toggle_off{s}"), &toggle(false)).unwrap();
 }
 
 fn glass_cards(t: &dyn Tokens, s: &str) {
@@ -91,9 +93,9 @@ fn controls(t: &dyn Tokens, s: &str) {
     use nexus_widget_checkbox::GlassCheckbox;
     use nexus_widget_radio::Radio;
     use nexus_widget_segment::Segment;
-    check_golden(&format!("checkbox_on{s}"), &GlassCheckbox::new().checked(true).build(t)).unwrap();
-    check_golden(&format!("checkbox_off{s}"), &GlassCheckbox::new().checked(false).build(t))
-        .unwrap();
+    let checkbox = |on: bool| placed(GlassCheckbox::new().checked(on).build(t));
+    check_golden(&format!("checkbox_on{s}"), &checkbox(true)).unwrap();
+    check_golden(&format!("checkbox_off{s}"), &checkbox(false)).unwrap();
     check_golden(&format!("radio_selected{s}"), &Radio::new().selected(true).build(t)).unwrap();
     check_golden(&format!("radio_unselected{s}"), &Radio::new().selected(false).build(t)).unwrap();
     check_golden(

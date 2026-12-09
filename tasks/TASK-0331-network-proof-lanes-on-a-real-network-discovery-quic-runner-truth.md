@@ -6,7 +6,9 @@ status: draft
 status_note: "seeded 2026-09-21 by the hardware fast track — `tasks/IMPLEMENTATION-ORDER.md`; rewritten to end state at its block's P0"
 owner: ["@runtime"]
 created: 2026-09-21
+updated: 2026-12-08
 subsystem: networking
+consumer: TASK-0024
 depends_on: [TASK-0248, TASK-0249, TASK-0193]
 implements: [RFC-0014]
 links:
@@ -22,6 +24,15 @@ links:
     target: "tools/os2vm.sh, docs/rfcs/RFC-0010-*.md"
   - label: Prerequisites
     target: "tasks/TASK-0248-*.md, tasks/TASK-0249-*.md (real NIC), tasks/TASK-0193-*.md (TLS)"
+phases:
+  - id: P0
+    story: "two QEMU machines find each other and the QUIC lane has its peer: discovery across the 2-VM harness, a peer for quic-required, the runner's truth"
+    state: planned
+    gate: "just ci-os-os2vm and just ci-os-quic green; the REQUIRE_DSOFTBUS markers present on both nodes"
+  - id: P1
+    story: "the board and a host find each other on the real link and the distributed ladders run across it"
+    state: planned
+    gate: "just ci-network green board to host; a two-device proof"
 ---
 
 ## Origin
