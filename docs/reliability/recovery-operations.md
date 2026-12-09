@@ -5,7 +5,7 @@ role: reference
 subsystem: storage
 sources: [source/services/statefsd/src/fsck_op.rs, source/services/statefsd/src/fsck_os.rs, userspace/statefs/src/fsck.rs, source/services/bootctld/src, tools/nx/src/commands/diagnose.rs, tools/fsck-statefs]
 contracts: [RFC-0087, ADR-0055]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

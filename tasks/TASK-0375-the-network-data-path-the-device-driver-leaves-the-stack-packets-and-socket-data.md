@@ -5,7 +5,7 @@ title: "The network data path: the device driver leaves the stack, packets and s
 status: draft
 owner: ["@runtime"]
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-09
 subsystem: networking
 kind: protocol
 novelty: first
@@ -28,11 +28,13 @@ phases:
   - id: P2
     story: "the network card's driver is its own process and the stack sleeps until a frame, a request or its own deadline: the device ring, DHCP as an event, the bootstrap loops deleted"
     state: planned
-    gate: "host through-test driver mock to stack; QEMU net ladder (dhcp, ping, tcp, udp, dns) green; 0 yield sites in netstackd; netstackd idle wakeups 0/s in a 10 s window"
+    gate: "host through-test driver mock to stack; QEMU net ladder (dhcp, ping, tcp, udp, dns) green; 0 yield sites in netstackd; netstackd idle wakeups 0/s in a 10 s window; the NIC driver holds a time right of its own (a small share derived from init's root, RFC-0120) and drains its rings under a CPU-hog load with 0 rx drops; netstackd runs on its callers' loaned time, holding none"
+    note: "2026-12-09 operator: the network driver's work comes from interrupts, not from a waiting client, so it holds a small reservation; the stack itself borrows its callers' time through the IPC loan (RFC-0120/ADR-0102); background transfers stay in the fair class. RFC-0105 records it."
   - id: P3
     story: "a client reads and writes its socket where the stack keeps it: socket contract v2, one event ring per client, the clients migrated and the 480-byte facade operations deleted"
     state: planned
-    gate: "host copy counter rx 1 / tx 1; test_reject_kick_for_a_socket_of_another_session, test_reject_udp_record_to_unadmitted_destination; QEMU just ci-os-dhcp and the headless ladder; bulk transfer Mbit/s before and after; board cycle as regression"
+    gate: "host copy counter rx 1 / tx 1; test_reject_kick_for_a_socket_of_another_session, test_reject_udp_record_to_unadmitted_destination; QEMU just ci-os-dhcp and the headless ladder; bulk transfer Mbit/s before and after; board cycle as regression; ingressd and every other migrated client off the wait ratchet (0 yield, 0 self-bound timer: its dial retry and 5 ms service timer become socket events); the nexus-net trait without deadline parameters (accept/read/write), NetError::TimedOut only as the protocol giving up"
+    note: "2026-12-09 from TASK-0370 P0: ingressd's dial yield + periodic service timer and the nexus-net deadline parameters wait on this phase's socket events — before them no readiness event exists to wait on; they stay on config/wait-not-poll-ratchet.txt until here."
 ---
 
 <!-- `nx ledger new task` copies everything below this line; the frontmatter above shows the

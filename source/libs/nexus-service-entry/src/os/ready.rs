@@ -98,34 +98,26 @@ pub fn wait_for_stage() {
 }
 
 /// The ONE sender behind every one-way control verb: routing-frame encoding, no nonce, a
-/// handful of NONBLOCK attempts, loud on failure. It must NEVER block — init's responder drains
+/// single NONBLOCK send, loud on failure. It must NEVER block — init's responder drains
 /// the control queue only after orchestration, and orchestration itself waits on services, so a
 /// blocking send here is a circular wait (seen: blkd looping in `ready()`, volume
 /// unavailable, init fatal).
 fn announce_verb(verb: &[u8], what: &str) {
-    /// Non-blocking attempts before giving up (each separated by one `yield_()`).
-    const ANNOUNCE_ATTEMPTS: u32 = 4;
     let mut buf = [0u8; 64];
     let Some(n) = nexus_abi::routing::encode_route_get(verb, &mut buf) else {
         return;
     };
     let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, n as u32);
-    let mut attempt = 0;
-    let err = loop {
-        match nexus_abi::ipc_send_v1(
-            nexus_service_topology::CTRL_SLOTS.send,
-            &hdr,
-            &buf[..n],
-            nexus_abi::IPC_SYS_NONBLOCK,
-            0,
-        ) {
-            Ok(_) => return,
-            Err(nexus_abi::IpcError::QueueFull) if attempt + 1 < ANNOUNCE_ATTEMPTS => {
-                attempt += 1;
-                let _ = nexus_abi::yield_();
-            }
-            Err(other) => break other,
-        }
+    // ONE non-blocking send (TASK-0370 P0): a full control queue is init's defect, named by
+    // the FAIL line below — a yield-paced retry only hid it (no run so far needed one).
+    let Err(err) = nexus_abi::ipc_send_v1(
+        nexus_service_topology::CTRL_SLOTS.send,
+        &hdr,
+        &buf[..n],
+        nexus_abi::IPC_SYS_NONBLOCK,
+        0,
+    ) else {
+        return;
     };
     debug_write_bytes(b"FAIL ");
     debug_write_str(what);

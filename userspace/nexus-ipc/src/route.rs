@@ -1,8 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-//! CONTEXT: The fleet route ask (routing v1 + nonce over init's control channel, RFC-0093 §1)
-//! and the raw blocking send every service uses for fire-and-forget frames. Nothing here
+//! CONTEXT: The fleet route ask (routing v1 + nonce over init's control channel, RFC-0093 §1).
+//! Formerly `nexus_ipc::budget` (TASK-0370 P0: no module of this crate is named for a clock;
+//! the raw blocking send moved to `crate::exchange`). Nothing here
 //! consults a clock (TASK-0324 P7, TASK-0054C P2-a): the deadline forms this module once
 //! carried (`Clock`/`OsClock`/`HostClock`, `deadline_after`, `send_until`, `recv_until`,
 //! `recv_matching_until`, `*_budgeted`) are deleted with `Wait::Timeout` — a wait ends when
@@ -145,28 +146,5 @@ pub fn route_with_nonce(name: &[u8], mismatch_budget: NonceMismatchBudget) -> Ro
             return RouteRetryOutcome::TargetStale;
         }
         return RouteRetryOutcome::Rejected { status };
-    }
-}
-
-/// Low-level helper for the kernel IPC v1 send syscall (slot + `MsgHeader`): a blocking
-/// fire-and-forget send. OS-lite only, no allocations, no clock. Receives live in
-/// `crate::exchange` (`recv_reply`, EOF-opted on the caller's own inbox).
-#[cfg(all(nexus_env = "os", feature = "os-lite"))]
-pub mod raw {
-    use crate::{IpcError, Result};
-
-    fn map(err: nexus_abi::IpcError) -> IpcError {
-        match err {
-            nexus_abi::IpcError::QueueFull | nexus_abi::IpcError::QueueEmpty => {
-                IpcError::WouldBlock
-            }
-            e => IpcError::Kernel(e),
-        }
-    }
-
-    /// Blocks until `bytes` is queued on `send_slot` — no clock (TASK-0324 P7-d): queue space
-    /// or the peer's death ends the wait.
-    pub fn send_blocking(send_slot: u32, hdr: &nexus_abi::MsgHeader, bytes: &[u8]) -> Result<()> {
-        nexus_abi::ipc_send_v1(send_slot, hdr, bytes, 0, 0).map(|_| ()).map_err(map)
     }
 }

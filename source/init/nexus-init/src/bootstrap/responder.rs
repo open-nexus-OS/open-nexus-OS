@@ -38,10 +38,8 @@ pub(crate) fn run_responder_loop(
     let watchdog = watchdog_limit_ticks();
     let mut ticks: usize = 0;
     // Reactive idle: a waitset over every control-channel request endpoint lets the responder
-    // SLEEP until one has a message, instead of busy-polling all channels every scheduler round
-    // (the pre-RFC-0033 pattern). The full NONBLOCK sweep below is unchanged and still drains
-    // every channel on each wake, so the waitset is purely a "stop spinning while idle" layer —
-    // a failed add or a missed wake only costs the 1s safety-net latency, never a dropped request.
+    // SLEEP until one has a message. The full NONBLOCK sweep below still drains every channel
+    // on each wake.
     // TASK-0324 P8: the responder waits on ONE waitset — every control channel plus init's own
     // timer-notify endpoint. A child's death reaches it through the kernel's EOF latch on that
     // child's control endpoint; a scheduled respawn through the one-shot timer armed at its due
@@ -52,6 +50,9 @@ pub(crate) fn run_responder_loop(
     let mut budgets = crate::bootstrap::budget_watch::BudgetWatch::start(&ctrl_channels);
     let waitset =
         responder_clock::build_ctrl_waitset(&ctrl_channels, clock.notify_ep(), budgets.ep());
+    // TASK-0370 P0: a route reply that meets a full client queue is owed, and the client's
+    // reply queue becomes a writable member of this waitset — init never retries on a yield.
+    let mut replies = route_reply::RouteReplies::new(waitset);
     // TASK-0049B: init is the ONLY possible reaper of its service children
     // (`wait` is parent-bound) — one bounded sweep per round announces every
     // death with kernel truth; the one-shot probe proves the sweep each boot.
@@ -80,7 +81,9 @@ pub(crate) fn run_responder_loop(
             &mut ready,
             &mut park,
         );
-        route_reply::answer_parked_routes(&mut park, &ctrl_channels, &route_table);
+        // Owed replies first: a client whose queue has room again gets them before anything new.
+        replies.flush(&ctrl_channels);
+        route_reply::answer_parked_routes(&mut replies, &mut park, &ctrl_channels, &route_table);
         for (chan_idx, chan) in ctrl_channels.iter().enumerate() {
             let mut hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, 0);
             let mut buf = [0u8; 64];
@@ -353,7 +356,7 @@ pub(crate) fn run_responder_loop(
                     debug_write_bytes(b"init: mint-pair denied (not allowlisted)\n");
                     (nexus_abi::routing::STATUS_NOT_FOUND, 0, 0)
                 };
-                route_reply::send_route_rsp(chan, status, send_slot, recv_slot, route_nonce);
+                replies.send(chan_idx, chan, status, send_slot, recv_slot, route_nonce);
                 continue;
             }
             if name == b"@reply" {
@@ -364,7 +367,7 @@ pub(crate) fn run_responder_loop(
                 };
                 let send_slot = chan.reply_send_slot.unwrap_or(0);
                 let recv_slot = chan.reply_recv_slot.unwrap_or(0);
-                route_reply::send_route_rsp(chan, status, send_slot, recv_slot, route_nonce);
+                replies.send(chan_idx, chan, status, send_slot, recv_slot, route_nonce);
                 continue;
             }
             let allowed = if name == chan.svc_name.as_bytes() {
@@ -409,13 +412,8 @@ pub(crate) fn run_responder_loop(
                     debug_write_bytes(name);
                     debug_write_bytes(b" (policy: missing ipc.core grant in base.toml?)\n");
                 }
-                route_reply::send_route_rsp(
-                    chan,
-                    nexus_abi::routing::STATUS_DENIED,
-                    0,
-                    0,
-                    route_nonce,
-                );
+                let denied = nexus_abi::routing::STATUS_DENIED;
+                replies.send(chan_idx, chan, denied, 0, 0, route_nonce);
                 continue;
             }
 
@@ -500,7 +498,7 @@ pub(crate) fn run_responder_loop(
                 debug_write_hex(recv_slot as usize);
                 debug_write_byte(b'\n');
             }
-            route_reply::send_route_rsp(chan, status, send_slot, recv_slot, route_nonce);
+            replies.send(chan_idx, chan, status, send_slot, recv_slot, route_nonce);
         }
         let next_due = match (respawner.next_due_ns(), supervision.next_due_ns()) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -519,10 +517,6 @@ pub(crate) fn run_responder_loop(
     }
 }
 
-/// Build a waitset over every control-channel request endpoint so the responder can block on
-/// all of them at once. Returns `None` if waitsets are unavailable (host build, or the kernel
-/// rejects creation) — the caller then falls back to a cooperative yield. Adds are best-effort:
-/// a channel that fails to add is still serviced by the full NONBLOCK sweep on each wake.
 /// Returns `true` only the first time a given `(svc -> target)` route denial is
 /// seen, so the `!route-deny` marker logs once per pair instead of once per retry
 /// (RFC-0066 "clean errors"). Bounded, lock-free, fail-open (logs if the table is

@@ -24,7 +24,5 @@ enabled = 1
 max_segments = 8
 max_records_per_segment = 64
 rollup_every = 16
-best_effort_retries = 1
-critical_retries = 2
 ttl_windows = 12
 gc_batch = 2

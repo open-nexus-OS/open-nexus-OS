@@ -91,19 +91,12 @@ pub(crate) fn handle_stage_source(state: &mut UpdatedState, frame: &[u8]) -> Vec
         emit_bytes(&line[..len]);
     }
     let verifier = KeystoredVerifier;
-    let mut yield_ticks: u32 = 0;
     let outcome = updates::component_set::verify_and_apply(
         source.bytes(),
         &verifier,
         updates::trust::BAKED_PUBLISHERS,
         floor,
         &mut sink,
-        &mut || {
-            yield_ticks = yield_ticks.wrapping_add(1);
-            if (yield_ticks & 0x3) == 0 {
-                let _ = nexus_abi::yield_();
-            }
-        },
     );
     match outcome {
         Ok(manifest) => {

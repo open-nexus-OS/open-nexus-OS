@@ -544,6 +544,9 @@ pub mod timed {
 
     /// timed's own server endpoint.
     pub const SERVER: SlotPair = crate::SERVER_SLOTS;
+    /// The one-shot a sleeper's wake is spent on (TASK-0370 P0): `OP_SLEEP_UNTIL` is answered
+    /// when the service loop's deadline fires, never from a spin on the clock.
+    pub const TIMER: SlotPair = SlotPair::new(0x69, 0x68);
 }
 
 /// updated (TASK-0324 P4f-3). Its bundlemgrd leg is a reply-inbox route: the dedicated

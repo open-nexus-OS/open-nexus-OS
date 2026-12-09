@@ -353,8 +353,7 @@ pub fn run(
         volume: VolumeAssembler::new(inactive, active, pair, Recorder::default()),
         boot_component: false,
     };
-    let outcome =
-        verify_and_apply(set, &Ed25519Verifier, &trust(), 0, &mut sink, &mut || {}).map(|_| ());
+    let outcome = verify_and_apply(set, &Ed25519Verifier, &trust(), 0, &mut sink).map(|_| ());
     let log = sink.volume.events().log.clone();
     (outcome, sink.volume.into_inactive(), log)
 }

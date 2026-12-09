@@ -16,7 +16,6 @@
 //!   double boot).
 //! ADR: docs/adr/0044-single-blk-device-gpt-partitions-block-layer.md
 
-use nexus_abi::yield_;
 use statefs::envelope::SeqTracker;
 use statefs::JournalEngine;
 
@@ -72,11 +71,9 @@ pub(crate) fn try_upgrade(
                             emit_degrade_ram_backed("virtio retries exhausted");
                         }
                         _ => {
-                            // Delay before next retry to let QEMU virtio settle
+                            // The window asks again with the next request (no delay loop:
+                            // TASK-0370 P0).
                             emit_line("statefsd: virtio retry scheduled");
-                            for _ in 0..100 {
-                                let _ = yield_();
-                            }
                         }
                     }
                 }

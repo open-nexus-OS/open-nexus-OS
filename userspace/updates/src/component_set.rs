@@ -197,14 +197,13 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 /// Verifies the container and applies every component through `sink`.
 /// `floor` is the persisted anti-downgrade minimum (RFC-0089 §10 stage
-/// rung). `yield_hook` runs between chunks (cooperative scheduling).
+/// rung). Nothing here yields: a long verify is preempted like any other work (TASK-0370 P0).
 pub fn verify_and_apply(
     container: &[u8],
     verifier: &dyn SignatureVerifier,
     trust: &[[u8; 32]],
     floor: u32,
     sink: &mut dyn ComponentSink,
-    yield_hook: &mut dyn FnMut(),
 ) -> Result<ManifestV2, RejectReason> {
     if container.len() > MAX_NXS_ARCHIVE_BYTES {
         return Err(RejectReason::Bounds);
@@ -294,7 +293,6 @@ pub fn verify_and_apply(
             hasher.update(chunk);
             sink.chunk(offset, chunk)?;
             offset += chunk.len() as u64;
-            yield_hook();
         }
         let mut digest = [0u8; 32];
         digest.copy_from_slice(&hasher.finalize());

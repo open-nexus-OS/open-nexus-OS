@@ -139,27 +139,13 @@ impl SystemSet {
         verifier: &dyn SignatureVerifier,
         trust: &[[u8; 32]],
     ) -> Result<Self, SystemSetError> {
-        let mut noop = || {};
-        Self::parse_inner(bytes, verifier, trust, &mut noop)
-    }
-
-    /// Parses a system-set and calls `yield_hook` periodically during heavy work (e.g. hashing).
-    ///
-    /// This is intended for cooperative schedulers (OS bring-up under QEMU) to avoid starvation.
-    pub fn parse_with_yield(
-        bytes: &[u8],
-        verifier: &dyn SignatureVerifier,
-        trust: &[[u8; 32]],
-        mut yield_hook: impl FnMut(),
-    ) -> Result<Self, SystemSetError> {
-        Self::parse_inner(bytes, verifier, trust, &mut yield_hook)
+        Self::parse_inner(bytes, verifier, trust)
     }
 
     fn parse_inner(
         bytes: &[u8],
         verifier: &dyn SignatureVerifier,
         trust: &[[u8; 32]],
-        yield_hook: &mut impl FnMut(),
     ) -> Result<Self, SystemSetError> {
         if bytes.len() > MAX_NXS_ARCHIVE_BYTES {
             return Err(SystemSetError::ArchiveTooLarge {
@@ -252,13 +238,13 @@ impl SystemSet {
                     field: "payloadSize",
                 });
             }
-            if sha256_with_yield(&manifest, yield_hook) != bundle.manifest_sha256 {
+            if sha256(&manifest) != bundle.manifest_sha256 {
                 return Err(SystemSetError::DigestMismatch {
                     name: bundle.name.clone(),
                     field: "manifestSha256",
                 });
             }
-            if sha256_with_yield(&payload, yield_hook) != bundle.payload_sha256 {
+            if sha256(&payload) != bundle.payload_sha256 {
                 return Err(SystemSetError::DigestMismatch {
                     name: bundle.name.clone(),
                     field: "payloadSha256",
@@ -450,14 +436,9 @@ fn is_safe_path(path: &str) -> bool {
     true
 }
 
-fn sha256_with_yield(bytes: &[u8], yield_hook: &mut impl FnMut()) -> [u8; 32] {
+fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    for (i, chunk) in bytes.chunks(4096).enumerate() {
-        hasher.update(chunk);
-        if (i & 0x3f) == 0 {
-            yield_hook();
-        }
-    }
+    hasher.update(bytes);
     let digest = hasher.finalize();
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);

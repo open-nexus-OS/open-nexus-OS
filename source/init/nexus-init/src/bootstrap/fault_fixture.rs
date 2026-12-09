@@ -43,7 +43,5 @@ pub(crate) fn park_if_armed() {
         return;
     }
     debug_write_bytes(b"init: health withheld (fault fixture)\n");
-    loop {
-        let _ = nexus_abi::yield_();
-    }
+    nexus_abi::futex::park_forever();
 }

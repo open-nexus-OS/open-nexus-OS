@@ -23,6 +23,9 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+/// The sleeps `OP_SLEEP_UNTIL` holds until their deadline (TASK-0370 P0).
+pub mod sleepers;
+
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 mod os_lite;
 

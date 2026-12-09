@@ -81,6 +81,17 @@ pub fn wait_for_owner(word: &AtomicU32, expected: u32, deadline_ns: u64) -> SysR
     wait_with(word, expected, deadline_ns, FLAG_OWNER)
 }
 
+/// Parks the calling thread for good: a wait on a word nobody wakes, without a deadline. The
+/// halt of a thread that must stay alive with nothing left to do — its supervisor still sees
+/// it, and it costs no CPU (TASK-0370 P0: the halt is never a yield loop). A spurious wake
+/// waits again. Never returns.
+pub fn park_forever() -> ! {
+    static NEVER: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let _ = wait(&NEVER, 0, 0);
+    }
+}
+
 /// Wakes up to `n` threads that wait on `word` — those that wait with a time right first.
 /// Returns how many it woke.
 pub fn wake(word: &AtomicU32, n: usize) -> SysResult<usize> {

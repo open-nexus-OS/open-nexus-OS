@@ -28,6 +28,15 @@ UI v16 needs a QEMU-safe media stack without hardware decode. We start with pure
 
 Mixer, sessions, and apps are separate tasks.
 
+**Codec set and order (operator 2026-12-09, the full table and the architecture in TASK-0376
+"The ask"):** Opus (decode + encode) → WebM demux → AV1 Main 8 bit → VP9, VP8 → WebP, GIF,
+AVIF → 10 bit, film grain, fMP4 for MSE → encoders for calls (Opus, VP8 or AV1; the camera
+feeds the encoder near zero-copy). Vorbis, FLAC and MP3 (patents expired) for files and older
+web content. **Not now:** H.264 and AAC (patent pools — the operator decides later). Each
+decoder runs in a per-client pinched worker (untrusted input), writes into a shared buffer that
+becomes a compositor layer, sound into audiod. Real time on the board needs RVV vector code —
+measurement M10 (the SoC's hardware decoder usable or not) sizes how much. The v1 list below (WAV, GIF/APNG, MJPEG) is the host-first start.
+
 ## Goal
 
 Deliver:
@@ -51,6 +60,10 @@ Deliver:
 
 ## Constraints / invariants
 
+- **Decode of a shown video holds a time right** (operator 2026-12-09, RFC-0120 / RFC-0122): the per-client
+  stream job binds a reservation while its video is VISIBLE (frames due every vblank) and gives it back when
+  hidden or frozen; decode of something not shown runs in the fair class. Gate: a local segmented stream keeps its
+  frame rate under a CPU-hog load; the job's reservation released on hide.
 - Deterministic decode and resample results for fixtures.
 - Bounded decode:
   - cap max pixels for video frames,

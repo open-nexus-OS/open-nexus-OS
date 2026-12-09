@@ -157,7 +157,7 @@ fn apply(
     floor: u32,
     sink: &mut SlotFake,
 ) -> Result<updates::component_set::ManifestV2, RejectReason> {
-    verify_and_apply(container, &Ed25519Verifier, trust, floor, sink, &mut || {})
+    verify_and_apply(container, &Ed25519Verifier, trust, floor, sink)
 }
 
 #[test]

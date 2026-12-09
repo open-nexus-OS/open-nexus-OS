@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: The OS half of the lifecycle policy (TASK-0333 6d, RFC-0111 §4–5, ADR-0083): the
-//! clock the pure `seen` policy runs on (a one-shot kernel timer armed at the first hidden
-//! app's grace, a waitset member next to the server endpoint — no tick, no recv timeout), the
+//! clock the pure `seen` policy runs on (the service loop's one-shot timer, a `Lifecycle`
+//! deadline source armed at the first hidden app's grace — no tick, no recv timeout), the
 //! sightings the compositor sends (`OP_SEEN`, taken from windowd's kernel sender id alone) and
 //! the orders carried to execd (`OP_FREEZE`/`OP_THAW`, a request answered on the declared
 //! execd leg). Markers are the proof: `abilitymgr: suspend (inst=` after execd froze the
@@ -19,7 +19,6 @@
 //! TEST_COVERAGE: policy host-tested in `seen.rs`; this glue on the visible QEMU lane and the
 //!   board (the markers above)
 
-use nexus_ipc::timer::{NotifyTimer, Waitset};
 use nexus_ipc::{Client as _, KernelClient, Wait};
 use nexus_service_topology::slots::abilitymgr as topo;
 
@@ -36,10 +35,6 @@ use crate::seen::{handle_seen, Order, SeenOutcome};
 
 /// The loop's clock and its proof state.
 pub(super) struct Lifecycle {
-    /// The waitset over the server endpoint and the timer (`None`: the loop blocks on the
-    /// server endpoint alone and no app is ever frozen — reported once at start).
-    pub(super) waitset: Option<Waitset>,
-    timer: Option<NotifyTimer>,
     /// The compositor's kernel identity: the one sender whose sightings count.
     windowd_sid: u64,
     /// A freeze was carried out this boot (the SELFTEST line needs the full cycle).
@@ -59,18 +54,10 @@ pub(super) struct Lifecycle {
 }
 
 impl Lifecycle {
-    /// Binds the declared timer pair and the waitset over the server's receive endpoint and
-    /// the timer's. Without either the loop still serves; it only never freezes.
-    pub(super) fn bind() -> Self {
-        let timer = NotifyTimer::bind(topo::TIMER).ok();
-        let waitset =
-            timer.as_ref().and_then(|t| Waitset::over(&[topo::SERVER.recv, t.recv_slot()]).ok());
-        if waitset.is_none() {
-            emit_line("abilitymgr: FAIL freeze clock (no timer/waitset; apps never freeze)");
-        }
+    /// The lifecycle glue's state. The freeze clock is the service loop's one-shot timer on
+    /// the declared pair (`topo::TIMER`), armed at `Broker::next_freeze_deadline`.
+    pub(super) fn new() -> Self {
         Self {
-            waitset,
-            timer,
             windowd_sid: nexus_abi::service_id_from_name(b"windowd"),
             froze: false,
             proven: false,
@@ -227,7 +214,6 @@ impl Lifecycle {
                 }
             }
         }
-        self.rearm(broker);
     }
 
     /// The compositor's start notice (RFC-0112): refused unless it is the compositor's; every
@@ -243,30 +229,15 @@ impl Lifecycle {
         for order in thaws {
             self.carry(order);
         }
-        self.rearm(broker);
         emit_inst_line(b"abilitymgr: compositor up (thawed=", n as u32);
     }
 
-    /// The timer fired (or a pass ended): every instance hidden past its grace is frozen, and
-    /// the timer is re-armed at the next grace to run out.
-    pub(super) fn pump(&mut self, broker: &mut Broker) {
-        let now = nexus_abi::nsec().unwrap_or(0);
+    /// The freeze deadline came (`now` = the loop's clock reading): every instance hidden past
+    /// its grace is frozen. The loop re-arms its timer at the next grace to run out
+    /// (`Broker::next_freeze_deadline`).
+    pub(super) fn pump(&mut self, broker: &mut Broker, now: u64) {
         for order in broker.due_freezes(now) {
             self.carry(order);
-        }
-        self.rearm(broker);
-    }
-
-    /// Drains the fired timer frame(s) after a waitset wake.
-    pub(super) fn drain_timer(&mut self) {
-        if let Some(t) = self.timer.as_mut() {
-            t.drain();
-        }
-    }
-
-    fn rearm(&mut self, broker: &Broker) {
-        if let Some(t) = self.timer.as_mut() {
-            t.arm_at(broker.next_freeze_deadline().unwrap_or(0));
         }
     }
 

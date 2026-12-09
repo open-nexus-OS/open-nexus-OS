@@ -25,8 +25,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use nexus_abi::yield_;
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::{Client as _, KernelClient, KernelServer, Server as _, Wait};
 use nexus_wire::imed as wire;
 
@@ -73,12 +72,11 @@ pub fn service_main_loop() -> Result<(), ImedError> {
     // (bounded, once, after ready). Live train/rank wiring layers on top.
     ime_ranking_persist_selftest();
     loop {
-        let member = match nexus_abi::waitset_wait(waitset, 0) {
-            Ok(m) => m,
-            Err(_) => {
-                let _ = yield_();
-                continue;
-            }
+        // A waitset imed built itself refuses a wait only if it is broken: one line, then
+        // exit — its supervisor decides (TASK-0370 P0: never a yield-paced retry).
+        let Ok(member) = nexus_abi::waitset_wait(waitset, 0) else {
+            let _ = nexus_abi::debug_println("imed: waitset wait refused, exiting");
+            nexus_abi::exit(71);
         };
         if member == 0 {
             let sids = (inputd_sid, windowd_sid);
@@ -506,7 +504,7 @@ fn read_personalization() -> Option<PersonalizationSetting> {
 }
 
 fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match budget::route_with_nonce(name, NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

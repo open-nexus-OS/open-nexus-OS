@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [userspace/nxfs, source/services/nxfsd, source/services/vfsd/src/write_vmo_os.rs, source/services/vfsd/src/splice_os.rs, tools/fsck-nxfs]
 contracts: [RFC-0071, RFC-0072, RFC-0073, ADR-0043, ADR-0044]
-verified: 2026-12-07
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -54,7 +54,7 @@ Served by `DataStore::handle` (opcodes in `userspace/vfs-types/src/fileops.rs`):
 
 | path | op | how |
 |---|---|---|
-| read > 4096 B | `OP_READ_VMO` | vfsd streams 64 KiB windows into the caller's VMO (`splice_os.rs`); marker `vfsd: vmo splice stream ok (bytes=<n>, fallbacks=<m>)` |
+| read > 4096 B | `OP_ARM_VMO`, then `OP_READ_VMO` with a reply cap | vfsd streams 64 KiB windows into the armed VMO (`splice_os.rs`) and answers with the header — the caller never polls it; marker `vfsd: vmo splice stream ok (bytes=<n>, fallbacks=<m>)` |
 | whole-file write | `OP_ARM_VMO` + `OP_WRITE_VMO` | nxfs pulls each chunk out of the VMO (`vmo_read`) into its working buffer inside one transaction (`write_vmo_os.rs`, engine `write_from`) |
 
 First write-path consumer: screencapd (`source/services/screencapd/src/save_os.rs`).

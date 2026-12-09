@@ -181,14 +181,7 @@ fn apply(
     floor: u32,
     sink: &mut DeltaAdapter<VecBase, SlotFake>,
 ) -> Result<updates::component_set::ManifestV2, RejectReason> {
-    verify_and_apply(
-        container,
-        &Ed25519Verifier,
-        &trust_of(&PUBLISHER_SEED),
-        floor,
-        sink,
-        &mut || {},
-    )
+    verify_and_apply(container, &Ed25519Verifier, &trust_of(&PUBLISHER_SEED), floor, sink)
 }
 
 #[test]

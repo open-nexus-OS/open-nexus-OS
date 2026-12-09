@@ -233,30 +233,6 @@ pub(crate) fn emit_statefs_error(err: StatefsError) {
     emit_line(msg);
 }
 
-pub(crate) fn emit_ipc_error(err: nexus_ipc::IpcError) {
-    let msg = match err {
-        nexus_ipc::IpcError::WouldBlock => "statefsd: ipc would-block",
-        nexus_ipc::IpcError::Timeout => "statefsd: ipc timeout",
-        nexus_ipc::IpcError::Disconnected => "statefsd: ipc disconnected",
-        nexus_ipc::IpcError::NoSpace => "statefsd: ipc no-space",
-        nexus_ipc::IpcError::Kernel(err) => match err {
-            nexus_abi::IpcError::NoSuchEndpoint => "statefsd: ipc no-such-endpoint",
-            nexus_abi::IpcError::QueueFull => "statefsd: ipc queue-full",
-            nexus_abi::IpcError::QueueEmpty => "statefsd: ipc queue-empty",
-            nexus_abi::IpcError::PermissionDenied => "statefsd: ipc permission-denied",
-            nexus_abi::IpcError::TimedOut => "statefsd: ipc timed-out",
-            nexus_abi::IpcError::NoSpace => "statefsd: ipc no-space",
-            nexus_abi::IpcError::TooBig => "statefsd: ipc too-big",
-            nexus_abi::IpcError::PeerClosed => "statefsd: ipc peer-closed",
-            nexus_abi::IpcError::Frozen => "statefsd: ipc frozen-receiver",
-            nexus_abi::IpcError::Unsupported => "statefsd: ipc unsupported",
-        },
-        nexus_ipc::IpcError::Unsupported => "statefsd: ipc unsupported",
-        _ => "statefsd: ipc other",
-    };
-    emit_line(msg);
-}
-
 pub(crate) fn emit_blk_marker(dev: &impl BlockDevice) {
     // Since TASK-0315 the virtio-backed store arrives over the partition
     // IPC plane (blkd owns the queue); the marker string stays the

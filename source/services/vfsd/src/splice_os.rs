@@ -9,7 +9,8 @@
 //! service lifetime, no buffer per request (when the heap never freed, a
 //! per-request window leaked the size of every file ever spliced; that shape
 //! killed the service on a 19 MB OTA container). Payload lands FIRST and
-//! the header LAST: the magic is the release fence a polling client waits on.
+//! the header LAST, then the requester is ANSWERED with that header (TASK-0370 P0: the
+//! client waits for the answer on its reply cap; nobody polls the header).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -32,10 +33,9 @@ fn write_splice_header(vmo: u32, status: u16, len: u32) {
     let _ = nexus_abi::vmo_write(vmo, 0, &hdr);
 }
 
-/// Serves an `OP_READ_VMO` request (RFC-0072 Phase 3): resolve the path to
-/// bytes (nxfs `/data` or read-only `pkg:/`), write them into the caller's
-/// moved VMO payload-first + header-last, then close the moved cap. The header
-/// carries the RFC-0072 status; oversize-for-VMO is `E2BIG`, never truncated.
+/// Serves an `OP_READ_VMO` request (RFC-0072 Phase 3) into the VMO the sender armed and
+/// returns the answer: the header the fill left in the VMO (TASK-0370 P0 — the client waits
+/// for this answer, it never polls the header). Nothing armed answers `Invalid`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_read_vmo(
     frame: &[u8],
@@ -47,12 +47,44 @@ pub(crate) fn handle_read_vmo(
     splice_bytes: &mut u64,
     splice_fallbacks: &mut u64,
     window: &mut [u8],
-) {
+) -> [u8; nexus_vfs_types::SPLICE_HEADER_LEN] {
     let Some(vmo) = vmo_slot else {
         *splice_fallbacks += 1;
-        debug_print("vfsd: FAIL splice (no vmo cap)\n");
-        return;
+        debug_print("vfsd: FAIL splice (nothing armed)\n");
+        return nexus_vfs_types::encode_splice_header(VfsError::Invalid.code(), 0);
     };
+    // The fill closes the cap it is handed: it gets a clone, the answer is read back from ours.
+    let Ok(fill_cap) = nexus_abi::cap_clone(vmo) else {
+        let _ = nexus_abi::cap_close(vmo);
+        return nexus_vfs_types::encode_splice_header(VfsError::Io.code(), 0);
+    };
+    let args = (namespace, data, data_attempts, max_data_attempts);
+    fill(frame, fill_cap, args, splice_bytes, splice_fallbacks, window);
+    let mut hdr = [0u8; nexus_vfs_types::SPLICE_HEADER_LEN];
+    let read = nexus_abi::vmo_read(vmo, 0, &mut hdr).is_ok();
+    let _ = nexus_abi::cap_close(vmo);
+    match read && nexus_vfs_types::decode_splice_header(&hdr).is_some() {
+        true => hdr,
+        false => nexus_vfs_types::encode_splice_header(VfsError::Io.code(), 0),
+    }
+}
+
+/// Resolves the path to bytes (nxfs `/data` or read-only `pkg:/`), writes them into `vmo`
+/// payload-first + header-last, then closes `vmo`. The header carries the RFC-0072 status;
+/// oversize-for-VMO is `E2BIG`, never truncated.
+fn fill(
+    frame: &[u8],
+    vmo: u32,
+    (namespace, data, data_attempts, max_data_attempts): (
+        &Namespace,
+        &mut Option<nxfsd::DataStore>,
+        &mut u8,
+        u8,
+    ),
+    splice_bytes: &mut u64,
+    splice_fallbacks: &mut u64,
+    window: &mut [u8],
+) {
     let path = match nexus_vfs_types::decode_read_vmo_request(&frame[1..]) {
         Some(path) => path,
         None => {
@@ -124,7 +156,6 @@ pub(crate) fn handle_read_vmo(
                 }
             }
             off += take;
-            let _ = nexus_abi::yield_();
         }
         // Payload landed first; the header is the release fence.
         write_splice_header(vmo, nexus_vfs_types::CODE_OK, size as u32);

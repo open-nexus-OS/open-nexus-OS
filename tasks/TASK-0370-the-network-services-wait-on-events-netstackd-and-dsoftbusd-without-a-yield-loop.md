@@ -21,10 +21,12 @@ consumer: hardware-network/B3.9
 phases:
   - id: P0
     story: "a small service, init and a driver sleep until something happens: one service loop in nexus-ipc with declared deadline sources, the dead WouldBlock/Timeout arms and IpcError::Timeout deleted, nexus_ipc::budget dissolved, init's halt and retry loops replaced, the periodic timers become deadline-derived"
-    state: building
+    state: done
     gate: "host: the loop's tests incl. test_reject_serve_loop_continues_after_endpoint_defect; wait-not-poll rules 5-8 PASS; QEMU headless and SMP green with KINIT: yield top naming no service but netstackd and dsoftbusd; board cycle"
     started: 2026-12-09
-    note: "2026-12-08 recut (operator approved the plan, build/agents/arch-net-web-plan-2026-12-08.md D2): from netstackd/dsoftbusd to the whole fleet; netstackd's loop is rebuilt once in TASK-0375 P2. The heapless advisories go with TASK-0374 P2 (heapless 0.7.17 IS in the OS graph, cargo tree 2026-12-08)."
+    done: 2026-12-09
+    evidence: build/logs/board--2026-12-09T14-48-42
+    note: "2026-12-09: board cycle (60+ window stress, 54 app starts, 61 closes): FAIL set identical to board--2026-12-09T12-32-04, no hang/panic, exit storm + swap + updated probe ok, none of the new exit lines fired. QEMU headless 13-57-39 / smp 14-01-35 green. yield top: only selftest-client, netstackd, a kernel selftest payload."
   - id: P1
     story: "the distributed bus waits for its address, its peers and its sessions as events on socket contract v2 — no connect or discovery retry by yield"
     state: planned

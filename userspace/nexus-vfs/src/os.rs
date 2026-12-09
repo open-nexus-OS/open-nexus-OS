@@ -23,13 +23,15 @@ use nexus_ipc::{Client as _, KernelClient, Wait};
 /// OS backend forwarding requests to the kernel IPC channel.
 pub struct Client {
     ipc: KernelClient,
+    /// The splice read's reply channel, minted on first use.
+    reply: core::cell::Cell<Option<nexus_ipc::SlotPair>>,
 }
 
 impl Client {
     pub fn new() -> Result<Self> {
         // Route to the vfsd service (init-lite responder).
         let ipc = KernelClient::new_for("vfsd").map_err(map_ipc_error)?;
-        Ok(Self { ipc })
+        Ok(Self { ipc, reply: core::cell::Cell::new(None) })
     }
 
     pub fn call(&self, frame: Vec<u8>) -> Result<Vec<u8>> {
@@ -73,54 +75,64 @@ impl Client {
         }
     }
 
-    /// The splice itself: move a fresh VMO to vfsd and wait for the header
-    /// the writing authority releases. Returns the VMO (still open) and the
-    /// payload length.
+    /// The splice itself: ARM a fresh VMO at vfsd, then ask with a call that moves our reply
+    /// cap; vfsd fills the VMO (payload first, header last) and answers with the header — the
+    /// answer or vfsd's death ends the wait, nothing polls (TASK-0370 P0). Returns the VMO
+    /// (still open) and the payload length.
     fn splice_into_vmo(&self, path: &str, cap: usize) -> Result<(u32, usize)> {
         use nexus_vfs_types::{
-            decode_splice_header, encode_read_vmo_request, VfsError, OP_READ_VMO, SPLICE_HEADER_LEN,
+            decode_splice_header, encode_read_vmo_request, fileops::OP_ARM_VMO, VfsError,
+            OP_READ_VMO, SPLICE_HEADER_LEN,
         };
-        /// Bounded header-poll attempts (with a yield between each).
-        const SPLICE_POLL_MAX: u32 = 200_000;
         let payload = encode_read_vmo_request(path).ok_or(Error::InvalidPath)?;
         let mut frame = Vec::with_capacity(1 + payload.len());
         frame.push(OP_READ_VMO);
         frame.extend_from_slice(&payload);
-        // Create the VMO (kept for read-back) + a clone to hand to vfsd.
+        let reply = self.reply_channel()?;
         let vmo = nexus_abi::vmo_create(cap).map_err(|_| Error::Unsupported)?;
         let Ok(clone) = nexus_abi::cap_clone(vmo) else {
             let _ = nexus_abi::cap_close(vmo);
             return Err(Error::Unsupported);
         };
-        // The moved cap is the splice VMO, not a reply inbox: CAP_MOVE consumes `clone` on
-        // success, so it is only closed on failure.
-        let send = nexus_ipc::exchange::send_with_cap(self.ipc.slots().0, &frame, clone);
-        if let Err(err) = send {
+        // The arm's moved cap is the VMO (data); CAP_MOVE consumes `clone` on success.
+        let send_slot = self.ipc.slots().0;
+        if let Err(err) = nexus_ipc::exchange::send_with_cap(send_slot, &[OP_ARM_VMO], clone) {
             let _ = nexus_abi::cap_close(clone);
             let _ = nexus_abi::cap_close(vmo);
             return Err(map_ipc_error(err));
         }
-        // Poll the splice header (magic absent = provider still writing).
         let mut hdr = [0u8; SPLICE_HEADER_LEN];
-        let mut attempts = 0u32;
-        let (status, len) = loop {
-            if nexus_abi::vmo_read(vmo, 0, &mut hdr).is_ok() {
-                if let Some(decoded) = decode_splice_header(&hdr) {
-                    break decoded;
-                }
-            }
-            attempts += 1;
-            if attempts > SPLICE_POLL_MAX {
+        let answered = nexus_ipc::exchange::call_into(send_slot, reply, &frame, &mut hdr);
+        let decoded = match answered {
+            Ok(n) if n == SPLICE_HEADER_LEN => decode_splice_header(&hdr),
+            Ok(_) => None,
+            Err(err) => {
                 let _ = nexus_abi::cap_close(vmo);
-                return Err(Error::Ipc("splice header timeout".into()));
+                return Err(map_ipc_error(err));
             }
-            let _ = nexus_abi::yield_();
+        };
+        let Some((status, len)) = decoded else {
+            let _ = nexus_abi::cap_close(vmo);
+            return Err(Error::Ipc("splice answer malformed".into()));
         };
         if status != nexus_vfs_types::CODE_OK {
             let _ = nexus_abi::cap_close(vmo);
             return Err(Error::Vfs(VfsError::from_code(status).unwrap_or(VfsError::Io)));
         }
         Ok((vmo, len as usize))
+    }
+
+    /// The reply channel a splice is answered on: minted at the first splice (init's
+    /// `@mint-pair`, identity-gated) and kept for the client's lifetime.
+    fn reply_channel(&self) -> Result<nexus_ipc::SlotPair> {
+        if let Some(reply) = self.reply.get() {
+            return Ok(reply);
+        }
+        let minted =
+            nexus_ipc::exchange::mint_reply_channel(nexus_ipc::route::NonceMismatchBudget::new(64))
+                .ok_or(Error::Unsupported)?;
+        self.reply.set(Some(minted));
+        Ok(minted)
     }
 }
 

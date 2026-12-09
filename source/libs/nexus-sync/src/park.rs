@@ -66,11 +66,14 @@ mod sys {
             Err(AbiError::WouldBlock) => Woke::Changed,
             Err(AbiError::TimedOut) => Woke::TimedOut,
             Err(AbiError::NoSuchPid) => Woke::OwnerGone,
-            // A refusal no lock of this crate can cause (its words are its own statics and
-            // fields): the caller looks again, after giving the hart away once.
+            // A refusal no lock of this crate can cause (its words are its own aligned statics
+            // and fields, it passes no unknown flag — RFC-0124's `Address`/`Flags`): the
+            // process is broken, so it ends with a line and its supervisor decides. Looking
+            // again would spin on the same refusal (TASK-0370 P0: never a yield).
             Err(_) => {
-                let _ = nexus_abi::yield_();
-                Woke::Woken
+                let _ =
+                    nexus_abi::debug_println("nexus-sync: FAIL kernel refused a lock-word wait");
+                nexus_abi::exit(70)
             }
         }
     }

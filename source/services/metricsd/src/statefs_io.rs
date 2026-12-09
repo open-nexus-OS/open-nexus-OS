@@ -26,13 +26,12 @@
 //!   active|verified`).
 //! ADR: docs/rfcs/RFC-0087-reliability-failure-model-v1.md
 
-use nexus_abi::yield_;
 use nexus_ipc::KernelClient;
 
 use statefs::protocol as statefs_proto;
 
 /// One retention write: no reply capability moves with it, so statefsd journals it and never
-/// answers. Non-blocking by contract — a full queue drops the write and the caller retries.
+/// answers. Non-blocking by contract — a full queue drops the write.
 pub(crate) fn statefs_fire_and_forget(client: &KernelClient, frame: &[u8]) -> bool {
     nexus_ipc::exchange::send_nonblocking(client.slots().0, frame).is_ok()
 }
@@ -51,17 +50,24 @@ pub(crate) fn statefs_delete_nonblocking(client: &KernelClient, key: &str) -> bo
     statefs_fire_and_forget(client, &frame)
 }
 
-pub(crate) fn put_with_retries(
-    client: &KernelClient,
-    key: &str,
-    value: &[u8],
-    retries: u32,
-) -> bool {
-    for _ in 0..retries {
-        if statefs_put_nonblocking(client, key, value) {
-            return true;
+/// How a retention write must travel (TASK-0370 P0: never a retry loop).
+#[derive(Clone, Copy)]
+pub(crate) enum Delivery {
+    /// Non-blocking: a full statefsd queue drops the write (metrics, the 10 s rollup).
+    BestEffort,
+    /// Blocking: queue space or statefsd's death ends the send (spans, the 60 s rollup).
+    Critical,
+}
+
+pub(crate) fn put(client: &KernelClient, key: &str, value: &[u8], delivery: Delivery) -> bool {
+    match delivery {
+        Delivery::BestEffort => statefs_put_nonblocking(client, key, value),
+        Delivery::Critical => {
+            let Ok(frame) = statefs_proto::encode_put_request(key, value) else {
+                return false;
+            };
+            let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, frame.len() as u32);
+            nexus_ipc::exchange::send_blocking(client.slots().0, &hdr, &frame).is_ok()
         }
-        let _ = yield_();
     }
-    false
 }

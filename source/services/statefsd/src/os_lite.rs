@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 
 use core::fmt;
 
-use nexus_ipc::{KernelServer, Wait};
+use nexus_ipc::service_loop::{self, Responder, ServiceLoop};
 
 use statefs::envelope::{EnvelopeKey, PolicyClass, SeqTracker, WriteBudget};
 use statefs::protocol::{self as proto, Request};
@@ -31,7 +31,7 @@ use storage::MemBlockDevice;
 
 use crate::emit_os::{
     emit_access_denied, emit_budget_warn, emit_degrade_ram_backed, emit_envelope_denied,
-    emit_envelope_migration, emit_ipc_error, emit_line, emit_statefs_error,
+    emit_envelope_migration, emit_line, emit_statefs_error,
 };
 use crate::hardening;
 
@@ -178,15 +178,9 @@ use crate::hardening_os::observe_enrolled;
 /// Main statefsd bring-up service loop (os-lite).
 pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     emit_line("statefsd: entry");
-    // init PINS statefsd's server endpoint into its declared slots (TASK-0324 P4f-1a);
-    // using them directly avoids routing-time races during early bring-up.
-    // init PINS the pair before this task runs (TASK-0324 P4f-1a / P7-d): there is nothing
-    // to wait for — a missing pair is a wiring defect, reported by the bind.
-    let server = {
-        const RECV_SLOT: u32 = nexus_service_topology::slots::statefsd::SERVER.recv;
-        const SEND_SLOT: u32 = nexus_service_topology::slots::statefsd::SERVER.send;
-        KernelServer::new_with_slots(RECV_SLOT, SEND_SLOT).map_err(|_| ServerError::Unsupported)?
-    };
+    // init PINS statefsd's server endpoint into its declared slots before this task runs
+    // (TASK-0324 P4f-1a / P7-d): there is nothing to wait for — a missing pair is a wiring
+    // defect, reported by the loop's setup exit.
 
     // Start with an in-memory backend so we can become ready deterministically even if
     // virtio-blk MMIO caps are granted later in bring-up.
@@ -206,7 +200,7 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     // TASK-0049 / RFC-0087: the virtio-upgrade window is a pure, host-tested
     // state machine now — both ways of losing it (early mutating op, retry
     // exhaustion) are terminal degradations announced exactly once below.
-    let mut window = crate::upgrade_window::UpgradeState::new();
+    let window = crate::upgrade_window::UpgradeState::new();
 
     // TASK-0025: write-path hardening — policy table is const, the seq
     // tracker is fed from the replayed engine, the MAC key derives lazily
@@ -223,85 +217,54 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     crate::enc_os::try_enable(&mut engine, true);
 
     nexus_abi::service_verdict_flush("statefsd");
-    // SMP robustness circuit breaker (see the Err arm below).
-    let mut breaker = nexus_ipc::resilience::CircuitBreaker::new(64, 3);
-    let mut saw_drop_capless = false;
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut pending = nexus_ipc::PendingReply::new(); // answer + next request in ONE trap (P5c)
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, sender_service_id, reply)) => {
-                let frame = &recv_frame[..frame_len];
-                breaker.on_success();
-                if window.wants_upgrade() {
-                    crate::upgrade_exec::try_upgrade(&mut engine, &mut hard, &mut window);
-                }
-                let rsp = handle_frame(&mut engine, &mut hard, sender_service_id, frame);
-                // Once we accept a mutating op, we no longer allow backend
-                // upgrade — and losing the window this way is a TERMINAL
-                // degradation the boot must hear about (RFC-0087), not a
-                // silent bool flip: durability is RAM-only from here on.
-                if let Some(op) = frame.get(3).copied() {
-                    if matches!(
-                        op,
-                        proto::OP_PUT | proto::OP_DEL | proto::OP_SYNC | proto::OP_REOPEN
-                    ) || proto::txn::is_txn_op(op)
-                    {
-                        if window.on_mutating_op()
-                            == crate::upgrade_window::UpgradeAction::AnnounceMissedWindow
-                        {
-                            emit_degrade_ram_backed("upgrade window missed");
-                        }
-                    }
-                }
-                if let Some(reply) = reply {
-                    pending.park(reply, &rsp);
-                } else if !saw_drop_capless {
-                    // No moved cap: the request is served above and the response is dropped
-                    // (TASK-0054C P2-f — the rule logd took in P2-c and metricsd in P2-e).
-                    //
-                    // This branch used to answer on statefsd's OWN response queue, which is
-                    // what kept three clients reading a shared queue: the selftest statefs
-                    // ladder, dsoftbusd's remote proxy and the `demo.minidump` payload. All
-                    // three move a reply cap now. The branch was also the 0049B wedge itself —
-                    // a client that abandoned its reply left a frame there, and the send that
-                    // was meant to drop on a full queue had been flipped to blocking by the
-                    // clock sweep (TASK-0324 P7-d) while its comment still said "drop
-                    // IMMEDIATELY". Removing the branch removes the queue, the wedge and the
-                    // comment's lie together.
-                    emit_line("statefsd: drop reply (no cap moved)");
-                    saw_drop_capless = true;
-                }
-                // TASK-0026: between-requests compaction opportunity (the
-                // tick itself defers while transactions are open; the done
-                // marker is emitted only after a reopen-verified cycle).
-                crate::txn_os::compaction_tick(&mut engine);
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {}
-            Err(nexus_ipc::IpcError::Kernel(nexus_abi::IpcError::PermissionDenied)) => {
-                // Treat as transient; the control plane can still be settling during bring-up.
-            }
-            Err(err) => {
-                // SMP robustness: client-side errors are transient; only a
-                // persistent error streak (our own endpoint defect) ends the
-                // loop. See nexus_ipc::resilience for the rationale.
-                let (should_log, verdict) = breaker.on_error();
-                if should_log {
-                    emit_line("statefsd: transient ipc error (continuing)");
-                    emit_ipc_error(err);
-                }
-                match verdict {
-                    nexus_ipc::resilience::BreakerVerdict::Continue => {}
-                    nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
-                        emit_line("statefsd: endpoint defect (consecutive error limit)");
-                        return Err(ServerError::Unsupported);
-                    }
-                }
-            }
+    let mut state = State { engine, hard, window, saw_drop_capless: false };
+    // SMP robustness: client-side errors are transient; only a persistent error streak (our
+    // own endpoint defect) ends the loop — `nexus_ipc::service_loop` owns that decision.
+    ServiceLoop::new("statefsd", nexus_service_topology::slots::statefsd::SERVER, on_request)
+        .run(&mut state)
+}
+
+/// What the loop's request handler works on.
+struct State {
+    engine: JournalEngine<Backend>,
+    hard: Hardening,
+    window: crate::upgrade_window::UpgradeState,
+    saw_drop_capless: bool,
+}
+
+fn on_request(
+    state: &mut State,
+    request: &service_loop::Request<'_>,
+    responder: &mut Responder<'_>,
+) {
+    let State { engine, hard, window, saw_drop_capless } = state;
+    let frame = request.frame;
+    if window.wants_upgrade() {
+        crate::upgrade_exec::try_upgrade(engine, hard, window);
+    }
+    let rsp = handle_frame(engine, hard, request.sender_service_id, frame);
+    // Once we accept a mutating op, we no longer allow backend upgrade — and losing the
+    // window this way is a TERMINAL degradation the boot must hear about (RFC-0087), not a
+    // silent bool flip: durability is RAM-only from here on.
+    if let Some(op) = frame.get(3).copied() {
+        if (matches!(op, proto::OP_PUT | proto::OP_DEL | proto::OP_SYNC | proto::OP_REOPEN)
+            || proto::txn::is_txn_op(op))
+            && window.on_mutating_op() == crate::upgrade_window::UpgradeAction::AnnounceMissedWindow
+        {
+            emit_degrade_ram_backed("upgrade window missed");
         }
     }
+    if !responder.reply(&rsp) && !*saw_drop_capless {
+        // No moved cap: the request is served above and the response is dropped
+        // (TASK-0054C P2-f — the rule logd took in P2-c and metricsd in P2-e). The branch
+        // that answered on statefsd's OWN response queue was the 0049B wedge itself (a
+        // client that abandoned its reply left a frame there); it is gone with the queue.
+        emit_line("statefsd: drop reply (no cap moved)");
+        *saw_drop_capless = true;
+    }
+    // TASK-0026: between-requests compaction opportunity (the tick itself defers while
+    // transactions are open; the done marker is emitted only after a reopen-verified cycle).
+    crate::txn_os::compaction_tick(engine);
 }
 
 fn handle_frame(

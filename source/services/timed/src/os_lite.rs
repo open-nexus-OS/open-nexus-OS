@@ -14,12 +14,16 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use nexus_abi::{debug_putc, nsec, yield_};
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_abi::{debug_putc, nsec};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::service_loop::{DeadlineKind, DeadlineSource, Request, Responder, ServiceLoop};
+use nexus_ipc::ReplyCap;
 use nexus_ipc::{KernelServer, Server as _, Wait};
 use nexus_metrics::client::MetricsClient;
+use nexus_service_topology::SlotPair;
 
 use crate::protocol::*;
+use crate::sleepers::Sleepers;
 use crate::{coalesced_deadline, RegisterReject, TimerRegistry};
 
 /// RFC-0076 wall-clock anchor: `epoch_at_anchor + (mono_now − mono_at_anchor)`.
@@ -67,7 +71,7 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> TimedResult<()> {
     if !READY_MARKER_EMITTED.swap(true, Ordering::Relaxed) {
         let _ = nexus_service_entry::ready("timed: ready");
     }
-    let mut registry = TimerRegistry::new();
+    let registry = TimerRegistry::new();
     // RFC-0076: anchor the wall clock from the goldfish RTC (policy-gated
     // MMIO grant). Best-effort at start; re-tried on each walltime request
     // while unanchored — unavailability stays honest, never fatal.
@@ -75,27 +79,74 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> TimedResult<()> {
     try_anchor(&mut wall_anchor);
 
     nexus_abi::service_verdict_flush("timed");
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut pending = nexus_ipc::PendingReply::new(); // answer + next request in ONE trap (P5c)
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, sender_service_id, reply)) => {
-                let frame = &recv_frame[..frame_len];
-                let rsp = handle_frame(&mut registry, &mut wall_anchor, sender_service_id, frame);
-                if let Some(reply) = reply {
-                    pending.park(reply, &rsp);
-                } else {
-                    let _ = server.send(&rsp, Wait::Blocking);
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                let _ = yield_();
-            }
-            Err(nexus_ipc::IpcError::Disconnected) => return Err(TimedError::Ipc("disconnected")),
-            Err(_) => return Err(TimedError::Ipc("recv")),
+    // The loop serves the routed (or declared fallback) pair; a disconnected or defective
+    // endpoint ends the service with one line.
+    let (recv_slot, send_slot) = server.slots();
+    let mut state = State { server, registry, wall_anchor, sleepers: Sleepers::new() };
+    ServiceLoop::new("timed", SlotPair::new(send_slot, recv_slot), on_request)
+        .with_deadlines(
+            nexus_service_topology::slots::timed::TIMER,
+            // The wake a client asked for (already coalesced by its QoS window): timed's own
+            // protocol deadline, run exactly when due.
+            [DeadlineSource {
+                kind: DeadlineKind::Protocol,
+                slack_ns: 0,
+                next: |s: &State| s.sleepers.next_wake(),
+                run: wake_sleepers,
+            }],
+        )
+        .run(&mut state)
+}
+
+/// Who a held sleep answers: the reply capability it moved, or (the bring-up form) the
+/// server's SEND half.
+enum Waiter {
+    Cap(ReplyCap),
+    CapLess,
+}
+
+fn answer(server: &KernelServer, who: Waiter, rsp: &[u8]) {
+    match who {
+        Waiter::Cap(cap) => {
+            let _ = cap.reply_and_close(rsp);
         }
+        Waiter::CapLess => {
+            let _ = server.send(rsp, Wait::Blocking);
+        }
+    }
+}
+
+/// The loop's deadline fired: every sleeper whose wake has come is answered.
+fn wake_sleepers(state: &mut State, now_ns: u64) {
+    let server = &state.server;
+    state.sleepers.wake_due(now_ns, |nonce, who| {
+        answer(server, who, &rsp_sleep(STATUS_OK, nonce, now_ns));
+    });
+}
+
+/// What the loop's request handler works on.
+struct State {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+    registry: TimerRegistry,
+    wall_anchor: Option<WallclockAnchor>,
+    /// `OP_SLEEP_UNTIL` callers held until their wake (bounded).
+    sleepers: Sleepers<Waiter>,
+}
+
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    if header_ok(request.frame) && request.frame[3] == OP_SLEEP_UNTIL {
+        sleep_until(state, request.frame, responder);
+        return;
+    }
+    let rsp = handle_frame(
+        &mut state.registry,
+        &mut state.wall_anchor,
+        request.sender_service_id,
+        request.frame,
+    );
+    if !responder.reply(&rsp) {
+        let _ = state.server.send(&rsp, Wait::Blocking);
     }
 }
 
@@ -107,18 +158,13 @@ fn handle_frame(
 ) -> Vec<u8> {
     let op = frame.get(3).copied().unwrap_or(0);
     let nonce = read_u32(frame, 4).unwrap_or(0);
-    if frame.len() < MIN_FRAME_LEN
-        || frame[0] != MAGIC0
-        || frame[1] != MAGIC1
-        || frame[2] != VERSION
-    {
+    if !header_ok(frame) {
         return rsp_status(op, STATUS_MALFORMED, nonce);
     }
 
     match op {
         OP_REGISTER => handle_register(registry, sender_service_id, frame),
         OP_CANCEL => handle_cancel(registry, sender_service_id, frame),
-        OP_SLEEP_UNTIL => handle_sleep_until(frame),
         OP_GET_WALLTIME => handle_walltime(wall_anchor, frame),
         _ => rsp_status(op, STATUS_MALFORMED, nonce),
     }
@@ -165,32 +211,42 @@ fn handle_cancel(registry: &mut TimerRegistry, sender_service_id: u64, frame: &[
     }
 }
 
-fn handle_sleep_until(frame: &[u8]) -> Vec<u8> {
-    if frame.len() != SLEEP_REQ_LEN {
-        return rsp_sleep(STATUS_MALFORMED, read_u32(frame, 4).unwrap_or(0), 0);
-    }
+fn header_ok(frame: &[u8]) -> bool {
+    frame.len() >= MIN_FRAME_LEN && frame[0] == MAGIC0 && frame[1] == MAGIC1 && frame[2] == VERSION
+}
+
+/// `OP_SLEEP_UNTIL`: a refusal or a deadline already passed is answered at once; otherwise
+/// the caller is held and answered when the loop's deadline fires (TASK-0370 P0: no spin).
+fn sleep_until(state: &mut State, frame: &[u8], responder: &mut Responder<'_>) {
     let nonce = read_u32(frame, 4).unwrap_or(0);
-    let qos_raw = frame[8];
-    let deadline_ns = read_u64(frame, 10).unwrap_or(0);
-    let Some(coalesced_ns) = coalesced_deadline(deadline_ns, qos_raw) else {
-        return rsp_sleep(STATUS_INVALID_ARGS, nonce, 0);
-    };
-    let start = match nsec() {
-        Ok(now) => now,
-        Err(_) => return rsp_sleep(STATUS_INTERNAL, nonce, 0),
-    };
-    if coalesced_ns > start.saturating_add(crate::MAX_SLEEP_NS) {
-        return rsp_sleep(STATUS_INVALID_ARGS, nonce, start);
-    }
-    loop {
-        let now = match nsec() {
-            Ok(v) => v,
-            Err(_) => return rsp_sleep(STATUS_INTERNAL, nonce, 0),
-        };
-        if now >= coalesced_ns {
-            return rsp_sleep(STATUS_OK, nonce, now);
+    let now = nsec().ok();
+    let verdict = match (frame.len() == SLEEP_REQ_LEN, now) {
+        (false, _) => Err(rsp_sleep(STATUS_MALFORMED, nonce, 0)),
+        (true, None) => Err(rsp_sleep(STATUS_INTERNAL, nonce, 0)),
+        (true, Some(now)) => {
+            let deadline_ns = read_u64(frame, 10).unwrap_or(0);
+            match coalesced_deadline(deadline_ns, frame[8]) {
+                None => Err(rsp_sleep(STATUS_INVALID_ARGS, nonce, 0)),
+                Some(at) if at > now.saturating_add(crate::MAX_SLEEP_NS) => {
+                    Err(rsp_sleep(STATUS_INVALID_ARGS, nonce, now))
+                }
+                Some(at) if at <= now => Err(rsp_sleep(STATUS_OK, nonce, now)),
+                Some(at) => Ok(at),
+            }
         }
-        let _ = yield_();
+    };
+    let wake_ns = match verdict {
+        Ok(at) => at,
+        Err(rsp) => {
+            if !responder.reply(&rsp) {
+                let _ = state.server.send(&rsp, Wait::Blocking);
+            }
+            return;
+        }
+    };
+    let who = responder.take_cap().map_or(Waiter::CapLess, Waiter::Cap);
+    if let Err(who) = state.sleepers.hold(wake_ns, nonce, who) {
+        answer(&state.server, who, &rsp_sleep(STATUS_OVER_LIMIT, nonce, now.unwrap_or(0)));
     }
 }
 
@@ -237,7 +293,7 @@ fn route_timed_blocking() -> Option<KernelServer> {
 }
 
 fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match budget::route_with_nonce(name, NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

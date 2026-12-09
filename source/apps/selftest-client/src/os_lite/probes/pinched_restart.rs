@@ -80,9 +80,9 @@ pub(crate) fn restart_proof() {
 /// client's table clean: the previous SEND capability is closed once a fresh one is handed
 /// out — a client hoarding capabilities to dead endpoints is the drift the proof forbids.
 fn resolve_pinched(prev_send: &mut Option<u32>) -> Option<u32> {
-    use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+    use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
     let RouteRetryOutcome::Success { send_slot, .. } =
-        budget::route_with_nonce(b"pinched", NonceMismatchBudget::new(64))
+        route::route_with_nonce(b"pinched", NonceMismatchBudget::new(64))
     else {
         return None;
     };

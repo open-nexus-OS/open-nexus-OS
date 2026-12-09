@@ -28,6 +28,16 @@
 #      of `ipc_send_v1(`, `ipc_recv_v1(`, `ipc_recv_v2(` and `waitset_wait(` is the literal `0`
 #      everywhere. A bound is a kernel timer on a declared notify pair, waited for as a waitset
 #      member (`nexus_ipc::timer`) — pacing, a device watchdog, a probe's FAIL witness alike.
+#   5. No `yield_(`/`yield_now(` call site (TASK-0370 P0): a service sleeps until a frame, a
+#      notify or a declared deadline (`nexus_ipc::service_loop`), a halt parks
+#      (`nexus_abi::futex::park_forever`). Counted against config/wait-not-poll-ratchet.txt
+#      (may shrink, never grow): the selftest-client's observers, and netstackd, dsoftbusd and
+#      their callers until TASK-0375 / TASK-0370 P1 rebuild them; every other file has zero.
+#   6. Retired with rule 1: `IpcError::Timeout` (a dead target is `IpcError::Stale`) and
+#      `nexus_ipc::budget` (now `nexus_ipc::route` + `exchange::send_blocking`).
+#   7. `NotifyTimer::bind(` / `bind_with_interval(` only inside nexus-ipc and nexus-driverkit:
+#      a timer is a declared deadline source of the service loop or a driver-kit watchdog. The
+#      same ratchet file lists the binders not moved yet.
 # `#[cfg(test)]` modules are skipped. Every run first proves the scanner on fixtures
 # (`--self-test` runs only that).
 set -euo pipefail
@@ -177,10 +187,74 @@ PY
 }
 
 retired() {
-  # Rule 1: the spin helpers do not come back (declarations and calls; a comment naming
-  # them as history is not a resurrection).
-  grep -rnE "\b(retry_ipc_until|retry_ipc_budgeted|recv_match_bounded|routing_v1_get|wait_for_slots_ready|recv_match_until|deadline_after|send_until|recv_until|recv_matching_until|send_budgeted|recv_budgeted|OsClock|HostClock|send_with_cap_move|send_with_cap_move_wait|ReplyBuffer|FrameStash|NonceGen|recv_match)\b|fn yield_now\(|Wait::Timeout" \
+  # Rule 1 (+ rule 6, TASK-0370 P0): the spin helpers, the timeout error and the clock-named
+  # module do not come back (declarations and calls; a comment naming them as history is not a
+  # resurrection).
+  grep -rnE "\b(retry_ipc_until|retry_ipc_budgeted|recv_match_bounded|routing_v1_get|wait_for_slots_ready|recv_match_until|deadline_after|send_until|recv_until|recv_matching_until|send_budgeted|recv_budgeted|OsClock|HostClock|send_with_cap_move|send_with_cap_move_wait|ReplyBuffer|FrameStash|NonceGen|recv_match)\b|fn yield_now\(|Wait::Timeout|IpcError::Timeout\b|nexus_ipc::budget\b" \
     --include='*.rs' "$@" 2>/dev/null | grep -v '/tests/' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+}
+
+# Prints "<kind> <count> <path>" per file with call sites of the kinds the ratchet counts
+# (code only: comments, `#[cfg(test)]` modules, `tests/` and `*_tests.rs` skipped):
+#   yield  — `yield_(` / `yield_now(` call sites (rule 5; the syscall's definition is no call);
+#   timer  — `NotifyTimer::bind(` / `bind_with_interval(` outside nexus-ipc and nexus-driverkit
+#            (rule 7: a timer exists only as a declared deadline source of the service loop or
+#            a driver-kit watchdog).
+scan_ratchet() {
+  python3 - "$@" <<'PY'
+import os, re, sys
+YIELD = re.compile(r"(?<!fn )\byield_\(|\byield_now\(")
+TIMER = re.compile(r"NotifyTimer::bind\(|\bbind_with_interval\(")
+TIMER_HOME = ("userspace/nexus-ipc/", "source/libs/nexus-driverkit/")
+def strip_tests(src):
+    out = []; i = 0
+    while True:
+        m = re.search(r"#\[cfg\([^)]*test[^)]*\)\]\s*mod\s+\w+\s*\{", src[i:])
+        if not m:
+            out.append(src[i:]); break
+        out.append(src[i:i + m.start()]); j = i + m.end(); d = 1
+        while j < len(src) and d:
+            d += {"{": 1, "}": -1}.get(src[j], 0); j += 1
+        i = j
+    return "".join(out)
+for root in sys.argv[1:]:
+    for dp, _, fs in os.walk(root):
+        for f in sorted(fs):
+            if not f.endswith(".rs") or f.endswith("_tests.rs"):
+                continue
+            p = os.path.join(dp, f).replace(os.sep, "/")
+            if "/target/" in p or "/tests/" in p:
+                continue
+            src = strip_tests(open(p, encoding="utf-8", errors="ignore").read())
+            code = "\n".join(l.split("//", 1)[0] for l in src.splitlines())
+            n = len(YIELD.findall(code))
+            if n:
+                print(f"yield {n} {p}")
+            if not any(p.startswith(h) or ("/" + h) in p for h in TIMER_HOME):
+                n = len(TIMER.findall(code))
+                if n:
+                    print(f"timer {n} {p}")
+PY
+}
+
+# Rule 5 + 7 against the ratchet file: a file not listed has zero; a listed file may shrink,
+# never grow. Prints one line per violation.
+check_ratchet() {
+  local allow="$1"; shift
+  python3 - "$allow" <<PY
+import sys
+allow = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.split("#", 1)[0].strip()
+    if line:
+        kind, n, path = line.split(None, 2)
+        allow[(kind, path)] = int(n)
+for line in """$(scan_ratchet "$@")""".splitlines():
+    kind, n, path = line.split(None, 2)
+    cap = allow.get((kind, path), 0)
+    if int(n) > cap:
+        print(f"{kind} {path}: {n} call site(s), ratchet allows {cap}")
+PY
 }
 
 if [ "${1:-}" = "--self-test" ]; then
@@ -225,6 +299,26 @@ RS
   [ "$(retired "$tmp/clean" | wc -l)" = "2" ] || { echo "[FAIL] wait-not-poll: retired-symbol rule must catch both retired calls and skip the comment" >&2; exit 1; }
   printf 'fn t(c: &KernelClient) { let _ = c.recv(Wait::Timeout(Duration::from_millis(5))); }\n' > "$tmp/clean/src/timeout.rs"
   [ "$(scan_timeouts "$tmp/clean" | grep -c 'src/timeout.rs$')" = "1" ] || { echo "[FAIL] wait-not-poll: timeout scanner missed the fixture" >&2; exit 1; }
+  printf 'fn e(r: Result<(), nexus_ipc::IpcError>) { if let Err(nexus_ipc::IpcError::Timeout) = r {} }\nuse nexus_ipc::budget::route_with_nonce;\n' > "$tmp/clean/src/retired6.rs"
+  [ "$(retired "$tmp/clean" | grep -c 'retired6.rs')" = "2" ] || { echo "[FAIL] wait-not-poll: rule 6 must catch IpcError::Timeout and nexus_ipc::budget" >&2; exit 1; }
+  rm "$tmp/clean/src/retired6.rs"
+  mkdir -p "$tmp/ratchet/svc/src" "$tmp/ratchet/userspace/nexus-ipc/src"
+  cat > "$tmp/ratchet/svc/src/lib.rs" <<'RS'
+pub fn yield_() -> SysResult<()> { Ok(()) }
+fn spin() { let _ = nexus_abi::yield_(); let _ = yield_(); }
+// a comment naming yield_() is history, not a call
+fn tick() { let t = NotifyTimer::bind(pair); let p = NotifyTimer::bind_with_interval(pair, 5); }
+#[cfg(test)]
+mod tests { fn t() { std::thread::yield_now(); } }
+RS
+  printf 'fn home() { let t = NotifyTimer::bind(pair); }\n' > "$tmp/ratchet/userspace/nexus-ipc/src/timer.rs"
+  got=$(cd "$tmp/ratchet" && scan_ratchet svc userspace | sort | tr '\n' ';')
+  [ "$got" = "timer 2 svc/src/lib.rs;yield 2 svc/src/lib.rs;" ] || {
+    echo "[FAIL] wait-not-poll: ratchet scanner expected 2 yields + 2 timers in svc only, got: $got" >&2; exit 1; }
+  printf 'yield 1 svc/src/lib.rs\ntimer 2 svc/src/lib.rs\n' > "$tmp/ratchet/allow"
+  got=$(cd "$tmp/ratchet" && check_ratchet allow svc userspace)
+  [ "$got" = "yield svc/src/lib.rs: 2 call site(s), ratchet allows 1" ] || {
+    echo "[FAIL] wait-not-poll: ratchet must refuse a file above its count and pass one at it, got: $got" >&2; exit 1; }
   cat > "$tmp/clean/src/deadline.rs" <<'RS'
 fn bounded(slot: u32) -> bool {
     let deadline = nexus_abi::nsec().unwrap_or(0).saturating_add(2_000_000_000);
@@ -245,7 +339,7 @@ RS
   got=$(scan_deadlines "$tmp/clean")
   [ "$(printf '%s\n' "$got" | grep -c 'deadline.rs:3 ipc_recv_v1 deadline=deadline$')" = "1" ] && [ "$(printf '%s\n' "$got" | grep -c .)" = "1" ] || {
     echo "[FAIL] wait-not-poll: deadline scanner expected exactly the bounded recv, got: $got" >&2; exit 1; }
-  echo "[ok]   wait-not-poll: scanner self-test passed (2 poll shapes caught, drain + test module skipped, retired spin + pairing symbols caught, timeout form caught, raw deadline caught, waited forms clean)"
+  echo "[ok]   wait-not-poll: scanner self-test passed (2 poll shapes caught, drain + test module skipped, retired spin + pairing symbols caught, timeout form caught, raw deadline caught, waited forms clean, rule 6 symbols caught, yield/timer ratchet counted and enforced)"
   exit 0
 fi
 
@@ -253,7 +347,7 @@ fi
 
 hits=$(retired "${ROOTS[@]}")
 if [ -n "$hits" ]; then
-  echo "[FAIL] wait-not-poll: a retired spin helper is back (the ONE wait is nexus_ipc::budget):" >&2
+  echo "[FAIL] wait-not-poll: a retired spin helper is back (a wait is an event: nexus_ipc::exchange, a waitset, the wait on a word):" >&2
   echo "$hits" >&2
   exit 1
 fi
@@ -277,5 +371,12 @@ if [ -n "$d_hits" ]; then
   echo "$d_hits" >&2
   exit 1
 fi
-echo "[PASS] wait-not-poll: no retired spin helper, zero poll-against-clock functions, zero clock-bound wait forms, zero raw IPC deadlines"
+r_hits=$(check_ratchet config/wait-not-poll-ratchet.txt "${ROOTS[@]}" source/libs)
+if [ -n "$r_hits" ]; then
+  echo "[FAIL] wait-not-poll: a yield or a self-bound timer above the ratchet (config/wait-not-poll-ratchet.txt — may shrink, never grow; TASK-0370 P0):" >&2
+  echo "$r_hits" >&2
+  echo "       A service sleeps until a frame, a notify or a declared deadline (nexus_ipc::service_loop); a halt parks (nexus_abi::futex::park_forever); a driver waits on its interrupt plus its watchdog." >&2
+  exit 1
+fi
+echo "[PASS] wait-not-poll: no retired spin helper, zero poll-against-clock functions, zero clock-bound wait forms, zero raw IPC deadlines, yields and self-bound timers within the ratchet"
 exit 0

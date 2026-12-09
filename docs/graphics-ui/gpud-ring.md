@@ -5,7 +5,7 @@ role: reference
 subsystem: ui
 sources: [source/drivers/gpud/src/backend/virtqueue.rs, source/drivers/gpud/src/backend/virtqueue, source/drivers/gpud/src/backend/transport.rs, source/drivers/gpud/src/gl_scanout.rs, source/drivers/gpud/src/virgl.rs, source/drivers/gpud/src/markers.rs]
 contracts: [ADR-0032, ADR-0033, RFC-0063]
-verified: 2026-11-18
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -65,7 +65,9 @@ gpud: chain G4 scanout ok (frame presented)
 gpud: chain G3c batch complete (drained)               GPUD_CHAIN_BATCH_OK
 ```
 
-`gpud: gpu irq wake` (once) proves the IRQ is the completion source. `gpud: chain G3c batch FAIL (drain timeout)` names a drain that hit the watchdog.
+`gpud: gpu irq bound` comes from the probe, before the first command (TASK-0370 P0); a device
+without its line ends gpud with `gpud: FAIL gpu irq not bound, exiting` — there is no poll
+fallback. `gpud: gpu irq wake` (once) proves the IRQ is the completion source. `gpud: chain G3c batch FAIL (drain timeout)` names a drain that hit the watchdog.
 
 ## Pacing outside presents
 

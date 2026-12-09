@@ -15,7 +15,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 
 use core::fmt;
-use nexus_abi::{cap_close, debug_putc, nsec, service_id_from_name, yield_};
+use nexus_abi::{cap_close, debug_putc, nsec, service_id_from_name};
 use nexus_ipc::{KernelServer, Wait};
 
 use crate::journal::{Journal, RecordId, TimestampNsec};
@@ -205,7 +205,7 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
                 // already sent — spill I/O never delays an emitter's ack).
                 spill.tick();
             }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
+            Err(nexus_ipc::IpcError::WouldBlock) => {
                 // TASK-0049C: one spill step between requests (work owed, nothing queued).
                 spill.tick();
             }
@@ -215,9 +215,8 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
                     emit_line("logd: transient ipc error (continuing)");
                 }
                 match verdict {
-                    nexus_ipc::resilience::BreakerVerdict::Continue => {
-                        let _ = yield_();
-                    }
+                    // The next blocking receive parks again (TASK-0370 P0: no yield).
+                    nexus_ipc::resilience::BreakerVerdict::Continue => {}
                     nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
                         emit_line("logd: endpoint defect (consecutive error limit)");
                         return Err(ServerError::Unsupported);

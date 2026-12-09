@@ -3,10 +3,12 @@
 
 //! CONTEXT: The zero-copy read data plane (RFC-0072 Phase 3, RFC-0040 VMO
 //! transfer). Bulk file bytes above [`INLINE_IO_MAX`] move as a VMO handle
-//! instead of streaming through IPC frames: the client creates a VMO, CAP_MOVEs
-//! it to vfsd with an [`OP_READ_VMO`] request, and the provider fills it —
-//! writing the payload FIRST and the header LAST (release ordering), so a
-//! client that sees the magic sees complete data. Inline reads/writes above the
+//! instead of streaming through IPC frames: the client creates a VMO, ARMS it at
+//! vfsd (`fileops::OP_ARM_VMO`, the VMO is the moved cap) and then asks with an
+//! [`OP_READ_VMO`] request that moves its reply cap. The provider fills the VMO —
+//! payload FIRST, header LAST — and only then ANSWERS with the header bytes
+//! (TASK-0370 P0, RFC-0093 §7 "shared-memory handshakes answer"): the client
+//! waits for the answer, nobody polls a header. Inline reads/writes above the
 //! cap are `E2BIG`, never a silent slow path.
 //!
 //! The header itself is NOT declared here any more. It is the one payload-VMO
@@ -36,7 +38,10 @@ pub use nexus_wire::payload_vmo::{
 };
 
 /// Frame opcode for a VMO-splice read (byte 0 of the request). Sits between
-/// `OP_READDIR = 6` and `OP_MKDIR = 8` in the shared opcode space.
+/// `OP_READDIR = 6` and `OP_MKDIR = 8` in the shared opcode space. The VMO is the
+/// one this sender armed last (`fileops::OP_ARM_VMO`); the request moves the reply
+/// cap and is answered with the [`SPLICE_HEADER_LEN`] header bytes after the fill
+/// (an error header when nothing is armed).
 pub const OP_READ_VMO: u8 = 7;
 
 /// Bytes at or below this move inline in the IPC payload; above it the data

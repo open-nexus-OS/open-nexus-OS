@@ -151,6 +151,15 @@ deterministic pacing (the timer's *fixed* cap-deadline drives it via the working
 - Fold IPC recv/send deadlines + timer caps into one earliest-deadline source; idle =
   **WFI to the earliest deadline**, woken by the timer/device IRQ; retire the
   degenerate-spin. Makes every timed wait deterministic + low-power, not just timer caps.
+- **Amendment 2026-12-09 (TASK-0370 P0) — the earliest deadline lives in the service loop.**
+  Userspace folds its deadlines in-process: `nexus_ipc::service_loop` holds a service's declared
+  deadline sources (kind, slack, `next`) and arms ONE one-shot timer at the earliest
+  `next + slack`; a fire runs every source already due. Periodic userspace timers disappear
+  (`bind_with_interval` is on the gate's ratchet until its last users — netstackd, ingressd —
+  are rebuilt in TASK-0375). The kernel's `deadline_ns` argument stays (the futex needs it for
+  `std`); whether `waitset_wait` keeps one is decided by W1's reactor measurement. Userspace
+  passes the literal 0 (wait gate rule 4). The service loop's waitset form uses ≤ 16 members
+  (§1), checked when the loop is instantiated.
 
 ## Constraints / invariants (hard)
 

@@ -428,7 +428,6 @@ fn self_verify(container: &[u8]) -> Result<(), updates::component_set::RejectRea
         updates::trust::BAKED_PUBLISHERS,
         0,
         &mut NullSink,
-        &mut || {},
     )
     .map(|_| ())
 }

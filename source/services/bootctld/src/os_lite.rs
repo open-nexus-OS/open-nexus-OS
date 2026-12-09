@@ -29,7 +29,7 @@ use alloc::boxed::Box;
 
 use core::fmt;
 
-use nexus_abi::yield_;
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::{KernelServer, Server as _, Wait};
 use statefs::client::StatefsClient;
 
@@ -134,54 +134,46 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     // ONE attach (TASK-0324 P7-d): the statefsd exchange waits for its answer or statefsd's
     // death — no clock, no retry cadence. Init's boot-attempt handshake queues meanwhile (the
     // wait chain is acyclic: statefsd/policyd never wait on bootctld).
-    let mut authority: Option<Authority> = crate::attach_os::try_attach();
+    let authority: Option<Authority> = crate::attach_os::try_attach();
     match authority.as_ref() {
         Some(loaded) => crate::attach_os::announce_target(&loaded.boot),
         None => emit("bootctld: record unavailable (defaults)"),
     }
 
-    let mut breaker = nexus_ipc::resilience::CircuitBreaker::new(64, 3);
-    loop {
-        // TASK-0053: mutating ops may carry an inline 136-byte .nxra token
-        // after the arg byte ([B,T,1,op,arg,token…] = 141 bytes).
-        let mut inbuf = [0u8; 192];
-        match server.recv_request_with_meta_into(Wait::Blocking, &mut inbuf) {
-            Ok((n, sender, reply)) => {
-                breaker.on_success();
-                let frame = &inbuf[..n];
-                let mut rsp = [0u8; crate::reply::RSP_LEN];
-                let len = handle_frame(
-                    authority.as_mut(),
-                    Gates { sid_updated, sid_init_lite, sid_init, sid_selftest, quorum_sids },
-                    sender,
-                    frame,
-                    &mut rsp,
-                );
-                if let Some(reply) = reply {
-                    if reply.reply_and_close(&rsp[..len]).is_err() {
-                        emit("bootctld: reply send fail");
-                    }
-                } else if server.send(&rsp[..len], Wait::NonBlocking).is_err() {
-                    emit("bootctld: rsp send fail (dropping)");
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {}
-            Err(_) => {
-                let (should_log, verdict) = breaker.on_error();
-                if should_log {
-                    emit("bootctld: transient ipc error (continuing)");
-                }
-                match verdict {
-                    nexus_ipc::resilience::BreakerVerdict::Continue => {
-                        let _ = yield_();
-                    }
-                    nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
-                        emit("bootctld: endpoint defect (consecutive error limit)");
-                        return Err(ServerError::Unsupported);
-                    }
-                }
-            }
+    let gates = Gates { sid_updated, sid_init_lite, sid_init, sid_selftest, quorum_sids };
+    let mut state = State { server, authority, gates };
+    ServiceLoop::new("bootctld", slots, on_request).run(&mut state)
+}
+
+/// TASK-0053: mutating ops may carry an inline 136-byte .nxra token after the arg byte
+/// ([B,T,1,op,arg,token…] = 141 bytes); a longer frame is cut here, as the receive did.
+const REQUEST_MAX: usize = 192;
+
+/// What the loop's request handler works on.
+struct State {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+    authority: Option<Authority>,
+    gates: Gates,
+}
+
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let frame = &request.frame[..request.frame.len().min(REQUEST_MAX)];
+    let mut rsp = [0u8; crate::reply::RSP_LEN];
+    let len = handle_frame(
+        state.authority.as_mut(),
+        state.gates,
+        request.sender_service_id,
+        frame,
+        &mut rsp,
+    );
+    // The answer leaves at once (never parked): its failure is named here.
+    if let Some(reply) = responder.take_cap() {
+        if reply.reply_and_close(&rsp[..len]).is_err() {
+            emit("bootctld: reply send fail");
         }
+    } else if state.server.send(&rsp[..len], Wait::NonBlocking).is_err() {
+        emit("bootctld: rsp send fail (dropping)");
     }
 }
 

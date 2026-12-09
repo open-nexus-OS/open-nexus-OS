@@ -26,8 +26,6 @@
 pub mod hello_elf;
 pub use hello_elf::{EXIT0_MANIFEST_NXB, HELLO_ELF, HELLO_MANIFEST_NXB, HELLO_MANIFEST_TOML};
 
-use core::hint::spin_loop;
-
 /// Bootstrap message delivered to the child task after [`nexus_abi::spawn`]
 /// succeeds.
 #[repr(C)]
@@ -50,17 +48,11 @@ pub extern "C" fn hello_child_entry(bootstrap: *const BootstrapMsg) -> ! {
     let _ = read_bootstrap_once(bootstrap);
     log_line("child: hello-elf");
 
+    #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+    nexus_abi::futex::park_forever();
+    #[cfg(not(all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
     loop {
-        #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
-        {
-            if nexus_abi::yield_().is_err() {
-                spin_loop();
-            }
-        }
-        #[cfg(not(all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
-        {
-            spin_loop();
-        }
+        core::hint::spin_loop();
     }
 }
 

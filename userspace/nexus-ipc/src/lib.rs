@@ -68,8 +68,9 @@ impl Wait {
 pub enum IpcError {
     /// Operation could not progress without blocking.
     WouldBlock,
-    /// The caller exceeded the requested timeout.
-    Timeout,
+    /// The route names a target that died; ask again once its supervisor restarted it
+    /// (a dead target is a fact, not a clock — TASK-0370 P0).
+    Stale,
     /// The opposite endpoint disconnected.
     Disconnected,
     /// The kernel could not allocate required resources (e.g. receiver cap table full).
@@ -84,7 +85,7 @@ impl fmt::Display for IpcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WouldBlock => write!(f, "operation would block"),
-            Self::Timeout => write!(f, "operation timed out"),
+            Self::Stale => write!(f, "route target is stale"),
             Self::Disconnected => write!(f, "peer disconnected"),
             Self::NoSpace => write!(f, "ipc ran out of resources"),
             Self::Kernel(err) => write!(f, "kernel rejected ipc request: {err:?}"),
@@ -127,14 +128,13 @@ pub trait Server {
 /// (a message moves one cap, so a VMO op is ARM + op).
 pub mod armed_vmo;
 pub mod audit;
-/// Deadline-bounded waits (transitional, TASK-0324 P7: shrinking to zero — request/reply
-/// goes through `exchange`, which has no clock) and the fleet route ask.
-pub mod budget;
 /// The ONE request/reply exchange: no timeout — the reply or the peer's death ends the wait.
 pub mod exchange;
 /// Which reply inbox a thread's exchange is answered on (the decision; `exchange` applies it).
 #[cfg(any(test, all(nexus_env = "os", feature = "os-lite")))]
 mod reply_rule;
+/// The fleet route ask over init's control channel (routing v1 + nonce).
+pub mod route;
 
 /// Kernel timers on declared notify endpoints + waitsets (TASK-0054C P2-b): pacing and device
 /// watchdogs without a receive deadline.
@@ -159,6 +159,10 @@ pub mod socd;
 /// Typed circuit breaker for server recv loops (SMP robustness): #[must_use]
 /// verdict so die-on-error loops cannot be written silently.
 pub mod resilience;
+
+/// The ONE loop a service runs (TASK-0370 P0): declared request endpoint, notify endpoints and
+/// deadline sources; it sleeps until a frame, a notify or its earliest declared deadline.
+pub mod service_loop;
 
 /// The reply-channel type every [`exchange`] call takes, re-exported so a caller of the ONE
 /// request/reply API needs only this crate (TASK-0054C P2-c).

@@ -1404,9 +1404,6 @@ phase = "bringup"
 [marker."SELFTEST: samgrd register send nospace"]
 phase = "bringup"
 
-[marker."SELFTEST: samgrd register send timeout"]
-phase = "bringup"
-
 [marker."SELFTEST: samgrd register send unsupported"]
 phase = "bringup"
 
@@ -1503,9 +1500,6 @@ phase = "bringup"
 phase = "bringup"
 
 [marker."SELFTEST: statefs send other"]
-phase = "bringup"
-
-[marker."SELFTEST: statefs send timeout"]
 phase = "bringup"
 
 [marker."SELFTEST: statefs send unsupported"]

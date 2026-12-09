@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services/samgrd, userspace/samgr, source/init/nexus-init/src/route_table.rs, source/init/nexus-init/src/bootstrap/route_builder.rs, source/libs/nexus-wire/src/routing.rs]
 contracts: [ADR-0017, ADR-0057, RFC-0005, RFC-0093]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

@@ -38,6 +38,8 @@ mod cap_hygiene_tests;
 
 pub mod affinity;
 pub mod ready_table;
+/// Owed route replies (TASK-0370 P0): bounded, in ask order per channel — host-tested.
+pub mod reply_outbox;
 /// RFC-0112: what a server's respawn re-pins in its clients, and the handles its own legs are
 /// pinned from — read from the declarations, host-tested.
 pub mod respawn_plan;

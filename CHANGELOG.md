@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-09 (every service waits on events: one service loop, no yield — TASK-0370 P0)
+
+- **One service loop** (`nexus_ipc::service_loop`): a service declares its request endpoint,
+  notify endpoints and deadline sources (kind, slack, `next`); one waitset and one one-shot
+  timer at the earliest deadline, a fire runs everything due. A client's error never ends a
+  service; a disconnected or defective endpoint ends it with a line and `exit`. 16 services run
+  on it (samgrd, clipboardd, socd, packagefsd, rngd, sessiond, screencapd, timed, vfsd,
+  bootctld, keystored, statefsd, updated, bundlemgrd, metricsd; abilitymgr with its freeze
+  deadline). `IpcError::Timeout` is gone (`Stale` names a dead route target), `nexus_ipc::budget`
+  is `route` + `exchange::send_blocking`.
+- **Nothing yields any more outside the network stack, the bus and the selftest observers**: a
+  halt parks on a word nobody wakes (`futex::park_forever`); gpud binds its completion
+  interrupt before the first command and refuses to run without it; init owes a route reply in
+  a bounded outbox and sends it when the client's queue is writable; timed answers
+  `OP_SLEEP_UNTIL` from a deadline; vfsd answers a splice read after the fill (the client arms
+  its VMO and waits, nobody polls a header); metricsd's retention writes are best-effort or
+  blocking by class, the retry counts are gone; retry loops in the announce, policy eval,
+  crash report and statefs busy paths are single waits.
+- **Wait gate rules 5–8**: yields and hand-bound timers are held at
+  `config/wait-not-poll-ratchet.txt` (may shrink, never grow); `IpcError::Timeout` and
+  `nexus_ipc::budget` are retired symbols. blkd's trace timer is a re-armed one-shot.
+
 ### Changed - 2026-12-09 (the crates the old pin held back are current — TASK-0374 P2)
 
 - **One generation of the crypto crates**: sha2 0.11, ed25519-dalek 3, curve25519-dalek 5.1,

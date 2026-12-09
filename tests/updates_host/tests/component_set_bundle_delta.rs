@@ -73,8 +73,7 @@ fn run_delta(set: &[u8], active: VecDev) -> (Result<(), RejectReason>, VecDev, V
         set: SetSink::new(assembler, Box::new(move || Some(base_active.clone()))),
         boot_component: false,
     };
-    let outcome =
-        verify_and_apply(set, &Ed25519Verifier, &trust(), 0, &mut sink, &mut || {}).map(|_| ());
+    let outcome = verify_and_apply(set, &Ed25519Verifier, &trust(), 0, &mut sink).map(|_| ());
     let assembler = sink.set.into_assembler().expect("assembler back after the set");
     let log = assembler.events().log.clone();
     (outcome, assembler.into_inactive(), log)

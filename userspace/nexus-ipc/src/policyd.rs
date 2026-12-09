@@ -249,7 +249,7 @@ pub struct PolicySlots {
 /// [`check_cap_on`] / [`abi_eval_on`]; `None` = routing failed.
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 pub fn resolve_policy_slots() -> Option<PolicySlots> {
-    use crate::budget::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
+    use crate::route::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
     let route = |name: &[u8]| match route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
@@ -264,7 +264,7 @@ pub fn resolve_policy_slots() -> Option<PolicySlots> {
 /// [`CapDecision::Unreachable`] on any routing/IPC failure. OS-only.
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 pub fn check_cap_delegated(subject_id: u64, cap: &[u8]) -> CapDecision {
-    use crate::budget::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
+    use crate::route::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
 
     let route = |name: &[u8]| match route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),

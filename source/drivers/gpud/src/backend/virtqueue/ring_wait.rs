@@ -30,9 +30,9 @@ use nexus_ipc::timer::{NotifyTimer, Waitset};
 /// exit, so a stale fire can never pass for the next wait's bound.
 pub(crate) struct GpuWatchdog {
     timer: RefCell<NotifyTimer>,
-    /// `[irq_ep, watchdog]` once an IRQ line is bound (`attach_irq`); `None` = the poll
-    /// fallback (one yield per turn, the watchdog still bounds it) — also the state during
-    /// device bring-up, before the IRQ is bound.
+    /// `[irq_ep, watchdog]` once the IRQ line is bound (`attach_irq`, in the probe before the
+    /// first command); `None` only when the waitset could not be built — then the watchdog
+    /// alone is waited on (TASK-0370 P0: no poll fallback).
     waitset: RefCell<Option<Waitset>>,
 }
 
@@ -42,7 +42,8 @@ pub(crate) enum IrqWake {
     Irq,
     /// The watchdog fired: the bound is spent.
     Watchdog,
-    /// No IRQ line — one yield elapsed; the caller re-checks the ring.
+    /// A spurious wake (the watchdog member's EOF latch, a failed wait); the caller re-checks
+    /// the ring.
     Polled,
 }
 
@@ -63,7 +64,9 @@ impl GpuWatchdog {
     }
 
     /// Arms the bound at `deadline_ns` (a no-op while that deadline already stands) and waits
-    /// for the IRQ or the watchdog; without an IRQ line, one yield.
+    /// for the IRQ or the watchdog. gpud refuses to run without the IRQ line (service.rs); a
+    /// waitset that could not be built leaves the watchdog alone to wait on — the full bound,
+    /// then the degraded recovery, never a spin (TASK-0370 P0).
     fn wait_until(&self, deadline_ns: u64) -> IrqWake {
         self.timer.borrow_mut().arm_at(deadline_ns);
         match self.waitset.borrow().as_ref() {
@@ -80,14 +83,10 @@ impl GpuWatchdog {
                 }
                 Err(_) => IrqWake::Polled,
             },
-            None => {
-                let _ = nexus_abi::yield_();
-                if self.timer.borrow_mut().drain() {
-                    IrqWake::Watchdog
-                } else {
-                    IrqWake::Polled
-                }
-            }
+            None => match self.timer.borrow_mut().wait_fired() {
+                Ok(()) => IrqWake::Watchdog,
+                Err(_) => IrqWake::Polled,
+            },
         }
     }
 
@@ -100,7 +99,7 @@ impl CtrlQueue {
     /// Bind this queue to a GPU ring-buffer IRQ so the completion wait can BLOCK
     /// on the interrupt instead of busy-polling. `irq_ep` is the endpoint cap slot
     /// the kernel routes the PLIC source to (set via `irq_bind`); `irq_num` is that
-    /// source. Both 0 keeps the legacy spin+yield path.
+    /// source.
     pub(crate) fn set_gpu_irq(&mut self, irq_num: u32, irq_ep: u32) {
         self.irq_num = irq_num;
         self.irq_ep = irq_ep;

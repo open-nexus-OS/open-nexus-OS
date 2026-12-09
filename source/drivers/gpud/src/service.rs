@@ -11,7 +11,7 @@
 //! API_STABILITY: Unstable
 //! RFC: docs/rfcs/RFC-0059-ui-v5a-animation-nexusgfx-sdk-gpu-driver-contract.md
 
-use nexus_abi::{debug_println, mmio_map_auto, nsec, yield_, AbiError};
+use nexus_abi::{debug_println, mmio_map_auto, nsec, AbiError};
 use nexus_display_proto::PRESENT_HEADER_LEN;
 use nexus_ipc::{KernelServer, Server as _, Wait};
 
@@ -168,24 +168,6 @@ pub fn service_main_loop() -> Result<(), nexus_abi::AbiError> {
         let _ = debug_println("gpud: bootstrap scanout skipped");
     }
 
-    // Reactive GPU completion: route the device's ring-buffer IRQ to our idle
-    // control-reply endpoint so command waits BLOCK on the interrupt instead of
-    // busy-polling the used-ring (an interrupt-driven driver port). Bound after
-    // the bootstrap scanout so early init keeps the simple spin path; best-effort —
-    // a denied bind leaves the queues on spin+yield (never a hang). The shared
-    // virtio-gpu IRQ covers both the control and cursor queues.
-    #[cfg(all(feature = "os-lite", target_os = "none"))]
-    let gpu_irq_reactive = {
-        // The line the granted capability carries (RFC-0098 C3); 0 = none.
-        let irq = nexus_abi::device_irq(GPU_MMIO_CAP_SLOT);
-        let bound = irq != 0 && backend.bind_gpu_irq(irq, GPU_IRQ_NOTIFY_SLOT);
-        if bound {
-            let _ = debug_println("gpud: gpu irq bound");
-        } else {
-            let _ = debug_println("gpud: gpu irq bind skipped (spin fallback)");
-        }
-        bound
-    };
     let server = bind_server()?;
     // TASK-0324 P7-d: the splash/build-up frame clock is gpud's OWN one-shot timer on a
     // declared notify endpoint (a synthetic vblank — the device has none), a waitset member
@@ -217,11 +199,7 @@ pub fn service_main_loop() -> Result<(), nexus_abi::AbiError> {
     // the folded bind marker above is invisible in a quiet boot, and a silently
     // unbound IRQ means every deferred completion costs the full 500ms net.
     #[cfg(all(feature = "os-lite", target_os = "none"))]
-    let _ = debug_println(if gpu_irq_reactive {
-        "gpud: completion wait reactive (irq)"
-    } else {
-        "gpud: completion wait spin fallback (irq unbound)"
-    });
+    let _ = debug_println("gpud: completion wait reactive (irq)");
     backend.scan.timed = clock.timer.is_some() && clock.waitset.is_some();
     service_requests(server, &mut backend, clock, None)
 }
@@ -566,7 +544,7 @@ fn service_requests(
                     crate::surface_serve::retired(ctx, &mut surfaces, seq);
                 }
             }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
+            Err(nexus_ipc::IpcError::WouldBlock) => {
                 // Frame due (the frame clock fired, windowd idle): the display self-presents
                 // (the reveal gate re-evaluates the instant the desktop is ready; the spin demo).
                 // Once nothing paces, the clock stays disarmed (a purely reactive wait).
@@ -578,8 +556,11 @@ fn service_requests(
             }
             Err(nexus_ipc::IpcError::Kernel(nexus_abi::IpcError::NoSuchEndpoint))
             | Err(nexus_ipc::IpcError::Kernel(nexus_abi::IpcError::PermissionDenied)) => {
-                // Route disappeared — yield and wait for re-registration.
-                let _ = yield_();
+                // gpud's own server endpoint is gone: nothing re-registers it while gpud waits,
+                // so the service ends and its supervisor decides (TASK-0370 P0, RFC-0112) —
+                // never a yield loop on a dead endpoint.
+                let _ = debug_println("gpud: server endpoint defect, exiting");
+                return Err(nexus_abi::AbiError::InvalidArgument);
             }
             Err(_) => return Err(nexus_abi::AbiError::InvalidArgument),
         }

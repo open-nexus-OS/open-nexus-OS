@@ -21,7 +21,6 @@
 //! ERROR CONDITIONS:
 //!   - IpcError::Disconnected: Channel disconnected
 //!   - IpcError::WouldBlock: Operation would block in non-blocking mode
-//!   - IpcError::Timeout: Operation timed out
 //!
 //! DEPENDENCIES:
 //!   - std::sync::mpsc: Channel-based communication

@@ -21,8 +21,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use nexus_abi::nsec;
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
-use nexus_ipc::{KernelServer, Wait};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::service_loop::{self, Responder, ServiceLoop};
+use nexus_ipc::KernelServer;
 use nexus_metrics::{
     decode_request, encode_status_response, DecodeError, Request, OP_COUNTER_INC, OP_GAUGE_SET,
     OP_HIST_OBSERVE, OP_PING, OP_SPAN_END, OP_SPAN_START, STATUS_INVALID_ARGS, STATUS_NOT_FOUND,
@@ -41,6 +42,7 @@ pub type MetricsResult<T> = Result<T, MetricsError>;
 // metricsd's capability slots are declared by the topology and pinned there by init
 // (TASK-0324 P4f-4).
 use nexus_service_topology::slots::metricsd as declared;
+use nexus_service_topology::SlotPair;
 
 /// Errors surfaced by the metricsd os-lite backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,74 +78,80 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> MetricsResult<()> {
     let _ = nexus_service_entry::ready("metricsd: ready");
 
     let limits = load_runtime_limits();
-    let mut registry = Registry::new_with_limits(limits);
-    let mut limiter = RateLimiter::new_with_limits(limits);
-    let mut retention = RetentionSink::new(limits);
-    let mut reject_invalid_args_emitted = false;
-    let mut reject_over_limit_emitted = false;
-    let mut reject_rate_limited_emitted = false;
-    let mut saw_drop_capless = false;
-    let mut fallback_now = 0u64;
+    let mut state = State {
+        registry: Registry::new_with_limits(limits),
+        limiter: RateLimiter::new_with_limits(limits),
+        retention: RetentionSink::new(limits),
+        reject_invalid_args_emitted: false,
+        reject_over_limit_emitted: false,
+        reject_rate_limited_emitted: false,
+        saw_drop_capless: false,
+        fallback_now: 0,
+    };
 
     nexus_abi::service_verdict_flush("metricsd");
-    kernel_memory::record(&mut registry);
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut pending = nexus_ipc::PendingReply::new(); // answer + next request in ONE trap (P5c)
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, sender_service_id, reply)) => {
-                let frame = &recv_frame[..frame_len];
-                let now = match nsec() {
-                    Ok(v) => v,
-                    Err(_) => {
-                        fallback_now = fallback_now.saturating_add(1);
-                        fallback_now
-                    }
-                };
-                let (rsp, reject_status) = handle_frame(
-                    &mut registry,
-                    &mut limiter,
-                    &mut retention,
-                    sender_service_id,
-                    now,
-                    frame,
-                );
-                if let Some(status) = reject_status {
-                    match status {
-                        STATUS_INVALID_ARGS if !reject_invalid_args_emitted => {
-                            emit_line("metricsd: reject invalid_args");
-                            reject_invalid_args_emitted = true;
-                        }
-                        STATUS_OVER_LIMIT if !reject_over_limit_emitted => {
-                            emit_line("metricsd: reject over_limit");
-                            reject_over_limit_emitted = true;
-                        }
-                        STATUS_RATE_LIMITED if !reject_rate_limited_emitted => {
-                            emit_line("metricsd: reject rate_limited");
-                            reject_rate_limited_emitted = true;
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(reply) = reply {
-                    pending.park(reply, &rsp);
-                } else if !saw_drop_capless {
-                    // No moved cap: the update is recorded above and the response is dropped
-                    // (TASK-0054C P2-e, the rule logd adopted in P2-c). This was a BLOCKING send
-                    // on metricsd's own response endpoint, which nothing in the tree reads —
-                    // bundlemgrd's fire-and-forget counters are the only cap-less senders and
-                    // they never look at an answer. The acks piled up in that 8-deep queue and
-                    // the next one would have blocked metricsd for good: the 0049B wedge class,
-                    // armed and waiting in the metrics sink.
-                    emit_line("metricsd: drop reply (no cap moved)");
-                    saw_drop_capless = true;
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {}
-            Err(_) => return Err(MetricsError::Ipc),
+    kernel_memory::record(&mut state.registry);
+    // The loop serves the routed (or declared fallback) pair; no answer is cap-less.
+    let (recv_slot, send_slot) = server.slots();
+    ServiceLoop::new("metricsd", SlotPair::new(send_slot, recv_slot), on_request).run(&mut state)
+}
+
+/// What the loop's request handler works on.
+struct State {
+    registry: Registry,
+    limiter: RateLimiter,
+    retention: RetentionSink,
+    reject_invalid_args_emitted: bool,
+    reject_over_limit_emitted: bool,
+    reject_rate_limited_emitted: bool,
+    saw_drop_capless: bool,
+    fallback_now: u64,
+}
+
+fn on_request(
+    state: &mut State,
+    request: &service_loop::Request<'_>,
+    responder: &mut Responder<'_>,
+) {
+    let now = match nsec() {
+        Ok(v) => v,
+        Err(_) => {
+            state.fallback_now = state.fallback_now.saturating_add(1);
+            state.fallback_now
         }
+    };
+    let (rsp, reject_status) = handle_frame(
+        &mut state.registry,
+        &mut state.limiter,
+        &mut state.retention,
+        request.sender_service_id,
+        now,
+        request.frame,
+    );
+    match reject_status {
+        Some(STATUS_INVALID_ARGS) if !state.reject_invalid_args_emitted => {
+            emit_line("metricsd: reject invalid_args");
+            state.reject_invalid_args_emitted = true;
+        }
+        Some(STATUS_OVER_LIMIT) if !state.reject_over_limit_emitted => {
+            emit_line("metricsd: reject over_limit");
+            state.reject_over_limit_emitted = true;
+        }
+        Some(STATUS_RATE_LIMITED) if !state.reject_rate_limited_emitted => {
+            emit_line("metricsd: reject rate_limited");
+            state.reject_rate_limited_emitted = true;
+        }
+        _ => {}
+    }
+    if !responder.reply(&rsp) && !state.saw_drop_capless {
+        // No moved cap: the update is recorded above and the response is dropped
+        // (TASK-0054C P2-e, the rule logd adopted in P2-c). This was a BLOCKING send on
+        // metricsd's own response endpoint, which nothing in the tree reads — bundlemgrd's
+        // fire-and-forget counters are the only cap-less senders and they never look at an
+        // answer. The acks piled up in that 8-deep queue and the next one would have blocked
+        // metricsd for good: the 0049B wedge class, armed and waiting in the metrics sink.
+        emit_line("metricsd: drop reply (no cap moved)");
+        state.saw_drop_capless = true;
     }
 }
 
@@ -302,7 +310,7 @@ fn route_metricsd_blocking() -> Option<KernelServer> {
 }
 
 fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match budget::route_with_nonce(name, NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

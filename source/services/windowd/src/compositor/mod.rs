@@ -473,7 +473,6 @@ pub fn service_main_loop() -> Result<(), &'static str> {
                     );
                 }
                 Err(IpcError::WouldBlock)
-                | Err(IpcError::Timeout)
                 | Err(IpcError::Disconnected)
                 | Err(IpcError::Kernel(nexus_abi::IpcError::NoSuchEndpoint)) => break,
                 Err(_) => {}

@@ -81,13 +81,25 @@ impl VirtioGpuBackend {
         Ok(())
     }
 
+    /// Binds the device's completion IRQ to gpud's declared notify endpoint BEFORE the first
+    /// command: every ring wait is the interrupt plus the watchdog from the start, and a device
+    /// without its line is refused — the driver ends with a line and its supervisor decides,
+    /// never a spin over the used ring (TASK-0370 P0).
+    pub(crate) fn bind_completion_irq(&mut self) -> Result<(), GpuDriverError> {
+        let irq = nexus_abi::device_irq(self.device);
+        if irq == 0 || !self.bind_gpu_irq(irq, nexus_service_topology::CTRL_SLOTS.recv) {
+            let _ = nexus_abi::debug_println("gpud: FAIL gpu irq not bound, exiting");
+            return Err(GpuDriverError::Unsupported);
+        }
+        let _ = nexus_abi::debug_println("gpud: gpu irq bound");
+        Ok(())
+    }
+
     /// Bind this GPU's virtio-mmio completion IRQ (PLIC source) to `irq_ep` so the
     /// command-completion wait can BLOCK on the interrupt instead of busy-polling
     /// the used-ring. Wires both the control and cursor queues — they share the one
-    /// device IRQ. Best-effort: on a denied/failed bind the queues keep `irq_ep = 0`
-    /// and the legacy spin+yield wait stays in force, so a wrong IRQ never hangs a
-    /// present, it only forgoes the reactive wake. Returns true when bound.
-    pub(crate) fn bind_gpu_irq(&mut self, irq_num: u32, irq_ep: u32) -> bool {
+    /// device IRQ. Returns true when bound; gpud does not run without it (TASK-0370 P0).
+    fn bind_gpu_irq(&mut self, irq_num: u32, irq_ep: u32) -> bool {
         if nexus_abi::irq_bind(irq_num, irq_ep).is_err() {
             return false;
         }

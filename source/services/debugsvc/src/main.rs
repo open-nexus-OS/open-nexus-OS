@@ -20,20 +20,16 @@ extern crate alloc;
 mod os {
     use core::convert::Infallible;
 
-    use nexus_abi::{debug_putc, yield_};
+    use nexus_abi::debug_putc;
     use nexus_service_entry::{declare_entry, os::ServiceResult};
 
     declare_entry!(debug_main);
 
-    #[allow(unreachable_code)]
     fn debug_main() -> ServiceResult<Infallible> {
         write_line("debugsvc: start");
-        loop {
-            write_line("debugsvc: alive");
-            let _ = yield_();
-        }
-        #[allow(unreachable_code)]
-        Ok(())
+        write_line("debugsvc: alive");
+        // Nothing to serve yet: parked, never a print-and-yield loop (TASK-0370 P0).
+        nexus_abi::futex::park_forever()
     }
 
     fn write_line(s: &str) {

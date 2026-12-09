@@ -25,8 +25,8 @@ use crate::crash_fields::{
     append_field, append_field_i32, append_field_u32, append_field_u64, push_i32_dec, push_u32_dec,
 };
 use nexus_abi::{
-    nsec, service_id_from_name, wait_nohang_with_reason, wait_with_reason, yield_, DebugLine,
-    ExitReason, Pid,
+    nsec, service_id_from_name, wait_nohang_with_reason, wait_with_reason, DebugLine, ExitReason,
+    Pid,
 };
 use nexus_ipc::{KernelServer, Server as _, Wait};
 use nexus_metrics::{DeterministicIdSource, SpanId};
@@ -245,6 +245,10 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
                                                                        // TASK-0333 6a: one waitset over the server and child-death endpoints (RFC-0081's wait).
     let mut reaper = Reaper::arm();
     let wait = if reaper.is_some() { Wait::NonBlocking } else { Wait::Blocking };
+    let mut recv_errs = nexus_ipc::resilience::CircuitBreaker::new(
+        nexus_ipc::service_loop::DEFECT_LIMIT,
+        nexus_ipc::service_loop::ERROR_LINES_MAX,
+    );
     loop {
         if let Some(r) = reaper.as_ref() {
             r.wait();
@@ -255,6 +259,7 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
         }
         match server.recv_request_with_meta_into(wait, &mut recv_frame) {
             Ok((n, sender_service_id, _reply)) => {
+                recv_errs.on_success();
                 // RFC-0081: reap children that exited since the last request so a spawn first
                 // reclaims their AS — the app-launch ALLOC-FAIL fix. Non-blocking, bounded.
                 reap_and_report(&mut state, &mut reaper);
@@ -265,13 +270,17 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
                 let rsp = handle_frame(&mut state, sender_service_id, &recv_frame[..n]);
                 let _ = server.send(rsp.as_slice(), Wait::Blocking);
             }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                if reaper.is_none() {
-                    let _ = yield_();
+            // The waitset woke for the death endpoint, not a request: back to the wait.
+            Err(nexus_ipc::IpcError::WouldBlock) => {}
+            // TASK-0370 P0: a failed receive returns to the wait; a defective or disconnected
+            // server endpoint ends execd with a line (its supervisor decides), never a spin.
+            Err(err) => {
+                if let nexus_ipc::service_loop::ErrorStep::Exit(cause) =
+                    nexus_ipc::service_loop::on_receive_error(&mut recv_errs, err)
+                {
+                    emit_line("execd: server endpoint defect, exiting");
+                    nexus_abi::exit(cause.code());
                 }
-            }
-            Err(_) => {
-                let _ = yield_();
             }
         }
     }
@@ -425,14 +434,9 @@ impl State {
             });
         }
         // Append directly to logd (independent of the global sink) so the crash-report selftest can query it.
-        let mut ok = false;
-        for _ in 0..8 {
-            if append_crash_to_logd(pid, code, name, build_id, dump_path, reason).is_ok() {
-                ok = true;
-                break;
-            }
-            let _ = yield_();
-        }
+        // One blocking send: queue space or logd's death ends it — a retry changes neither
+        // (TASK-0370 P0).
+        let ok = append_crash_to_logd(pid, code, name, build_id, dump_path, reason).is_ok();
         if !ok {
             emit_line("execd: crash logd append fail");
         } else {
@@ -503,8 +507,7 @@ fn append_crash_to_logd(
     // selftest proves persistence by QUERYING logd for the crash record.
     let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, frame.len() as u32);
 
-    nexus_ipc::budget::raw::send_blocking(LOGD_SEND_SLOT, &hdr, &frame).map_err(|e| match e {
-        nexus_ipc::IpcError::Timeout => emit_line("execd: crash logd send timeout"),
+    nexus_ipc::exchange::send_blocking(LOGD_SEND_SLOT, &hdr, &frame).map_err(|e| match e {
         nexus_ipc::IpcError::Kernel(inner) => {
             DebugLine::new()
                 .put(b"execd: crash logd send kernel=")
@@ -1089,8 +1092,8 @@ fn rsp(op: u8, status: u8, pid: u32) -> [u8; 9] {
 /// windowd/abilitymgr route through. `None` on any routing failure (policyd
 /// deny, timeout, exhausted nonce budget); the caller then skips that route.
 pub(crate) fn route_ctrl(name: &[u8]) -> Option<(u32, u32)> {
-    use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
-    match budget::route_with_nonce(name, NonceMismatchBudget::new(64)) {
+    use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
+    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

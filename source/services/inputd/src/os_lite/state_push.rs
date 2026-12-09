@@ -52,9 +52,7 @@ impl LiveRouteRuntime {
                     self.windowd_push_ok_emitted = true;
                 }
             }
-            Err(nexus_ipc::IpcError::WouldBlock)
-            | Err(nexus_ipc::IpcError::Timeout)
-            | Err(nexus_ipc::IpcError::NoSpace) => {
+            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::NoSpace) => {
                 if self.push_fail_count < 40 {
                     self.push_fail_count += 1;
                     let _ = debug_println(&format!(

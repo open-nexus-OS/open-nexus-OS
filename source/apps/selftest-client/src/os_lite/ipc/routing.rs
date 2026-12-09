@@ -3,7 +3,7 @@
 
 //! CONTEXT: The harness's ONE route ask (`route_with_retry`): a client for a route the
 //! topology declares for the selftest, obtained from init's responder through the fleet
-//! helper `nexus_ipc::budget::route_with_nonce` and CHECKED against the declaration
+//! helper `nexus_ipc::route::route_with_nonce` and CHECKED against the declaration
 //! (TASK-0324 P4f-5). Since P7 it is one WAITED ask, not a 64-round poll: routing v2 parks
 //! the ask in init until the target is ready (RFC-0093 §1), and the private
 //! `routing_v1_get` copy of the exchange (NONBLOCK + `yield_()` against a 500 ms clock) is
@@ -14,7 +14,7 @@
 //! TEST_COVERAGE: QEMU marker ladder via `just test-os` (`SELFTEST: ipc routing <svc> ok`).
 //! ADR: docs/adr/0027-selftest-client-two-axis-architecture.md
 
-use nexus_ipc::budget::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::KernelClient;
 use nexus_service_topology::{route_matches, route_slots, ServiceId};
 

@@ -19,7 +19,7 @@ use nexus_ipc::KernelClient;
 use statefs::client::StatefsClient;
 
 use super::{declared, emit_line};
-use crate::statefs_io::{put_with_retries, statefs_delete_nonblocking};
+use crate::statefs_io::{put, statefs_delete_nonblocking, Delivery};
 use crate::{RetentionEngine, RetentionEventKind, RuntimeLimits};
 
 /// Writers whose retention is verified and announced one by one (`retention wal verified
@@ -27,7 +27,6 @@ use crate::{RetentionEngine, RetentionEventKind, RuntimeLimits};
 const MAX_VERIFIED_WRITERS: usize = 16;
 
 pub(super) struct RetentionSink {
-    limits: RuntimeLimits,
     engine: RetentionEngine,
     client: Option<KernelClient>,
     proof_client: Option<StatefsClient>,
@@ -62,7 +61,6 @@ impl RetentionSink {
             emit_line("metricsd: retention statefs unavailable");
         }
         Self {
-            limits,
             engine: RetentionEngine::new(limits),
             client,
             proof_client,
@@ -89,12 +87,12 @@ impl RetentionSink {
         let Some(client) = self.client.as_ref() else {
             return;
         };
-        let retries = match kind {
-            RetentionEventKind::Metric => self.limits.retention_best_effort_retries,
-            RetentionEventKind::Span => self.limits.retention_critical_retries,
+        let delivery = match kind {
+            RetentionEventKind::Metric => Delivery::BestEffort,
+            RetentionEventKind::Span => Delivery::Critical,
         };
         let key = format!("/state/observability/metricsd/wal/seg_{}", update.wal_slot);
-        let wal_ok = put_with_retries(client, key.as_str(), &update.wal_bytes, retries);
+        let wal_ok = put(client, key.as_str(), &update.wal_bytes, delivery);
         if !wal_ok {
             return;
         }
@@ -129,12 +127,7 @@ impl RetentionSink {
         if let Some(rollup_10s) = update.rollup_10s.as_ref() {
             let key =
                 format!("/state/observability/metricsd/rollup/10s/w_{}", rollup_10s.window_id);
-            let _ = put_with_retries(
-                client,
-                key.as_str(),
-                &rollup_10s.bytes,
-                self.limits.retention_best_effort_retries,
-            );
+            let _ = put(client, key.as_str(), &rollup_10s.bytes, Delivery::BestEffort);
             if !self.rollup_10s_proof_emitted {
                 self.rollup_10s_proof_emitted = true;
                 nexus_log::info("metricsd", |line| {
@@ -149,12 +142,7 @@ impl RetentionSink {
         if let Some(rollup_60s) = update.rollup_60s.as_ref() {
             let key =
                 format!("/state/observability/metricsd/rollup/60s/w_{}", rollup_60s.window_id);
-            let _ = put_with_retries(
-                client,
-                key.as_str(),
-                &rollup_60s.bytes,
-                self.limits.retention_critical_retries,
-            );
+            let _ = put(client, key.as_str(), &rollup_60s.bytes, Delivery::Critical);
             if !self.rollup_60s_proof_emitted {
                 self.rollup_60s_proof_emitted = true;
                 nexus_log::info("metricsd", |line| {

@@ -157,7 +157,7 @@ pub fn service_main_loop() -> SettingsdResult<()> {
                         }
                     }
                 }
-                Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => break,
+                Err(nexus_ipc::IpcError::WouldBlock) => break,
                 Err(nexus_ipc::IpcError::Disconnected) => {
                     return Err(SettingsdError::Ipc("disconnected"))
                 }

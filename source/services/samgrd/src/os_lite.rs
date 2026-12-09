@@ -17,7 +17,8 @@ use alloc::vec::Vec;
 
 use core::fmt;
 
-use nexus_abi::{debug_putc, yield_};
+use nexus_abi::debug_putc;
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::{KernelServer, Server as _, Wait};
 
 /// Result alias surfaced by the lite SAMgr backend.
@@ -75,15 +76,36 @@ const STATUS_OK: u8 = 0;
 const STATUS_NOT_FOUND: u8 = 1;
 const STATUS_MALFORMED: u8 = 2;
 const STATUS_UNSUPPORTED: u8 = 3;
-/// Minimal samgrd bring-up service loop.
 
+/// What the loop's request handler works on.
+struct State {
+    /// The declared server pair: a request that moved no reply capability is answered on its
+    /// SEND half (the bring-up form).
+    server: KernelServer,
+    /// Registrations, scoped to the kernel-derived sender service identity.
+    registry: BTreeMap<(u64, Vec<u8>), (u32, u32)>,
+    logged_capmove: bool,
+    logged_register: bool,
+    logged_any: bool,
+}
+
+impl State {
+    /// Answers on the moved reply capability if there is one, else on the server's SEND half.
+    fn answer(&self, responder: &mut Responder<'_>, rsp: &[u8]) {
+        if !responder.reply(rsp) && self.server.send(rsp, Wait::Blocking).is_err() {
+            emit_line("samgrd: send fail");
+        }
+    }
+}
+
+/// Minimal samgrd bring-up service: the registry behind `nexus_ipc::service_loop` (request
+/// endpoint only — the blocking one-trap form). Never returns: a disconnected or defective
+/// endpoint ends the process in the loop, with a line; transient errors continue there and
+/// only a consecutive-error run marks the endpoint defect (TASK-0288, fleet-collapse lesson).
 pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     notifier.notify();
     let _ = nexus_service_entry::ready("samgrd: ready");
     nexus_abi::service_verdict_flush("samgrd");
-    // TASK-0288 sweep: transient errors continue; only a consecutive-error
-    // run marks our own endpoint defect (fleet-collapse lesson).
-    let mut breaker = nexus_ipc::resilience::CircuitBreaker::new(64, 3);
     emit_line("samgrd: mode os-lite");
     // The declared server pair (TASK-0324 P4), pinned before this task runs. No route ask at
     // start-up (P7-b): an ask has no clock and init may be blocked in a synchronous exchange
@@ -106,201 +128,146 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     //
     // This keeps the selftests honest (register/lookup roundtrip) while preventing one service
     // from registering entries that another service will observe.
-    let mut registry: BTreeMap<(u64, Vec<u8>), (u32, u32)> = BTreeMap::new();
-    let mut logged_capmove = false;
-    let mut logged_register = false;
-    let mut logged_any = false;
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g/P5b). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    // TASK-0054C P5b-2: the answer to the PREVIOUS request rides out with the wait for the next
-    // one. A served request used to cost three kernel entries — `send_on_cap`, `cap_close`, then
-    // the receive; `reply_recv` does all three. Deferring the reply to the loop top costs the
-    // client nothing: every arm below `continue`s straight here. A cap-less request leaves this
-    // empty, which keeps P2-c's rule intact — only senders that moved a capability are answered.
-    let mut pending = nexus_ipc::PendingReply::new();
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((hdr, frame_len, sid, mut reply)) => {
-                let frame = &recv_frame[..frame_len];
-                // The moved reply capability IS what the header's CAP_MOVE flag used to say
-                // (TASK-0054C P5b); it is parked and sent by the next `reply_recv` (P5b-2).
-                let has_reply_cap = reply.is_some();
-                breaker.on_success();
-                let sender_service_id = sid as u64;
-                if !logged_any {
-                    emit_line("samgrd: rx");
-                    logged_any = true;
-                }
-                if has_reply_cap && !logged_capmove {
-                    emit_line("samgrd: capmove seen");
-                    logged_capmove = true;
-                }
-                if !logged_register
-                    && frame.len() >= 4
-                    && frame[0] == MAGIC0
-                    && frame[1] == MAGIC1
-                    && frame[2] == VERSION
-                    && frame[3] == OP_REGISTER
-                {
-                    emit_line("samgrd: register seen");
-                    logged_register = true;
-                }
-                // TASK-0006: core service wiring proof (structured log via nexus-log -> logd).
-                // Probe is request-driven to avoid dependency on startup ordering.
-                if frame.len() >= 4
-                    && frame[0] == MAGIC0
-                    && frame[1] == MAGIC1
-                    && frame[2] == VERSION
-                    && frame[3] == OP_LOG_PROBE
-                {
-                    let status =
-                        if append_probe_to_logd() { STATUS_OK } else { STATUS_UNSUPPORTED };
-                    let rsp = [MAGIC0, MAGIC1, VERSION, OP_LOG_PROBE | 0x80, status];
-                    if has_reply_cap {
-                        if let Some(c) = reply.take() {
-                            pending.park(c, &rsp);
-                        }
-                    } else {
-                        if server.send(&rsp, Wait::Blocking).is_err() {
-                            emit_line("samgrd: send fail");
-                        }
-                    }
-                    continue;
-                }
-                // Phase-2 scalability: if the client moved a reply cap, we can reply directly on it.
-                if frame.len() >= 4
-                    && frame[0] == MAGIC0
-                    && frame[1] == MAGIC1
-                    && frame[2] == VERSION
-                    && frame[3] == OP_PING_CAP_MOVE
-                {
-                    // Reply on the moved cap slot (allocated into this process as reply_slot).
-                    // Always best-effort and non-blocking for bring-up.
-                    if frame.len() == 12 {
-                        // Optional nonce correlation (RFC-0019 adoption): echo u64 nonce at end.
-                        let mut rsp = [0u8; 12];
-                        rsp[0..4].copy_from_slice(b"PONG");
-                        rsp[4..12].copy_from_slice(&frame[4..12]);
-                        if let Some(c) = reply.take() {
-                            pending.park(c, &rsp);
-                        }
-                    } else {
-                        if let Some(c) = reply.take() {
-                            pending.park(c, b"PONG");
-                        }
-                    }
-                    continue;
-                }
+    let mut state = State {
+        server,
+        registry: BTreeMap::new(),
+        logged_capmove: false,
+        logged_register: false,
+        logged_any: false,
+    };
+    // The loop owns the ONE request buffer and the parked reply (TASK-0054C P5b-2: the answer
+    // to the PREVIOUS request rides out with the wait for the next one, in one trap).
+    ServiceLoop::new("samgrd", slots, on_request).run(&mut state)
+}
 
-                // Sender attribution probe: reply with observed sender pid (hdr.dst).
-                if frame.len() >= 4
-                    && frame[0] == MAGIC0
-                    && frame[1] == MAGIC1
-                    && frame[2] == VERSION
-                    && frame[3] == OP_SENDER_PID
-                    && has_reply_cap
-                {
-                    if frame.len() == 16 {
-                        // Optional nonce correlation: request appends u64 nonce; reply echoes it at end.
-                        let mut rsp = [0u8; 17];
-                        rsp[0] = MAGIC0;
-                        rsp[1] = MAGIC1;
-                        rsp[2] = VERSION;
-                        rsp[3] = OP_SENDER_PID | 0x80;
-                        rsp[4] = STATUS_OK;
-                        rsp[5..9].copy_from_slice(&hdr.dst.to_le_bytes());
-                        rsp[9..17].copy_from_slice(&frame[8..16]);
-                        if let Some(c) = reply.take() {
-                            pending.park(c, &rsp);
-                        }
-                    } else {
-                        let mut rsp = [0u8; 9];
-                        rsp[0] = MAGIC0;
-                        rsp[1] = MAGIC1;
-                        rsp[2] = VERSION;
-                        rsp[3] = OP_SENDER_PID | 0x80;
-                        rsp[4] = STATUS_OK;
-                        rsp[5..9].copy_from_slice(&hdr.dst.to_le_bytes());
-                        if let Some(c) = reply.take() {
-                            pending.park(c, &rsp);
-                        }
-                    }
-                    continue;
-                }
-
-                // Sender service-id attribution probe: reply with kernel-derived sender service id.
-                if frame.len() >= 4
-                    && frame[0] == MAGIC0
-                    && frame[1] == MAGIC1
-                    && frame[2] == VERSION
-                    && frame[3] == OP_SENDER_SERVICE_ID
-                    && has_reply_cap
-                {
-                    if frame.len() == 12 {
-                        // Optional nonce correlation: request appends u64 nonce; reply echoes it at end.
-                        let mut rsp = [0u8; 21];
-                        rsp[0] = MAGIC0;
-                        rsp[1] = MAGIC1;
-                        rsp[2] = VERSION;
-                        rsp[3] = OP_SENDER_SERVICE_ID | 0x80;
-                        rsp[4] = STATUS_OK;
-                        rsp[5..13].copy_from_slice(&sender_service_id.to_le_bytes());
-                        rsp[13..21].copy_from_slice(&frame[4..12]);
-                        if let Some(c) = reply.take() {
-                            pending.park(c, &rsp);
-                        }
-                    } else {
-                        let mut rsp = [0u8; 13];
-                        rsp[0] = MAGIC0;
-                        rsp[1] = MAGIC1;
-                        rsp[2] = VERSION;
-                        rsp[3] = OP_SENDER_SERVICE_ID | 0x80;
-                        rsp[4] = STATUS_OK;
-                        rsp[5..13].copy_from_slice(&sender_service_id.to_le_bytes());
-                        if let Some(c) = reply.take() {
-                            pending.park(c, &rsp);
-                        }
-                    }
-                    continue;
-                }
-
-                let rsp = handle_frame(&mut registry, sender_service_id, frame);
-                // If a reply cap was moved, reply on it and close it.
-                if has_reply_cap {
-                    if let Some(c) = reply.take() {
-                        pending.park(c, &rsp);
-                    }
-                } else {
-                    if server.send(&rsp, Wait::Blocking).is_err() {
-                        emit_line("samgrd: send fail");
-                    }
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                let _ = yield_();
-            }
-            Err(nexus_ipc::IpcError::Disconnected) => {
-                emit_line("samgrd: recv disconnected");
-                return Err(ServerError::Unsupported);
-            }
-            Err(_) => {
-                let (should_log, verdict) = breaker.on_error();
-                if should_log {
-                    emit_line("samgrd: recv error (transient)");
-                }
-                match verdict {
-                    nexus_ipc::resilience::BreakerVerdict::Continue => {
-                        let _ = yield_();
-                    }
-                    nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
-                        emit_line("samgrd: endpoint defect (consecutive error limit)");
-                        return Err(ServerError::Unsupported);
-                    }
-                }
-            }
-        }
+/// One request. A moved reply capability is answered through `responder` (parked, sent with
+/// the next receive); P2-c's rule holds — only senders that moved a capability are answered
+/// there.
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let hdr = request.hdr;
+    let frame = request.frame;
+    // The moved reply capability IS what the header's CAP_MOVE flag used to say
+    // (TASK-0054C P5b).
+    let has_reply_cap = responder.has_cap();
+    let sender_service_id = request.sender_service_id;
+    if !state.logged_any {
+        emit_line("samgrd: rx");
+        state.logged_any = true;
     }
+    if has_reply_cap && !state.logged_capmove {
+        emit_line("samgrd: capmove seen");
+        state.logged_capmove = true;
+    }
+    if !state.logged_register
+        && frame.len() >= 4
+        && frame[0] == MAGIC0
+        && frame[1] == MAGIC1
+        && frame[2] == VERSION
+        && frame[3] == OP_REGISTER
+    {
+        emit_line("samgrd: register seen");
+        state.logged_register = true;
+    }
+    // TASK-0006: core service wiring proof (structured log via nexus-log -> logd).
+    // Probe is request-driven to avoid dependency on startup ordering.
+    if frame.len() >= 4
+        && frame[0] == MAGIC0
+        && frame[1] == MAGIC1
+        && frame[2] == VERSION
+        && frame[3] == OP_LOG_PROBE
+    {
+        let status = if append_probe_to_logd() { STATUS_OK } else { STATUS_UNSUPPORTED };
+        let rsp = [MAGIC0, MAGIC1, VERSION, OP_LOG_PROBE | 0x80, status];
+        state.answer(responder, &rsp);
+        return;
+    }
+    // Phase-2 scalability: if the client moved a reply cap, we can reply directly on it.
+    if frame.len() >= 4
+        && frame[0] == MAGIC0
+        && frame[1] == MAGIC1
+        && frame[2] == VERSION
+        && frame[3] == OP_PING_CAP_MOVE
+    {
+        // Reply on the moved cap slot (allocated into this process as reply_slot).
+        // Always best-effort and non-blocking for bring-up.
+        if frame.len() == 12 {
+            // Optional nonce correlation (RFC-0019 adoption): echo u64 nonce at end.
+            let mut rsp = [0u8; 12];
+            rsp[0..4].copy_from_slice(b"PONG");
+            rsp[4..12].copy_from_slice(&frame[4..12]);
+            let _ = responder.reply(&rsp);
+        } else {
+            let _ = responder.reply(b"PONG");
+        }
+        return;
+    }
+
+    // Sender attribution probe: reply with observed sender pid (hdr.dst).
+    if frame.len() >= 4
+        && frame[0] == MAGIC0
+        && frame[1] == MAGIC1
+        && frame[2] == VERSION
+        && frame[3] == OP_SENDER_PID
+        && has_reply_cap
+    {
+        if frame.len() == 16 {
+            // Optional nonce correlation: request appends u64 nonce; reply echoes it at end.
+            let mut rsp = [0u8; 17];
+            rsp[0] = MAGIC0;
+            rsp[1] = MAGIC1;
+            rsp[2] = VERSION;
+            rsp[3] = OP_SENDER_PID | 0x80;
+            rsp[4] = STATUS_OK;
+            rsp[5..9].copy_from_slice(&hdr.dst.to_le_bytes());
+            rsp[9..17].copy_from_slice(&frame[8..16]);
+            let _ = responder.reply(&rsp);
+        } else {
+            let mut rsp = [0u8; 9];
+            rsp[0] = MAGIC0;
+            rsp[1] = MAGIC1;
+            rsp[2] = VERSION;
+            rsp[3] = OP_SENDER_PID | 0x80;
+            rsp[4] = STATUS_OK;
+            rsp[5..9].copy_from_slice(&hdr.dst.to_le_bytes());
+            let _ = responder.reply(&rsp);
+        }
+        return;
+    }
+
+    // Sender service-id attribution probe: reply with kernel-derived sender service id.
+    if frame.len() >= 4
+        && frame[0] == MAGIC0
+        && frame[1] == MAGIC1
+        && frame[2] == VERSION
+        && frame[3] == OP_SENDER_SERVICE_ID
+        && has_reply_cap
+    {
+        if frame.len() == 12 {
+            // Optional nonce correlation: request appends u64 nonce; reply echoes it at end.
+            let mut rsp = [0u8; 21];
+            rsp[0] = MAGIC0;
+            rsp[1] = MAGIC1;
+            rsp[2] = VERSION;
+            rsp[3] = OP_SENDER_SERVICE_ID | 0x80;
+            rsp[4] = STATUS_OK;
+            rsp[5..13].copy_from_slice(&sender_service_id.to_le_bytes());
+            rsp[13..21].copy_from_slice(&frame[4..12]);
+            let _ = responder.reply(&rsp);
+        } else {
+            let mut rsp = [0u8; 13];
+            rsp[0] = MAGIC0;
+            rsp[1] = MAGIC1;
+            rsp[2] = VERSION;
+            rsp[3] = OP_SENDER_SERVICE_ID | 0x80;
+            rsp[4] = STATUS_OK;
+            rsp[5..13].copy_from_slice(&sender_service_id.to_le_bytes());
+            let _ = responder.reply(&rsp);
+        }
+        return;
+    }
+
+    let rsp = handle_frame(&mut state.registry, sender_service_id, frame);
+    state.answer(responder, &rsp);
 }
 
 fn handle_frame(

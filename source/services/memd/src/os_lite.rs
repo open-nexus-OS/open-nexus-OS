@@ -497,7 +497,7 @@ pub fn service_main_loop() -> Result<()> {
                 }
                 // Drained: the wait below (or, without a waitset, the next blocking receive)
                 // sleeps until the next frame — no yield.
-                Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => break,
+                Err(nexus_ipc::IpcError::WouldBlock) => break,
                 Err(nexus_ipc::IpcError::Disconnected) => return Err("disconnected"),
                 Err(_) => {
                     let (should_log, verdict) = breaker.on_error();

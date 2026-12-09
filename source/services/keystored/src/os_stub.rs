@@ -22,7 +22,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use nexus_abi::yield_;
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::{KernelServer, Server as _, Wait};
 use statefs::StatefsError;
 
@@ -158,7 +158,7 @@ impl DeviceKeyPair {
     }
 }
 
-/// Main service loop; notifies readiness and yields cooperatively.
+/// Main service loop (`nexus_ipc::service_loop`); notifies readiness first.
 pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     // Signal readiness to init as early as possible; init sequences service spawns based on this.
     notifier.notify();
@@ -176,105 +176,78 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     //
     // NOTE: this is not a full policy model; it is a safety floor until policyd-mediated access
     // control is wired for the keystore protocol.
-    let mut store = KeyStore::new();
+    let store = KeyStore::new();
     // Device identity keypair (OS-lite bring-up).
     let mut device_keypair = DeviceKeyPair::new();
     if let Some(bytes) = store.device_key_bytes() {
         device_keypair.load_from_bytes(bytes);
     }
-    let mut logged_capmove = false;
-    let mut logged_capmove_req = false;
-    // ONE request buffer for the service lifetime (a receive allocates nothing),
-    // sized to the declared contract above — the allocating recv helper
-    // would silently cap every request at 512 bytes.
-    let mut recv_buf = alloc::vec![0u8; MAX_REQUEST_FRAME];
-    loop {
-        match server.recv_request_with_meta_into(Wait::Blocking, &mut recv_buf) {
-            Ok((frame_len, sender_service_id, reply)) => {
-                let frame = &recv_buf[..frame_len];
-                if reply.is_some() && !logged_capmove {
-                    emit_line("keystored: capmove seen");
-                    logged_capmove = true;
-                }
-                if !logged_capmove_req {
-                    if frame.len() >= 7
-                        && frame[0] == MAGIC0
-                        && frame[1] == MAGIC1
-                        && frame[2] == VERSION
-                        && frame[3] == OP_GET
-                    {
-                        let key_len = frame[4] as usize;
-                        let val_len = u16::from_le_bytes([frame[5], frame[6]]) as usize;
-                        let total = 7usize.saturating_add(key_len).saturating_add(val_len);
-                        if frame.len() == total {
-                            let key_start = 7;
-                            let key_end = key_start + key_len;
-                            if frame.get(key_start..key_end) == Some(b"capmove.miss") {
-                                emit_line("keystored: capmove req");
-                                logged_capmove_req = true;
-                            }
-                        }
-                    }
-                }
-                let rsp = handle_frame(&mut store, &mut device_keypair, sender_service_id, frame);
-                if let Some(reply) = reply {
-                    let _ = reply.reply_and_close(&rsp);
-                } else {
-                    let _ = server.send(&rsp, Wait::Blocking);
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                let _ = yield_();
-            }
-            Err(nexus_ipc::IpcError::Disconnected) => {
-                emit_line("keystored: recv disconnected");
-                return Err(ServerError::Unsupported("ipc"));
-            }
-            Err(nexus_ipc::IpcError::NoSpace) => {
-                emit_line("keystored: recv nospace");
-                return Err(ServerError::Unsupported("ipc"));
-            }
-            Err(nexus_ipc::IpcError::Unsupported) => {
-                emit_line("keystored: recv unsupported");
-                return Err(ServerError::Unsupported("ipc"));
-            }
-            Err(nexus_ipc::IpcError::Kernel(_)) => {
-                emit_line("keystored: recv kernel");
-                return Err(ServerError::Unsupported("ipc"));
-            }
-            Err(_) => {
-                emit_line("keystored: recv other");
-                return Err(ServerError::Unsupported("ipc"));
-            }
-        }
+    let mut state =
+        State { server, store, device_keypair, logged_capmove: false, logged_capmove_req: false };
+    // The loop's ONE request buffer is the transport cap (`MAX_REQUEST_FRAME` is that cap):
+    // no request is cut.
+    ServiceLoop::new("keystored", nexus_service_topology::slots::keystored::SERVER, on_request)
+        .run(&mut state)
+}
+
+/// What the loop's request handler works on.
+struct State {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+    store: KeyStore,
+    device_keypair: DeviceKeyPair,
+    logged_capmove: bool,
+    logged_capmove_req: bool,
+}
+
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let frame = request.frame;
+    if responder.has_cap() && !state.logged_capmove {
+        emit_line("keystored: capmove seen");
+        state.logged_capmove = true;
+    }
+    if !state.logged_capmove_req && is_capmove_miss_get(frame) {
+        emit_line("keystored: capmove req");
+        state.logged_capmove_req = true;
+    }
+    let rsp =
+        handle_frame(&mut state.store, &mut state.device_keypair, request.sender_service_id, frame);
+    // The answer leaves at once (never parked), as before the loop.
+    if let Some(reply) = responder.take_cap() {
+        let _ = reply.reply_and_close(&rsp);
+    } else {
+        let _ = state.server.send(&rsp, Wait::Blocking);
     }
 }
 
+/// `true` for the selftest's `OP_GET capmove.miss` probe (a well-formed frame only).
+fn is_capmove_miss_get(frame: &[u8]) -> bool {
+    if frame.len() < 7
+        || frame[0] != MAGIC0
+        || frame[1] != MAGIC1
+        || frame[2] != VERSION
+        || frame[3] != OP_GET
+    {
+        return false;
+    }
+    let key_len = frame[4] as usize;
+    let val_len = u16::from_le_bytes([frame[5], frame[6]]) as usize;
+    let total = 7usize.saturating_add(key_len).saturating_add(val_len);
+    frame.len() == total && frame.get(7..7 + key_len) == Some(b"capmove.miss")
+}
+
 fn route_keystored_blocking() -> Option<KernelServer> {
-    // init-lite wires service slots after spawn; avoid crashing if we race that wiring.
-    // Keep this silent (no slot-spam) but bounded.
+    // The declared server pair is pinned before keystored runs (TASK-0324 P4): present, or
+    // init is broken — one look, never a wait against a clock (TASK-0370 P0).
     const RECV_SLOT: u32 = nexus_service_topology::slots::keystored::SERVER.recv;
     const SEND_SLOT: u32 = nexus_service_topology::slots::keystored::SERVER.send;
-    let deadline = match nexus_abi::nsec() {
-        Ok(now) => now.saturating_add(10_000_000_000), // 10s
-        Err(_) => 0,
-    };
-    loop {
-        // `KernelServer::new_with_slots` does not validate capability presence; probe via cap_clone.
-        let recv_ok = nexus_abi::cap_clone(RECV_SLOT).map(|tmp| nexus_abi::cap_close(tmp)).is_ok();
-        let send_ok = nexus_abi::cap_clone(SEND_SLOT).map(|tmp| nexus_abi::cap_close(tmp)).is_ok();
-        if recv_ok && send_ok {
-            return KernelServer::new_with_slots(RECV_SLOT, SEND_SLOT).ok();
-        }
-        if deadline != 0 {
-            if let Ok(now) = nexus_abi::nsec() {
-                if now >= deadline {
-                    return None;
-                }
-            }
-        }
-        let _ = yield_();
+    // `KernelServer::new_with_slots` does not validate capability presence; probe via cap_clone.
+    let recv_ok = nexus_abi::cap_clone(RECV_SLOT).map(nexus_abi::cap_close).is_ok();
+    let send_ok = nexus_abi::cap_clone(SEND_SLOT).map(nexus_abi::cap_close).is_ok();
+    if !(recv_ok && send_ok) {
+        return None;
     }
+    KernelServer::new_with_slots(RECV_SLOT, SEND_SLOT).ok()
 }
 
 const MAGIC0: u8 = b'K';

@@ -135,7 +135,8 @@ impl ResponderClock {
 
 /// Reactive idle for the responder loop: block until a control channel is ready, a child
 /// died (the kernel's EOF latch on its channel) or the supervision one-shot fired — no
-/// deadline (TASK-0324 P8). Without a waitset: a cooperative yield.
+/// deadline (TASK-0324 P8). Without a waitset init cannot wait on anything: a FAIL line and a
+/// park, never a yield loop (TASK-0370 P0) — the boot is visibly broken, not silently spinning.
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 pub(crate) fn responder_idle(waitset: Option<nexus_abi::Cap>) {
     match waitset {
@@ -143,12 +144,14 @@ pub(crate) fn responder_idle(waitset: Option<nexus_abi::Cap>) {
             let _ = nexus_abi::waitset_wait(ws, 0);
         }
         None => {
-            let _ = nexus_abi::yield_();
+            crate::bootstrap::diag::emit_marker_atomic(
+                &[b"init: FAIL responder has no waitset"],
+                None,
+            );
+            nexus_abi::futex::park_forever();
         }
     }
 }
 
 #[cfg(not(all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
-pub(crate) fn responder_idle(_waitset: Option<u32>) {
-    let _ = nexus_abi::yield_();
-}
+pub(crate) fn responder_idle(_waitset: Option<u32>) {}

@@ -14,9 +14,9 @@ use alloc::format;
 
 use core::cell::RefCell;
 
-use nexus_abi::yield_;
 use nexus_driverkit::MmioSet;
 use nexus_fdt::Fdt;
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::timer::NotifyTimer;
 use nexus_ipc::{KernelServer, Server as _, Wait};
 use nexus_service_topology::{slots, SYSCON_MMIO_SLOTS};
@@ -161,61 +161,45 @@ pub fn service_main_loop() -> Result<()> {
     }
     let pause = one_shot.as_ref().map(|p| p as &dyn Pause);
     nexus_abi::service_verdict_flush("socd");
-    let mut breaker = nexus_ipc::resilience::CircuitBreaker::new(64, 3);
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut pending = nexus_ipc::PendingReply::new();
-    let mut out = [0u8; REPLY_MAX];
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, sender_service_id, reply)) => {
-                breaker.on_success();
-                let frame = &recv_frame[..frame_len];
-                // Policy before any register: the kernel-attributed sender, never a
-                // payload string; the capability is the named node's class (RFC-0106's
-                // per-class floor). A malformed frame, or a node of no class, is denied
-                // without a policy trip — a node whose plan touches nothing is answered
-                // `NotNeeded` by the verdict regardless.
-                let access = match required_capability(frame, tree.as_ref()) {
-                    Some(cap) => access_of(sender_service_id, cap),
-                    None => Access::Denied,
-                };
-                let (n, outcome) = verdict::answer(
-                    frame,
-                    access,
-                    tree.as_ref(),
-                    &providers,
-                    &bus,
-                    pause,
-                    &mut out,
-                );
-                if let Some((_, path)) = soc::decode_bring_up_req(frame) {
-                    emit(verdict::bring_up_marker(path, &outcome).as_str());
-                }
-                let rsp = &out[..n];
-                if let Some(reply) = reply {
-                    pending.park(reply, rsp);
-                } else {
-                    let _ = server.send(rsp, Wait::Blocking);
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                let _ = yield_();
-            }
-            Err(nexus_ipc::IpcError::Disconnected) => return Err("disconnected"),
-            Err(_) => {
-                let (should_log, verdict) = breaker.on_error();
-                if should_log {
-                    emit("socd: recv error (transient)");
-                }
-                match verdict {
-                    nexus_ipc::resilience::BreakerVerdict::Continue => {
-                        let _ = yield_();
-                    }
-                    nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
-                        return Err("endpoint defect");
-                    }
-                }
-            }
-        }
+    let mut state = State { server, tree, providers, bus, pause, out: [0u8; REPLY_MAX] };
+    ServiceLoop::new("socd", slots::socd::SERVER, on_request).run(&mut state)
+}
+
+/// What the loop's request handler works on.
+struct State<'t> {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+    tree: Option<Fdt<'t>>,
+    providers: Providers,
+    bus: MmioSet<{ ProviderKind::COUNT }>,
+    pause: Option<&'t dyn Pause>,
+    out: [u8; REPLY_MAX],
+}
+
+fn on_request(state: &mut State<'_>, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let frame = request.frame;
+    // Policy before any register: the kernel-attributed sender, never a payload string; the
+    // capability is the named node's class (RFC-0106's per-class floor). A malformed frame, or
+    // a node of no class, is denied without a policy trip — a node whose plan touches nothing
+    // is answered `NotNeeded` by the verdict regardless.
+    let access = match required_capability(frame, state.tree.as_ref()) {
+        Some(cap) => access_of(request.sender_service_id, cap),
+        None => Access::Denied,
+    };
+    let (n, outcome) = verdict::answer(
+        frame,
+        access,
+        state.tree.as_ref(),
+        &state.providers,
+        &state.bus,
+        state.pause,
+        &mut state.out,
+    );
+    if let Some((_, path)) = soc::decode_bring_up_req(frame) {
+        emit(verdict::bring_up_marker(path, &outcome).as_str());
+    }
+    let rsp = &state.out[..n];
+    if !responder.reply(rsp) {
+        let _ = state.server.send(rsp, Wait::Blocking);
     }
 }

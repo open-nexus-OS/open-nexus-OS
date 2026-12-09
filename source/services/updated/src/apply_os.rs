@@ -46,8 +46,6 @@ pub(crate) const SOURCE_ROOT: &str = "/updates/";
 /// exhausted the kernel VMO arena after four stages, because arena memory
 /// is bump-allocated and a destroyed VMO does not return to the pool.
 const SOURCE_MAX_BYTES: usize = 56 * 1024 * 1024;
-/// Bounded splice-header poll (yield between attempts).
-const SPLICE_POLL_MAX: u32 = 400_000;
 /// Slot geometry (RFC-0089 §5): NXBD at sector 0, image from sector 8.
 pub(crate) const SECTOR: usize = 512;
 pub(crate) const IMAGE_START_SECTOR: u64 = 8;
@@ -111,29 +109,25 @@ pub(crate) fn read_source(path: &str) -> Result<MappedSource, RejectReason> {
             return Err(RejectReason::Io);
         }
     };
-    // The moved cap is the splice VMO — data, not a reply inbox: vfsd writes the payload and
-    // then the header into it, and the header IS the completion (TASK-0054C P2-d).
-    if nexus_ipc::exchange::send_with_cap(send_slot, &frame, clone).is_err() {
+    // ARM the VMO (the moved cap is data), then ask with a call that moves our reply cap: vfsd
+    // fills the VMO payload-first, header-last, and answers with the header — the answer or
+    // vfsd's death ends the wait, nothing polls (TASK-0370 P0).
+    let arm = [nexus_vfs_types::fileops::OP_ARM_VMO];
+    if nexus_ipc::exchange::send_with_cap(send_slot, &arm, clone).is_err() {
         let _ = nexus_abi::cap_close(clone);
         let _ = nexus_abi::vmo_destroy(vmo);
         return Err(RejectReason::Io);
     }
-
-    // Poll the splice header (payload-first, header-last discipline).
     let mut header = [0u8; nexus_vfs_types::SPLICE_HEADER_LEN];
-    let mut attempts = 0u32;
-    let (status, len) = loop {
-        if nexus_abi::vmo_read(vmo, 0, &mut header).is_ok() {
-            if let Some(decoded) = nexus_vfs_types::decode_splice_header(&header) {
-                break decoded;
-            }
-        }
-        attempts += 1;
-        if attempts > SPLICE_POLL_MAX {
-            let _ = nexus_abi::vmo_destroy(vmo);
-            return Err(RejectReason::Io);
-        }
-        let _ = nexus_abi::yield_();
+    let reply = nexus_ipc::SlotPair::new(REPLY_SEND_SLOT, REPLY_RECV_SLOT);
+    let answered = nexus_ipc::exchange::call_into(send_slot, reply, &frame, &mut header);
+    let decoded = match answered {
+        Ok(n) if n == header.len() => nexus_vfs_types::decode_splice_header(&header),
+        _ => None,
+    };
+    let Some((status, len)) = decoded else {
+        let _ = nexus_abi::vmo_destroy(vmo);
+        return Err(RejectReason::Io);
     };
     if status != nexus_vfs_types::CODE_OK || len == 0 {
         let _ = nexus_abi::vmo_destroy(vmo);
@@ -276,7 +270,6 @@ impl ComponentSink for SlotSink {
             hasher.update(&buf[..take]);
             sector += (padded / SECTOR) as u64;
             remaining -= take as u64;
-            let _ = nexus_abi::yield_();
         }
         let mut digest = [0u8; 32];
         digest.copy_from_slice(&hasher.finalize());

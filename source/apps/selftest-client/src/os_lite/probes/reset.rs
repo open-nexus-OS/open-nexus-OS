@@ -22,7 +22,7 @@
 
 extern crate alloc;
 
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::KernelClient;
 use statefs::protocol as proto;
 
@@ -330,7 +330,7 @@ pub(crate) fn bootctl_call_raw(frame: &[u8], op: u8) -> Option<(u8, [u8; 2])> {
 }
 
 fn route_bootctld() -> Option<u32> {
-    match budget::route_with_nonce(b"bootctld", NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(b"bootctld", NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, .. } => Some(send_slot),
         _ => None,
     }

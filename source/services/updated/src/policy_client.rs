@@ -18,7 +18,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 
 use crate::manage_gate::{PolicyAnswer, MANAGE_CAP};
 
@@ -50,7 +50,7 @@ fn cached_send_slot() -> Option<u32> {
     if cached != 0 {
         return Some(cached);
     }
-    match budget::route_with_nonce(b"policyd", NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(b"policyd", NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, .. } => {
             SEND.store(send_slot, Ordering::Relaxed);
             Some(send_slot)

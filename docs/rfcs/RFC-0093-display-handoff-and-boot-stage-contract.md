@@ -412,6 +412,22 @@ closure). `just test-all` runs the lane.
   order of §3 is unchanged.
 - **Every leg is pinned before the task runs**: init's cap-distribution pass precedes the core
   resume, so a service's first exchange at start-up (bootctld's record attach) finds its slots.
+- **Amendment 2026-12-09 (TASK-0370 P0): one service loop, no yield.** A service runs
+  `nexus_ipc::service_loop`: its request endpoint, its notify endpoints and its DEADLINE
+  SOURCES (`DeadlineSource { kind: Protocol | Device | Design | Lifecycle, slack_ns, next, run }`)
+  are declared; with the request endpoint alone the loop is the one-trap `serve_next`, otherwise
+  one waitset (≤ 16 members) with ONE one-shot timer armed at the earliest `next + slack`, and a
+  fire runs every source whose `next` has passed (in-process coalescing, never early). A
+  transient receive error returns to the blocking wait; 64 in a row (an endpoint defect) or a
+  disconnected request endpoint end the service with one line and `exit` — the supervisor
+  decides, a client error never ends it. `IpcError::Timeout` is gone (its one producer, a dead
+  route target, is `IpcError::Stale`); `nexus_ipc::budget` is `nexus_ipc::route` +
+  `exchange::send_blocking`. Nothing calls `yield_`: a halt parks on a word nobody wakes
+  (`nexus_abi::futex::park_forever`), a driver waits on its interrupt plus its watchdog (gpud
+  binds its completion line before the first command and refuses to run without it), a long
+  computation is preempted. `scripts/check-wait-not-poll.sh` rules 5–7 hold yields and
+  self-bound timers at the ratchet `config/wait-not-poll-ratchet.txt` (selftest observers;
+  netstackd, dsoftbusd and their callers until TASK-0375 / TASK-0370 P1).
 
 ### Phases / milestones (contract-level)
 

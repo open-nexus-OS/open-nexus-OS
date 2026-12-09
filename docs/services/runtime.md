@@ -3,9 +3,9 @@ schema: 1
 title: "The runtime of a service: threads, locks, the heap, the pool"
 role: reference
 subsystem: app-platform
-sources: [source/libs/nexus-sync, source/libs/nexus-abi/src/syscall/task.rs, source/libs/nexus-service-entry/src/magazine.rs, source/libs/nexus-service-entry/src/freelist.rs, source/libs/nexus-service-entry/src/scope_owner.rs, source/libs/nexus-service-entry/src/os/global_alloc.rs, source/libs/nexus-service-entry/src/os/frame_arena.rs, source/libs/nexus-workpool/src/pool.rs, userspace/nexus-ipc/src/exchange.rs, userspace/nexus-ipc/src/reply_rule.rs]
+sources: [source/libs/nexus-sync, source/libs/nexus-abi/src/syscall/task.rs, source/libs/nexus-service-entry/src/magazine.rs, source/libs/nexus-service-entry/src/freelist.rs, source/libs/nexus-service-entry/src/scope_owner.rs, source/libs/nexus-service-entry/src/os/global_alloc.rs, source/libs/nexus-service-entry/src/os/frame_arena.rs, source/libs/nexus-workpool/src/pool.rs, userspace/nexus-ipc/src/exchange.rs, userspace/nexus-ipc/src/reply_rule.rs, userspace/nexus-ipc/src/service_loop.rs, userspace/nexus-ipc/src/service_loop/kernel.rs]
 contracts: [RFC-0124, ADR-0105, ADR-0065, ADR-0046]
-verified: 2026-12-08
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -54,6 +54,30 @@ ends. A program does not write `tp`.
 - One algorithm on the device and on the host. Only the sleep differs: the kernel's wait on the
   device, a waiter table over the standard library on the host — the host tests run the
   device's locks.
+
+## The service loop (`nexus_ipc::service_loop`)
+
+A service declares what wakes it and runs one loop that never returns:
+
+```rust
+ServiceLoop::new("clipboardd", slots::clipboardd::SERVER, on_request).run(&mut state)
+```
+
+- **Request endpoint only:** the blocking one-trap form — the answer to one request rides out
+  with the wait for the next (`serve_next`).
+- **Notify endpoints and deadline sources** (`.with_notifies([...])`, `.with_deadlines(timer,
+  [...])`): one waitset (at most 16 members, checked when the loop is built) and ONE one-shot
+  timer. A deadline source names its kind (`Protocol`, `Device`, `Design`, `Lifecycle`), its
+  slack and `next(&state)`; the loop arms the timer at the earliest `next + slack` and a fire
+  runs every source already due — never before its `next`. Requests are answered at once there.
+- **Errors:** a transient receive error goes back to the blocking wait. A disconnected request
+  endpoint or 64 failed receives in a row (an endpoint defect) end the service with one line and
+  `exit`; its supervisor decides. A client's bad request never ends it. A reply capability the
+  handler neither answers nor takes is closed.
+- **No yield anywhere:** a halt parks on a word nobody wakes (`nexus_abi::futex::park_forever`),
+  a long computation is preempted, a driver waits on its interrupt plus its watchdog.
+  `scripts/check-wait-not-poll.sh` holds yields and self-bound timers at the ratchet
+  `config/wait-not-poll-ratchet.txt`.
 
 ## Service calls from more than one thread
 
@@ -115,6 +139,7 @@ One pool per process, a worker per CPU the process may run on
 
 | What | Where |
 |---|---|
+| the service loop: deadlines within slack and never early, coalesced; an endpoint defect ends the service, a client error does not | `cargo test -p nexus-ipc service_loop` (`test_reject_serve_loop_continues_after_endpoint_defect`); `just wait-not-poll` |
 | locks, condition, once, join; no syscall without contention | `cargo test -p nexus-sync`; `SELFTEST: thread lib ok` |
 | a reply inbox per thread; no fallback to the shared one | `cargo test -p nexus-ipc reply_rule` (`test_reject_two_threads_share_a_reply_inbox`, `test_reject_a_thread_that_may_not_mint`); `SELFTEST: thread reply inbox ok` |
 | a block is in exactly one place; double free across threads refused | `cargo test -p nexus-service-entry` (also under miri) |

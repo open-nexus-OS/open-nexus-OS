@@ -319,7 +319,7 @@ impl DisplayServerRuntime {
                         return any;
                     }
                 }
-                Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
+                Err(nexus_ipc::IpcError::WouldBlock) => {
                     return any;
                 }
                 Err(err) => {

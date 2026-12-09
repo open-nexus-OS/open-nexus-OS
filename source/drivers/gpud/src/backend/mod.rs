@@ -449,7 +449,10 @@ impl VirtioGpuBackend {
         #[cfg(not(all(feature = "os-lite", target_os = "none")))]
         let _ = self.mmio_base;
         #[cfg(all(feature = "os-lite", target_os = "none"))]
-        self.probe_os()?;
+        {
+            self.probe_os()?;
+            self.bind_completion_irq()?;
+        }
         self.probed = true;
 
         // Capability proof (virgl self-test cascade or CPU fallback), then the

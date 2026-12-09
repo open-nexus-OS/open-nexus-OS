@@ -52,8 +52,6 @@ pub struct RuntimeLimits {
     pub retention_max_segments: u32,
     pub retention_max_records_per_segment: u32,
     pub retention_rollup_every: u32,
-    pub retention_best_effort_retries: u32,
-    pub retention_critical_retries: u32,
     pub retention_ttl_windows: u32,
     pub retention_gc_batch: u32,
 }
@@ -75,8 +73,6 @@ impl Default for RuntimeLimits {
             retention_max_segments: 8,
             retention_max_records_per_segment: 64,
             retention_rollup_every: 16,
-            retention_best_effort_retries: 1,
-            retention_critical_retries: 2,
             retention_ttl_windows: 12,
             retention_gc_batch: 2,
         }
@@ -129,12 +125,6 @@ impl RuntimeLimits {
                     cfg.retention_max_records_per_segment = value_u64 as u32
                 }
                 ("retention", "rollup_every") => cfg.retention_rollup_every = value_u64 as u32,
-                ("retention", "best_effort_retries") => {
-                    cfg.retention_best_effort_retries = value_u64 as u32
-                }
-                ("retention", "critical_retries") => {
-                    cfg.retention_critical_retries = value_u64 as u32
-                }
                 ("retention", "ttl_windows") => cfg.retention_ttl_windows = value_u64 as u32,
                 ("retention", "gc_batch") => cfg.retention_gc_batch = value_u64 as u32,
                 _ => return Err(ConfigError::UnknownKey),
@@ -158,8 +148,6 @@ impl RuntimeLimits {
             || self.retention_max_segments == 0
             || self.retention_max_records_per_segment == 0
             || self.retention_rollup_every == 0
-            || self.retention_best_effort_retries == 0
-            || self.retention_critical_retries == 0
             || self.retention_ttl_windows == 0
             || self.retention_gc_batch == 0
         {

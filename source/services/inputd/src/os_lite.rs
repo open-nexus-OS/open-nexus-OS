@@ -68,7 +68,7 @@ pub fn service_main_loop() -> Result<(), &'static str> {
         Err(err) => {
             let _ = debug_println(match err {
                 nexus_ipc::IpcError::WouldBlock => "inputd: route probe would-block",
-                nexus_ipc::IpcError::Timeout => "inputd: route probe miss",
+                nexus_ipc::IpcError::Stale => "inputd: route probe miss",
                 nexus_ipc::IpcError::Disconnected => "inputd: route probe disconnected",
                 nexus_ipc::IpcError::NoSpace => "inputd: route probe no-space",
                 nexus_ipc::IpcError::Kernel(_) => "inputd: route probe kernel",
@@ -105,7 +105,7 @@ pub fn service_main_loop() -> Result<(), &'static str> {
         for _ in 0..IPC_BATCH_LIMIT {
             match server.recv_request_with_meta_into(wait, &mut recv_frame) {
                 Ok((n, _s, r)) => serve_request(&mut runtime, &server, &recv_frame[..n], r),
-                Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => break,
+                Err(nexus_ipc::IpcError::WouldBlock) => break,
                 Err(_) => return Err("inputd recv failed"),
             }
             if waitset.is_none() {

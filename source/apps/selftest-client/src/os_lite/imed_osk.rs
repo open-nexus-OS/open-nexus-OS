@@ -15,12 +15,12 @@
 //! TEST_COVERAGE: QEMU marker ladder via `just test-os`.
 //! RFC: docs/rfcs/RFC-0075-ime-v2-text-focus-composition-delivery.md
 
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 
 use super::ipc::routing::route_with_retry;
 
 fn mint_pair() -> Option<(u32, u32)> {
-    match budget::route_with_nonce(b"@mint-pair", NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(b"@mint-pair", NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

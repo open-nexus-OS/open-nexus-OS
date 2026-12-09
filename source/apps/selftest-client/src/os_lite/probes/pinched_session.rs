@@ -13,7 +13,7 @@
 
 use core::cell::Cell;
 
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::{exchange, SlotPair};
 use pinched::protocol as pn;
 
@@ -30,7 +30,7 @@ pub(crate) struct Session {
 
 /// The route to the broker (the ask parks while the service is down).
 pub(crate) fn route() -> Option<u32> {
-    match budget::route_with_nonce(b"pinched", NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(b"pinched", NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, .. } => Some(send_slot),
         _ => None,
     }

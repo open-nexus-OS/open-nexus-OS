@@ -66,7 +66,7 @@ VMO op is two messages:
 | server | `OP_ARM_VMO` | consumed by |
 |---|---|---|
 | bundlemgrd | 12 (`source/libs/nexus-wire/src/bundlemgrd.rs`) | `GET_PAYLOAD`, `GET_BUNDLE_ELF`, `GET_INDEX`, `GET_FILE_VMO` |
-| vfsd | 15 (`userspace/vfs-types/src/fileops.rs`) | `OP_WRITE_VMO` (whole-file write into nxfs) |
+| vfsd | 15 (`userspace/vfs-types/src/fileops.rs`) | `OP_WRITE_VMO` (whole-file write into nxfs), `OP_READ_VMO` (the splice read, answered with the header after the fill — TASK-0370 P0) |
 | blkd | 5 (`userspace/storage/src/blockproto.rs`) | `OP_READ_VMO` (partition range → VMO, ≤ 16 MiB), `OP_RELEASE_VMO` |
 
 ## Consumers

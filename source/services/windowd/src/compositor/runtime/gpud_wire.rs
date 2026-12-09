@@ -14,7 +14,7 @@ use nexus_abi::debug_println;
 pub(super) fn log_gpud_ipc_error(prefix: &str, err: nexus_ipc::IpcError) {
     let label = match err {
         nexus_ipc::IpcError::WouldBlock => "would-block",
-        nexus_ipc::IpcError::Timeout => "timeout",
+        nexus_ipc::IpcError::Stale => "stale",
         nexus_ipc::IpcError::Disconnected => "disconnected",
         nexus_ipc::IpcError::NoSpace => "no-space",
         nexus_ipc::IpcError::Unsupported => "unsupported",

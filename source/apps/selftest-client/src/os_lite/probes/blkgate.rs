@@ -14,7 +14,7 @@
 //! ADR: docs/adr/0044-single-blk-device-gpt-partitions-block-layer.md
 
 use crate::markers::emit_line;
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 
 use nexus_service_topology::slots::selftest_client::REPLY;
 
@@ -32,7 +32,7 @@ const PART_SYSTEM_A: u8 = 5;
 const STATUS_DENIED: u8 = 5;
 
 fn route_blkd() -> Option<u32> {
-    match budget::route_with_nonce(b"blkd", NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(b"blkd", NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, .. } => Some(send_slot),
         _ => None,
     }

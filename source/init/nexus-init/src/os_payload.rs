@@ -72,10 +72,6 @@ mod abi_compat {
 
     pub type SysResult<T> = core::result::Result<T, AbiError>;
 
-    pub fn yield_() -> SysResult<()> {
-        Ok(())
-    }
-
     pub fn exec(_elf: &[u8], _stack_pages: usize, _global_pointer: u64) -> SysResult<u32> {
         Err(AbiError::Unsupported)
     }

@@ -42,14 +42,14 @@ const ROUTE_NONCE_MISMATCH_BUDGET: u32 = 32;
 /// mismatched answer detectable, so the drain — and every guard built on top of it — is
 /// unnecessary.
 fn resolve_route(target: &str) -> Result<(u32, u32)> {
-    use crate::budget::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
+    use crate::route::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
     let name = target.as_bytes();
     if name.is_empty() || name.len() > nexus_abi::routing::MAX_SERVICE_NAME_LEN {
         return Err(IpcError::Unsupported);
     }
     match route_with_nonce(name, NonceMismatchBudget::new(ROUTE_NONCE_MISMATCH_BUDGET)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Ok((send_slot, recv_slot)),
-        RouteRetryOutcome::TargetStale => Err(IpcError::Timeout),
+        RouteRetryOutcome::TargetStale => Err(IpcError::Stale),
         RouteRetryOutcome::NonceMismatchBudgetExceeded | RouteRetryOutcome::Rejected { .. } => {
             Err(IpcError::Unsupported)
         }
@@ -69,7 +69,6 @@ fn wait_flags(wait: Wait) -> u32 {
 fn map_send_err(err: nexus_abi::IpcError, wait: Wait) -> IpcError {
     match err {
         nexus_abi::IpcError::QueueFull if matches!(wait, Wait::NonBlocking) => IpcError::WouldBlock,
-        nexus_abi::IpcError::TimedOut => IpcError::Timeout,
         nexus_abi::IpcError::NoSpace => IpcError::NoSpace,
         // TASK-0333 6a: no RECV capability to the endpoint exists any more — nobody can ever
         // drain it (the sender's mirror of RFC-0079's EOF).
@@ -83,7 +82,6 @@ fn map_recv_err(err: nexus_abi::IpcError, wait: Wait) -> IpcError {
         nexus_abi::IpcError::QueueEmpty if matches!(wait, Wait::NonBlocking) => {
             IpcError::WouldBlock
         }
-        nexus_abi::IpcError::TimedOut => IpcError::Timeout,
         nexus_abi::IpcError::NoSpace => IpcError::NoSpace,
         // RFC-0079: last-sender EOF surfaces as a peer disconnect.
         nexus_abi::IpcError::PeerClosed => IpcError::Disconnected,

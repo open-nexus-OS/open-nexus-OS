@@ -107,7 +107,7 @@ where
         match self.server.recv(Wait::Blocking) {
             Ok(frame) => Ok(Some(frame)),
             Err(IpcError::Disconnected) => Ok(None),
-            Err(IpcError::WouldBlock | IpcError::Timeout) => Ok(None),
+            Err(IpcError::WouldBlock) => Ok(None),
             Err(err) => Err(err),
         }
     }
@@ -139,9 +139,7 @@ impl From<IpcError> for TransportError {
         match value {
             IpcError::Disconnected => Self::Closed,
             IpcError::Unsupported => Self::Unsupported,
-            IpcError::WouldBlock | IpcError::Timeout => {
-                Self::Other("operation timed out".to_string())
-            }
+            IpcError::WouldBlock => Self::Other("operation timed out".to_string()),
             IpcError::NoSpace => Self::Other("ipc ran out of resources".to_string()),
             IpcError::Kernel(err) => Self::Other(format!("kernel error: {err:?}")),
             _ => Self::Other(format!("ipc error: {value:?}")),

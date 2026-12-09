@@ -16,6 +16,7 @@ use alloc::boxed::Box;
 use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::{Client as _, KernelClient, KernelServer, Server as _, Wait};
 
 /// Result type surfaced by the lite bundle manager shim.
@@ -142,158 +143,135 @@ pub fn service_main_loop(notifier: ReadyNotifier, _artifacts: ArtifactStore) -> 
         .map_err(|_| ServerError::Unsupported)?;
     // The logd sink on the declared late-grant leg (ask-free; UART-only until pinned).
     nexus_log::configure_sink_logd(nexus_service_topology::slots::bundlemgrd::LOGD.send);
-    // TASK-0006: core service wiring proof (structured log via nexus-log -> logd).
-    // Emit on first request (not at process start) so init-lite has time to provision logd/@reply routes.
-    let mut probe_emitted = false;
-    let mut logged_capmove = false;
-    // TASK-0321: the system volume attaches + verifies lazily on the first
-    // volume op (the block plane is only live after init's MMIO grant).
-    let mut volume = crate::volume::VolumeState::new();
-    // RFC-0111 §6: the grants of every installed app, owed to the permission authority once the
-    // volume is verified and the policyd leg is live — settled before any answer goes out.
-    let mut grants = crate::grants_publish::Publisher::new();
-    // TASK-0324 P7-d: the VMOs senders armed for their next VMO op.
-    let mut armed = nexus_ipc::armed_vmo::ArmedVmos::new();
     nexus_abi::service_verdict_flush("bundlemgrd");
-    // ONE request buffer: a receive allocates nothing (TASK-0054C P2-g), transport-capped.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut pending = nexus_ipc::PendingReply::new(); // answer + next request in ONE trap (P5c)
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, sender_service_id, mut reply)) => {
-                let frame = &recv_frame[..frame_len];
-                if reply.is_some() && !logged_capmove {
-                    logged_capmove = true;
-                }
-                if !probe_emitted {
-                    probe_emitted = true;
-                    nexus_log::info("bundlemgrd", |line| {
-                        line.text("core service log probe: bundlemgrd");
-                    });
-                }
-                // TASK-0321 (RFC-0089 §12.3): system-volume ops. GET_BUNDLE_IMAGE fills,
-                // seals and hashes the sender's ARMED object (ADR-0080; the moved cap is
-                // the reply cap); QUERY/STATUS answer on the reply path.
-                let vop = nexus_abi::bundlemgrd::decode_request_op(frame);
-                let is_volume_op = matches!(
-                    vop,
-                    Some(nexus_abi::bundlemgrd::OP_QUERY_BUNDLE)
-                        | Some(nexus_abi::bundlemgrd::OP_GET_BUNDLE_IMAGE)
-                        | Some(nexus_abi::bundlemgrd::OP_VOLUME_STATUS)
-                        | Some(nexus_abi::bundlemgrd::OP_GET_INDEX)
-                        | Some(nexus_abi::bundlemgrd::OP_GET_FILE_VMO)
-                        | Some(nexus_abi::bundlemgrd::OP_GET_PAYLOAD)
-                        | Some(nexus_abi::bundlemgrd::OP_LIST_APPS)
-                );
-                if is_volume_op {
-                    // Every volume op attaches the volume (once, sticky) — and the grants debt
-                    // is settled HERE, before the answer: a reader that has our answer can ask
-                    // policyd and find the app published (RFC-0111 §6).
-                    let _ = volume.ensure();
-                    grants.settle(&volume);
-                }
-                if is_volume_op
-                    && !matches!(
-                        vop,
-                        Some(nexus_abi::bundlemgrd::OP_GET_PAYLOAD)
-                            | Some(nexus_abi::bundlemgrd::OP_LIST_APPS)
-                    )
-                {
-                    crate::payload_ops::handle_volume_op(
-                        &mut volume,
-                        &mut armed,
-                        frame,
-                        sender_service_id,
-                        reply,
-                        &server,
-                    );
-                    continue;
-                }
-                // ARM_VMO (TASK-0324 P7-d): the moved cap IS the destination VMO of this
-                // sender's next VMO op. No reply.
-                if vop == Some(nexus_abi::bundlemgrd::OP_ARM_VMO) {
-                    let vmo_slot = reply.take().map(|cap| {
-                        let slot = cap.slot();
-                        core::mem::forget(cap);
-                        slot
-                    });
-                    crate::payload_ops::handle_arm_vmo(&mut armed, sender_service_id, vmo_slot);
-                    continue;
-                }
-                // GET_PAYLOAD (TASK-0080D): into the sender's ARMED VMO; the moved cap is the
-                // reply cap, answered after the header write (P7-d).
-                if vop == Some(nexus_abi::bundlemgrd::OP_GET_PAYLOAD) {
-                    let vmo_slot = armed.take(sender_service_id);
-                    let (status, len) = if is_allowed_sender(sender_service_id) {
-                        crate::payload_ops::handle_get_payload(&mut volume, frame, vmo_slot)
-                    } else {
-                        emit_sender_denied(sender_service_id);
-                        if let Some(slot) = vmo_slot {
-                            let _ = nexus_abi::cap_close(slot);
-                        }
-                        (nexus_abi::status::VfsError::Access.code(), 0)
-                    };
-                    crate::payload_ops::reply_done(
-                        reply.take(),
-                        &server,
-                        nexus_abi::bundlemgrd::OP_GET_PAYLOAD,
-                        status,
-                        len,
-                    );
-                    continue;
-                }
-                // App-host children may read the apps LISTING (public registry data): execd
-                // names hosts `app:<bundle_id>` (RFC-0086) and the gate resolves that name against
-                // THIS registry. Other ops keep the named-sender gate (GET_PAYLOAD + mutations).
-                let is_list_apps = vop == Some(nexus_abi::bundlemgrd::OP_LIST_APPS);
-                let apps: &[AppInfo] = volume.apps();
-                let is_app_list = is_list_apps
-                    && crate::app_sender::is_registered_app_host(
-                        sender_service_id,
-                        apps.iter().map(|a| a.id.as_str()),
-                    );
-                let rsp = if is_app_list || is_allowed_sender(sender_service_id) {
-                    handle_frame_vec(frame, apps)
-                } else {
-                    emit_sender_denied(sender_service_id);
-                    denied_frame_response(frame)
-                };
-                if let Some(reply) = reply {
-                    pending.park(reply, &rsp);
-                } else {
-                    let _ = server.send(&rsp, Wait::Blocking);
-                }
+    let mut state = State {
+        server,
+        // TASK-0006: core service wiring proof (structured log via nexus-log -> logd), on the
+        // first request (not at process start) so init-lite has provisioned logd/@reply.
+        probe_emitted: false,
+        // TASK-0321: the system volume attaches + verifies lazily on the first volume op
+        // (the block plane is only live after init's MMIO grant).
+        volume: crate::volume::VolumeState::new(),
+        // RFC-0111 §6: the grants of every installed app, owed to the permission authority
+        // once the volume is verified and the policyd leg is live — settled before any answer.
+        grants: crate::grants_publish::Publisher::new(),
+        // TASK-0324 P7-d: the VMOs senders armed for their next VMO op.
+        armed: nexus_ipc::armed_vmo::ArmedVmos::new(),
+    };
+    ServiceLoop::new("bundlemgrd", slots, on_request).run(&mut state)
+}
+
+/// What the loop's request handler works on.
+struct State {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+    probe_emitted: bool,
+    volume: crate::volume::VolumeState,
+    grants: crate::grants_publish::Publisher,
+    armed: nexus_ipc::armed_vmo::ArmedVmos,
+}
+
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let State { server, probe_emitted, volume, grants, armed } = state;
+    let (frame, sender_service_id) = (request.frame, request.sender_service_id);
+    if !*probe_emitted {
+        *probe_emitted = true;
+        nexus_log::info("bundlemgrd", |line| {
+            line.text("core service log probe: bundlemgrd");
+        });
+    }
+    // TASK-0321 (RFC-0089 §12.3): system-volume ops. GET_BUNDLE_IMAGE fills, seals and hashes
+    // the sender's ARMED object (ADR-0080; the moved cap is the reply cap); QUERY/STATUS
+    // answer on the reply path.
+    let vop = nexus_abi::bundlemgrd::decode_request_op(frame);
+    let is_volume_op = matches!(
+        vop,
+        Some(nexus_abi::bundlemgrd::OP_QUERY_BUNDLE)
+            | Some(nexus_abi::bundlemgrd::OP_GET_BUNDLE_IMAGE)
+            | Some(nexus_abi::bundlemgrd::OP_VOLUME_STATUS)
+            | Some(nexus_abi::bundlemgrd::OP_GET_INDEX)
+            | Some(nexus_abi::bundlemgrd::OP_GET_FILE_VMO)
+            | Some(nexus_abi::bundlemgrd::OP_GET_PAYLOAD)
+            | Some(nexus_abi::bundlemgrd::OP_LIST_APPS)
+    );
+    if is_volume_op {
+        // Every volume op attaches the volume (once, sticky) — and the grants debt is settled
+        // HERE, before the answer: a reader that has our answer can ask policyd and find the
+        // app published (RFC-0111 §6).
+        let _ = volume.ensure();
+        grants.settle(volume);
+    }
+    if is_volume_op
+        && !matches!(
+            vop,
+            Some(nexus_abi::bundlemgrd::OP_GET_PAYLOAD) | Some(nexus_abi::bundlemgrd::OP_LIST_APPS)
+        )
+    {
+        let reply = responder.take_cap();
+        crate::payload_ops::handle_volume_op(
+            volume,
+            armed,
+            frame,
+            sender_service_id,
+            reply,
+            server,
+        );
+        return;
+    }
+    // ARM_VMO (TASK-0324 P7-d): the moved cap IS the destination VMO of this sender's next
+    // VMO op. No reply.
+    if vop == Some(nexus_abi::bundlemgrd::OP_ARM_VMO) {
+        let vmo_slot = responder.take_cap().map(|cap| {
+            let slot = cap.slot();
+            core::mem::forget(cap);
+            slot
+        });
+        crate::payload_ops::handle_arm_vmo(armed, sender_service_id, vmo_slot);
+        return;
+    }
+    // GET_PAYLOAD (TASK-0080D): into the sender's ARMED VMO; the moved cap is the reply cap,
+    // answered after the header write (P7-d).
+    if vop == Some(nexus_abi::bundlemgrd::OP_GET_PAYLOAD) {
+        let vmo_slot = armed.take(sender_service_id);
+        let (status, len) = if is_allowed_sender(sender_service_id) {
+            crate::payload_ops::handle_get_payload(volume, frame, vmo_slot)
+        } else {
+            emit_sender_denied(sender_service_id);
+            if let Some(slot) = vmo_slot {
+                let _ = nexus_abi::cap_close(slot);
             }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {}
-            Err(nexus_ipc::IpcError::Disconnected) => {
-                emit_line("bundlemgrd: recv disconnected");
-                return Err(ServerError::Unsupported);
-            }
-            Err(nexus_ipc::IpcError::NoSpace) => {
-                emit_line("bundlemgrd: recv nospace");
-                return Err(ServerError::Unsupported);
-            }
-            Err(nexus_ipc::IpcError::Unsupported) => {
-                emit_line("bundlemgrd: recv unsupported");
-                return Err(ServerError::Unsupported);
-            }
-            Err(nexus_ipc::IpcError::Kernel(_)) => {
-                emit_line("bundlemgrd: recv kernel");
-                return Err(ServerError::Unsupported);
-            }
-            Err(_) => {
-                emit_line("bundlemgrd: recv other");
-                return Err(ServerError::Unsupported);
-            }
-        }
+            (nexus_abi::status::VfsError::Access.code(), 0)
+        };
+        let op = nexus_abi::bundlemgrd::OP_GET_PAYLOAD;
+        crate::payload_ops::reply_done(responder.take_cap(), server, op, status, len);
+        return;
+    }
+    // App-host children may read the apps LISTING (public registry data): execd names hosts
+    // `app:<bundle_id>` (RFC-0086) and the gate resolves that name against THIS registry.
+    // Other ops keep the named-sender gate (GET_PAYLOAD + mutations).
+    let is_list_apps = vop == Some(nexus_abi::bundlemgrd::OP_LIST_APPS);
+    let apps: &[AppInfo] = volume.apps();
+    let is_app_list = is_list_apps
+        && crate::app_sender::is_registered_app_host(
+            sender_service_id,
+            apps.iter().map(|a| a.id.as_str()),
+        );
+    let rsp = if is_app_list || is_allowed_sender(sender_service_id) {
+        handle_frame_vec(frame, apps)
+    } else {
+        emit_sender_denied(sender_service_id);
+        denied_frame_response(frame)
+    };
+    if !responder.reply(&rsp) {
+        let _ = server.send(&rsp, Wait::Blocking);
     }
 }
 
 /// The route status of `target` as init's responder reports it — ONE waited ask through
 /// the fleet helper (TASK-0324 P7); the private copy of the nonce exchange that spun
-/// NONBLOCK + `yield_()` against a 2 s clock is deleted.
+/// NONBLOCK and a yield against a 2 s clock is deleted.
 fn route_status(target: &str) -> Option<u8> {
-    use nexus_ipc::budget::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
+    use nexus_ipc::route::{route_with_nonce, NonceMismatchBudget, RouteRetryOutcome};
     match route_with_nonce(target.as_bytes(), NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { .. } => Some(nexus_abi::routing::STATUS_OK),
         RouteRetryOutcome::TargetStale => Some(nexus_abi::routing::STATUS_STALE),

@@ -26,6 +26,7 @@ use core::fmt;
 use core::fmt::Write as _;
 
 use nexus_abi::sessiond as wire;
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::{KernelServer, Server as _, Wait};
 
 use crate::state::SessionState;
@@ -105,73 +106,64 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> SessiondResult<()> {
         }
     }
     nexus_abi::service_verdict_flush("sessiond");
-    let mut rsp = [0u8; 512];
-    // TASK-0324 P7-c: session state is PUSHED. A subscriber (windowd) moves the SEND cap of
-    // its push channel with `OP_WATCH`; we keep it, acknowledge, push the current snapshot
-    // at once and again on every transition. A push that fails (peer gone) drops the watcher.
-    let mut watchers: Vec<u32> = Vec::new();
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut pending = nexus_ipc::PendingReply::new(); // answer + next request in ONE trap (P5c)
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, _sender_service_id, reply)) => {
-                let frame = &recv_frame[..frame_len];
-                if wire::decode_request_op(frame) == Some(wire::OP_WATCH) {
-                    let Some(reply) = reply else {
-                        // A watch without a moved push cap has nothing to be pushed to.
-                        let _ = nexus_abi::debug_println("sessiond: watch without push cap");
-                        continue;
-                    };
-                    let push_slot = reply.slot();
-                    core::mem::forget(reply);
-                    let ack = [
-                        wire::MAGIC0,
-                        wire::MAGIC1,
-                        wire::VERSION,
-                        wire::OP_WATCH | 0x80,
-                        wire::STATUS_OK,
-                    ];
-                    let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, ack.len() as u32);
-                    let _ = nexus_abi::ipc_send_v1(
-                        push_slot,
-                        &hdr,
-                        &ack,
-                        nexus_abi::IPC_SYS_NONBLOCK,
-                        0,
-                    );
-                    let len = encode_state_rsp(&registry, &state, &mut rsp);
-                    // Every watcher hears the snapshot a new one gets: a dead one — the
-                    // compositor a restarted one replaces (RFC-0112) — is dropped here, not at
-                    // the next transition.
-                    watchers.retain(|slot| push_frame(*slot, &rsp[..len]));
-                    if push_frame(push_slot, &rsp[..len]) {
-                        watchers.push(push_slot);
-                    }
-                    continue;
-                }
-                let was_active = state.active_user();
-                let len = handle_request(frame, &registry, &mut state, &mut rsp);
-                let out = &rsp[..len];
-                if let Some(reply) = reply {
-                    pending.park(reply, &out);
-                } else {
-                    let _ = server.send(out, Wait::Blocking);
-                }
-                if state.active_user() != was_active {
-                    let len = encode_state_rsp(&registry, &state, &mut rsp);
-                    watchers.retain(|slot| push_frame(*slot, &rsp[..len]));
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                let _ = nexus_abi::yield_();
-            }
-            Err(nexus_ipc::IpcError::Disconnected) => {
-                return Err(SessiondError::Ipc("disconnected"))
-            }
-            Err(_) => return Err(SessiondError::Ipc("recv")),
+    let mut service = Service {
+        server,
+        registry,
+        state,
+        rsp: [0u8; 512],
+        // TASK-0324 P7-c: session state is PUSHED. A subscriber (windowd) moves the SEND cap
+        // of its push channel with `OP_WATCH`; we keep it, acknowledge, push the current
+        // snapshot at once and again on every transition. A push that fails (peer gone)
+        // drops the watcher.
+        watchers: Vec::new(),
+    };
+    ServiceLoop::new("sessiond", nexus_service_topology::slots::sessiond::SERVER, on_request)
+        .run(&mut service)
+}
+
+/// What the loop's request handler works on.
+struct Service {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+    registry: UserRegistry,
+    state: SessionState,
+    rsp: [u8; 512],
+    watchers: Vec<u32>,
+}
+
+fn on_request(service: &mut Service, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let Service { server, registry, state, rsp, watchers } = service;
+    let frame = request.frame;
+    if wire::decode_request_op(frame) == Some(wire::OP_WATCH) {
+        let Some(reply) = responder.take_cap() else {
+            // A watch without a moved push cap has nothing to be pushed to.
+            let _ = nexus_abi::debug_println("sessiond: watch without push cap");
+            return;
+        };
+        let push_slot = reply.slot();
+        core::mem::forget(reply);
+        let ack =
+            [wire::MAGIC0, wire::MAGIC1, wire::VERSION, wire::OP_WATCH | 0x80, wire::STATUS_OK];
+        let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, ack.len() as u32);
+        let _ = nexus_abi::ipc_send_v1(push_slot, &hdr, &ack, nexus_abi::IPC_SYS_NONBLOCK, 0);
+        let len = encode_state_rsp(registry, state, rsp);
+        // Every watcher hears the snapshot a new one gets: a dead one — the compositor a
+        // restarted one replaces (RFC-0112) — is dropped here, not at the next transition.
+        watchers.retain(|slot| push_frame(*slot, &rsp[..len]));
+        if push_frame(push_slot, &rsp[..len]) {
+            watchers.push(push_slot);
         }
+        return;
+    }
+    let was_active = state.active_user();
+    let len = handle_request(frame, registry, state, rsp);
+    let out = &rsp[..len];
+    if !responder.reply(out) {
+        let _ = server.send(out, Wait::Blocking);
+    }
+    if state.active_user() != was_active {
+        let len = encode_state_rsp(registry, state, rsp);
+        watchers.retain(|slot| push_frame(*slot, &rsp[..len]));
     }
 }
 

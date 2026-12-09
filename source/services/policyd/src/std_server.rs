@@ -109,9 +109,7 @@ impl From<nexus_ipc::IpcError> for TransportError {
         match err {
             nexus_ipc::IpcError::Disconnected => Self::Closed,
             nexus_ipc::IpcError::Unsupported => Self::Unsupported,
-            nexus_ipc::IpcError::WouldBlock | nexus_ipc::IpcError::Timeout => {
-                Self::Other("operation timed out".to_string())
-            }
+            nexus_ipc::IpcError::WouldBlock => Self::Other("operation timed out".to_string()),
             nexus_ipc::IpcError::NoSpace => Self::Other("ipc ran out of resources".to_string()),
             nexus_ipc::IpcError::Kernel(inner) => {
                 Self::Other(format!("kernel ipc error: {inner:?}"))
@@ -161,7 +159,7 @@ where
         match self.server.recv(Wait::Blocking) {
             Ok(frame) => Ok(Some(frame)),
             Err(nexus_ipc::IpcError::Disconnected) => Ok(None),
-            Err(nexus_ipc::IpcError::WouldBlock | nexus_ipc::IpcError::Timeout) => Ok(None),
+            Err(nexus_ipc::IpcError::WouldBlock) => Ok(None),
             Err(err) => Err(err),
         }
     }

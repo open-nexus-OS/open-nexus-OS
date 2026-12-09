@@ -185,8 +185,6 @@ enabled = 1
 max_segments = 2
 max_records_per_segment = 2
 rollup_every = 2
-best_effort_retries = 1
-critical_retries = 3
 ttl_windows = 2
 gc_batch = 1
 ";
@@ -195,7 +193,6 @@ gc_batch = 1
     assert_eq!(limits.rate_max_events_per_window, 3);
     assert_eq!(limits.max_attrs_len, 64);
     assert_eq!(limits.retention_max_segments, 2);
-    assert_eq!(limits.retention_critical_retries, 3);
     assert_eq!(limits.retention_ttl_windows, 2);
 }
 

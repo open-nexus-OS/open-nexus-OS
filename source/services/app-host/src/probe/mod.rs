@@ -10,7 +10,9 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: QEMU markers (`APPHOST: …`)
 
-use nexus_abi::{cap_clone, debug_println, nsec, yield_};
+use nexus_abi::{cap_clone, debug_println, nsec};
+use nexus_ipc::resilience::CircuitBreaker;
+use nexus_ipc::service_loop::{self, ErrorStep};
 
 /// Probe markers must NOT fold: `nexus-service-entry` arms verdict
 /// folding for every process it bootstraps, so `debug_println` swallows
@@ -272,7 +274,7 @@ pub(super) fn run() -> Result<(), &'static str> {
     let mut seq: u32 = 1;
     // Every frame windowd sends fits (RFC-0113: 64 bytes cut long text and candidate pages).
     let mut event_frame = [0u8; nexus_display_proto::surface_text::CLIENT_EVENT_FRAME_MAX];
-    let mut recv_err_marked = false;
+    let mut recv_errs = CircuitBreaker::new(service_loop::DEFECT_LIMIT, 1);
     let mut odd_frame_markers: u32 = 0;
     let mut tap_miss_markers: u32 = 0;
     let mut wheel_rx_markers: u32 = 0;
@@ -331,7 +333,7 @@ pub(super) fn run() -> Result<(), &'static str> {
             };
             match events.recv_into_with_cap(wait, &mut event_frame, true) {
                 Ok((len, cap)) => {
-                    recv_err_marked = false;
+                    recv_errs.on_success();
                     let len = len.min(event_frame.len());
                     // Only a create's answer moves a capability (`boot::create_surface` waits
                     // for it) — and a BACK, kept for the rejoin; any other is closed.
@@ -340,7 +342,7 @@ pub(super) fn run() -> Result<(), &'static str> {
                     }
                     len
                 }
-                Err(nexus_ipc::IpcError::Timeout) | Err(nexus_ipc::IpcError::WouldBlock) => {
+                Err(nexus_ipc::IpcError::WouldBlock) => {
                     // Not an event: the one-shot fired (drained; the kernel disarmed it) — or
                     // a spurious wake, which is nothing. `timer_fired` runs the due deadline(s).
                     // — or the jobs endpoint has a picture's answer (`pictures::woke` reads it).
@@ -375,12 +377,17 @@ pub(super) fn run() -> Result<(), &'static str> {
                     rejoin_due = true;
                     continue;
                 }
-                Err(_) => {
-                    if !recv_err_marked {
-                        recv_err_marked = true;
-                        raw_marker("apphost: FAIL event recv (yield pacing)");
+                // The next blocking receive parks again; a streak without one good frame is an
+                // endpoint defect: the app ends, its supervisor decides (TASK-0370 P0).
+                Err(err) => {
+                    match service_loop::on_receive_error(&mut recv_errs, err) {
+                        ErrorStep::Continue { log: true } => raw_marker("apphost: FAIL event recv"),
+                        ErrorStep::Continue { log: false } => {}
+                        ErrorStep::Exit(cause) => {
+                            raw_marker("apphost: FAIL event endpoint defect, exiting");
+                            nexus_abi::exit(cause.code())
+                        }
                     }
-                    let _ = yield_();
                     continue;
                 }
             }

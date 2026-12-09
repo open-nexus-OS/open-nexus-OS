@@ -148,7 +148,11 @@ pub(crate) const TIMED: ServiceSpec = ServiceSpec {
     announce: false,
     server_slots: slots::timed::SERVER,
     reply_slots: SlotPair::UNDECLARED,
-    extra_slots: &[],
+    extra_slots: &[
+        // TASK-0370 P0: a sleeper is answered when its deadline fires (one kernel one-shot).
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::timed::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::timed::TIMER.send },
+    ],
 };
 
 // Batch 3: their deleted arms printed the iw-gated `init: <svc> slots …`

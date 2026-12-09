@@ -12,9 +12,9 @@ adjust fields when behaviour changes and ensure the ADR reference (`docs/adr/001
   or the `os-lite` feature is disabled.
 - The `os_lite` module is compiled only for `nexus_env="os"` with the
   `os-lite` feature. Start with the cooperative bootstrap stub that emits the
-  UART markers `init: start` and `init: ready` and yields with
-  `nexus_abi::yield_()`. Future stages will extend this backend to spawn core
-  services and distribute capabilities.
+  UART markers `init: start` and `init: ready`. init never yields (TASK-0370 P0):
+  it waits on its responder waitset, and a halt parks on a word nobody wakes
+  (`nexus_abi::futex::park_forever`).
 
 ## Stage 2 (os-lite bootstrap)
 
@@ -25,8 +25,6 @@ adjust fields when behaviour changes and ensure the ADR reference (`docs/adr/001
 - The readiness notifier must emit `init: up <service>` exactly once. These
   markers land before the legacy `init: ready` print and end up bracketed by
   the downstream `packagefsd: ready` and `vfsd: ready` UART markers during boot.
-- After every readiness callback fires, yield back to the scheduler with
-  `nexus_abi::yield_()` so other cooperative tasks can observe progress.
 - Service failures should be logged as `init: fail <service>: ...` without
   aborting init. The long-term plan is to replace the sequential loop with true
   task spawning once lite IPC gains process support.
@@ -43,7 +41,8 @@ adjust fields when behaviour changes and ensure the ADR reference (`docs/adr/001
   rights via `nexus_abi::cap_transfer` before waiting for readiness.
 - A shared trampoline (`service_task_entry`) pops the registered descriptor and
   invokes the existing `service_main_loop`, preserving UART readiness prints.
-- The parent yields after every spawn so the child task can announce
+- The parent waits on the child's readiness frame (its control channel in the
+  responder waitset) so the child task can announce
   `init: up <service>`; failures still log `init: fail <service>: …` and
   bootstrap continues.
 - Keep the helper boundaries clean so future stages can hand out

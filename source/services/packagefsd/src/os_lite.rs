@@ -23,7 +23,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use nexus_ipc::{IpcError, KernelServer, Wait};
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_vfs_types::{DirEntry, VfsError};
 
 use crate::listing;
@@ -196,10 +196,6 @@ pub fn service_main_loop<F: FnOnce() + Send>(notifier: ReadyNotifier<F>) -> Lite
     // Marker contract: emit only after the IPC endpoint exists.
     let _ = nexus_service_entry::ready("packagefsd: ready");
     notifier.notify();
-    // The declared server pair (TASK-0324 P4): pinned before this task runs — no route ask.
-    let slots = nexus_service_topology::slots::packagefsd::SERVER;
-    let server =
-        KernelServer::new_with_slots(slots.recv, slots.send).map_err(|_| LiteError::Transport)?;
     let (registry, mount_mode, reader) = match load_registry_from_volume() {
         Some((registry, reader)) => (registry, MountMode::SystemVolume, Some(reader)),
         None => {
@@ -207,7 +203,32 @@ pub fn service_main_loop<F: FnOnce() + Send>(notifier: ReadyNotifier<F>) -> Lite
             (registry, mode, None)
         }
     };
-    run_loop(&server, &registry, mount_mode, reader.as_ref())
+    let mut state = State {
+        registry,
+        mount_mode,
+        reader,
+        // Inline reads are bounded by the transfer contract (RFC-0072), so one buffer
+        // serves every one of them for the service lifetime. BULK never lands here —
+        // it is forwarded as a VMO and packagefsd sees none of it (RFC-0097 §2).
+        inline: alloc::vec![0u8; nexus_vfs_types::INLINE_IO_MAX],
+        response: Vec::with_capacity(256),
+        armed: nexus_ipc::armed_vmo::ArmedVmos::new(),
+        forwarded: 0,
+    };
+    // The declared server pair (TASK-0324 P4): pinned before this task runs — no route ask.
+    ServiceLoop::new("packagefsd", nexus_service_topology::slots::packagefsd::SERVER, on_request)
+        .run(&mut state)
+}
+
+/// What the loop's request handler works on.
+struct State {
+    registry: BundleRegistry,
+    mount_mode: MountMode,
+    reader: Option<VolumeReader>,
+    inline: Vec<u8>,
+    response: Vec<u8>,
+    armed: nexus_ipc::armed_vmo::ArmedVmos,
+    forwarded: u32,
 }
 
 /// packagefsd's ONE server step, for every op (TASK-0054C P5c shape).
@@ -216,163 +237,132 @@ pub fn service_main_loop<F: FnOnce() + Send>(notifier: ReadyNotifier<F>) -> Lite
 /// caller's VMO — the destination of the read that follows — and there is no
 /// answer. For every other op it is the reply channel, and the answer is parked
 /// to ride out with the next receive.
-fn run_loop(
-    server: &KernelServer,
-    registry: &BundleRegistry,
-    mount_mode: MountMode,
-    reader: Option<&VolumeReader>,
-) -> LiteResult<()> {
-    let mut pending = nexus_ipc::PendingReply::new();
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    // Inline reads are bounded by the transfer contract (RFC-0072), so one buffer
-    // serves every one of them for the service lifetime. BULK never lands here —
-    // it is forwarded as a VMO and packagefsd sees none of it (RFC-0097 §2).
-    let mut inline = alloc::vec![0u8; nexus_vfs_types::INLINE_IO_MAX];
-    let mut response = Vec::with_capacity(256);
-    let mut armed = nexus_ipc::armed_vmo::ArmedVmos::new();
-    let mut forwarded: u32 = 0;
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, sid, moved)) => {
-                let bytes = &recv_frame[..frame_len];
-                let Some(&op) = bytes.first() else {
-                    if let Some(cap) = moved {
-                        cap.close();
-                    }
-                    continue;
-                };
-                if op == OPCODE_ARM_VMO {
-                    // The moved capability is the DESTINATION VMO, not a reply
-                    // channel: take the raw slot and keep it for this sender's
-                    // next read. No answer — the read that follows carries it.
-                    let Some(cap) = moved else {
-                        continue;
-                    };
-                    let slot = cap.slot();
-                    core::mem::forget(cap);
-                    match armed.arm(sid, slot) {
-                        nexus_ipc::armed_vmo::Armed::Stored => {}
-                        nexus_ipc::armed_vmo::Armed::Replaced(old)
-                        | nexus_ipc::armed_vmo::Armed::Full(old) => {
-                            let _ = nexus_abi::cap_close(old);
-                        }
-                    }
-                    continue;
-                }
-                response.clear();
-                match op {
-                    OPCODE_RESOLVE => {
-                        // METADATA ONLY. Entry bytes never ride a reply frame:
-                        // that is what made 22 of the volume's 115 entries
-                        // unreadable and fatal (TASK-0033, RFC-0097).
-                        let entry = match core::str::from_utf8(&bytes[1..]) {
-                            Ok(rel) => registry.resolve(rel),
-                            Err(_) => None,
-                        };
-                        match entry {
-                            Some(entry) => {
-                                response.push(1);
-                                response.extend_from_slice(&entry.size.to_le_bytes());
-                                response.extend_from_slice(&entry.kind.to_le_bytes());
-                            }
-                            None => response.extend_from_slice(&NOT_FOUND_RESOLVE_RSP),
-                        }
-                    }
-                    OPCODE_READ => {
-                        // The inline tier: whole entries at or below
-                        // `INLINE_IO_MAX`. A larger entry is `TooBig` — it has a
-                        // VMO path and must use it, never a silent truncation.
-                        let rel = core::str::from_utf8(&bytes[1..]).ok();
-                        let entry = rel.and_then(|rel| registry.resolve(rel));
-                        let read = entry.as_ref().and_then(|entry| {
-                            if entry.kind != KIND_FILE || entry.size as usize > inline.len() {
-                                return None;
-                            }
-                            match &entry.source {
-                                Source::Inline(bytes) => {
-                                    inline[..bytes.len()].copy_from_slice(bytes);
-                                    Some(bytes.len())
-                                }
-                                Source::Volume { bundle, path } => reader.and_then(|r| {
-                                    r.read_inline(bundle, path, entry.size, &mut inline)
-                                }),
-                            }
-                        });
-                        match read {
-                            Some(len) => {
-                                response.push(nexus_abi::status::CODE_OK as u8);
-                                response.extend_from_slice(&inline[..len]);
-                            }
-                            None => {
-                                let oversize =
-                                    entry.map(|e| e.size as usize > inline.len()).unwrap_or(false);
-                                let code =
-                                    if oversize { VfsError::TooBig } else { VfsError::NotFound };
-                                response.push(code.code() as u8);
-                            }
-                        }
-                    }
-                    OPCODE_READ_VMO => {
-                        // THE PASS-THROUGH (RFC-0097 §2): the caller's VMO goes
-                        // on to bundlemgrd, which is the only byte writer and
-                        // the only one that may write a success header. Every
-                        // failure BEFORE that point is a header packagefsd
-                        // writes itself, because nobody else can.
-                        let vmo = armed.take(sid);
-                        let (status, len) = read_vmo(reader, registry, &bytes[1..], vmo);
-                        if let Some(vmo) = vmo {
-                            if status != nexus_abi::status::CODE_OK {
-                                let hdr = nexus_abi::payload_vmo::encode_header(status, 0);
-                                let _ = nexus_abi::vmo_write(vmo, 0, &hdr);
-                            } else {
-                                forwarded = forwarded.saturating_add(1);
-                                if forwarded.is_power_of_two() {
-                                    let _ = nexus_abi::debug_println(&format!(
-                                        "packagefsd: read vmo forwarded (bytes={len} n={forwarded})"
-                                    ));
-                                }
-                            }
-                            let _ = nexus_abi::cap_close(vmo);
-                        }
-                        response.extend_from_slice(&status.to_le_bytes());
-                        response.extend_from_slice(&len.to_le_bytes());
-                    }
-                    OPCODE_MOUNT_STATUS => response.push(mount_mode as u8),
-                    OPCODE_LIST => {
-                        // Payload = shared ReadDir codec (nexus-vfs-types); the
-                        // reply payload is relayed verbatim by vfsd.
-                        let payload = match nexus_vfs_types::decode_readdir_request(&bytes[1..]) {
-                            Ok(req) => match registry.list(&req.path) {
-                                Ok(entries) => nexus_vfs_types::encode_readdir_response(
-                                    &entries,
-                                    req.cursor as usize,
-                                    req.limit,
-                                    true,
-                                )
-                                .map(|(payload, _included)| payload)
-                                .unwrap_or_else(nexus_vfs_types::encode_readdir_error),
-                                Err(err) => nexus_vfs_types::encode_readdir_error(err),
-                            },
-                            Err(err) => nexus_vfs_types::encode_readdir_error(err),
-                        };
-                        response.extend_from_slice(&payload);
-                    }
-                    _ => response.extend_from_slice(&NOT_FOUND_RESOLVE_RSP),
-                }
-                // P2-c's rule: answer exactly the senders that moved a reply cap.
-                if let Some(cap) = moved {
-                    pending.park(cap, &response);
-                }
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let bytes = request.frame;
+    let sid = request.sender_service_id;
+    // An empty frame: nothing to answer; a moved cap is closed by the loop.
+    let Some(&op) = bytes.first() else {
+        return;
+    };
+    if op == OPCODE_ARM_VMO {
+        // The moved capability is the DESTINATION VMO, not a reply
+        // channel: take the raw slot and keep it for this sender's
+        // next read. No answer — the read that follows carries it.
+        let Some(cap) = responder.take_cap() else {
+            return;
+        };
+        let slot = cap.slot();
+        core::mem::forget(cap);
+        match state.armed.arm(sid, slot) {
+            nexus_ipc::armed_vmo::Armed::Stored => {}
+            nexus_ipc::armed_vmo::Armed::Replaced(old) | nexus_ipc::armed_vmo::Armed::Full(old) => {
+                let _ = nexus_abi::cap_close(old);
             }
-            Err(IpcError::Disconnected) => return Err(LiteError::Transport),
-            Err(IpcError::WouldBlock) | Err(IpcError::Timeout) => {
-                let _ = nexus_abi::yield_();
-            }
-            Err(_) => return Err(LiteError::Transport),
         }
+        return;
     }
+    let State { registry, mount_mode, reader, inline, response, armed, forwarded } = state;
+    let reader = reader.as_ref();
+    response.clear();
+    match op {
+        OPCODE_RESOLVE => {
+            // METADATA ONLY. Entry bytes never ride a reply frame:
+            // that is what made 22 of the volume's 115 entries
+            // unreadable and fatal (TASK-0033, RFC-0097).
+            let entry = match core::str::from_utf8(&bytes[1..]) {
+                Ok(rel) => registry.resolve(rel),
+                Err(_) => None,
+            };
+            match entry {
+                Some(entry) => {
+                    response.push(1);
+                    response.extend_from_slice(&entry.size.to_le_bytes());
+                    response.extend_from_slice(&entry.kind.to_le_bytes());
+                }
+                None => response.extend_from_slice(&NOT_FOUND_RESOLVE_RSP),
+            }
+        }
+        OPCODE_READ => {
+            // The inline tier: whole entries at or below
+            // `INLINE_IO_MAX`. A larger entry is `TooBig` — it has a
+            // VMO path and must use it, never a silent truncation.
+            let rel = core::str::from_utf8(&bytes[1..]).ok();
+            let entry = rel.and_then(|rel| registry.resolve(rel));
+            let read = entry.as_ref().and_then(|entry| {
+                if entry.kind != KIND_FILE || entry.size as usize > inline.len() {
+                    return None;
+                }
+                match &entry.source {
+                    Source::Inline(bytes) => {
+                        inline[..bytes.len()].copy_from_slice(bytes);
+                        Some(bytes.len())
+                    }
+                    Source::Volume { bundle, path } => {
+                        reader.and_then(|r| r.read_inline(bundle, path, entry.size, inline))
+                    }
+                }
+            });
+            match read {
+                Some(len) => {
+                    response.push(nexus_abi::status::CODE_OK as u8);
+                    response.extend_from_slice(&inline[..len]);
+                }
+                None => {
+                    let oversize = entry.map(|e| e.size as usize > inline.len()).unwrap_or(false);
+                    let code = if oversize { VfsError::TooBig } else { VfsError::NotFound };
+                    response.push(code.code() as u8);
+                }
+            }
+        }
+        OPCODE_READ_VMO => {
+            // THE PASS-THROUGH (RFC-0097 §2): the caller's VMO goes
+            // on to bundlemgrd, which is the only byte writer and
+            // the only one that may write a success header. Every
+            // failure BEFORE that point is a header packagefsd
+            // writes itself, because nobody else can.
+            let vmo = armed.take(sid);
+            let (status, len) = read_vmo(reader, registry, &bytes[1..], vmo);
+            if let Some(vmo) = vmo {
+                if status != nexus_abi::status::CODE_OK {
+                    let hdr = nexus_abi::payload_vmo::encode_header(status, 0);
+                    let _ = nexus_abi::vmo_write(vmo, 0, &hdr);
+                } else {
+                    *forwarded = forwarded.saturating_add(1);
+                    if forwarded.is_power_of_two() {
+                        let _ = nexus_abi::debug_println(&format!(
+                            "packagefsd: read vmo forwarded (bytes={len} n={forwarded})"
+                        ));
+                    }
+                }
+                let _ = nexus_abi::cap_close(vmo);
+            }
+            response.extend_from_slice(&status.to_le_bytes());
+            response.extend_from_slice(&len.to_le_bytes());
+        }
+        OPCODE_MOUNT_STATUS => response.push(*mount_mode as u8),
+        OPCODE_LIST => {
+            // Payload = shared ReadDir codec (nexus-vfs-types); the
+            // reply payload is relayed verbatim by vfsd.
+            let payload = match nexus_vfs_types::decode_readdir_request(&bytes[1..]) {
+                Ok(req) => match registry.list(&req.path) {
+                    Ok(entries) => nexus_vfs_types::encode_readdir_response(
+                        &entries,
+                        req.cursor as usize,
+                        req.limit,
+                        true,
+                    )
+                    .map(|(payload, _included)| payload)
+                    .unwrap_or_else(nexus_vfs_types::encode_readdir_error),
+                    Err(err) => nexus_vfs_types::encode_readdir_error(err),
+                },
+                Err(err) => nexus_vfs_types::encode_readdir_error(err),
+            };
+            response.extend_from_slice(&payload);
+        }
+        _ => response.extend_from_slice(&NOT_FOUND_RESOLVE_RSP),
+    }
+    // P2-c's rule: answer exactly the senders that moved a reply cap.
+    let _ = responder.reply(response);
 }
 
 /// Resolves the `OP_READ_VMO` payload (a `pkg:/`-relative path) and forwards the

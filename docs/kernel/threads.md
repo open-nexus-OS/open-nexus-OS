@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/syscall/api/thread.rs, source/kernel/neuron/src/thread_rules.rs, source/kernel/neuron/src/futex.rs, source/kernel/neuron/src/syscall/api/futex.rs, source/kernel/neuron/src/sched/loan.rs, source/libs/nexus-abi/src/syscall/futex.rs]
 contracts: [RFC-0124, RFC-0120, ADR-0105, ADR-0102]
-verified: 2026-12-08
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

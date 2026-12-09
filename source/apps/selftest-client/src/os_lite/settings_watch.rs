@@ -12,14 +12,14 @@
 //! RFC: docs/rfcs/RFC-0078-settings-region-keys-watch.md
 
 use nexus_abi::settingsd as wire;
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::timer::{NotifyTimer, Waitset};
 use nexus_ipc::{Client, Wait as IpcWait};
 
 use super::ipc::routing::route_with_retry;
 
 fn mint_pair() -> Option<(u32, u32)> {
-    match budget::route_with_nonce(b"@mint-pair", NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(b"@mint-pair", NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

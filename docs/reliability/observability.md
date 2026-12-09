@@ -5,7 +5,7 @@ role: guide
 subsystem: observability
 sources: [source/services/logd, source/libs/nexus-log, source/libs/nexus-event, source/services/metricsd, userspace/nexus-metrics, recipes/observability/metrics.toml]
 contracts: [RFC-0003, RFC-0011, RFC-0024, RFC-0068, RFC-0087, RFC-0019]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -100,7 +100,7 @@ Limits come from `recipes/observability/metrics.toml` (constants in `source/serv
 Rejects: `invalid_args`, `over_limit`, `rate_limited` (spans add `not_found`).
 
 - **Export**: snapshots go to logd through the `nexus-log` sink.
-- **Retention**: every accepted metric and span is written to a statefs WAL (`/state/observability/metricsd/wal/seg_<n>`) with 10 s and 60 s rollups (`…/rollup/10s/`, `…/rollup/60s/`) and GC (`source/services/metricsd/src/os_lite/retention.rs`). These writes are fire-and-forget and move no reply cap.
+- **Retention**: every accepted metric and span is written to a statefs WAL (`/state/observability/metricsd/wal/seg_<n>`) with 10 s and 60 s rollups (`…/rollup/10s/`, `…/rollup/60s/`) and GC (`source/services/metricsd/src/os_lite/retention.rs`). These writes are fire-and-forget and move no reply cap: metrics and the 10 s rollup are best effort (a full statefsd queue drops the write), spans and the 60 s rollup a blocking send (queue space or statefsd's death ends it) — no retry loop, no retry counts in the recipe (TASK-0370 P0).
 - **Kernel memory**: `nexus_abi::mm_stats` (syscall 61) is exported as gauges (`os_lite/kernel_memory.rs`).
 
 ## Tracing (spans)

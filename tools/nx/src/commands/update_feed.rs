@@ -146,7 +146,6 @@ fn engine_verify(
         updates::trust::BAKED_PUBLISHERS,
         floor,
         &mut NullSink,
-        &mut || {},
     )
 }
 

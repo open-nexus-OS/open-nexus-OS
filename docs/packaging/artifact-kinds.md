@@ -5,7 +5,7 @@ role: reference
 subsystem: app-platform
 sources: [tools/nexus-idl/schemas/manifest.capnp, tools/nxb-pack/src/main.rs, source/services/bundlemgrd/src/os_lite.rs, source/services/abilitymgr/build.rs]
 contracts: [ADR-0020, RFC-0073, RFC-0075]
-verified: 2026-11-02
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

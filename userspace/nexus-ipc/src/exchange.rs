@@ -66,7 +66,7 @@ use crate::{IpcError, Result};
 pub fn reply_of(declared: SlotPair) -> Result<SlotPair> {
     let me = nexus_abi::thread::current();
     let mint = || {
-        mint_reply_channel(crate::budget::NonceMismatchBudget::new(64))
+        mint_reply_channel(crate::route::NonceMismatchBudget::new(64))
             .map(|own| (own.send, own.recv))
     };
     let ((send, recv), minted) = crate::reply_rule::inbox_of(
@@ -153,9 +153,9 @@ pub fn recv_reply(recv_slot: u32, out: &mut [u8]) -> Result<usize> {
 /// Mints a private reply channel from init's endpoint factory (`@mint-pair`, allow-listed
 /// per identity in init's responder). For a caller whose exchanges may overlap (a second
 /// request before the first answered) — one channel per in-flight exchange.
-pub fn mint_reply_channel(mismatch_budget: crate::budget::NonceMismatchBudget) -> Option<SlotPair> {
-    match crate::budget::route_with_nonce(b"@mint-pair", mismatch_budget) {
-        crate::budget::RouteRetryOutcome::Success { send_slot, recv_slot } => {
+pub fn mint_reply_channel(mismatch_budget: crate::route::NonceMismatchBudget) -> Option<SlotPair> {
+    match crate::route::route_with_nonce(b"@mint-pair", mismatch_budget) {
+        crate::route::RouteRetryOutcome::Success { send_slot, recv_slot } => {
             Some(SlotPair::new(send_slot, recv_slot))
         }
         _ => None,
@@ -287,4 +287,14 @@ fn map(err: nexus_abi::IpcError) -> IpcError {
         nexus_abi::IpcError::NoSpace => IpcError::NoSpace,
         e => IpcError::Kernel(e),
     }
+}
+
+/// A blocking fire-and-forget send on the kernel's v1 syscall (slot + `MsgHeader`): queue space
+/// or the peer's death ends the wait — no clock (TASK-0324 P7-d). For a frame that moves no
+/// reply capability; an exchange that is answered goes through [`call_into`] / [`send_call`].
+pub fn send_blocking(send_slot: u32, hdr: &nexus_abi::MsgHeader, bytes: &[u8]) -> Result<()> {
+    nexus_abi::ipc_send_v1(send_slot, hdr, bytes, 0, 0).map(|_| ()).map_err(|err| match err {
+        nexus_abi::IpcError::QueueFull | nexus_abi::IpcError::QueueEmpty => IpcError::WouldBlock,
+        e => IpcError::Kernel(e),
+    })
 }

@@ -15,7 +15,7 @@
 //! [`wire::dispatch`], and emits deterministic `abilitymgr: …` markers. The lifecycle
 //! clock and the orders to execd (TASK-0333 6d) live in `orders.rs`.
 
-use nexus_abi::yield_;
+use nexus_ipc::service_loop::{DeadlineKind, DeadlineSource, Request, Responder, ServiceLoop};
 use nexus_ipc::{Client as _, KernelClient, KernelServer, Server as _, Wait};
 use nexus_service_topology::slots::abilitymgr as topo;
 
@@ -74,164 +74,142 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> AbilitymgrResult<()> {
 
     let server = route_abilitymgr_blocking().ok_or(AbilitymgrError::Ipc("route failed"))?;
 
-    // The broker owns lifecycle state for the life of the service.
-    let mut broker = Broker::new();
-    // RFC-0111 §6: the permission authority, asked per launch over the declared policyd leg.
-    let mut grants = grants::PolicydGrants::new();
+    let broker = Broker::new();
+    let grants = grants::PolicydGrants::new();
 
     nexus_abi::service_verdict_flush("abilitymgr");
-    // TASK-0288 sweep: transient errors continue; only a consecutive-error
-    // run marks our own endpoint defect (fleet-collapse lesson).
-    let mut breaker = nexus_ipc::resilience::CircuitBreaker::new(64, 3);
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    // The reaper of record's kernel identity: the one sender whose death reports count.
-    let execd_sid = nexus_abi::service_id_from_name(b"execd");
-    // TASK-0333 6d: the freeze clock. ONE waitset over the server endpoint and the one-shot
-    // timer; a parked reply is answered on its own (not merged into the next receive, P5c): a
-    // merged reply makes the receive a BLOCKING one, and a frozen app's grace would then wait
-    // for the next request instead of the timer.
-    let mut lifecycle = orders::Lifecycle::bind();
-    let wait = if lifecycle.waitset.is_some() { Wait::NonBlocking } else { Wait::Blocking };
-    loop {
-        lifecycle.pump(&mut broker);
-        for _ in 0..IPC_BATCH_LIMIT {
-            // TASK-0333 6e-2 (ADR-0086): whatever the last pass changed, memd hears before the
-            // next request is taken — the bands are a diff, so a quiet pass costs nothing.
-            lifecycle.publish_bands(&broker);
-            match server.recv_request_with_header_into(wait, &mut recv_frame) {
-                Ok((_hdr, frame_len, sender_service_id, reply)) => {
-                    let frame = &recv_frame[..frame_len];
-                    breaker.on_success();
-                    if frame.get(3) == Some(&crate::protocol::OP_SEEN) {
-                        // The compositor's sighting (one-way, never answered): the policy decides,
-                        // the order goes to execd — the lifecycle contract of ADR-0083.
-                        lifecycle.on_seen(&mut broker, frame, sender_service_id);
-                        continue;
-                    }
-                    if crate::seen::is_compositor_up(frame) {
-                        // A new compositor runs (RFC-0112, one-way): the frozen run again.
-                        lifecycle.on_compositor_up(&mut broker, sender_service_id);
-                        continue;
-                    }
-                    if frame.get(3) == Some(&crate::protocol::OP_MEM_SQUEEZE) {
-                        // The memory authority's squeeze order (ADR-0087): a suspended instance
-                        // alone, carried to the parent, the parent's totals answered.
-                        let rsp = lifecycle.on_mem_squeeze(&broker, frame, sender_service_id);
-                        if let Some(reply) = reply {
-                            let _ = reply.reply_and_close(&rsp);
-                        } else {
-                            let _ = server.send(&rsp, Wait::Blocking);
-                        }
-                        continue;
-                    }
-                    if frame.get(3) == Some(&crate::protocol::OP_MEM_KILL) {
-                        // The memory authority's order (ADR-0086): judged against the lifecycle
-                        // truth (never the foreground), carried to the parent, answered.
-                        let rsp = lifecycle.on_mem_kill(&mut broker, frame, sender_service_id);
-                        if let Some(reply) = reply {
-                            let _ = reply.reply_and_close(&rsp);
-                        } else {
-                            let _ = server.send(&rsp, Wait::Blocking);
-                        }
-                        continue;
-                    }
-                    // TASK-0065B session gate: OP_LAUNCH is refused until sessiond
-                    // reports an ACTIVE session. Fail-closed (sessiond unreachable
-                    // = deny): windowd's greeter gate is UX, THIS is the
-                    // authority-side enforcement (host-tested in `handoff`).
-                    let out = if is_launch_request(frame)
-                        && !launch_target_is_pre_session(frame)
-                        && !session_gate_active()
-                    {
-                        emit_line("abilitymgr: launch denied (session)");
-                        crate::wire::Dispatched { response: launch_denied_response(), event: None }
-                    } else if !crate::wire::exited_frame_allowed(
-                        frame,
-                        sender_service_id,
-                        execd_sid,
-                    ) {
-                        // TASK-0333 6a: a death is the reaper's to report — the kernel sender id
-                        // decides, never the frame (a forged death would free a live instance).
-                        emit_line("abilitymgr: exited denied (sender)");
-                        crate::wire::Dispatched {
-                            response: crate::wire::denied_response(
-                                crate::protocol::OP_INSTANCE_EXITED,
-                            ),
-                            event: None,
-                        }
-                    } else {
-                        dispatch(&mut broker, frame, &mut grants)
-                    };
-                    if let Some(event) = out.event {
-                        settle_event(&mut broker, &event);
-                    }
-                    // RFC-0112 (TASK-0348 P15): a kept one-instance role died before the
-                    // compositor saw it — the asker expects it to run, so it is launched anew
-                    // here (the launch path, with its grants and its spawn), named.
-                    if let Some(app) = broker.take_relaunch() {
-                        DebugLine::new()
-                            .put(b"abilitymgr: relaunch (app=")
-                            .str(&app)
-                            .put(b")")
-                            .emit();
-                        let anew = dispatch(
-                            &mut broker,
-                            &crate::wire::encode_launch(&app, "main"),
-                            &mut grants,
-                        );
-                        if let Some(event) = anew.event {
-                            settle_event(&mut broker, &event);
-                        }
-                    }
-                    // A one-way event (`OP_INSTANCE_EXITED`) has no answer.
-                    if out.response.is_empty() {
-                        continue;
-                    }
-                    if let Some(reply) = reply {
-                        let _ = reply.reply_and_close(&out.response);
-                    } else {
-                        let _ = server.send(&out.response, Wait::Blocking);
-                    }
-                }
-                Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                    if lifecycle.waitset.is_none() {
-                        let _ = yield_();
-                    }
-                    break;
-                }
-                Err(nexus_ipc::IpcError::Disconnected) => {
-                    emit_line("abilitymgr: recv disconnected");
-                    return Err(AbilitymgrError::Ipc("disconnected"));
-                }
-                Err(_) => {
-                    let (should_log, verdict) = breaker.on_error();
-                    if should_log {
-                        emit_line("abilitymgr: recv error (transient)");
-                    }
-                    match verdict {
-                        nexus_ipc::resilience::BreakerVerdict::Continue => {
-                            let _ = yield_();
-                        }
-                        nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
-                            emit_line("abilitymgr: endpoint defect (consecutive error limit)");
-                            return Err(AbilitymgrError::Ipc("recv"));
-                        }
-                    }
-                }
-            }
-        }
-        // WAIT — no clock. A timer frame means a grace ran out (the kernel disarmed the shot).
-        if let Some(ws) = lifecycle.waitset.as_ref() {
-            let _ = ws.wait();
-            lifecycle.drain_timer();
+    let mut state = State {
+        server,
+        broker,
+        grants,
+        lifecycle: orders::Lifecycle::new(),
+        // The reaper of record's kernel identity: the one sender whose death reports count.
+        execd_sid: nexus_abi::service_id_from_name(b"execd"),
+    };
+    // TASK-0333 6e-2 (ADR-0086): memd hears the bands before the first request is taken.
+    state.lifecycle.publish_bands(&state.broker);
+    // TASK-0333 6d: the freeze clock — the loop's ONE waitset over the server endpoint and its
+    // one-shot timer, armed at the first hidden app's grace. In this form an answer goes out
+    // at once (never merged into the next receive, P5c): a frozen app's grace never waits for
+    // the next request.
+    ServiceLoop::new("abilitymgr", topo::SERVER, on_request)
+        .with_deadlines(
+            topo::TIMER,
+            [DeadlineSource {
+                kind: DeadlineKind::Lifecycle,
+                slack_ns: 0,
+                next: |s: &State| s.broker.next_freeze_deadline(),
+                run: on_freeze_due,
+            }],
+        )
+        .run(&mut state)
+}
+
+/// What the loop's handlers work on.
+struct State {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+    /// The broker owns lifecycle state for the life of the service.
+    broker: Broker,
+    /// RFC-0111 §6: the permission authority, asked per launch over the declared policyd leg.
+    grants: grants::PolicydGrants,
+    lifecycle: orders::Lifecycle,
+    execd_sid: u64,
+}
+
+impl State {
+    /// Answers on the moved reply cap, else on the server's SEND half.
+    fn answer(&self, responder: &mut Responder<'_>, rsp: &[u8]) {
+        if !responder.reply(rsp) {
+            let _ = self.server.send(rsp, Wait::Blocking);
         }
     }
 }
 
-/// Requests served per pass before the loop returns to its other waitset member (the clock).
-const IPC_BATCH_LIMIT: usize = 32;
+/// A grace ran out: every instance hidden past it is frozen; memd hears the new bands.
+fn on_freeze_due(state: &mut State, now: u64) {
+    state.lifecycle.pump(&mut state.broker, now);
+    state.lifecycle.publish_bands(&state.broker);
+}
+
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    serve(state, request, responder);
+    // TASK-0333 6e-2 (ADR-0086): whatever this request changed, memd hears before the next
+    // request is taken — the bands are a diff, so a quiet pass costs nothing.
+    state.lifecycle.publish_bands(&state.broker);
+}
+
+fn serve(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let frame = request.frame;
+    let sender_service_id = request.sender_service_id;
+    if frame.get(3) == Some(&crate::protocol::OP_SEEN) {
+        // The compositor's sighting (one-way, never answered): the policy decides, the order
+        // goes to execd — the lifecycle contract of ADR-0083.
+        state.lifecycle.on_seen(&mut state.broker, frame, sender_service_id);
+        return;
+    }
+    if crate::seen::is_compositor_up(frame) {
+        // A new compositor runs (RFC-0112, one-way): the frozen run again.
+        state.lifecycle.on_compositor_up(&mut state.broker, sender_service_id);
+        return;
+    }
+    if frame.get(3) == Some(&crate::protocol::OP_MEM_SQUEEZE) {
+        // The memory authority's squeeze order (ADR-0087): a suspended instance alone, carried
+        // to the parent, the parent's totals answered.
+        let rsp = state.lifecycle.on_mem_squeeze(&state.broker, frame, sender_service_id);
+        state.answer(responder, &rsp);
+        return;
+    }
+    if frame.get(3) == Some(&crate::protocol::OP_MEM_KILL) {
+        // The memory authority's order (ADR-0086): judged against the lifecycle truth (never
+        // the foreground), carried to the parent, answered.
+        let rsp = state.lifecycle.on_mem_kill(&mut state.broker, frame, sender_service_id);
+        state.answer(responder, &rsp);
+        return;
+    }
+    // TASK-0065B session gate: OP_LAUNCH is refused until sessiond reports an ACTIVE session.
+    // Fail-closed (sessiond unreachable = deny): windowd's greeter gate is UX, THIS is the
+    // authority-side enforcement (host-tested in `handoff`).
+    let out = if is_launch_request(frame)
+        && !launch_target_is_pre_session(frame)
+        && !session_gate_active()
+    {
+        emit_line("abilitymgr: launch denied (session)");
+        crate::wire::Dispatched { response: launch_denied_response(), event: None }
+    } else if !crate::wire::exited_frame_allowed(frame, sender_service_id, state.execd_sid) {
+        // TASK-0333 6a: a death is the reaper's to report — the kernel sender id decides,
+        // never the frame (a forged death would free a live instance).
+        emit_line("abilitymgr: exited denied (sender)");
+        crate::wire::Dispatched {
+            response: crate::wire::denied_response(crate::protocol::OP_INSTANCE_EXITED),
+            event: None,
+        }
+    } else {
+        dispatch(&mut state.broker, frame, &mut state.grants)
+    };
+    if let Some(event) = out.event {
+        settle_event(&mut state.broker, &event);
+    }
+    // RFC-0112 (TASK-0348 P15): a kept one-instance role died before the compositor saw it —
+    // the asker expects it to run, so it is launched anew here (the launch path, with its
+    // grants and its spawn), named.
+    if let Some(app) = state.broker.take_relaunch() {
+        DebugLine::new().put(b"abilitymgr: relaunch (app=").str(&app).put(b")").emit();
+        let anew = dispatch(
+            &mut state.broker,
+            &crate::wire::encode_launch(&app, "main"),
+            &mut state.grants,
+        );
+        if let Some(event) = anew.event {
+            settle_event(&mut state.broker, &event);
+        }
+    }
+    // A one-way event (`OP_INSTANCE_EXITED`) has no answer.
+    if out.response.is_empty() {
+        return;
+    }
+    state.answer(responder, &out.response);
+}
 
 /// Best-effort: query the registry (`bundlemgrd` `OP_LIST_APPS`) for the installed
 /// app list and report the count — the live half of the launch resolve path.

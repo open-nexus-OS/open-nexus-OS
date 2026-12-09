@@ -56,10 +56,7 @@ pub(crate) fn samgrd_v1_register(
                     nexus_ipc::IpcError::NoSpace => {
                         emit_line(crate::markers::M_SELFTEST_SAMGRD_REGISTER_SEND_NOSPACE);
                     }
-                    nexus_ipc::IpcError::Timeout => {
-                        emit_line(crate::markers::M_SELFTEST_SAMGRD_REGISTER_SEND_TIMEOUT);
-                    }
-                    nexus_ipc::IpcError::Disconnected => {
+                    nexus_ipc::IpcError::Disconnected | nexus_ipc::IpcError::Stale => {
                         emit_line(crate::markers::M_SELFTEST_SAMGRD_REGISTER_SEND_DISCONNECTED);
                     }
                     nexus_ipc::IpcError::WouldBlock => {

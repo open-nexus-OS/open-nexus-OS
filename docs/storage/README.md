@@ -83,8 +83,8 @@ The entry size picks the path, not the caller (RFC-0072, RFC-0097):
 | size | path | who writes the bytes |
 |---|---|---|
 | ≤ `INLINE_IO_MAX` (4096 B) | inline read, one bounded reply frame | the provider |
-| > 4096 B, home | `OP_READ_VMO`: vfsd streams 64 KiB windows into the caller's VMO | vfsd (nxfs) |
-| > 4096 B, `pkg:/` | `OP_READ_VMO`: the caller's VMO is cap-moved vfsd → packagefsd → bundlemgrd | bundlemgrd only, after the entry hashes to its index digest |
+| > 4096 B, home | `OP_ARM_VMO` then `OP_READ_VMO` (moves the reply cap): vfsd streams 64 KiB windows into the armed VMO and answers with the header | vfsd (nxfs) |
+| > 4096 B, `pkg:/` | `OP_ARM_VMO` then `OP_READ_VMO`: the armed VMO is cap-moved vfsd → packagefsd → bundlemgrd; vfsd answers with the header bundlemgrd wrote | bundlemgrd only, after the entry hashes to its index digest |
 | write, home | `OP_ARM_VMO` then `OP_WRITE_VMO`: nxfs pulls the content out of the VMO in one transaction | vfsd (nxfs) |
 | a whole home file as an event | `OP_LOAD`: the request moves the SEND half of an endpoint the caller waits on anyway; vfsd makes an object of the file's size, fills it and answers there, moving the object | vfsd (nxfs) |
 

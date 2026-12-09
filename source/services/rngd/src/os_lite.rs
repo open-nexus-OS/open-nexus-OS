@@ -12,10 +12,11 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use nexus_abi::yield_;
-use nexus_ipc::budget;
-use nexus_ipc::budget::{NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route;
+use nexus_ipc::route::{NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::{KernelServer, Server as _, Wait};
+use nexus_service_topology::SlotPair;
 
 use crate::protocol::*;
 use crate::MAX_ENTROPY_BYTES;
@@ -81,55 +82,28 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> RngdResult<()> {
     // RFC-0068: emit rngd's folded bring-up markers as one `rngd N/N` grid line before the loop,
     // so the service is visible as a group (expand with `NEXUS_LOG_EXPAND=rngd`); proof prints raw.
     nexus_abi::service_verdict_flush("rngd");
-    // TASK-0288 sweep: transient errors continue; only a consecutive-error
-    // run marks our own endpoint defect (fleet-collapse lesson).
-    let mut breaker = nexus_ipc::resilience::CircuitBreaker::new(64, 3);
-    // Main IPC loop
-    // ONE request buffer for the service lifetime: a receive allocates nothing, however many
-    // requests arrive (TASK-0054C P2-g). Transport-capped, never truncates.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut pending = nexus_ipc::PendingReply::new(); // answer + next request in ONE trap (P5c)
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, sender_service_id, reply)) => {
-                let frame = &recv_frame[..frame_len];
-                breaker.on_success();
-                let rsp = handle_frame(sender_service_id, frame);
+    // The loop serves the routed (or declared fallback) pair; transient errors continue, a
+    // disconnected or defective endpoint ends the service with one line.
+    let (recv_slot, send_slot) = server.slots();
+    let mut state = State { server };
+    ServiceLoop::new("rngd", SlotPair::new(send_slot, recv_slot), on_request).run(&mut state)
+}
 
-                if let Some(reply) = reply {
-                    pending.park(reply, &rsp);
-                } else {
-                    let _ = server.send(&rsp, Wait::Blocking);
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                let _ = yield_();
-            }
-            Err(nexus_ipc::IpcError::Disconnected) => {
-                emit_line("rngd: recv disconnected");
-                return Err(RngdError::Ipc("disconnected"));
-            }
-            Err(_) => {
-                let (should_log, verdict) = breaker.on_error();
-                if should_log {
-                    emit_line("rngd: recv error (transient)");
-                }
-                match verdict {
-                    nexus_ipc::resilience::BreakerVerdict::Continue => {
-                        let _ = yield_();
-                    }
-                    nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
-                        emit_line("rngd: endpoint defect (consecutive error limit)");
-                        return Err(RngdError::Ipc("recv"));
-                    }
-                }
-            }
-        }
+/// What the loop's request handler works on.
+struct State {
+    /// The cap-less answer (the bring-up form): sent on the server's SEND half.
+    server: KernelServer,
+}
+
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let rsp = handle_frame(request.sender_service_id, request.frame);
+    if !responder.reply(&rsp) {
+        let _ = state.server.send(&rsp, Wait::Blocking);
     }
 }
 
 fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match budget::route_with_nonce(name, NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

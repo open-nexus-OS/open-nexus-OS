@@ -19,7 +19,8 @@
 #[must_use = "handle the verdict: Continue the loop or exit on EndpointDefect"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerVerdict {
-    /// Transient: keep serving (yield first).
+    /// Transient: keep serving — go straight back to the blocking receive, which parks.
+    /// Nothing waits in between: a persistent error reaches the limit instead.
     Continue,
     /// The error streak exceeded the limit without a single successful recv:
     /// treat as a defect of the service's OWN endpoint and end the loop.

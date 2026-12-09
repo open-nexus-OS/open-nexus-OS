@@ -387,7 +387,7 @@ pub fn os_entry() -> Result<(), nexus_abi::AbiError> {
                     }
                 }
                 // The endpoint is drained (a waitset round) — or, blocking, cannot be.
-                Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
+                Err(nexus_ipc::IpcError::WouldBlock) => {
                     break;
                 }
                 Err(_) => {

@@ -18,6 +18,9 @@ use pinched::protocol::{
     WORKER_PROBE_HANG, WORKER_PROBE_REACH, WORKER_PROBE_WHO,
 };
 
+/// Steps of work one chunk of `WORKER_PROBE_CHUNKS` computes (tens of microseconds).
+const CHUNK_WORK: u32 = 20_000;
+
 /// Capability slots tried by the reach proof (a table is no larger).
 const SLOTS: u32 = 256;
 
@@ -50,19 +53,21 @@ pub(crate) fn run(params: &[u8], cancelled: &dyn Fn() -> bool) -> Header {
     match what {
         WORKER_PROBE_REACH => Header { status: STATUS_OK, a: reach(), ..Header::default() },
         WORKER_PROBE_DIE => nexus_abi::exit(3),
-        WORKER_PROBE_HANG => loop {
-            let _ = nexus_abi::yield_();
-        },
+        // A job that never finishes: parked, so only a kill ends it (and it costs no CPU).
+        WORKER_PROBE_HANG => nexus_abi::futex::park_forever(),
         WORKER_PROBE_CHUNKS => {
             let mut chunks = 0u32;
             loop {
                 if cancelled() {
                     return Header { status: STATUS_CANCELLED, a: chunks, ..Header::default() };
                 }
-                // A chunk: a few turns of the scheduler.
-                for _ in 0..8 {
-                    let _ = nexus_abi::yield_();
+                // A chunk: a bounded piece of real work (a job's chunk computes; it never
+                // gives the hart away by hand — TASK-0370 P0).
+                let mut acc = chunks;
+                for i in 0..CHUNK_WORK {
+                    acc = core::hint::black_box(acc.wrapping_mul(31).wrapping_add(i));
                 }
+                core::hint::black_box(acc);
                 chunks = chunks.saturating_add(1);
             }
         }

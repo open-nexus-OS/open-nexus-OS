@@ -33,7 +33,7 @@ pub(crate) fn bundlemgrd_v1_list(client: &KernelClient) -> core::result::Result<
                     match err {
                         nexus_ipc::IpcError::NoSpace => emit_bytes(b"nospace"),
                         nexus_ipc::IpcError::WouldBlock => emit_bytes(b"wouldblock"),
-                        nexus_ipc::IpcError::Timeout => emit_bytes(b"timeout"),
+                        nexus_ipc::IpcError::Stale => emit_bytes(b"stale"),
                         nexus_ipc::IpcError::Disconnected => emit_bytes(b"disconnected"),
                         nexus_ipc::IpcError::Unsupported => emit_bytes(b"unsupported"),
                         nexus_ipc::IpcError::Kernel(err) => {
@@ -73,7 +73,7 @@ pub(crate) fn bundlemgrd_v1_list(client: &KernelClient) -> core::result::Result<
                     return Ok(decoded);
                 }
             }
-            Err(nexus_ipc::IpcError::Timeout) | Err(nexus_ipc::IpcError::WouldBlock) => {}
+            Err(nexus_ipc::IpcError::WouldBlock) => {}
             Err(err) => {
                 emit_bytes(crate::markers::M_SELFTEST_BUNDLEMGRD_LIST_RECV_ERR.as_bytes());
                 match err {

@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use nexus_abi::{debug_putc, MsgHeader};
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_ipc::{Client as _, KernelClient, KernelServer, Wait};
 use statefs::client::StatefsClient;
 
@@ -134,101 +135,93 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
         emit_hex_u8(send_slot as u8);
         emit_byte(b'\n');
     }
-    let (recv_slot, _) = server.slots();
-    // TASK-0050 PR-2 (ADR-0055): updated no longer loads or persists the
-    // boot record — bootctld is the single boot-state authority; every
-    // slot mutation delegates over its wire (`bootctl_client`). The route
-    // resolves lazily on the first call (bootctld spawns after updated).
-    let mut statefs: Option<StatefsClient> = None;
-    let mut probe_emitted = false;
-    let mut state = UpdatedState::new();
-    let mut logged_recv_err = false;
+    // TASK-0050 PR-2 (ADR-0055): updated no longer loads or persists the boot record —
+    // bootctld is the single boot-state authority; every slot mutation delegates over its
+    // wire (`bootctl_client`). The route resolves lazily on the first call.
     let _ = nexus_service_entry::ready("updated: ready (bootctl client)");
     nexus_abi::service_verdict_flush("updated");
-    let _ = recv_slot;
-    let mut recv_buf = Vec::with_capacity(MAX_REQUEST_FRAME);
-    recv_buf.resize(MAX_REQUEST_FRAME, 0);
-    let mut logged_rx = false;
-    loop {
-        // TASK-0140: meta recv — the kernel-attributed sender id feeds the
-        // `updates.manage` gate (identity is NEVER a payload string).
-        match server.recv_request_with_meta_into(Wait::Blocking, &mut recv_buf) {
-            Ok((frame_len, sender, reply_cap)) => {
-                let frame = &recv_buf[..frame_len];
-                if !logged_rx {
-                    logged_rx = true;
-                    if !nexus_abi::service_trace() {
-                        emit_line("updated: rx");
-                        if frame.len() >= 3 {
-                            emit_bytes(b"updated: rx head ");
-                            emit_hex_u8(frame[0]);
-                            emit_byte(b' ');
-                            emit_hex_u8(frame[1]);
-                            emit_byte(b' ');
-                            emit_hex_u8(frame[2]);
-                            emit_byte(b'\n');
-                        }
-                    }
-                }
-                if frame.len() >= 4
-                    && frame[0] == MAGIC0
-                    && frame[1] == MAGIC1
-                    && frame[2] == VERSION
-                    && !nexus_abi::service_trace()
-                {
-                    emit_bytes(b"updated: rx op ");
-                    emit_hex_u8(frame[3]);
-                    emit_byte(b'\n');
-                }
-                if !probe_emitted {
-                    probe_emitted = true;
-                    nexus_log::info("updated", |line| {
-                        line.text("core service log probe: updated");
-                    });
-                }
-                if reply_cap.is_some() && !nexus_abi::service_trace() {
-                    emit_line("updated: capmove");
-                }
-                // TASK-0140 gate: mutating ops require the policyd-granted
-                // `updates.manage` on the kernel-attributed sender; a deny
-                // answers STATUS_DENIED plus the greppable audit line —
-                // never FAILED (a policy deny is not a machine reject).
-                let rsp = match nexus_abi::updated::decode_request_op(frame) {
-                    Some(op)
-                        if crate::manage_gate::is_mutating(op)
-                            && !crate::manage_gate::allows(
-                                op,
-                                crate::policy_client::manage_answer(sender),
-                            ) =>
-                    {
-                        emit_deny(op, sender);
-                        rsp(op, STATUS_DENIED, &[])
-                    }
-                    _ => handle_frame(&mut state, &mut statefs, frame),
-                };
-                if let Some(cap) = reply_cap {
-                    if rsp.len() >= 4 && !nexus_abi::service_trace() {
-                        emit_bytes(b"updated: tx op ");
-                        emit_hex_u8(rsp[3]);
-                        emit_byte(b'\n');
-                    }
-                    if cap.reply_and_close(&rsp).is_err() {
-                        emit_line("updated: send cap fail");
-                    }
-                } else {
-                    if send_blocking(send_slot, &rsp).is_err() {
-                        emit_line("updated: send fail");
-                    }
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {}
-            Err(_) => {
-                if !logged_recv_err {
-                    emit_line("updated: recv err (continuing)");
-                    logged_recv_err = true;
-                }
+    let state = UpdatedState::new();
+    let mut loop_state =
+        LoopState { send_slot, statefs: None, probe_emitted: false, state, logged_rx: false };
+    ServiceLoop::new("updated", nexus_service_topology::slots::updated::SERVER, on_request)
+        .run(&mut loop_state)
+}
+
+/// What the loop's request handler works on.
+struct LoopState {
+    /// The cap-less answer: sent (waiting for space) on the server's SEND half.
+    send_slot: u32,
+    statefs: Option<StatefsClient>,
+    probe_emitted: bool,
+    state: UpdatedState,
+    logged_rx: bool,
+}
+
+/// One request. TASK-0140: the kernel-attributed sender id feeds the `updates.manage` gate
+/// (identity is NEVER a payload string). TASK-0179: frames are path-based and bounded —
+/// a longer one is cut at `MAX_REQUEST_FRAME`, as the receive did.
+fn on_request(ls: &mut LoopState, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let frame = &request.frame[..request.frame.len().min(MAX_REQUEST_FRAME)];
+    let sender = request.sender_service_id;
+    if !ls.logged_rx {
+        ls.logged_rx = true;
+        if !nexus_abi::service_trace() {
+            emit_line("updated: rx");
+            if frame.len() >= 3 {
+                emit_bytes(b"updated: rx head ");
+                emit_hex_u8(frame[0]);
+                emit_byte(b' ');
+                emit_hex_u8(frame[1]);
+                emit_byte(b' ');
+                emit_hex_u8(frame[2]);
+                emit_byte(b'\n');
             }
         }
+    }
+    if frame.len() >= 4
+        && frame[0] == MAGIC0
+        && frame[1] == MAGIC1
+        && frame[2] == VERSION
+        && !nexus_abi::service_trace()
+    {
+        emit_bytes(b"updated: rx op ");
+        emit_hex_u8(frame[3]);
+        emit_byte(b'\n');
+    }
+    if !ls.probe_emitted {
+        ls.probe_emitted = true;
+        nexus_log::info("updated", |line| {
+            line.text("core service log probe: updated");
+        });
+    }
+    if responder.has_cap() && !nexus_abi::service_trace() {
+        emit_line("updated: capmove");
+    }
+    // TASK-0140 gate: mutating ops require the policyd-granted `updates.manage` on the
+    // kernel-attributed sender; a deny answers STATUS_DENIED plus the greppable audit line —
+    // never FAILED (a policy deny is not a machine reject).
+    let rsp = match nexus_abi::updated::decode_request_op(frame) {
+        Some(op)
+            if crate::manage_gate::is_mutating(op)
+                && !crate::manage_gate::allows(op, crate::policy_client::manage_answer(sender)) =>
+        {
+            emit_deny(op, sender);
+            rsp(op, STATUS_DENIED, &[])
+        }
+        _ => handle_frame(&mut ls.state, &mut ls.statefs, frame),
+    };
+    // The answer leaves at once (never parked), its failure named.
+    if let Some(cap) = responder.take_cap() {
+        if rsp.len() >= 4 && !nexus_abi::service_trace() {
+            emit_bytes(b"updated: tx op ");
+            emit_hex_u8(rsp[3]);
+            emit_byte(b'\n');
+        }
+        if cap.reply_and_close(&rsp).is_err() {
+            emit_line("updated: send cap fail");
+        }
+    } else if send_blocking(ls.send_slot, &rsp).is_err() {
+        emit_line("updated: send fail");
     }
 }
 
@@ -248,7 +241,7 @@ fn emit_deny(op: u8, sender: u64) {
 /// backpressure to wait out, not to spin on); no clock (P7-d): space or the peer's death.
 fn send_blocking(slot: u32, frame: &[u8]) -> Result<(), ()> {
     let hdr = MsgHeader::new(0, 0, 0, 0, frame.len() as u32);
-    nexus_ipc::budget::raw::send_blocking(slot, &hdr, frame).map_err(|_| ())
+    nexus_ipc::exchange::send_blocking(slot, &hdr, frame).map_err(|_| ())
 }
 
 fn handle_frame(

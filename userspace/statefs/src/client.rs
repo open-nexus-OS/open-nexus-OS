@@ -20,7 +20,6 @@ use alloc::vec::Vec;
 
 use super::protocol;
 use super::StatefsError;
-use nexus_abi;
 use nexus_ipc::KernelClient;
 // The OS target has exactly ONE client path: the nonce-filtered one below.
 // A service that enabled `ipc-client` but not `os-lite` silently compiled the
@@ -34,10 +33,6 @@ compile_error!("statefs: the OS build needs the `os-lite` feature (nonce-filtere
 // fails the build. TASK-0054C P2-c deleted it: ONE client path, not one plus a trap.
 
 /// Client for statefsd IPC operations.
-/// How long a client keeps retrying a quiesced store (fsck windows are short).
-#[cfg(all(nexus_env = "os", feature = "os-lite"))]
-const BUSY_RETRY_BUDGET_NS: u64 = 2_000_000_000;
-
 pub struct StatefsClient {
     client: KernelClient,
     /// The caller's reply inbox. NOT optional (TASK-0054C P2-e): a statefs client without one
@@ -145,26 +140,16 @@ impl StatefsClient {
         self.send_and_recv_status(frame, op).map_err(|(err, _)| err)
     }
 
-    /// Like [`Self::send_and_recv`] but keeps the raw refusal status.
+    /// Like [`Self::send_and_recv`] but keeps the raw refusal status. `STATUS_BUSY` (an fsck
+    /// while transactions are open, TASK-0051) is an answer the caller acts on, not a reason
+    /// to ask again against a clock (TASK-0370 P0).
     fn send_and_recv_status(&self, frame: Vec<u8>, op: u8) -> Result<(), (StatefsError, u8)> {
-        // `STATUS_BUSY` = the store is quiesced (fsck window, TASK-0051):
-        // retry the whole exchange with yields inside ONE bounded op budget
-        // instead of surfacing a transient as an error to every writer.
-        #[cfg(all(nexus_env = "os", feature = "os-lite"))]
-        let deadline = nexus_abi::nsec().unwrap_or(0).saturating_add(BUSY_RETRY_BUDGET_NS);
-        loop {
-            let rsp = self.send_and_recv_raw(frame.clone(), op).map_err(|e| (e, 0xfe))?;
-            let status = protocol::decode_status_response(op, &rsp).map_err(|e| (e, 0xfd))?;
-            if status == protocol::STATUS_OK {
-                return Ok(());
-            }
-            #[cfg(all(nexus_env = "os", feature = "os-lite"))]
-            if status == protocol::STATUS_BUSY && nexus_abi::nsec().unwrap_or(u64::MAX) < deadline {
-                let _ = nexus_abi::yield_();
-                continue;
-            }
-            return Err((protocol::error_from_status(status), status));
+        let rsp = self.send_and_recv_raw(frame, op).map_err(|e| (e, 0xfe))?;
+        let status = protocol::decode_status_response(op, &rsp).map_err(|e| (e, 0xfd))?;
+        if status == protocol::STATUS_OK {
+            return Ok(());
         }
+        Err((protocol::error_from_status(status), status))
     }
 
     #[cfg(all(nexus_env = "os", feature = "os-lite"))]

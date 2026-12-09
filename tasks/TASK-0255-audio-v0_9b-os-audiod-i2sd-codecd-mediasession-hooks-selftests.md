@@ -88,6 +88,13 @@ On OS/QEMU:
 
 ## Constraints / invariants (hard requirements)
 
+- **The mixer holds a time right** (operator 2026-12-09, RFC-0120): `audiod` binds a reservation sized to its
+  output device's period, derived from init's root — a missed period is an audible glitch, so the mix must run
+  whatever else the harts are doing. Gate: the device period met under a CPU-hog load, 0 underruns reported; no
+  stream open → device stopped → 0 wakeups (the device's period interrupt is the only clock, RFC-0126).
+- **Web sound enters here** (operator 2026-12-09, TASK-0376): decoded Opus/Vorbis/FLAC/MP3 of
+  the web engine's media backend arrives as a stream into this mixer; the microphone path feeds
+  the Opus encoder for calls. H.264/AAC are not in the set for now.
 - **No duplicate audio authority**: `audiod` is the single authority for audio mixing and routing. Do not create parallel audio services.
 - **No duplicate mixer authority**: `audiod` uses the mixer library from `TASK-0254`. `TASK-0100`/`TASK-0217` should share the same mixer contracts to avoid drift.
 - **Determinism**: ringbuffer, mixer, levels, and file sink must be stable given the same inputs.

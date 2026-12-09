@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use nexus_display_proto::surface_capture as cap;
 use nexus_display_proto::LAYOUT_MAX;
-use nexus_ipc::{KernelServer, Wait};
+use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
 use nexus_service_topology::slots::screencapd as slots;
 use nexus_wire::screencapd as wire;
 
@@ -60,8 +60,6 @@ pub(crate) struct Service {
 }
 
 pub fn service_main_loop() -> Result<()> {
-    let server =
-        KernelServer::new_with_slots(slots::SERVER.recv, slots::SERVER.send).map_err(|_| "bind")?;
     let frame = nexus_abi::vmo_create(FRAME_BYTES).map_err(|_| "frame vmo")?;
     let encoder = png_encode::Encoder::new(LAYOUT_MAX.0).map_err(|_| "encoder scratch")?;
     let mut svc = Service {
@@ -82,42 +80,22 @@ pub fn service_main_loop() -> Result<()> {
     let _ = nexus_service_entry::ready("screencapd: ready");
     nexus_abi::service_verdict_flush("screencapd");
 
-    // ONE request and one reply buffer for the service lifetime.
-    let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
-    let mut out = alloc::vec![0u8; wire::REPLY_MAX_BYTES];
-    let mut pending = nexus_ipc::PendingReply::new();
-    let mut breaker = nexus_ipc::resilience::CircuitBreaker::new(64, 3);
-    loop {
-        match server.serve_next(&mut pending, Wait::Blocking, &mut recv_frame) {
-            Ok((_hdr, frame_len, _sender, reply)) => {
-                breaker.on_success();
-                let frame = &recv_frame[..frame_len.min(recv_frame.len())];
-                let n = svc.answer(frame, &mut out);
-                match reply {
-                    Some(reply) if n > 0 => pending.park(reply, &out[..n]),
-                    // A cap with nothing to say is dropped (closes); no cap, no reply.
-                    _ => {}
-                }
-            }
-            Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => {
-                let _ = nexus_abi::yield_();
-            }
-            Err(nexus_ipc::IpcError::Disconnected) => return Err("disconnected"),
-            Err(_) => {
-                let (should_log, verdict) = breaker.on_error();
-                if should_log {
-                    emit("screencapd: recv error (transient)");
-                }
-                match verdict {
-                    nexus_ipc::resilience::BreakerVerdict::Continue => {
-                        let _ = nexus_abi::yield_();
-                    }
-                    nexus_ipc::resilience::BreakerVerdict::EndpointDefect => {
-                        return Err("endpoint defect");
-                    }
-                }
-            }
-        }
+    // ONE reply buffer for the service lifetime (the loop owns the request buffer).
+    let mut state = State { svc, out: alloc::vec![0u8; wire::REPLY_MAX_BYTES] };
+    ServiceLoop::new("screencapd", slots::SERVER, on_request).run(&mut state)
+}
+
+/// What the loop's request handler works on.
+struct State {
+    svc: Service,
+    out: Vec<u8>,
+}
+
+fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
+    let n = state.svc.answer(request.frame, &mut state.out);
+    // No cap, no reply; a cap with nothing to say is closed by the loop.
+    if n > 0 {
+        let _ = responder.reply(&state.out[..n]);
     }
 }
 

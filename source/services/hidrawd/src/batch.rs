@@ -216,9 +216,9 @@ fn route_inputd() -> Option<KernelClient> {
 
 fn send_error_class(err: nexus_ipc::IpcError) -> LiveRouteSendErrorClass {
     match err {
-        nexus_ipc::IpcError::WouldBlock
-        | nexus_ipc::IpcError::Timeout
-        | nexus_ipc::IpcError::NoSpace => LiveRouteSendErrorClass::Backpressure,
+        nexus_ipc::IpcError::WouldBlock | nexus_ipc::IpcError::NoSpace => {
+            LiveRouteSendErrorClass::Backpressure
+        }
         nexus_ipc::IpcError::Disconnected
         | nexus_ipc::IpcError::Kernel(nexus_abi::IpcError::NoSuchEndpoint) => {
             LiveRouteSendErrorClass::Disconnected

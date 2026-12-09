@@ -8,8 +8,9 @@
 //! topology declares the slot for blkd alone); the loader handed this boot's trace slot over in
 //! `/chosen/nexus,trace`. blkd — the one process that holds the disk, so the first that can
 //! write it, and a diagnostics channel must depend on as little as possible — appends what the
-//! ring holds to that slot's OS region, paced by a periodic kernel timer (RFC-0093 §7): the
-//! trace lags the console by at most one period, also while no client asks for anything. The
+//! ring holds to that slot's OS region, paced by a one-shot kernel timer re-armed after every
+//! keep (RFC-0093 §7; a design deadline, TASK-0370 P0): the trace lags the console by at most
+//! one period, also while no client asks for anything. The
 //! slot must already be this boot's record in the `trace` partition (name AND type) at the place
 //! the ring rule gives its number; the partition has no selector, so no client can name it.
 //! Nothing is allocated per tick, so the keeper's memory stays flat: one chunk buffer, reused.
@@ -85,8 +86,9 @@ impl Keeper {
             Err(TraceError::Io) => return none("io"),
             Err(_) => return none("not-this-boot"),
         };
-        let Ok(mut timer) = NotifyTimer::bind_with_interval(slots::blkd::TRACE_TIMER, PERIOD_NS)
-        else {
+        // A one-shot, re-armed after every keep (TASK-0370 P0: no periodic userspace timer):
+        // the design deadline is the trace's lag bound — at most one period behind the console.
+        let Ok(mut timer) = NotifyTimer::bind(slots::blkd::TRACE_TIMER) else {
             return none("no-timer");
         };
         timer.arm_in(PERIOD_NS);
@@ -112,6 +114,7 @@ impl Keeper {
         if !self.timer.drain() || self.broken {
             return;
         }
+        self.timer.arm_in(PERIOD_NS);
         let mut kept = 0;
         while kept < TICK_BYTES {
             let batch = self.reader.read(&self.ring, &mut self.buf[..]);

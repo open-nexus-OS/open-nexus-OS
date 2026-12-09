@@ -22,7 +22,7 @@
 //!   `SELFTEST: evidence budget ok`).
 //! ADR: docs/rfcs/RFC-0087-reliability-failure-model-v1.md (§5)
 
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::KernelClient;
 use statefs::client::StatefsClient;
 use statefs::StatefsError;
@@ -366,7 +366,7 @@ fn try_attach() -> Option<(SpillEngine, StatefsClient, u64)> {
 }
 
 fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match budget::route_with_nonce(name, NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }

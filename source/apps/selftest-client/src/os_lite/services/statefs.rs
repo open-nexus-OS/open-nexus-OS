@@ -87,10 +87,7 @@ fn report_send_error(err: nexus_ipc::IpcError) {
             nexus_ipc::IpcError::WouldBlock => {
                 emit_line(crate::markers::M_SELFTEST_STATEFS_SEND_WOULD_BLOCK)
             }
-            nexus_ipc::IpcError::Timeout => {
-                emit_line(crate::markers::M_SELFTEST_STATEFS_SEND_TIMEOUT)
-            }
-            nexus_ipc::IpcError::Disconnected => {
+            nexus_ipc::IpcError::Disconnected | nexus_ipc::IpcError::Stale => {
                 emit_line(crate::markers::M_SELFTEST_STATEFS_SEND_DISCONNECTED)
             }
             nexus_ipc::IpcError::NoSpace => {

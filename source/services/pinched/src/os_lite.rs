@@ -22,7 +22,7 @@ pub(crate) mod trusted;
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 
-use nexus_ipc::budget::{self, NonceMismatchBudget, RouteRetryOutcome};
+use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::{KernelServer, Wait};
 
 use crate::dispatch::{Broker, Verdict};
@@ -114,7 +114,7 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> PinchedResult<()> {
                         nexus_abi::exit(101);
                     }
                 }
-                Err(nexus_ipc::IpcError::WouldBlock) | Err(nexus_ipc::IpcError::Timeout) => break,
+                Err(nexus_ipc::IpcError::WouldBlock) => break,
                 Err(nexus_ipc::IpcError::Disconnected) => {
                     emit_line("pinched: recv disconnected");
                     return Err(PinchedError::Ipc("disconnected"));
@@ -150,7 +150,7 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> PinchedResult<()> {
 }
 
 fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match budget::route_with_nonce(name, NonceMismatchBudget::new(64)) {
+    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
         RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
         _ => None,
     }
