@@ -388,9 +388,8 @@ impl VirtioBlkMmio {
             (None, None) if is_flush => 0,
             _ => return Err(VirtioError::Unsupported),
         };
-        #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-        let bad_len =
-            !is_flush && (data_len == 0 || data_len > MAX_RUN_BYTES || data_len % 512 != 0);
+        let bad_len = !is_flush
+            && (data_len == 0 || data_len > MAX_RUN_BYTES || !data_len.is_multiple_of(512));
         if bad_len {
             emit_line("virtio-blk: bad run len");
             return Err(VirtioError::Unsupported);

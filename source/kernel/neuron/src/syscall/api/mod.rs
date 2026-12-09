@@ -285,7 +285,7 @@ pub fn install_handlers(table: &mut SyscallTable) {
         use core::fmt::Write as _;
         let mut u = crate::uart::raw_writer();
         let _ = u.write_str("SYSCALL install debug_putc=0x");
-        crate::trap::uart_write_hex(&mut u, sys_debug_putc as usize);
+        crate::trap::uart_write_hex(&mut u, sys_debug_putc as *const () as usize);
         let _ = u.write_str("\n");
         let _ = u.write_str("SYSCALL install ep_create=0x");
         if let Some(addr) = table.debug_handler_addr(SYSCALL_IPC_ENDPOINT_CREATE) {

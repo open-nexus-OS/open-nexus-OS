@@ -38,7 +38,9 @@ nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-workpool = { path = "../../libs/nexus-workpool", optional = true }
 # The table the broker grants into: declared once, read by both sides.
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # The wire only (no feature: none of the broker's OS side).
 pinched = { path = "../pinched", default-features = false }
 picture-decode = { path = "../../../userspace/picture-decode" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }

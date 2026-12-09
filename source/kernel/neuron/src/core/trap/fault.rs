@@ -67,7 +67,7 @@ pub(super) fn dump_user_stack_for_task(
             let word = |pa| crate::phys::phys_to_virt(pa) as *const usize;
             // SAFETY: a frame the held space's page table maps, in the direct map; `sp` was
             // the task's, so its alignment is checked before the read.
-            (addr % core::mem::size_of::<usize>() == 0)
+            addr.is_multiple_of(core::mem::size_of::<usize>())
                 .then(|| space.page_table().translate(addr))
                 .flatten()
                 .map(|pa| unsafe { core::ptr::read_volatile(word(pa)) })

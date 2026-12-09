@@ -6,9 +6,11 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+
+[dev-dependencies]
+shortcuts = { path = "../../userspace/shortcuts" }
 hid = { path = "../../userspace/hid" }
 touch = { path = "../../userspace/touch" }
 keymaps = { path = "../../userspace/keymaps" }
-shortcuts = { path = "../../userspace/shortcuts" }
 key-repeat = { path = "../../userspace/key-repeat" }
 pointer-accel = { path = "../../userspace/pointer-accel" }

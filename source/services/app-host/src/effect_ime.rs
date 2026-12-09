@@ -122,7 +122,7 @@ impl AppEffectHost {
         else {
             return Err(ERR_SVC_SHAPE); // program never reads the fields
         };
-        let Ok(layout) = keymaps::LayoutId::try_from(layout) else {
+        let Ok(layout) = layout.parse::<keymaps::LayoutId>() else {
             return Ok(Value::List(alloc::vec::Vec::new()));
         };
         let Ok(row) = usize::try_from(row) else {

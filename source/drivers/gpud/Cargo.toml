@@ -51,12 +51,9 @@ libm = "0.2"
 nexus-gfx = { path = "../../../userspace/nexus-gfx" }
 # Gate 2: the windowd↔gpud wire SSOT (opcodes/status/cursor magics + control
 # frame codecs), shared with windowd so neither end hand-mirrors the other.
-nexus-display-proto = { path = "../../libs/nexus-display-proto" }
 # TASK-0251 P2: the board's display registers through `nexus_driverkit::Mmio` (`nexus_hal::Bus`).
 nexus-hal = { path = "../../libs/nexus-hal" }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
-nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, features = ["os-lite", "kernel-ipc"], optional = true }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-driverkit = { path = "../../libs/nexus-driverkit", optional = true }
@@ -72,4 +69,12 @@ nexus-svg = { path = "../../../userspace/ui/svg" }
 
 # Host tests: the identity gate compares the kernel's id of a service name (`gpu_context`).
 [dev-dependencies]
+nexus-display-proto = { path = "../../libs/nexus-display-proto" }
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }
 nexus-abi = { path = "../../libs/nexus-abi" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-display-proto = { path = "../../libs/nexus-display-proto" }
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }

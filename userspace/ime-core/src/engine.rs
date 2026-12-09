@@ -119,9 +119,9 @@ impl CandidatePage {
     pub fn reordered(&self, order: &[usize]) -> Self {
         let n = usize::from(self.len);
         let mut out = *self;
-        for dst in 0..n {
+        for (dst, item) in out.items.iter_mut().enumerate().take(n) {
             let src = order.get(dst).copied().filter(|&s| s < n).unwrap_or(dst);
-            out.items[dst] = self.items[src];
+            *item = self.items[src];
         }
         out
     }

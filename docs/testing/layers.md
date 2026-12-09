@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [userspace, source/services, source/kernel/neuron/src/lib.rs, tests, scripts/qemu-test.sh, tools/os2vm.sh]
 contracts: [RFC-0014, ADR-0025]
-verified: 2026-12-08
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -53,7 +53,7 @@ verified: 2026-12-08
 - Example: `source/services/policyd/tests/lite_protocol_inprocess.rs` — policyd's frame protocol
   over an in-process transport, `cargo test -p policyd`.
 - OS cross-build check for one service:
-  `cargo +nightly-2025-01-15 check -p <svc> --target riscv64gc-unknown-none-elf --no-default-features --features os-lite`.
+  `cargo +nightly-2026-11-07 check -p <svc> --target riscv64gc-unknown-none-elf --no-default-features --features os-lite`.
   The OS target's flags come from `.cargo/config.toml`; never override `RUSTFLAGS` for it.
 
 ## Kernel (`source/kernel/neuron/`)

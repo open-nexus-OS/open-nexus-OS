@@ -65,7 +65,7 @@ pub fn render_to_bgra_sized(node: &LayoutNode, w: i32, h: i32) -> SnapResult<Vec
     // the goldens verify the shared implementation byte-for-byte — the
     // app-host streams the same rows on-device.
     let mut buf = vec![0u8; (w * h * 4) as usize];
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px[0] = CANVAS_FILL.b;
         px[1] = CANVAS_FILL.g;
         px[2] = CANVAS_FILL.r;

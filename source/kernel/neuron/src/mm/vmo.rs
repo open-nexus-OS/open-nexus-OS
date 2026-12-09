@@ -283,7 +283,7 @@ impl VmoTable {
 /// address (`DmaReach::ALL`: any frame), frames NOT zeroed — the caller zeroes
 /// with no lock held (`zero`). Born held (`Born`).
 pub fn create(len: usize, kind: VmoKind, reach: &DmaReach) -> Result<Born, VmoError> {
-    if len == 0 || len % FRAME_SIZE as usize != 0 || kind == VmoKind::Fixed {
+    if len == 0 || !len.is_multiple_of(FRAME_SIZE as usize) || kind == VmoKind::Fixed {
         return Err(VmoError::BadLength);
     }
     if max_object_bytes().is_some_and(|max| len > max) {
@@ -371,7 +371,10 @@ pub fn create(len: usize, kind: VmoKind, reach: &DmaReach) -> Result<Born, VmoEr
 
 /// An object over frames the pool does not own (`base`/`len` page-aligned). Born held.
 pub fn adopt_fixed(base: usize, len: usize) -> Result<Born, VmoError> {
-    if len == 0 || len % FRAME_SIZE as usize != 0 || base % FRAME_SIZE as usize != 0 {
+    if len == 0
+        || !len.is_multiple_of(FRAME_SIZE as usize)
+        || !base.is_multiple_of(FRAME_SIZE as usize)
+    {
         return Err(VmoError::BadLength);
     }
     let object = VmoObject {
@@ -398,7 +401,10 @@ pub fn adopt_fixed(base: usize, len: usize) -> Result<Born, VmoError> {
 /// object, because a fixed object made of a device window or the tree has a writer outside.
 /// Born held by a read-only capability — the kernel's own, which it keeps (`bootfs`).
 pub fn adopt_sealed(base: usize, len: usize) -> Result<Born, VmoError> {
-    if len == 0 || len % FRAME_SIZE as usize != 0 || base % FRAME_SIZE as usize != 0 {
+    if len == 0
+        || !len.is_multiple_of(FRAME_SIZE as usize)
+        || !base.is_multiple_of(FRAME_SIZE as usize)
+    {
         return Err(VmoError::BadLength);
     }
     let object = VmoObject {

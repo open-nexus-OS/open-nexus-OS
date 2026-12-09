@@ -64,7 +64,7 @@ pub fn backdrop_row(y: u32, out: &mut [u8]) -> usize {
     if y < y0 || y >= y0 + h || out.len() < bytes {
         return 0;
     }
-    for (i, px) in out[..bytes].chunks_exact_mut(4).enumerate() {
+    for (i, px) in out[..bytes].as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let [r, g, b] = backdrop(x0 + i as u32, y);
         px.copy_from_slice(&[b, g, r, 0xff]);
     }

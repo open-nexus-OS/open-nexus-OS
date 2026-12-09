@@ -36,7 +36,7 @@ pub const OS_REGION: usize = SLOT_BYTES - SECTOR - LOADER_REGION;
 pub const OS_HEAD: usize = 384 * 1024;
 /// The ring after it.
 pub const OS_RING: usize = OS_REGION - OS_HEAD;
-const _: () = assert!(OS_HEAD % SECTOR == 0 && OS_RING % SECTOR == 0);
+const _: () = assert!(OS_HEAD.is_multiple_of(SECTOR) && OS_RING.is_multiple_of(SECTOR));
 const LOADER_AT: u64 = 1;
 const OS_AT: u64 = 1 + (LOADER_REGION / SECTOR) as u64;
 /// The partition's name in the layout.

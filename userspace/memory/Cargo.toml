@@ -12,4 +12,6 @@ std = []
 os-lite = []
 
 [dependencies]
+
+[target.'cfg(nexus_env = "os")'.dependencies]
 nexus-abi = { path = "../../source/libs/nexus-abi" }

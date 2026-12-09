@@ -404,5 +404,5 @@ pub(crate) fn align_down(value: u64, align: u64) -> u64 {
 
 /// Saturates at the top of the address space rather than wrapping to 0.
 pub(crate) fn align_up(value: u64, align: u64) -> u64 {
-    value.checked_add(align - 1).map_or(u64::MAX & !(align - 1), |v| v & !(align - 1))
+    value.checked_add(align - 1).map_or(!(align - 1), |v| v & !(align - 1))
 }

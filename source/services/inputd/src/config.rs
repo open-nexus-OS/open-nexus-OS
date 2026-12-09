@@ -80,7 +80,7 @@ impl InputdConfig {
         initial_pointer_x: i32,
         initial_pointer_y: i32,
     ) -> Result<Self, InputdError> {
-        let layout = LayoutId::try_from(layout_name).map_err(InputdError::from)?;
+        let layout = layout_name.parse::<LayoutId>().map_err(InputdError::from)?;
         let repeat = RepeatConfig::new(
             DelayMs::new(repeat_delay_ms).map_err(InputdError::from)?,
             RateHz::new(repeat_rate_hz).map_err(InputdError::from)?,

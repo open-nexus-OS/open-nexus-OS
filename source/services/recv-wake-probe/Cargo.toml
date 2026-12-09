@@ -37,4 +37,6 @@ path = "src/main.rs"
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 # TASK-0324 P4e-2: the child's two slots are declared once, not copied from execd.
+
+[target.'cfg(nexus_env = "os")'.dependencies]
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }

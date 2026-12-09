@@ -42,7 +42,7 @@ just help         # full task catalog
   (`uart.log`, `hypothesis.json`; decode via `docs/testing/run-logs.md`;
   `build/logs/latest` symlink; prune with `just logs-gc`).
 - **One toolchain, pinned.** `rust-toolchain.toml` pins
-  `nightly-2025-01-15` and EVERYTHING uses it — lint, fmt, host tests, the OS
+  `nightly-2026-11-07` and EVERYTHING uses it — lint, fmt, host tests, the OS
   cross-build, `just start`, CI. Never introduce a floating `+stable` in a
   recipe: a stable/nightly split silently diverges (a lint on newer stable
   accepts APIs like `is_multiple_of` that the pinned build rejects; floating
@@ -54,7 +54,7 @@ just help         # full task catalog
 - Formatting: **never plain `cargo fmt`** — config lives in
   `config/rustfmt.toml`. Approved command:
   ```bash
-  cargo +nightly-2025-01-15 fmt --all -- --config-path config/rustfmt.toml
+  cargo +nightly-2026-11-07 fmt --all -- --config-path config/rustfmt.toml
   ```
 - **Warnings are a hard gate**, not telemetry: `just diag` (in `test-all`)
   denies any warning under host + os + kernel cfgs, and the real OS build

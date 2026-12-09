@@ -23,10 +23,7 @@ pub(crate) struct Dev<D: BlockDevice> {
 impl<D: BlockDevice> Dev<D> {
     pub(crate) fn new(inner: D) -> Result<Self> {
         let sector = inner.block_size();
-        // `%` not `is_multiple_of`: the OS toolchain (nightly-2025-01-15) predates
-        // the `unsigned_is_multiple_of` stabilization (stable 1.87).
-        #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-        let bad_sector = sector == 0 || LOGICAL_BLOCK_SIZE % sector != 0;
+        let bad_sector = sector == 0 || !LOGICAL_BLOCK_SIZE.is_multiple_of(sector);
         if bad_sector {
             return Err(NxfsError::Io);
         }

@@ -6,8 +6,9 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-nxdelta = { path = "../../userspace/nxdelta", features = ["std"] }
-sha2 = "0.10"
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+nxdelta = { path = "../../userspace/nxdelta", features = ["std"] }

@@ -16,10 +16,16 @@ os-lite = [
 trace = ["nxfs/trace"]
 
 [dependencies]
-nxfs = { path = "../../../userspace/nxfs" }
-nexus-vfs-types = { path = "../../../userspace/vfs-types" }
-storage = { path = "../../../userspace/storage", default-features = false }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+storage = { path = "../../../userspace/storage", default-features = false }
+nxfs = { path = "../../../userspace/nxfs" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-vfs-types = { path = "../../../userspace/vfs-types" }
+storage = { path = "../../../userspace/storage", default-features = false }
+nxfs = { path = "../../../userspace/nxfs" }

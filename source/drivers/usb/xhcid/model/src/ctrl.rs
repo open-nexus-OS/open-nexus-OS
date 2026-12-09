@@ -446,7 +446,7 @@ impl Machine {
     pub(crate) fn read_words(&self, bus: u64, n: usize) -> Vec<u32> {
         let mut b = vec![0u8; 4 * n];
         let _ = self.mem.read(bus, &mut b);
-        b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+        b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
     }
 
     /// Write an event; the line rises.

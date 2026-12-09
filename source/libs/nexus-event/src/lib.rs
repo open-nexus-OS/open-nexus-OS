@@ -257,10 +257,8 @@ impl<const N: usize> VerdictTable<N> {
 
     /// Find the slot index for `subject`, inserting a fresh tally if new and capacity remains.
     fn slot(&mut self, subject: Subject) -> Option<usize> {
-        for i in 0..self.len {
-            if self.subjects[i] == Some(subject) {
-                return Some(i);
-            }
+        if let Some(i) = self.subjects[..self.len].iter().position(|s| *s == Some(subject)) {
+            return Some(i);
         }
         if self.len < N {
             self.subjects[self.len] = Some(subject);

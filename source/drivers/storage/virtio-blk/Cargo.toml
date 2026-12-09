@@ -10,11 +10,13 @@ os-lite = []
 
 [dependencies]
 nexus-hal = { path = "../../../libs/nexus-hal" }
-nexus-abi = { path = "../../../libs/nexus-abi" }
 # TASK-0251 P2 (the MMIO seam): the transport's registers through the shared `Mmio` bus.
-nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
 # The `nexus_env` cfg is declared here so a HOST compile without the
 # workspace RUSTFLAGS (e.g. as a build-dependency of an OS service) stays
 # warning-free under the hard warning gate.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-abi = { path = "../../../libs/nexus-abi" }
+nexus-driverkit = { path = "../../../libs/nexus-driverkit" }

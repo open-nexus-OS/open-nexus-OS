@@ -216,7 +216,7 @@ impl VaSpace {
     /// and promote to superpage leaves.
     #[must_use]
     pub fn find_hole(&self, len: usize, align: usize, phase: usize) -> Option<usize> {
-        if len == 0 || !align.is_power_of_two() || phase >= align || len % PAGE != 0 {
+        if len == 0 || !align.is_power_of_two() || phase >= align || !len.is_multiple_of(PAGE) {
             return None;
         }
         // Candidate holes: before each in-window region, and after the last.
@@ -236,8 +236,8 @@ impl VaSpace {
     /// refuse, don't trust (the two calls may be separated by other logic).
     pub fn insert(&mut self, region: VaRegion) -> Result<(), VaError> {
         if region.len == 0
-            || region.va % PAGE != 0
-            || region.len % PAGE != 0
+            || !region.va.is_multiple_of(PAGE)
+            || !region.len.is_multiple_of(PAGE)
             || region.va.checked_add(region.len).is_none()
         {
             return Err(VaError::BadInput);
@@ -282,7 +282,11 @@ impl VaSpace {
     /// va-adjacent, pa-contiguous record of equal flags+kind so legacy
     /// per-page map loops occupy one slot, not thousands.
     pub fn record_fixed(&mut self, va: usize, len: usize, pa: usize, flags: usize) {
-        if len == 0 || va % PAGE != 0 || len % PAGE != 0 || va.checked_add(len).is_none() {
+        if len == 0
+            || !va.is_multiple_of(PAGE)
+            || !len.is_multiple_of(PAGE)
+            || va.checked_add(len).is_none()
+        {
             self.untracked = self.untracked.saturating_add(1);
             return;
         }
@@ -372,7 +376,7 @@ impl VaSpace {
 
     /// The region recorded at exactly `va`, whatever its kind.
     fn starting_at(&self, va: usize, len: usize) -> Result<VaRegion, VaError> {
-        if len == 0 || va % PAGE != 0 || len % PAGE != 0 {
+        if len == 0 || !va.is_multiple_of(PAGE) || !len.is_multiple_of(PAGE) {
             return Err(VaError::BadInput);
         }
         let at = self.regions.partition_point(|r| r.va < va);

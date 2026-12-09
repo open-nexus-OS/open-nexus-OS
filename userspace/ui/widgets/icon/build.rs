@@ -190,7 +190,8 @@ fn svg_polylines(svg: &str) -> Vec<Vec<(f32, f32)>> {
                 .filter(|s| !s.is_empty())
                 .filter_map(|s| s.parse().ok())
                 .collect();
-            let mut poly: Vec<(f32, f32)> = nums.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+            let mut poly: Vec<(f32, f32)> =
+                nums.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
             if tag.starts_with("polygon") {
                 if let Some(&first) = poly.first() {
                     poly.push(first);

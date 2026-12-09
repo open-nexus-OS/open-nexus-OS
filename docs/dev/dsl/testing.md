@@ -10,7 +10,7 @@ markers ([perf.md](perf.md) names the ones the runtime emits).
 ```bash
 just test-host                       # the whole workspace except the kernel
 env RUSTFLAGS='--check-cfg=cfg(nexus_env,values("host","os")) --cfg nexus_env="host"' \
-  cargo +nightly-2025-01-15 test -q -p dsl_conformance      # one suite
+  cargo +nightly-2026-11-07 test -q -p dsl_conformance      # one suite
 ```
 
 Goldens (IR bytes, scenes, pixels) are regenerated with `UPDATE_GOLDENS=1` on the suite's

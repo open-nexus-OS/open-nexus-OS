@@ -78,7 +78,9 @@ pub fn decode_framebuffer_grant(frame: &[u8]) -> Option<FramebufferGrant> {
         if w == 0 || h == 0 || w > LAYOUT_MAX.0 || h > LAYOUT_MAX.1 {
             return None;
         }
-        if (grant.len as usize) < RESOURCE_BYTES || grant.len as usize % PLANE_BYTES != 0 {
+        if (grant.len as usize) < RESOURCE_BYTES
+            || !(grant.len as usize).is_multiple_of(PLANE_BYTES)
+        {
             return None;
         }
     }

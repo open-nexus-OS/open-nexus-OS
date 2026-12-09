@@ -151,7 +151,9 @@ pub(super) fn vmo_runs(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     let mut out = alloc::vec![(0u64, 0u64); max];
     let count = runs_for(ipc, vmo_slot, device_slot, offset, len, &mut out)?;
     let mut bytes = alloc::vec![0u8; count * RUN_BYTES];
-    for ((bus, run_len), slot) in out[..count].iter().zip(bytes.chunks_exact_mut(RUN_BYTES)) {
+    for ((bus, run_len), slot) in
+        out[..count].iter().zip(bytes.as_chunks_mut::<RUN_BYTES>().0.iter_mut())
+    {
         slot[..8].copy_from_slice(&bus.to_le_bytes());
         slot[8..].copy_from_slice(&run_len.to_le_bytes());
     }

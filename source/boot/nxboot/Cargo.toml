@@ -27,7 +27,6 @@ nexus-bootfs = { path = "../../libs/nexus-bootfs" }
 # the PCI planner init runs (QEMU's SD host sits behind the ECAM host, unassigned until planned).
 storage-sdhci = { path = "../../drivers/storage/sdhci" }
 nexus-hal = { path = "../../libs/nexus-hal" }
-nexus-pci = { path = "../../libs/nexus-pci" }
 # TASK-0246B P2: the board's boot disk is brought up (power domain, resets, clocks) and its
 # `io` clock read with the SoC glue library socd runs — before any service exists (RFC-0106).
 nexus-soc = { path = "../../libs/nexus-soc" }
@@ -51,3 +50,6 @@ path = "src/main.rs"
 test = false
 bench = false
 doctest = false
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-pci = { path = "../../libs/nexus-pci" }

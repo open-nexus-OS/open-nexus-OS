@@ -34,7 +34,7 @@ set -uo pipefail   # NOT -e: this script's whole job is to keep going and report
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-NIGHTLY="nightly-2025-01-15"     # keep in sync with rust-toolchain.toml
+NIGHTLY="nightly-2026-11-07"     # keep in sync with rust-toolchain.toml
 # Userspace (hard float) and the kernel + loader (integer only), ADR-0099.
 RV_TARGETS="riscv64gc-unknown-none-elf riscv64imac-unknown-none-elf"
 WANT_GUI="${GUI:-1}"

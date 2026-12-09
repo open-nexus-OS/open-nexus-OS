@@ -486,19 +486,6 @@ mod tests {
         assert!(!p.resizable, "kiosk = no resize");
         assert_eq!(p.role, WindowRole::Window);
     }
-}
-
-// `ShellWindow` only exists in the OS build; the POLICY above is host-tested
-// either way (`frame_tests`), which is the half worth proving.
-#[cfg(all(feature = "os-lite", nexus_env = "os", target_os = "none"))]
-impl crate::compositor::shell_window::ShellWindow {
-    /// `set_frame` at the window's CURRENT origin, slid back onto `area` by
-    /// [`clamp_frame_origin`]. Lives here, with the placement policy, rather
-    /// than in the legacy `shell_window` module that is being retired.
-    pub(crate) fn set_frame_clamped(&mut self, w: u32, h: u32, area: (u32, u32), min_y: i32) {
-        let (x, y) = clamp_frame_origin((self.x, self.y), (w, h), area, min_y);
-        self.set_frame(x, y, w, h);
-    }
 
     /// TASK-0337: windowd composes NO chrome for any style — a `titlebar` intent presents
     /// exactly like a `plain` one (the window kit draws the bar inside the surface).
@@ -521,6 +508,19 @@ impl crate::compositor::shell_window::ShellWindow {
         assert_eq!(titled, plain);
         assert_eq!(bar_geometry(&titled, false), bar_geometry(&plain, false));
         assert_eq!(bar_geometry(&titled, true), bar_geometry(&plain, true));
+    }
+}
+
+// `ShellWindow` only exists in the OS build; the POLICY above is host-tested
+// either way (`frame_tests`), which is the half worth proving.
+#[cfg(all(feature = "os-lite", nexus_env = "os", target_os = "none"))]
+impl crate::compositor::shell_window::ShellWindow {
+    /// `set_frame` at the window's CURRENT origin, slid back onto `area` by
+    /// [`clamp_frame_origin`]. Lives here, with the placement policy, rather
+    /// than in the legacy `shell_window` module that is being retired.
+    pub(crate) fn set_frame_clamped(&mut self, w: u32, h: u32, area: (u32, u32), min_y: i32) {
+        let (x, y) = clamp_frame_origin((self.x, self.y), (w, h), area, min_y);
+        self.set_frame(x, y, w, h);
     }
 }
 

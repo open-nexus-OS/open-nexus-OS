@@ -484,7 +484,7 @@ impl<B: BlockDevice> JournalEngine<B> {
 
         // Record ends exactly on a block edge: zero the next block so the
         // head is always followed by non-record bytes.
-        if end_byte % block_size == 0 && (end_block as u64) < self.region_block_count {
+        if end_byte.is_multiple_of(block_size) && (end_block as u64) < self.region_block_count {
             buf.fill(0);
             self.device
                 .write_block(self.region_first_block + end_block as u64, &buf)

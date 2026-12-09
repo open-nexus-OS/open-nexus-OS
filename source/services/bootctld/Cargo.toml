@@ -25,12 +25,10 @@ stack_pages = 0
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 # TASK-0324 P4f-1b: capability slots have one home.
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }
-nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 # Boot record envelope/writer SSOT (Integrity floor, monotonic seq).
 statefs = { path = "../../../userspace/statefs", default-features = false }
 # .nxra break-glass verification (RFC-0088, TASK-0053).
-nxra = { path = "../../../userspace/nxra", default-features = false }
 # TASK-0036-B: BSB codec (projection target) + blockproto client to the
 # bsb partition.
 bootfmt = { path = "../../../userspace/bootfmt", default-features = false }
@@ -40,3 +38,7 @@ storage = { path = "../../../userspace/storage", default-features = false }
 name = "bootctld"
 path = "src/main.rs"
 required-features = []
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+nxra = { path = "../../../userspace/nxra", default-features = false }

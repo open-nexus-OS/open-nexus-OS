@@ -182,7 +182,7 @@ pub fn pack_window(out: &mut [u8], len: usize, w: &Window) -> Option<usize> {
 
 /// Walks the packed windows (a trailing partial entry is ignored, never half-read).
 pub fn unpack_windows(packed: &[u8]) -> impl Iterator<Item = Window> + '_ {
-    packed.chunks_exact(WINDOW_BYTES).take(WINDOWS_MAX).map(|c| Window {
+    packed.as_chunks::<WINDOW_BYTES>().0.iter().take(WINDOWS_MAX).map(|c| Window {
         id: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
         x: i16::from_le_bytes([c[4], c[5]]),
         y: i16::from_le_bytes([c[6], c[7]]),

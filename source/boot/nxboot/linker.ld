@@ -62,7 +62,11 @@ SECTIONS
     *(.bss .bss.*)
     . = ALIGN(16);
     __boot_stack_base = .;
-    . += 0x4000; /* 16 KiB loader stack */
+    /* 64 KiB loader stack: the 1.101 compiler folds the PCI plan (8 KiB) and two tree-node
+     * tables (9 KiB) into `boot::run`'s frame — ~29 KiB, which overran the old 16 KiB and wrote
+     * over the console base below it. NOLOAD: no cost to the 256 KiB image budget. The floor's
+     * guard words (`arch::stack_guard_*`) stop the loader before the jump if it is reached again. */
+    . += 0x10000;
     __boot_stack_top = .;
     __bss_end = .;
   }

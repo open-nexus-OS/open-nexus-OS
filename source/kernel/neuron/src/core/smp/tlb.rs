@@ -298,7 +298,7 @@ fn shootdown(space: Option<u32>) -> CpuSet {
         targets = targets.with(cpu);
         // The space first, then the epoch: a hart that sees the request sees what it is for.
         // Requests for two spaces pending at once name none (nobody leaves a set on them).
-        let _ = hart.tlb_space.fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+        let _ = hart.tlb_space.try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
             Some(if pending == 0 || pending == names { names } else { MIXED })
         });
         // Monotonic max: coalesce with a concurrent request. Concurrent

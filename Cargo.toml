@@ -144,3 +144,7 @@ strip = "symbols"
 # linker.ld) — optimize the loader for size, not speed.
 [profile.release.package.nxboot]
 opt-level = "z"
+# The FIT build reads the loader's link symbols (`__image_start`, `__load_end`, `__image_end`,
+# scripts/build-fit.sh); the 1.101 line strips them with the rest. The flat binary it ships is cut
+# from the loadable sections, so keeping the symbol table costs the image nothing.
+strip = "none"

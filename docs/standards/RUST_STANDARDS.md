@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [config/rustfmt.toml, rust-toolchain.toml, justfile, tools/arch-check, config/loc-baseline.txt]
 contracts: [RFC-0009, ADR-0017, ADR-0051]
-verified: 2026-12-06
+verified: 2026-12-09
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -51,7 +51,7 @@ verified: 2026-12-06
 - One pinned toolchain (`rust-toolchain.toml`) for lint, fmt, tests, the OS build and CI. Never a
   floating `+stable` in a recipe.
 - Format only with the repo config:
-  `cargo +nightly-2025-01-15 fmt --all -- --config-path config/rustfmt.toml`.
+  `cargo +nightly-2026-11-07 fmt --all -- --config-path config/rustfmt.toml`.
 - `just lint` runs clippy with `-D warnings -D clippy::unwrap_used -D clippy::expect_used`.
 - When clippy suggests an API newer than the pinned toolchain, keep the old form with
   `#[allow(unknown_lints, clippy::<lint>)]` (the `unknown_lints` guard keeps the pinned clippy quiet).

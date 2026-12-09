@@ -204,7 +204,10 @@ pub(crate) fn load_image(
             if p_memsz == 0 {
                 continue;
             }
-            if p_filesz > p_memsz || p_offset % PAGE_SIZE != 0 || p_vaddr % PAGE_SIZE != 0 {
+            if p_filesz > p_memsz
+                || !p_offset.is_multiple_of(PAGE_SIZE)
+                || !p_vaddr.is_multiple_of(PAGE_SIZE)
+            {
                 return Err(invalid());
             }
             if p_offset.checked_add(p_filesz).ok_or_else(invalid)? > object_len {

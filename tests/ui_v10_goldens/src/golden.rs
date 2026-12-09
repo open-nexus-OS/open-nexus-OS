@@ -72,7 +72,7 @@ pub fn bgra_to_rgba(width: u32, height: u32, bgra: &[u8]) -> SnapResult<Vec<u8>>
         return Err(SnapshotError::ImageDataInvalid);
     }
     let mut rgba = Vec::with_capacity(expected);
-    for pixel in bgra.chunks_exact(4) {
+    for pixel in bgra.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
     }
     Ok(rgba)

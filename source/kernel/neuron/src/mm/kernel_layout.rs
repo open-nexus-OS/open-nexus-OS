@@ -147,7 +147,7 @@ fn map_range(
     while va < va_end {
         let pa = crate::phys::virt_to_phys(va);
         let remaining = va_end - va;
-        let step = if va % HUGE_PAGE_SIZE_2M == 0 && remaining >= HUGE_PAGE_SIZE_2M {
+        let step = if va.is_multiple_of(HUGE_PAGE_SIZE_2M) && remaining >= HUGE_PAGE_SIZE_2M {
             table.map_2m(va, pa, flags).inspect_err(|e| overlap(e, what, va))?;
             HUGE_PAGE_SIZE_2M
         } else {

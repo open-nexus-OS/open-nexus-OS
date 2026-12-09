@@ -44,8 +44,7 @@ pub trait BlockDevice {
     /// this with ONE request per run (TASK-0314).
     fn read_blocks(&self, first_block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         let bs = self.block_size();
-        #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-        let misaligned = bs == 0 || buf.len() % bs != 0;
+        let misaligned = bs == 0 || !buf.len().is_multiple_of(bs);
         if misaligned {
             return Err(BlockError::OutOfRange);
         }
@@ -59,8 +58,7 @@ pub trait BlockDevice {
     /// default: sector loop; see `read_blocks`.
     fn write_blocks(&mut self, first_block: u64, buf: &[u8]) -> Result<(), BlockError> {
         let bs = self.block_size();
-        #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-        let misaligned = bs == 0 || buf.len() % bs != 0;
+        let misaligned = bs == 0 || !buf.len().is_multiple_of(bs);
         if misaligned {
             return Err(BlockError::OutOfRange);
         }

@@ -332,7 +332,7 @@ pub fn lex_counting_comments(source: &str) -> Result<(Vec<Token>, usize), Diagno
                                 Span::new(start as u32, (start + 1) as u32),
                                 format!(
                                     "unexpected character `{}`",
-                                    &source[i..]
+                                    source[i..]
                                         .chars()
                                         .next()
                                         .map(String::from)
@@ -371,8 +371,7 @@ fn fx_from_parts(int_part: i64, frac_digits: &str) -> Option<i64> {
     let digits: &str = if frac_digits.len() > 18 { &frac_digits[..18] } else { frac_digits };
     let numerator: u128 = digits.parse().ok()?;
     let denominator: u128 = 10u128.checked_pow(digits.len() as u32)?;
-    let frac =
-        if denominator == 0 { 0u128 } else { ((numerator << 32) + denominator / 2) / denominator };
+    let frac = ((numerator << 32) + denominator / 2).checked_div(denominator).unwrap_or(0u128);
     let frac = i64::try_from(frac).ok()?;
     (int_part << 32).checked_add(frac)
 }

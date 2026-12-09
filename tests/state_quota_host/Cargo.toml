@@ -6,9 +6,11 @@ license = "Apache-2.0"
 authors = ["Open Nexus OS Contributors"]
 
 [dependencies]
-statefs = { path = "../../userspace/statefs" }
-storage = { path = "../../userspace/storage" }
-nexus_policy = { package = "policy", path = "../../userspace/policy" }
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+storage = { path = "../../userspace/storage" }
+statefs = { path = "../../userspace/statefs" }
+nexus_policy = { package = "policy", path = "../../userspace/policy" }

@@ -19,7 +19,6 @@ use crate::syscall::{
     SYSCALL_FENCE_CREATE, SYSCALL_FENCE_SIGNAL, SYSCALL_FENCE_WAIT,
 };
 use crate::task::Pid;
-use crate::{log_error, log_info};
 
 /// RFC-0033 runtime proof: exercises the fence syscalls end-to-end in QEMU. Proves create,
 /// monotonic signal (a lower signal does not lower the value), the immediately-satisfied

@@ -247,7 +247,7 @@ impl<D: VolumeDev, A: VolumeDev, E: VolumeEvents> VolumeAssembler<D, A, E> {
         let mut tail = core::mem::take(&mut self.partial);
         tail.resize(tail.len() + pad, 0);
         if !tail.is_empty() {
-            if tail.len() % SECTOR != 0 {
+            if !tail.len().is_multiple_of(SECTOR) {
                 return Err(RejectReason::Bounds);
             }
             self.inactive.write(cur.next_sector, &tail)?;
@@ -261,7 +261,7 @@ impl<D: VolumeDev, A: VolumeDev, E: VolumeEvents> VolumeAssembler<D, A, E> {
         let mut hasher = Sha256::new();
         let mut remaining = len;
         let mut lba = Self::sector_of(byte);
-        if byte % SECTOR as u64 != 0 {
+        if !byte.is_multiple_of(SECTOR as u64) {
             return Err(RejectReason::Bounds);
         }
         let mut buf = core::mem::take(&mut self.scratch);
@@ -304,7 +304,7 @@ impl<D: VolumeDev, A: VolumeDev, E: VolumeEvents> VolumeAssembler<D, A, E> {
             return Err(RejectReason::BundleNotInIndex);
         }
         let src_start = active_index.superblock.data_offset as u64 + src.data_offset;
-        if src_start % SECTOR as u64 != 0 || new_start % SECTOR as u64 != 0 {
+        if !src_start.is_multiple_of(SECTOR as u64) || !new_start.is_multiple_of(SECTOR as u64) {
             return Err(RejectReason::Bounds);
         }
         let mut hasher = Sha256::new();
@@ -418,7 +418,7 @@ impl<D: VolumeDev, A: VolumeDev, E: VolumeEvents> ComponentSink for VolumeAssemb
                     .position(|b| b.sha256 == meta.sha256 && b.data_len == meta.size)
                     .ok_or(RejectReason::BundleNotInIndex)?;
                 let start = index.superblock.data_offset as u64 + index.bundles[row].data_offset;
-                if start % SECTOR as u64 != 0 {
+                if !start.is_multiple_of(SECTOR as u64) {
                     return Err(RejectReason::Bounds);
                 }
                 // TASK-0035 P1: a journalled + readback-verified window is

@@ -7,9 +7,11 @@ authors = ["Open Nexus OS Contributors"]
 build = "build.rs"
 
 [dependencies]
-nexus-abi = { path = "../../source/libs/nexus-abi" }
 
 [build-dependencies]
 capnp = "0.24"
 exec-image = { path = "../../tools/exec-image" }
 nexus-idl-runtime = { path = "../nexus-idl-runtime" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-abi = { path = "../../source/libs/nexus-abi" }

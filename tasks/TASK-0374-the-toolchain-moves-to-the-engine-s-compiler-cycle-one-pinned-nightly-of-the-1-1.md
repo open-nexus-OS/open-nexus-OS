@@ -2,14 +2,16 @@
 schema: 1
 id: TASK-0374
 title: "The toolchain moves to the engine's compiler cycle: one pinned nightly of the 1.101 line, and the dependencies it held back follow"
-status: draft
+status: in_progress
 owner: ["@runtime"]
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-09
 subsystem: devx
 kind: tooling
 novelty: variant
 estimate: 3
+started: 2026-12-09
+dates_source: recorded
 goal:
   metric: "the pin's age and the advisory exceptions it forces"
   baseline: "nightly-2025-01-15 (rustc 1.86, 15 releases behind 1.100); just check red at deny-check (snow RUSTSEC-2026-0626 needs snow 0.10.3 = rustc 1.87); heapless 0.7.17 in netstackd's OS graph through smoltcp 0.10 (cargo tree, 2026-12-08) under 9 exceptions whose comment says it is not; 11 deny ignores tied to the pin"
@@ -19,12 +21,20 @@ consumer: TASK-0370/P0
 phases:
   - id: P0
     story: "the candidate compiler is measured before anything moves: its date found by probing, its lint hits counted under host, os and kernel cfgs, the kernel built with its panic flag, a core-only build-std for a custom target"
-    state: planned
+    state: done
     gate: "the candidate's rustc -V; a counted number of lint hits per cfg; just test-os headless boots on the candidate"
+    started: 2026-12-09
+    done: 2026-12-09
+    evidence: build/agents/m1-toolchain-candidate-2026-12-09.md
+    note: "candidate nightly-2026-11-07 = rustc 1.101.0-nightly (c980177d8), the last 1.101 nightly (11-08 is 1.102); counted: host lint 566 (445 one cause: the lint recipe lacked --check-cfg), OS 243 + 1 error, kernel 16 errors, lint-kernel refused the panic_immediate_abort build-std feature; boots on the candidate: build/logs/smp--2026-12-09T10-43-14"
   - id: P1
     story: "everything builds and lints on the new pin: the six pin literals, lint fixes, rustfmt drift, the alloc_error_handler decision, the unknown_lints guards swept"
-    state: planned
+    state: done
     gate: "just check, just test-host, just diag, just lint-kernel, just dep-gate green; QEMU headless and the SMP lane; one board cycle"
+    started: 2026-12-09
+    done: 2026-12-09
+    evidence: build/logs/board--2026-12-09T11-13-30
+    note: "board (8 harts, 57-window stress) on nightly-2026-11-07: nxboot complete to jump (stack floor guard intact), every selftest marker as on the old pin, no panic/stall/refused free; KSELFTEST lock budgets ok (yesterday FAIL); alloc scale x10=35, workpool scale x10=77 (identical); QEMU smp--2026-12-09T10-43-14, headless--2026-12-09T10-50-00; check/diag/lint/lint-kernel/dep-gate/test-host/test-kernel/build-os-workspace green"
   - id: P2
     story: "the crates the old pin held back are current: snow 0.10.3, curve25519-dalek 5.1 with ed25519-dalek 3, the newest smoltcp off heapless 0.7, the vendored copy and its patch deleted, cargo-deny built on the pin"
     state: planned

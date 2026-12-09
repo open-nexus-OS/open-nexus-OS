@@ -12,7 +12,6 @@ std = [
     "dep:nexus_policy",
     "dep:bundlemgrd",
     "dep:nexus-idl-runtime",
-    "dep:capnp",
     "dep:nexus-vfs",
     "dep:keystored",
     "dep:policyd",
@@ -38,7 +37,6 @@ os-lite = [
     "dep:nexus-metrics",
     "dep:nexus-vfs",
     "dep:exec-payloads",
-    "dep:capnp",
     "dep:updates",
     "updates/os-lite",
     "dep:ed25519-dalek",
@@ -67,28 +65,12 @@ smoltcp-probe = ["dep:smoltcp", "dep:nexus-net-os"]
 stack_pages = 0
 
 [dependencies]
-tz-lite = { path = "../../../userspace/tz-lite" }
 anyhow = { version = "1", optional = true }
 nexus_policy = { package = "policy", path = "../../../userspace/policy", optional = true }
-bundlemgrd = { path = "../../../source/services/bundlemgrd", optional = true }
-nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
-capnp = { version = "0.24", default-features = false, optional = true }
-nexus-vfs = { path = "../../../userspace/nexus-vfs", default-features = false, features = ["os-kernel"], optional = true }
-nexus-vfs-types = { path = "../../../userspace/vfs-types" }
-keystored = { path = "../../../source/services/keystored", optional = true }
-policyd = { path = "../../../source/services/policyd", optional = true }
-samgrd = { path = "../../../source/services/samgrd", optional = true }
-packagefsd = { path = "../../../source/services/packagefsd", optional = true }
-vfsd = { path = "../../../source/services/vfsd", optional = true }
-execd = { path = "../../../source/services/execd", optional = true }
-nexus-init = { path = "../../../source/init/nexus-init", features = ["os-lite"], optional = true }
 
 nexus-service-entry = { path = "../../../source/libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../../source/libs/nexus-abi", optional = true }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # RFC-0098 C2: the harness reads its boot mode/profile from /chosen of the tree init pins.
-nexus-fdt = { path = "../../libs/nexus-fdt" }
-nexus-wire = { path = "../../libs/nexus-wire" }
 nexus-workpool = { path = "../../../source/libs/nexus-workpool", optional = true }
 # TASK-0366 P1: the runtime's locks and threads, proven on the device.
 nexus-sync = { path = "../../../source/libs/nexus-sync", optional = true }
@@ -98,41 +80,24 @@ nexus-paint-kernels = { path = "../../../userspace/ui/paint-kernels", optional =
 nexus-hal = { path = "../../../source/libs/nexus-hal", optional = true }
 # TASK-0286 P4b: the `DmaBuffer` proof (mmio phase) — ownership + Zicbom in user mode.
 nexus-driverkit = { path = "../../../source/libs/nexus-driverkit", optional = true }
-nexus-net = { path = "../../../userspace/nexus-net", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, features = ["os-lite", "kernel-ipc"], optional = true }
 nexus-log = { path = "../../../source/libs/nexus-log", default-features = false, features = ["sink-logd"], optional = true }
 nexus-metrics = { path = "../../../userspace/nexus-metrics", default-features = false, features = ["os-lite"], optional = true }
 exec-payloads = { path = "../../../userspace/exec-payloads", optional = true }
-updates = { path = "../../../userspace/updates", default-features = false, optional = true }
 ed25519-dalek = { version = "2", default-features = false, features = ["alloc"], optional = true }
 # .nxra break-glass proof (RFC-0088, TASK-0053): mints proof tokens in-guest.
-nxra = { path = "../../../userspace/nxra", default-features = false }
 sha2 = { version = "0.10", default-features = false, optional = true }
-net-virtio = { path = "../../drivers/net/virtio", optional = true }
 nexus-noise-xk = { path = "../../libs/nexus-noise-xk", optional = true }
 statefs = { path = "../../../userspace/statefs", default-features = false, optional = true }
 crash = { path = "../../../userspace/crash", default-features = false, optional = true }
-nexus-vmo = { path = "../../../userspace/memory", default-features = false, features = ["os-lite"], optional = true }
 windowd = { path = "../../../source/services/windowd", optional = true }
-hid = { path = "../../../userspace/hid", optional = true }
-hidrawd = { path = "../../../source/services/hidrawd", optional = true }
-touch = { path = "../../../userspace/touch", optional = true }
-touchd = { path = "../../../source/services/touchd", optional = true }
-inputd = { path = "../../../source/services/inputd", optional = true }
 systemui = { path = "../../../source/services/systemui", optional = true }
-keymaps = { path = "../../../userspace/keymaps", optional = true }
 ime-ranker = { path = "../../../userspace/ime-ranker", optional = true }
 input-live-protocol = { path = "../../../userspace/input-live-protocol", optional = true }
 smoltcp = { version = "0.10", default-features = false, features = ["alloc", "proto-ipv4", "socket-icmp", "socket-udp", "medium-ethernet"], optional = true }
 nexus-net-os = { path = "../../../userspace/nexus-net-os", default-features = false, features = ["os-lite"], optional = true }
 
 [build-dependencies]
-capnp = "0.24"
-ed25519-dalek = "2"
-exec-payloads = { path = "../../../userspace/exec-payloads" }
-sha2 = "0.10"
-tar = { version = "0.4", default-features = false }
-updates = { path = "../../../userspace/updates" }
 # P4-03: marker manifest is the SSOT for the QEMU ladder; build.rs generates
 # `markers_generated.rs` from `proof-manifest.toml` so emit sites can reference
 # `M_<KEY>` constants instead of hard-coded marker literals.
@@ -140,3 +105,33 @@ nexus-proof-manifest = { path = "../../libs/nexus-proof-manifest" }
 
 [dev-dependencies]
 input-live-protocol = { path = "../../../userspace/input-live-protocol" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-fdt = { path = "../../libs/nexus-fdt" }
+nexus-wire = { path = "../../libs/nexus-wire" }
+nexus-vfs-types = { path = "../../../userspace/vfs-types" }
+keystored = { path = "../../../source/services/keystored", optional = true }
+policyd = { path = "../../../source/services/policyd", optional = true }
+bundlemgrd = { path = "../../../source/services/bundlemgrd", optional = true }
+nexus-vfs = { path = "../../../userspace/nexus-vfs", default-features = false, features = ["os-kernel"], optional = true }
+samgrd = { path = "../../../source/services/samgrd", optional = true }
+packagefsd = { path = "../../../source/services/packagefsd", optional = true }
+vfsd = { path = "../../../source/services/vfsd", optional = true }
+execd = { path = "../../../source/services/execd", optional = true }
+nxra = { path = "../../../userspace/nxra", default-features = false }
+tz-lite = { path = "../../../userspace/tz-lite" }
+nexus-init = { path = "../../../source/init/nexus-init", features = ["os-lite"], optional = true }
+
+[target.'cfg(nexus_env = "host")'.dependencies]
+hid = { path = "../../../userspace/hid", optional = true }
+touch = { path = "../../../userspace/touch", optional = true }
+hidrawd = { path = "../../../source/services/hidrawd", optional = true }
+touchd = { path = "../../../source/services/touchd", optional = true }
+keymaps = { path = "../../../userspace/keymaps", optional = true }
+nexus-net = { path = "../../../userspace/nexus-net", optional = true }
+updates = { path = "../../../userspace/updates", default-features = false, optional = true }
+net-virtio = { path = "../../drivers/net/virtio", optional = true }
+nexus-vmo = { path = "../../../userspace/memory", default-features = false, features = ["os-lite"], optional = true }
+inputd = { path = "../../../source/services/inputd", optional = true }

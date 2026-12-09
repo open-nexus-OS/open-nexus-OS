@@ -245,7 +245,7 @@ impl HeapMap {
 
     /// Reserves `len` bytes at the fixed `offset` (page-aligned both).
     pub fn reserve(&mut self, offset: u32, len: u32) -> Result<(), HeapError> {
-        if len == 0 || offset % PAGE != 0 || len % PAGE != 0 {
+        if len == 0 || !offset.is_multiple_of(PAGE) || !len.is_multiple_of(PAGE) {
             return Err(HeapError::Unaligned);
         }
         if offset as u64 + len as u64 > HEAP_SIZE as u64 {
@@ -283,7 +283,7 @@ impl HeapMap {
     /// Frees the `len` bytes (page-rounded) at `offset`; refused, changing nothing, unless every
     /// page of them is held.
     pub fn free(&mut self, offset: u32, len: u32) -> bool {
-        if len == 0 || offset % PAGE != 0 {
+        if len == 0 || !offset.is_multiple_of(PAGE) {
             return false;
         }
         let (first, count) = ((offset / PAGE) as usize, len.div_ceil(PAGE) as usize);

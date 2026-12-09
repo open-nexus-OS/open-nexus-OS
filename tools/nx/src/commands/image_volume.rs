@@ -127,8 +127,8 @@ fn collect_files(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> R
 }
 
 /// `meta/launch.json` `{ "stack_pages": N }` marks a spawnable service
-/// bundle; `global_pointer` comes from the payload ELF (`__global_pointer$`
-/// or `.sdata + 0x800`, the RISC-V psABI fallback init-lite uses).
+/// bundle; `global_pointer` comes from the payload ELF by the one rule the boot payload uses
+/// (`image_payload::global_pointer`: the symbol, `.sdata + 0x800`, else 0 = the kernel's convention).
 fn launch_params(dir: &Path, name: &str, version: &str) -> Result<Option<BundleLaunch>, NxError> {
     let launch_path = dir.join("meta").join("launch.json");
     if !launch_path.is_file() {
@@ -141,29 +141,14 @@ fn launch_params(dir: &Path, name: &str, version: &str) -> Result<Option<BundleL
             reject(format!("image: {}: stack_pages 1..=64", launch_path.display()))
         })? as u32;
     let elf = read(&dir.join("payload.elf"))?;
-    let global_pointer = global_pointer_of(&elf).ok_or_else(|| {
-        reject(format!(
-            "image: bundle {name}@{version}: payload.elf has no __global_pointer$/.sdata"
-        ))
-    })?;
+    let global_pointer = crate::commands::image_payload::global_pointer(&elf)
+        .map_err(|why| reject(format!("image: bundle {name}@{version}: payload.elf: {why}")))?;
     Ok(Some(BundleLaunch {
         bundle: name.to_string(),
         version: version.to_string(),
         stack_pages,
         global_pointer,
     }))
-}
-
-pub(crate) fn global_pointer_of(elf: &[u8]) -> Option<u64> {
-    use object::{Object, ObjectSection, ObjectSymbol};
-    let file = object::File::parse(elf).ok()?;
-    if let Some(addr) = file
-        .symbols()
-        .find_map(|s| s.name().ok().filter(|n| *n == "__global_pointer$").map(|_| s.address()))
-    {
-        return Some(addr);
-    }
-    file.section_by_name(".sdata").map(|s| s.address().saturating_add(0x800))
 }
 
 /// Builds the v3 volume bytes from bundle directories.

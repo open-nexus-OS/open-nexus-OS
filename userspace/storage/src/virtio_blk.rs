@@ -57,8 +57,7 @@ impl BlockDevice for VirtioBlkDevice {
     // instead of the default per-sector loop.
     fn read_blocks(&self, first_block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         let sector = self.inner.sector_size() as usize;
-        #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-        let misaligned = sector == 0 || buf.len() % sector != 0;
+        let misaligned = sector == 0 || !buf.len().is_multiple_of(sector);
         if misaligned {
             return Err(BlockError::OutOfRange);
         }
@@ -72,8 +71,7 @@ impl BlockDevice for VirtioBlkDevice {
 
     fn write_blocks(&mut self, first_block: u64, buf: &[u8]) -> Result<(), BlockError> {
         let sector = self.inner.sector_size() as usize;
-        #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-        let misaligned = sector == 0 || buf.len() % sector != 0;
+        let misaligned = sector == 0 || !buf.len().is_multiple_of(sector);
         if misaligned {
             return Err(BlockError::OutOfRange);
         }

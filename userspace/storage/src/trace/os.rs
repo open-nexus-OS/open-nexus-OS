@@ -152,7 +152,7 @@ impl OsTrace {
         let mut rest = &text[..n];
         let sector_of = |pos: usize| self.lba + OS_AT + (place(pos) / SECTOR) as u64;
         // The partial sector first: what is on the disk, then the new bytes.
-        if pos % SECTOR != 0 && !rest.is_empty() {
+        if !pos.is_multiple_of(SECTOR) && !rest.is_empty() {
             let off = pos % SECTOR;
             let take = rest.len().min(SECTOR - off);
             self.tail[off..off + take].copy_from_slice(&rest[..take]);

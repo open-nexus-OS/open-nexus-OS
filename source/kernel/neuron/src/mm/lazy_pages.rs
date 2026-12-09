@@ -132,7 +132,7 @@ fn decode(word: u32) -> PageState {
 /// `pa`'s word, when it is a page-aligned frame whose number fits 31 bits.
 fn frame_word(pa: u64) -> Option<u32> {
     let pfn = u32::try_from(pa / PAGE as u64).ok()?;
-    (pfn < RECORD && pa % PAGE as u64 == 0).then_some(pfn)
+    (pfn < RECORD && pa.is_multiple_of(PAGE as u64)).then_some(pfn)
 }
 
 impl LazyPages {

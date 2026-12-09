@@ -19,8 +19,6 @@ std-server = [
     "policyd/default",
     "execd",
     "execd/default",
-    "nexus-vfs",
-    "nexus-vfs/idl-capnp",
     "packagefsd",
     "packagefsd/default",
     "vfsd",
@@ -48,8 +46,6 @@ os-lite = [
     "policyd/os-lite",
     "execd",
     "execd/os-lite",
-    "nexus-vfs",
-    "nexus-vfs/os-kernel",
     "packagefsd",
     "packagefsd/os-lite",
     "vfsd",
@@ -64,17 +60,7 @@ os-payload = [
 
 [dependencies]
 # Services: use default-features = false so we can select std vs os-lite
-samgrd = { path = "../../services/samgrd", optional = true, default-features = false }
-bundlemgrd = { path = "../../services/bundlemgrd", optional = true, default-features = false }
-updated = { path = "../../services/updated", optional = true, default-features = false }
-keystored = { path = "../../services/keystored", optional = true, default-features = false }
-policyd = { path = "../../services/policyd", optional = true, default-features = false }
-execd = { path = "../../services/execd", optional = true, default-features = false }
-nexus-vfs = { path = "../../../userspace/nexus-vfs", optional = true, default-features = false }
-packagefsd = { path = "../../services/packagefsd", optional = true, default-features = false }
-vfsd = { path = "../../services/vfsd", optional = true, default-features = false }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
-nexus-sync = { path = "../../libs/nexus-sync", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi" }
 # RFC-0118: placement roles and the CPU set they resolve to on the machine at hand.
 nexus-sched = { path = "../../libs/nexus-sched" }
@@ -82,25 +68,20 @@ nexus-sched = { path = "../../libs/nexus-sched" }
 nexus-fdt = { path = "../../libs/nexus-fdt" }
 # TASK-0246 P3: the ECAM hosts in the tree are a device source (the planner nxboot shares).
 nexus-hal = { path = "../../libs/nexus-hal" }
-nexus-pci = { path = "../../libs/nexus-pci" }
 # TASK-0246 P4b: the loader's boot-disk record, its kinds and their grant classes (the block
 # layer's contract crate; no engine or driver of it runs in init).
 storage = { path = "../../../userspace/storage", default-features = false }
 # RFC-0106: the provider kinds (and their slot index) init grants to socd.
-nexus-soc = { path = "../../libs/nexus-soc" }
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # RFC-0112: execd's compositor-back notice after windowd's respawn (protocol module only).
 nexus-wire = { path = "../../libs/nexus-wire" }
 # ADR-0081: the bootfs table's codec — init reads which core services the boot image carries.
-nexus-bootfs = { path = "../../libs/nexus-bootfs" }
 # TASK-0049B: one-shot supervision probe payload (exit0) for the sweep proof.
-demo-exit0 = { path = "../../apps/demo-exit0" }
 # TASK-0049B PR-B3c: statefs wire SSOT for the supervision restart-counter
 # record (protocol module only; no engine/storage use in init).
 statefs = { path = "../../../userspace/statefs", default-features = false }
 # RFC-0068: fold init's per-subject bring-up markers into verdict lines (shared SSOT math + renderer).
 nexus-event = { path = "../../libs/nexus-event" }
-nexus-log = { path = "../../libs/nexus-log", features = ["sink-userspace"] }
 serde = { version = "1", features = ["derive"], optional = true }
 toml = { version = "0.8", optional = true }
 thiserror = { version = "2", optional = true }
@@ -114,3 +95,21 @@ required-features = ["std-server"]
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(nexus_env = "host")'.dependencies]
+samgrd = { path = "../../services/samgrd", optional = true, default-features = false }
+bundlemgrd = { path = "../../services/bundlemgrd", optional = true, default-features = false }
+updated = { path = "../../services/updated", optional = true, default-features = false }
+keystored = { path = "../../services/keystored", optional = true, default-features = false }
+policyd = { path = "../../services/policyd", optional = true, default-features = false }
+execd = { path = "../../services/execd", optional = true, default-features = false }
+packagefsd = { path = "../../services/packagefsd", optional = true, default-features = false }
+vfsd = { path = "../../services/vfsd", optional = true, default-features = false }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-sync = { path = "../../libs/nexus-sync", optional = true }
+demo-exit0 = { path = "../../apps/demo-exit0" }
+nexus-log = { path = "../../libs/nexus-log", features = ["sink-userspace"] }
+nexus-pci = { path = "../../libs/nexus-pci" }
+nexus-soc = { path = "../../libs/nexus-soc" }
+nexus-bootfs = { path = "../../libs/nexus-bootfs" }

@@ -101,7 +101,9 @@ pub fn compose_frame() -> Vec<u32> {
     match compose_first_frame() {
         Ok(frame) => frame
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|pixel| u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]))
             .collect(),
         Err(_) => Vec::new(),

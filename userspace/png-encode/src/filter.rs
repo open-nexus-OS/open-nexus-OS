@@ -44,10 +44,9 @@ pub(crate) enum Filter {
 /// One BGRA8 row into a padded RGB8 row (alpha dropped; the pad is left untouched).
 pub(crate) fn load_row(bgra: &[u8], row: &mut [u8]) {
     let rgb = row.get_mut(LEFT_PAD..).unwrap_or_default();
-    for (px, out) in bgra.chunks_exact(4).zip(rgb.chunks_exact_mut(BPP)) {
-        if let ([b, g, r, _], [o0, o1, o2]) = (px, out) {
-            (*o0, *o1, *o2) = (*r, *g, *b);
-        }
+    for (px, out) in bgra.as_chunks::<4>().0.iter().zip(rgb.as_chunks_mut::<BPP>().0.iter_mut()) {
+        let ([b, g, r, _], [o0, o1, o2]) = (px, out);
+        (*o0, *o1, *o2) = (*r, *g, *b);
     }
 }
 

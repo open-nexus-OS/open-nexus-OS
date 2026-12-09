@@ -5,7 +5,10 @@ title: "Tracing v2: cross-node correlation via DSoftBus (context propagation + s
 status: draft
 owner: ["@runtime"]
 created: 2025-12-22
+updated: 2026-12-09
 subsystem: distributed
+estimate: 3
+consumer: TASK-0040
 depends_on: [TASK-0003, TASK-0006, TASK-0009, TASK-0014, TASK-0020]
 links:
   - label: Vision
@@ -16,6 +19,11 @@ links:
     target: source/services/time-syncd/
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P1
+    story: "one request is one trace across two nodes: the context rides the bus's mux frames, sampled once at the edge"
+    state: planned
+    gate: "host: propagation and sampling suites; QEMU 2-VM: one trace id on both nodes"
 ---
 
 ## Context

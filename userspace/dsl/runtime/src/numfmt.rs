@@ -56,10 +56,9 @@ impl NumSpec {
     pub(crate) fn parse(spec: &str) -> Option<Self> {
         let (from_string, rest) = if let Some(rest) = spec.strip_prefix("ns") {
             (true, rest)
-        } else if let Some(rest) = spec.strip_prefix('n') {
-            (false, rest)
         } else {
-            return None;
+            let rest = spec.strip_prefix('n')?;
+            (false, rest)
         };
         let mut chars = rest.chars();
         let decimal = chars.next().unwrap_or('.');

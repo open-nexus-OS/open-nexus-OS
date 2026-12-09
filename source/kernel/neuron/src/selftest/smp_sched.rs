@@ -14,7 +14,6 @@ use super::Context;
 use crate::sched::{EnqueueOutcome, QosClass};
 use crate::task::Pid;
 use crate::types::CpuId;
-use crate::{log_error, log_info};
 
 mod loan;
 mod time_right;

@@ -36,22 +36,14 @@ stack_pages = 0
 
 [dependencies]
 nexus-abi = { path = "../../../source/libs/nexus-abi" }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # ADR-0042 client-surface wire (OP_SURFACE_EVENTS attach frame).
-nexus-display-proto = { path = "../../libs/nexus-display-proto" }
 # TASK-0080C: SSOT for declarative cap→service→child-slot routing (no_std).
-nexus-sdk-routes = { path = "../../libs/nexus-sdk-routes" }
 # TASK-0333 6f-1 (ADR-0087): the squeeze order's frames (`OP_SQUEEZE`), one codec with abilitymgr.
 nexus-wire = { path = "../../libs/nexus-wire" }
-exec-payloads = { path = "../../../userspace/exec-payloads", optional = true }
-demo-exit0 = { path = "../../apps/demo-exit0", optional = true }
 nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
-nexus-log = { path = "../../libs/nexus-log", optional = true, default-features = false, features = ["sink-logd"] }
-nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }
 capnp = { version = "0.24", optional = true }
 thiserror = { version = "2", optional = true }
-nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 # TASK-0051B: non-optional — the cfg-free crash_store core is host-tested;
 # the os-lite IO helpers stay gated inside the crash crate itself.
 crash = { path = "../../../userspace/crash", default-features = false, features = ["os-lite"] }
@@ -59,8 +51,18 @@ nxcd = { path = "../../../userspace/crash/nxcd", default-features = false }
 statefs = { path = "../../../userspace/statefs", optional = true, default-features = false, features = ["os-lite", "ipc-client"] }
 # RFC-0080 Phase 1: execd embeds the atlas ONCE to fill the shared RO VMO it
 # grants (read-only) to every app-host; only execd links the blob here.
-nexus-text-baked = { path = "../../../userspace/ui/text-baked", optional = true, default-features = false, features = ["embedded-atlas"] }
 
 [[bin]]
 name = "execd"
 path = "src/main.rs"
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-display-proto = { path = "../../libs/nexus-display-proto" }
+nexus-sdk-routes = { path = "../../libs/nexus-sdk-routes" }
+exec-payloads = { path = "../../../userspace/exec-payloads", optional = true }
+demo-exit0 = { path = "../../apps/demo-exit0", optional = true }
+nexus-log = { path = "../../libs/nexus-log", optional = true, default-features = false, features = ["sink-logd"] }
+nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+nexus-text-baked = { path = "../../../userspace/ui/text-baked", optional = true, default-features = false, features = ["embedded-atlas"] }

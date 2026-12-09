@@ -146,9 +146,9 @@ impl TextField {
         let cursor_pos = self.value.chars().count();
         let content = if self.secure && !self.revealed {
             // The real value never reaches the scene for password fields.
-            TextContent::new(alloc::string::String::from_iter(
-                core::iter::repeat('•').take(cursor_pos),
-            ))
+            TextContent::new(alloc::string::String::from_iter(core::iter::repeat_n(
+                '•', cursor_pos,
+            )))
         } else {
             TextContent::new(self.value)
         };

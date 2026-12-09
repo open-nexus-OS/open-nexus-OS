@@ -46,7 +46,7 @@ impl FreelistArgs {
         {
             return Err(FreelistError::Bounds);
         }
-        if (self.initial_pages | self.max_pages | self.grow_pages) % ALIGN_PAGES != 0 {
+        if !(self.initial_pages | self.max_pages | self.grow_pages).is_multiple_of(ALIGN_PAGES) {
             return Err(FreelistError::Alignment);
         }
         if self.initial_pages < min_pages {

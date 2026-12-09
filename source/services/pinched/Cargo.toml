@@ -29,9 +29,7 @@ nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 # TASK-0324 P4f-1a: capability slots have one home.
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-workpool = { path = "../../libs/nexus-workpool", optional = true }
-nexus-svg = { path = "../../../userspace/ui/svg", default-features = false }
 libm = "0.2"
 nexus-sync = { path = "../../libs/nexus-sync", optional = true }
 nexus-inet = { path = "../../libs/nexus-inet", optional = true }
@@ -39,3 +37,11 @@ nexus-inet = { path = "../../libs/nexus-inet", optional = true }
 [[bin]]
 name = "pinched"
 path = "src/main.rs"
+
+[dev-dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-svg = { path = "../../../userspace/ui/svg", default-features = false }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-svg = { path = "../../../userspace/ui/svg", default-features = false }

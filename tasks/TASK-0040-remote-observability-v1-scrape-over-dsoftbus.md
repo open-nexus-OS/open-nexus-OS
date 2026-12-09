@@ -5,7 +5,10 @@ title: "Remote observability v1: scrape logs/metrics over DSoftBus (host-first, 
 status: draft
 owner: ["@runtime"]
 created: 2025-12-22
+updated: 2026-12-09
 subsystem: distributed
+estimate: 3
+consumer: hardware-network/N5
 depends_on: [TASK-0003, TASK-0006, TASK-0014, TASK-0020, TASK-0030, TASK-0031]
 links:
   - label: Vision
@@ -14,6 +17,11 @@ links:
     target: docs/network/dsoftbus.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P1
+    story: "a node reads another node's logs and metrics over the bus, under its ACL, as a bounded stream"
+    state: planned
+    gate: "host: collector bounds and test_reject_* suites; QEMU 2-VM: node A reads node B's log and metric under ACL"
 ---
 
 ## Short description

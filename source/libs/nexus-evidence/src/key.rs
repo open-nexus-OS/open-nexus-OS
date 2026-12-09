@@ -287,15 +287,7 @@ fn decode_seed(bytes: &[u8]) -> Result<[u8; 32], EvidenceError> {
 }
 
 fn hex_decode(s: &str) -> Result<Vec<u8>, ()> {
-    // NOTE: `usize::is_multiple_of` is still unstable on the workspace
-    // pinned toolchain (nightly-2025-01-15); revisit once the pin moves.
-    // The `unknown_lints` allow is needed because `manual_is_multiple_of`
-    // landed in clippy *after* nightly-2025-01-15: stable/newer clippy
-    // (used by `just lint`) emits the lint, the pinned older clippy
-    // (used by `scripts/fmt-clippy-deny.sh` / `make build`) does not
-    // know it yet and would otherwise fail under `-D warnings`.
-    #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err(());
     }
     let mut out = Vec::with_capacity(s.len() / 2);
@@ -320,10 +312,7 @@ fn nib(b: u8) -> Result<u8, ()> {
 }
 
 fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    // See note in `hex_decode`: `is_multiple_of` is unstable on the
-    // workspace toolchain pin and the lint name is unknown there.
-    #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-    if s.len() % 4 != 0 {
+    if !s.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(s.len() / 4 * 3);

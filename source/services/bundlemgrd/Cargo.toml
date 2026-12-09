@@ -62,7 +62,6 @@ nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-log = { path = "../../libs/nexus-log", default-features = false, features = ["sink-logd"], optional = true }
 nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }
 storage = { path = "../../../userspace/storage", optional = true, default-features = false }
-bootfmt = { path = "../../../userspace/bootfmt", optional = true, default-features = false }
 
 [lib]
 path = "src/lib.rs"
@@ -71,3 +70,6 @@ doctest = false
 [[bin]]
 name = "bundlemgrd"
 path = "src/main.rs"
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+bootfmt = { path = "../../../userspace/bootfmt", optional = true, default-features = false }

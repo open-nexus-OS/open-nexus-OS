@@ -201,7 +201,7 @@ impl<R: RouteTarget> InputdService<R> {
     }
 
     pub fn set_layout_name(&mut self, name: &str) -> Result<(), InputdError> {
-        let layout = LayoutId::try_from(name).map_err(InputdError::from)?;
+        let layout = name.parse::<LayoutId>().map_err(InputdError::from)?;
         self.layout = layout;
         self.keymap = Keymap::new(layout);
         Ok(())

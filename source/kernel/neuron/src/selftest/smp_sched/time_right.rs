@@ -28,7 +28,6 @@ use crate::syscall::{
 };
 use crate::task::{Pid, TransferError};
 use crate::types::CpuId;
-use crate::{log_error, log_info};
 use nexus_sched::{TimeRightError, TimeRightOp, TIME_RIGHT_OP};
 
 /// The longest the drive holds the hart for one pick.

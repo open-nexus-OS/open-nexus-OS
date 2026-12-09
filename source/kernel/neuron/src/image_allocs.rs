@@ -65,7 +65,7 @@ impl ImageAllocs {
     /// (the task must never hold ranges it no longer owns).
     #[must_use]
     pub fn take(&mut self) -> Self {
-        core::mem::replace(self, Self::new())
+        core::mem::take(self)
     }
 
     /// The recorded blocks, in allocation order.

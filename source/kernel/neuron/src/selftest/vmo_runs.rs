@@ -105,7 +105,7 @@ pub(super) fn run_vmo_runs_selftests(table: &SyscallTable, sys_ctx: &mut api::Co
     let runs = whole.unwrap_or(0);
     let covers = whole.is_ok()
         && out[..runs].iter().map(|r| r.1 as usize).sum::<usize>() == len
-        && out[..runs].iter().all(|r| r.0 as usize % PAGE_SIZE == 0)
+        && out[..runs].iter().all(|r| (r.0 as usize).is_multiple_of(PAGE_SIZE))
         && crate::mm::vmo::translate(id, 0) == Some(out[0].0 as usize);
     let inner = api::resolve_runs(sys_ctx, slot, dev_slot, SUPERPAGE + 17, 100, &mut out);
     let names_frames =

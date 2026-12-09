@@ -25,7 +25,6 @@ use crate::sched::reserve;
 use crate::syscall::{api, Args, Error as SysError, SyscallTable, SYSCALL_SCHED};
 use crate::task::Pid;
 use crate::types::CpuId;
-use crate::{log_error, log_info};
 use nexus_sched::time_right::decode_budget_exhausted;
 use nexus_sched::{TimeRightOp, TIME_RIGHT_OP};
 

@@ -72,9 +72,9 @@ impl<B: Bus, P: Platform> Host<B, P> {
         let r1 = self.response_r1(cmd.index)?;
         let deadline = self.data_deadline(blocks, false);
         let total = buf.len() / SECTOR;
-        for (i, block) in buf.chunks_exact_mut(SECTOR).enumerate() {
+        for (i, block) in buf.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
             self.next_block(INT_BUF_READ, deadline, cmd.index, total - i)?;
-            for word in block.chunks_exact_mut(4) {
+            for word in block.as_chunks_mut::<4>().0 {
                 word.copy_from_slice(&self.bus.read(DATA_PORT).to_le_bytes());
             }
         }
@@ -101,9 +101,9 @@ impl<B: Bus, P: Platform> Host<B, P> {
         let r1 = self.response_r1(cmd.index)?;
         let deadline = self.data_deadline(blocks, true);
         let total = buf.len() / SECTOR;
-        for (i, block) in buf.chunks_exact(SECTOR).enumerate() {
+        for (i, block) in buf.as_chunks::<SECTOR>().0.iter().enumerate() {
             self.next_block(INT_BUF_WRITE, deadline, cmd.index, total - i)?;
-            for word in block.chunks_exact(4) {
+            for word in block.as_chunks::<4>().0 {
                 self.bus.write(DATA_PORT, u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
             }
         }
@@ -245,7 +245,7 @@ impl<B: Bus, P: Platform> Host<B, P> {
 
 /// Whole blocks, at least one, at most what one transfer counts.
 pub(crate) fn blocks_of(len: usize) -> Result<u16, Error> {
-    if len == 0 || len % SECTOR != 0 {
+    if len == 0 || !len.is_multiple_of(SECTOR) {
         return Err(Error::Range);
     }
     u16::try_from(len / SECTOR).map_err(|_| Error::Range)

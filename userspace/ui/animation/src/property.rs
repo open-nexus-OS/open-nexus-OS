@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// Animation property types — which layer properties can be animated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AnimProp {
+    #[default]
     Opacity,
     TranslateX,
     TranslateY,
@@ -14,12 +15,6 @@ pub enum AnimProp {
     /// Degrees clockwise about the node's centre (a `.motion` node's rotation travelling to its
     /// rest; the rest itself is in the scene).
     Rotate,
-}
-
-impl Default for AnimProp {
-    fn default() -> Self {
-        Self::Opacity
-    }
 }
 
 impl AnimProp {

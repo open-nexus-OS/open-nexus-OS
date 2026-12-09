@@ -41,7 +41,6 @@ nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default
 # The board's tree (TASK-0328 U3): the host node and the on-board hub, their paths for socd.
 nexus-fdt = { path = "../../../libs/nexus-fdt", optional = true }
 nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
-nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
 
 [dev-dependencies]
 # The behavioural controller + hub + HID devices + non-coherent DMA memory.
@@ -58,3 +57,6 @@ doctest = false
 # warning-free under the hard warning gate.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }

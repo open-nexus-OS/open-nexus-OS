@@ -106,11 +106,7 @@ impl Ctrl {
         }
         let n = ((self.clock >> 8) & 0xFF) | (((self.clock >> 6) & 3) << 8);
         let divisor = if self.version >= SPEC_300 { 2 * n } else { 2 * ((self.clock >> 8) & 0xFF) };
-        if divisor == 0 {
-            self.base_hz
-        } else {
-            self.base_hz / divisor
-        }
+        self.base_hz.checked_div(divisor).unwrap_or(self.base_hz)
     }
 
     pub fn width(&self) -> u8 {
@@ -323,8 +319,9 @@ impl Machine {
                 return;
             }
             if let Phase::Write { lba, .. } = phase {
-                for (i, s) in bytes.chunks_exact(512).take(usize::from(moved)).enumerate() {
-                    self.card.written.insert(lba + i as u32, s.try_into().unwrap());
+                for (i, s) in bytes.as_chunks::<512>().0.iter().take(usize::from(moved)).enumerate()
+                {
+                    self.card.written.insert(lba + i as u32, *s);
                 }
             }
             self.finish(short);
@@ -424,8 +421,8 @@ impl Machine {
             return;
         }
         let done = self.ctrl.pio_write.take().expect("the write in progress");
-        for (i, sector) in done.bytes.chunks_exact(512).enumerate() {
-            self.card.written.insert(done.lba + i as u32, sector.try_into().unwrap());
+        for (i, sector) in done.bytes.as_chunks::<512>().0.iter().enumerate() {
+            self.card.written.insert(done.lba + i as u32, *sector);
         }
         self.finish(done.count - done.blocks);
     }

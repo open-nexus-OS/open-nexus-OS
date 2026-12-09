@@ -383,7 +383,9 @@ impl Setup {
             return Err(refuse("the state"));
         }
         let constants: Vec<u32> = state[STATE_BYTES..]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
         let state = State {
@@ -502,7 +504,12 @@ fn split(
     }
     let words = |from: usize, n: usize| -> Result<Vec<u32>, RogueError> {
         let bytes = b.get(from..from + 4 * n).ok_or(RogueError::Truncated { at: from })?;
-        Ok(bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect())
     };
     let d = words(4, nd)?;
     let c = words(4 + 4 * nd, nc)?

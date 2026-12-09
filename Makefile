@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 CONTAINER_TAG ?= open-nexus-os:dev
 MODE ?= container
-NIGHTLY ?= nightly-2025-01-15
+NIGHTLY ?= nightly-2026-11-07
 SMP ?= 2
 TARGET_DIR := target
 export CARGO_TARGET_DIR := $(CURDIR)/$(TARGET_DIR)

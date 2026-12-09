@@ -225,7 +225,7 @@ impl Main {
             instrs.push(Phase::Backend, Instr::Backend(b))?;
         }
         let mut alu = self.alu.clone();
-        alu.sort_by(|a, b| b.0.cmp(&a.0));
+        alu.sort_by_key(|a| core::cmp::Reverse(a.0));
         for (p, i) in alu {
             instrs.push(p, Instr::Alu(i))?;
         }

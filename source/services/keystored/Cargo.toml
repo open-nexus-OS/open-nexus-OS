@@ -47,7 +47,6 @@ nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 thiserror = { version = "2", optional = true }
 toml = { version = "0.8", optional = true }
 hex = { version = "0.4", optional = true }
-nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 ed25519-dalek = { version = "2", default-features = false, features = ["alloc"], optional = true }
 statefs = { path = "../../../userspace/statefs", optional = true, default-features = false }
@@ -55,3 +54,6 @@ statefs = { path = "../../../userspace/statefs", optional = true, default-featur
 [[bin]]
 name = "keystored"
 path = "src/main.rs"
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }

@@ -41,12 +41,12 @@ fn keymaps_resolve_deterministic_vectors_for_all_layouts() {
     let alt_gr = Modifiers::default().with_alt_gr();
     let ctrl = Modifiers::default().with_control();
 
-    let us = Keymap::new(LayoutId::try_from("us").expect("us"));
+    let us = Keymap::new("us".parse::<LayoutId>().expect("us"));
     assert_eq!(text(us.resolve(KeyboardUsage::A, none).expect("us a")), 'a');
     assert_eq!(text(us.resolve(KeyboardUsage::A, shift).expect("us shift a")), 'A');
     assert_eq!(text(us.resolve(KeyboardUsage::DIGIT_2, shift).expect("us @")), '@');
 
-    let de = Keymap::new(LayoutId::try_from("de").expect("de"));
+    let de = Keymap::new("de".parse::<LayoutId>().expect("de"));
     assert_eq!(text(de.resolve(KeyboardUsage::LEFT_BRACKET, none).expect("de ue")), 'ü');
     assert_eq!(text(de.resolve(KeyboardUsage::LEFT_BRACKET, shift).expect("de Ue")), 'Ü');
     assert_eq!(text(de.resolve(KeyboardUsage::SEMICOLON, none).expect("de oe")), 'ö');
@@ -54,12 +54,12 @@ fn keymaps_resolve_deterministic_vectors_for_all_layouts() {
     assert_eq!(text(de.resolve(KeyboardUsage::Q, alt_gr).expect("de altgr q")), '@');
     assert_eq!(text(de.resolve(KeyboardUsage::E, alt_gr).expect("de altgr e")), '€');
 
-    let jp = Keymap::new(LayoutId::try_from("jp").expect("jp"));
+    let jp = Keymap::new("jp".parse::<LayoutId>().expect("jp"));
     assert_eq!(text(jp.resolve(KeyboardUsage::A, none).expect("jp a")), 'a');
     assert_eq!(text(jp.resolve(KeyboardUsage::DIGIT_2, shift).expect("jp quote")), '"');
     assert_eq!(text(jp.resolve(KeyboardUsage::DIGIT_7, shift).expect("jp apostrophe")), '\'');
 
-    let kr = Keymap::new(LayoutId::try_from("kr").expect("kr"));
+    let kr = Keymap::new("kr".parse::<LayoutId>().expect("kr"));
     assert_eq!(text(kr.resolve(KeyboardUsage::A, none).expect("kr a")), 'a');
     assert_eq!(text(kr.resolve(KeyboardUsage::DIGIT_2, shift).expect("kr @")), '@');
     assert_eq!(text(kr.resolve(KeyboardUsage::BACKSLASH, none).expect("kr won")), '₩');
@@ -69,7 +69,7 @@ fn keymaps_resolve_deterministic_vectors_for_all_layouts() {
         KeyOutput::Action(KeyAction::ImeSwitch)
     );
 
-    let zh = Keymap::new(LayoutId::try_from("zh").expect("zh"));
+    let zh = Keymap::new("zh".parse::<LayoutId>().expect("zh"));
     assert_eq!(text(zh.resolve(KeyboardUsage::A, none).expect("zh a")), 'a');
     assert_eq!(text(zh.resolve(KeyboardUsage::SLASH, none).expect("zh slash")), '/');
     assert_eq!(text(zh.resolve(KeyboardUsage::NON_US_HASH, none).expect("zh yuan")), '￥');
@@ -85,7 +85,7 @@ fn keymaps_de_marks_dead_keys() {
     let none = Modifiers::default();
     let shift = Modifiers::default().with_shift();
 
-    let de = Keymap::new(LayoutId::try_from("de").expect("de"));
+    let de = Keymap::new("de".parse::<LayoutId>().expect("de"));
     assert_eq!(de.resolve(KeyboardUsage::EQUAL, none).expect("de acute"), KeyOutput::Dead('´'));
     assert_eq!(de.resolve(KeyboardUsage::EQUAL, shift).expect("de grave"), KeyOutput::Dead('`'));
     assert_eq!(
@@ -96,14 +96,14 @@ fn keymaps_de_marks_dead_keys() {
     assert_eq!(text(de.resolve(KeyboardUsage::GRAVE, shift).expect("de degree")), '°');
 
     // US has no dead keys: the same physical keys emit plain text.
-    let us = Keymap::new(LayoutId::try_from("us").expect("us"));
+    let us = Keymap::new("us".parse::<LayoutId>().expect("us"));
     assert_eq!(text(us.resolve(KeyboardUsage::EQUAL, none).expect("us equal")), '=');
     assert_eq!(text(us.resolve(KeyboardUsage::GRAVE, none).expect("us backtick")), '`');
 }
 
 #[test]
 fn test_reject_unknown_layout_id() {
-    let err = LayoutId::try_from("neo").unwrap_err();
+    let err = "neo".parse::<LayoutId>().unwrap_err();
     assert_eq!(err.code(), "keymap.layout.unknown");
 }
 

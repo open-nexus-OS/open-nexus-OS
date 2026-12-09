@@ -8,7 +8,6 @@ version = "0.1.0"
 dependencies = [
  "nexus-abi",
  "nexus-ipc",
- "nexus-sdk-routes",
  "nexus-service-entry",
  "nexus-service-topology",
  "nexus-wire",
@@ -188,7 +187,6 @@ dependencies = [
  "nexus-abi",
  "nexus-app-icons",
  "nexus-display-proto",
- "nexus-dsl-core",
  "nexus-dsl-ir",
  "nexus-dsl-runtime",
  "nexus-ipc",
@@ -667,7 +665,6 @@ dependencies = [
  "nxcd",
  "nxsym",
  "object",
- "serde_json",
  "tempfile",
 ]
 
@@ -1801,8 +1798,6 @@ dependencies = [
  "base64",
  "ed25519-dalek",
  "hex",
- "serde",
- "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
@@ -2059,7 +2054,6 @@ name = "neuron"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.11.0",
- "cc",
  "chacha20poly1305",
  "linked_list_allocator",
  "nexus-bootfs",
@@ -2304,7 +2298,6 @@ dependencies = [
  "nexus-service-topology",
  "nexus-soc",
  "nexus-sync",
- "nexus-vfs",
  "nexus-wire",
  "packagefsd",
  "policyd",
@@ -3201,7 +3194,6 @@ name = "nxdelta_host"
 version = "0.1.0"
 dependencies = [
  "nxdelta",
- "sha2",
 ]
 
 [[package]]
@@ -3523,7 +3515,6 @@ dependencies = [
  "nexus-config",
  "nexus-idl-runtime",
  "nexus-ipc",
- "nexus-log",
  "nexus-metrics",
  "nexus-sdk-routes",
  "nexus-sel",
@@ -4102,7 +4093,6 @@ dependencies = [
 name = "samgr"
 version = "0.1.0"
 dependencies = [
- "identity",
  "parking_lot",
  "proptest",
  "thiserror",
@@ -4116,7 +4106,6 @@ dependencies = [
  "nexus-abi",
  "nexus-idl-runtime",
  "nexus-ipc",
- "nexus-log",
  "nexus-service-entry",
  "nexus-service-topology",
  "samgr",
@@ -4222,7 +4211,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bundlemgrd",
- "capnp",
  "crash",
  "ed25519-dalek",
  "exec-payloads",
@@ -4268,7 +4256,6 @@ dependencies = [
  "smoltcp",
  "statefs",
  "systemui",
- "tar",
  "touch",
  "touchd",
  "tz-lite",
@@ -4661,7 +4648,6 @@ dependencies = [
  "nexus-layout",
  "nexus-layout-types",
  "nexus-theme-tokens",
- "ui_v10_goldens",
 ]
 
 [[package]]
@@ -4995,7 +4981,6 @@ dependencies = [
 name = "ui_v2c_host"
 version = "0.1.0"
 dependencies = [
- "capnp",
  "capnpc",
  "windowd",
 ]
@@ -5312,23 +5297,16 @@ dependencies = [
  "input-live-protocol",
  "nexus-abi",
  "nexus-display-proto",
- "nexus-dsl-core",
- "nexus-dsl-ir",
- "nexus-dsl-runtime",
  "nexus-gfx",
  "nexus-ipc",
- "nexus-layout",
  "nexus-layout-types",
- "nexus-scene-raster",
  "nexus-service-entry",
  "nexus-service-topology",
- "nexus-shell-desktop",
  "nexus-svg",
  "nexus-text-baked",
  "nexus-theme",
  "nexus-theme-tokens",
  "nexus-ux-budgets",
- "nexus-widget-text",
  "nexus-widget-window",
  "nexus-wire",
  "pointer-state",

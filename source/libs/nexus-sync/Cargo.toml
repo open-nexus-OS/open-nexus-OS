@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
-[dependencies]
+[target.'cfg(nexus_env = "os")'.dependencies]
 # The kernel's wait on a word and its threads (RFC-0124): where a lock sleeps on the device.
 nexus-abi = { path = "../nexus-abi" }
 

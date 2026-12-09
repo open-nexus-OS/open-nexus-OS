@@ -7,5 +7,7 @@ authors = ["Open Nexus OS Contributors"]
 description = "Host DoD matrix for .nxra recovery action tokens (TASK-0053)"
 
 [dependencies]
-nxra = { path = "../../userspace/nxra" }
+
+[dev-dependencies]
 ed25519-dalek = "2"
+nxra = { path = "../../userspace/nxra" }

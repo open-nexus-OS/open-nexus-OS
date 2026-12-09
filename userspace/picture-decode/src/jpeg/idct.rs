@@ -92,7 +92,7 @@ pub(crate) fn full(coefs: &[i16], quant: &[u16; 64], out: &mut [u8], stride: usi
             ws[row * 8 + col] = column[row];
         }
     }
-    for (row, line) in ws.chunks_exact(8).enumerate() {
+    for (row, line) in ws.as_chunks::<8>().0.iter().enumerate() {
         let values = eight(core::array::from_fn(|i| line[i]), CONST_BITS + PASS1_BITS + 3);
         let to = &mut out[row * stride..row * stride + 8];
         for (sample_out, value) in to.iter_mut().zip(values) {
@@ -130,7 +130,7 @@ pub(crate) fn half(coefs: &[i16], quant: &[u16; 64], out: &mut [u8], stride: usi
             ws[row * 8 + col] = column[row];
         }
     }
-    for (row, line) in ws.chunks_exact(8).enumerate() {
+    for (row, line) in ws.as_chunks::<8>().0.iter().enumerate() {
         let values = four(core::array::from_fn(|i| line[i]), CONST_BITS + PASS1_BITS + 3 + 1);
         let to = &mut out[row * stride..row * stride + 4];
         for (sample_out, value) in to.iter_mut().zip(values) {

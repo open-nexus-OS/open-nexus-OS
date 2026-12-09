@@ -35,7 +35,7 @@
 
 set -euo pipefail
 
-NIGHTLY="nightly-2025-01-15"     # keep in sync with rust-toolchain.toml
+NIGHTLY="nightly-2026-11-07"     # keep in sync with rust-toolchain.toml
 # Userspace (hard float) and the kernel + loader (integer only), ADR-0099.
 RV_TARGETS="riscv64gc-unknown-none-elf riscv64imac-unknown-none-elf"
 CARGO_DENY_VERSION="0.18.9"      # keep in sync with podman/Containerfile + ci.yml
@@ -402,7 +402,8 @@ if ! command -v rustup >/dev/null 2>&1; then
 fi
 
 # stable is needed regardless of what the user defaults to: cargo-deny requires
-# rustc >= 1.88 and the project pins nightly-2025-01-15 (rustc 1.86).
+# a released compiler; the project pins nightly-2026-11-07 (rustc 1.101). TASK-0374 P2 builds
+# cargo-deny on the pin and deletes this floating install.
 log "installing stable toolchain (host builds + cargo-installed tools)"
 rustup toolchain install stable --profile minimal
 if ! rustup show active-toolchain >/dev/null 2>&1; then

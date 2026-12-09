@@ -295,7 +295,7 @@ pub(crate) fn cpu_from_hart_local_tp() -> Option<CpuId> {
     // block `tp` points at, which holds for a block's start and for no other address.
     let offset = raw_tp.wrapping_sub(base);
     if offset > STRIDE * (HART_LOCALS.len() - 1)
-        || offset % core::mem::align_of::<HartLocalBlock>() != 0
+        || !offset.is_multiple_of(core::mem::align_of::<HartLocalBlock>())
     {
         return None;
     }

@@ -27,7 +27,6 @@ features = ["os-lite"]
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-wire = { path = "../../libs/nexus-wire" }
 
 [[bin]]
@@ -36,3 +35,6 @@ path = "src/main.rs"
 test = false
 bench = false
 doctest = false
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }

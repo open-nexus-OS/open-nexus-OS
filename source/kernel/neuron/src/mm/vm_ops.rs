@@ -231,7 +231,7 @@ pub fn map_lazy(
     vmo: u32,
     offset: usize,
 ) -> Result<usize, VmOpError> {
-    if len == 0 || len % PAGE_SIZE != 0 || offset % PAGE_SIZE != 0 || vmo == 0 {
+    if len == 0 || !len.is_multiple_of(PAGE_SIZE) || !offset.is_multiple_of(PAGE_SIZE) || vmo == 0 {
         return Err(VmOpError::Va(VaError::BadInput));
     }
     let va = space

@@ -258,7 +258,7 @@ fn parse_cea(block: &[u8], modes: &mut ModeList) {
     }
     if dtd_off >= 4 {
         let mut off = dtd_off;
-        while off + 18 <= BLOCK - 1 {
+        while off + 18 < BLOCK {
             if let Some(mode) = parse_dtd(&block[off..off + 18]) {
                 modes.push(mode);
             }

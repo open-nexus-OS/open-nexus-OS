@@ -134,7 +134,7 @@ impl PageTable {
 
     /// Looks up the entry mapped at `va` if it exists.
     pub fn lookup(&self, va: usize) -> Option<usize> {
-        if va % PAGE_SIZE != 0 || !is_canonical_sv39(va) {
+        if !va.is_multiple_of(PAGE_SIZE) || !is_canonical_sv39(va) {
             return None;
         }
         let indices = vpn_indices(va);
@@ -186,7 +186,7 @@ impl PageTable {
 
     /// Returns the leaf flags for the mapping at `va`.
     pub fn leaf_flags(&self, va: usize) -> Result<PageFlags, MapError> {
-        if va % PAGE_SIZE != 0 || !is_canonical_sv39(va) {
+        if !va.is_multiple_of(PAGE_SIZE) || !is_canonical_sv39(va) {
             return Err(MapError::OutOfRange);
         }
         let indices = vpn_indices(va);
@@ -233,7 +233,7 @@ impl PageTable {
 
     /// Installs a 4 KiB mapping from `va` to `pa` using `flags`.
     pub fn map(&mut self, va: usize, pa: usize, flags: PageFlags) -> Result<(), MapError> {
-        if va % PAGE_SIZE != 0 || pa % PAGE_SIZE != 0 {
+        if !va.is_multiple_of(PAGE_SIZE) || !pa.is_multiple_of(PAGE_SIZE) {
             return Err(MapError::Unaligned);
         }
         if !is_canonical_sv39(va) {
@@ -298,7 +298,7 @@ impl PageTable {
     ///
     /// The caller owns TLB maintenance: this only edits the table.
     pub(crate) fn unmap_leaf(&mut self, va: usize) -> Result<usize, MapError> {
-        if va % PAGE_SIZE != 0 {
+        if !va.is_multiple_of(PAGE_SIZE) {
             return Err(MapError::Unaligned);
         }
         if !is_canonical_sv39(va) {
@@ -320,7 +320,7 @@ impl PageTable {
                     2 => PAGE_SIZE,
                     _ => return Err(MapError::NotMapped),
                 };
-                if size == HUGE_PAGE_SIZE_2M && va % HUGE_PAGE_SIZE_2M != 0 {
+                if size == HUGE_PAGE_SIZE_2M && !va.is_multiple_of(HUGE_PAGE_SIZE_2M) {
                     // Asked to unmap mid-superpage: v1 has no splitting.
                     return Err(MapError::Unaligned);
                 }
@@ -340,7 +340,7 @@ impl PageTable {
         pa: usize,
         flags: PageFlags,
     ) -> Result<(), MapError> {
-        if va % HUGE_PAGE_SIZE_2M != 0 || pa % HUGE_PAGE_SIZE_2M != 0 {
+        if !va.is_multiple_of(HUGE_PAGE_SIZE_2M) || !pa.is_multiple_of(HUGE_PAGE_SIZE_2M) {
             return Err(MapError::Unaligned);
         }
         if !is_canonical_sv39(va) {
@@ -387,7 +387,7 @@ impl PageTable {
     /// Updates the leaf flags at `va` by OR-ing with `set`.
     /// Returns `OutOfRange` if no mapping exists at `va`.
     pub fn set_leaf_flags(&mut self, va: usize, set: PageFlags) -> Result<(), MapError> {
-        if va % PAGE_SIZE != 0 || !is_canonical_sv39(va) {
+        if !va.is_multiple_of(PAGE_SIZE) || !is_canonical_sv39(va) {
             return Err(MapError::OutOfRange);
         }
         let indices = vpn_indices(va);
@@ -430,7 +430,7 @@ impl PageTable {
         clear: PageFlags,
         set: PageFlags,
     ) -> Result<(), MapError> {
-        if va % PAGE_SIZE != 0 || !is_canonical_sv39(va) {
+        if !va.is_multiple_of(PAGE_SIZE) || !is_canonical_sv39(va) {
             return Err(MapError::OutOfRange);
         }
         let indices = vpn_indices(va);
@@ -474,7 +474,7 @@ impl PageTable {
         va: usize,
         set: PageFlags,
     ) -> Result<(), MapError> {
-        if va % PAGE_SIZE != 0 || !is_canonical_sv39(va) {
+        if !va.is_multiple_of(PAGE_SIZE) || !is_canonical_sv39(va) {
             return Err(MapError::OutOfRange);
         }
         let indices = vpn_indices(va);

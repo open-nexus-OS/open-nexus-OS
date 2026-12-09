@@ -185,20 +185,24 @@ fn colour(color: Color, lines: &[Vec<u8>; 3], out: &mut [u8]) {
     let limit = |v: i32| v.clamp(0, 255) as u8;
     match color {
         Color::Gray => {
-            for (px, &y) in out.chunks_exact_mut(4).zip(&lines[0]) {
+            for (px, &y) in out.as_chunks_mut::<4>().0.iter_mut().zip(&lines[0]) {
                 px.copy_from_slice(&[y, y, y, 255]);
             }
         }
         Color::Rgb => {
             let rest = lines[1].iter().zip(&lines[2]);
-            for ((px, &r), (&g, &b)) in out.chunks_exact_mut(4).zip(&lines[0]).zip(rest) {
+            for ((px, &r), (&g, &b)) in
+                out.as_chunks_mut::<4>().0.iter_mut().zip(&lines[0]).zip(rest)
+            {
                 px.copy_from_slice(&[b, g, r, 255]);
             }
         }
         Color::YCbCr => {
             // The reference's 16-bit fixed point: 1.402, 0.34414, 0.71414, 1.772.
             let chroma = lines[1].iter().zip(&lines[2]);
-            for ((px, &y), (&cb, &cr)) in out.chunks_exact_mut(4).zip(&lines[0]).zip(chroma) {
+            for ((px, &y), (&cb, &cr)) in
+                out.as_chunks_mut::<4>().0.iter_mut().zip(&lines[0]).zip(chroma)
+            {
                 let (y, cb, cr) = (i32::from(y), i32::from(cb) - 128, i32::from(cr) - 128);
                 let r = y + ((91_881 * cr + 32_768) >> 16);
                 let g = y + ((-22_554 * cb - 46_802 * cr + 32_768) >> 16);

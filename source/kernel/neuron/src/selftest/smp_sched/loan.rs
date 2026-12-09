@@ -23,7 +23,6 @@ use crate::sched::{loan, meter, reserve, QosClass};
 use crate::task::wake::{abort_block, prepare_block};
 use crate::task::{BlockReason, Pid};
 use crate::types::CpuId;
-use crate::{log_error, log_info};
 use nexus_sched::CpuSet;
 
 /// The budgets the borrower is driven through.

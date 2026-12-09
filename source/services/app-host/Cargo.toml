@@ -46,60 +46,72 @@ path = "src/main.rs"
 [dependencies]
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
-nexus-display-proto = { path = "../../libs/nexus-display-proto" }
-keymaps = { path = "../../../userspace/keymaps" }
-shortcuts = { path = "../../../userspace/shortcuts" }
-nexus-wire = { path = "../../libs/nexus-wire" }
-tz-lite = { path = "../../../userspace/tz-lite" }
 # TASK-0080C: SSOT for cap→service→child-slot routing — the effect host
 # derives `svc.<name>` → provisioned fixed slot from this (no_std const table).
-nexus-sdk-routes = { path = "../../libs/nexus-sdk-routes" }
 # TASK-0333 6e-1: the statefs WIRE (protocol encode/decode only) for the app's own `@persist`
 # record over `svc.state`; no engine, no std, no ipc-client (app-host rides its own reply inbox).
-statefs = { path = "../../../userspace/statefs", default-features = false }
-nexus-vfs-types = { path = "../../../userspace/vfs-types" }
 # RFC-0123 §4: pictures from files — the app's picture store (what the painter reads) and the
 # compute broker's wire (the decode jobs; protocol only, no broker code runs here).
-picture-store = { path = "../../../userspace/picture-store" }
-pinched = { path = "../pinched", default-features = false }
 # Scroll-Track S4: the IN-PROCESS query engine (no_std+alloc) behind
 # `EffectHost::query()` — the same engine queryd will host once its capnp
 # glue is no_std; keyset paging feeds the DSL's lazy-loading window.
-nexus-query = { path = "../../libs/nexus-query", default-features = false }
 # Scroll physics SSOT (Android OverScroller analog, no_std, heap-free): wheel
 # notches ease toward a target; flings coast + decay — the apple-smooth feel.
-animation = { path = "../../../userspace/ui/animation" }
 # The DSL runtime IN the app process (R2): mount + layout the compiled
 # program; hash-verify stays OFF for the embedded payload (binary = trust
 # boundary, same rule as windowd's demo mount).
-nexus-dsl-ir = { path = "../../../userspace/dsl/ir", default-features = false }
-nexus-dsl-runtime = { path = "../../../userspace/dsl/runtime", default-features = false }
 # TASK-0346 P2: where the focused field shows its text (the horizontal follow rule).
-nexus-textedit = { path = "../../../userspace/ui/textedit_core" }
-nexus-app-icons = { path = "../../../userspace/ui/app-icons", default-features = false }
-nexus-mime-icons = { path = "../../../userspace/ui/mime-icons", default-features = false }
-nexus-scene-raster = { path = "../../../userspace/ui/scene_raster", default-features = false }
 # The fill and blend kernels of a row (ADR-0099): chosen at start from what the kernel reports.
-nexus-paint-kernels = { path = "../../../userspace/ui/paint-kernels" }
 # TASK-0367 P2: the process's compute pool — a pass's bands painted on every hart, through its
 # safe scoped entry (`paint_bands`; the unsafe stays in the library, ADR-0046).
-nexus-workpool = { path = "../../libs/nexus-workpool" }
-nexus-layout = { path = "../../../userspace/ui/layout" }
-nexus-layout-types = { path = "../../../userspace/ui/layout-types" }
-nexus-theme-tokens = { path = "../../../userspace/ui/theme-tokens" }
-nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }
 # Interaction-state SSOT (hover/press wash constants) for the paint-time wash.
-nexus-style = { path = "../../../userspace/ui/style" }
 # The shared text SSOT (promoted out of windowd, RFC-0067 P5): pixel-real
 # measurement + row-based glyph rendering for the DSL frame.
-nexus-text-baked = { path = "../../../userspace/ui/text-baked", default-features = false, features = ["layout"] }
 
 # Host tests only (resolver 2: never in the OS image, which maps the shared atlas): the glyph
 # pass of `pass_plan_tests.rs` paints real glyphs from the embedded atlas.
 [dev-dependencies]
+picture-store = { path = "../../../userspace/picture-store" }
+nexus-theme-tokens = { path = "../../../userspace/ui/theme-tokens" }
+nexus-paint-kernels = { path = "../../../userspace/ui/paint-kernels" }
+nexus-layout-types = { path = "../../../userspace/ui/layout-types" }
+nexus-layout = { path = "../../../userspace/ui/layout" }
+nexus-display-proto = { path = "../../libs/nexus-display-proto" }
+animation = { path = "../../../userspace/ui/animation" }
+nexus-dsl-runtime = { path = "../../../userspace/dsl/runtime", default-features = false }
+nexus-scene-raster = { path = "../../../userspace/ui/scene_raster", default-features = false }
+nexus-workpool = { path = "../../libs/nexus-workpool" }
+nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }
 nexus-text-baked = { path = "../../../userspace/ui/text-baked", default-features = false, features = ["layout", "embedded-atlas"] }
 
 [build-dependencies]
-nexus-dsl-core = { path = "../../../userspace/dsl/core" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-layout-types = { path = "../../../userspace/ui/layout-types" }
+nexus-theme-tokens = { path = "../../../userspace/ui/theme-tokens" }
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+shortcuts = { path = "../../../userspace/shortcuts" }
+nexus-wire = { path = "../../libs/nexus-wire" }
+picture-store = { path = "../../../userspace/picture-store" }
+animation = { path = "../../../userspace/ui/animation" }
+nexus-dsl-ir = { path = "../../../userspace/dsl/ir", default-features = false }
+nexus-textedit = { path = "../../../userspace/ui/textedit_core" }
+nexus-app-icons = { path = "../../../userspace/ui/app-icons", default-features = false }
+nexus-mime-icons = { path = "../../../userspace/ui/mime-icons", default-features = false }
+nexus-paint-kernels = { path = "../../../userspace/ui/paint-kernels" }
+nexus-layout = { path = "../../../userspace/ui/layout" }
+nexus-style = { path = "../../../userspace/ui/style" }
+nexus-text-baked = { path = "../../../userspace/ui/text-baked", default-features = false, features = ["layout"] }
+nexus-display-proto = { path = "../../libs/nexus-display-proto" }
+keymaps = { path = "../../../userspace/keymaps" }
+tz-lite = { path = "../../../userspace/tz-lite" }
+nexus-sdk-routes = { path = "../../libs/nexus-sdk-routes" }
+statefs = { path = "../../../userspace/statefs", default-features = false }
+nexus-vfs-types = { path = "../../../userspace/vfs-types" }
+pinched = { path = "../pinched", default-features = false }
+nexus-query = { path = "../../libs/nexus-query", default-features = false }
+nexus-dsl-runtime = { path = "../../../userspace/dsl/runtime", default-features = false }
+nexus-scene-raster = { path = "../../../userspace/ui/scene_raster", default-features = false }
+nexus-workpool = { path = "../../libs/nexus-workpool" }
+nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }

@@ -152,7 +152,7 @@ impl WaitsetTable {
             if endpoint & MEMBER_FLAGS != 0 {
                 return Err(WaitsetError::InvalidHandle);
             }
-            if entry.members.iter().any(|e| *e == endpoint) {
+            if entry.members.contains(&endpoint) {
                 return Ok(());
             }
             if entry.members.len() >= MAX_WAITSET_MEMBERS {

@@ -29,7 +29,9 @@ input-live-protocol = { path = "../../../userspace/input-live-protocol" }
 # The USB class-client wire (RFC-0099 §5): xhcid's frames on the subscription's channel.
 nexus-wire = { path = "../../libs/nexus-wire" }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, features = ["os-lite", "kernel-ipc"], optional = true }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 virtio-input = { path = "../../drivers/input/virtio-input", default-features = false, features = ["os-lite"], optional = true }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }

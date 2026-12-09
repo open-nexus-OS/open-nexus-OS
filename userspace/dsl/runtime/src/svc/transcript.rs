@@ -198,10 +198,9 @@ fn parse_line(line: &str) -> Option<Entry> {
     if invocation.starts_with("call ") {
         let response = if let Some(rest) = response.strip_prefix("Ok(") {
             Ok(parse_value(rest.strip_suffix(')')?)?)
-        } else if let Some(rest) = response.strip_prefix("Err(") {
-            Err(rest.strip_suffix(')')?.parse().ok()?)
         } else {
-            return None;
+            let rest = response.strip_prefix("Err(")?;
+            Err(rest.strip_suffix(')')?.parse().ok()?)
         };
         return Some(Entry::Call { invocation: String::from(invocation), response });
     }
@@ -210,10 +209,9 @@ fn parse_line(line: &str) -> Option<Entry> {
             let (next, rows_part) = rest.split_once("\",rows=")?;
             let rows = parse_value(rows_part.strip_suffix(')')?)?;
             Ok(QueryPage { rows, next: String::from(next) })
-        } else if let Some(rest) = response.strip_prefix("Err(") {
-            Err(rest.strip_suffix(')')?.parse().ok()?)
         } else {
-            return None;
+            let rest = response.strip_prefix("Err(")?;
+            Err(rest.strip_suffix(')')?.parse().ok()?)
         };
         return Some(Entry::Query { invocation: String::from(invocation), response });
     }

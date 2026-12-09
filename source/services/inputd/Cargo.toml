@@ -23,7 +23,6 @@ hid = { path = "../../../userspace/hid" }
 hidrawd = { path = "../hidrawd" }
 input-live-protocol = { path = "../../../userspace/input-live-protocol" }
 touch = { path = "../../../userspace/touch" }
-touchd = { path = "../touchd" }
 keymaps = { path = "../../../userspace/keymaps" }
 shortcuts = { path = "../../../userspace/shortcuts" }
 # RFC-0113 / ADR-0090: a layout source's dead keys are composed here, with the machine imed ran.
@@ -34,8 +33,13 @@ pointer-accel = { path = "../../../userspace/pointer-accel" }
 pointer-state = { path = "../../../userspace/pointer-state" }
 windowd = { path = "../windowd" }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # TASK-0324 P6-a: the display-mode policy and the layout maximum have one home.
 nexus-display-proto = { path = "../../libs/nexus-display-proto" }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, features = ["os-lite", "kernel-ipc"], optional = true }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+
+[dev-dependencies]
+touchd = { path = "../touchd" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }

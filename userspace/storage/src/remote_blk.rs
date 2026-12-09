@@ -144,8 +144,7 @@ impl RemoteBlockDevice {
     }
 
     fn io_run(&self, op_write: bool, first: u64, buf_len: usize) -> Result<(), BlockError> {
-        #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-        let misaligned = buf_len == 0 || buf_len % SECTOR_SIZE != 0;
+        let misaligned = buf_len == 0 || !buf_len.is_multiple_of(SECTOR_SIZE);
         if misaligned {
             return Err(BlockError::OutOfRange);
         }

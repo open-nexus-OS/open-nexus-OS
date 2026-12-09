@@ -307,7 +307,7 @@ fn run_address_space_selftests(ctx: &mut Context<'_>) {
         vmo_runs::run_vmo_reach_selftests(&table, &mut sys_ctx);
         vmo_clean::run_vmo_clean_selftest(&table, &mut sys_ctx);
 
-        let entry = child_new_as_entry as usize;
+        let entry = child_new_as_entry as *const () as usize;
         verbose!("KSELFTEST: before spawn\n");
         // The child's stack is a VMO of its own (TASK-0286 P3b: the identity
         // window it used to be carved from — the firmware's first megabyte —
@@ -494,7 +494,7 @@ fn run_exit_wait_selftests(ctx: &mut Context<'_>) {
     );
 
     // Supervisor children through the kernel's own API (ADR-0091: never through `spawn`).
-    let entry = child_exit_zero as usize;
+    let entry = child_exit_zero as *const () as usize;
     let child_pid = as_setup::spawn_kernel_task(&mut sys_ctx, entry).unwrap_or_default();
     let wait_args = Args::new([child_pid, 0, 0, 0, 0, 0]);
     let _ = table.dispatch(SYSCALL_WAIT, &mut sys_ctx, &wait_args);

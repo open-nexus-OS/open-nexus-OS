@@ -24,7 +24,6 @@ nexus-abi = { path = "../../source/libs/nexus-abi" }
 nexus-ipc = { path = "../nexus-ipc", optional = true, default-features = false }
 # TASK-0324 P4f-1b: the block-plane client slots are declared in the topology.
 nexus-service-topology = { path = "../../source/libs/nexus-service-topology" }
-storage-virtio-blk = { path = "../../source/drivers/storage/virtio-blk" }
 # TASK-0246 P4b: the SDHCI backend's block face (`sdhci`) over the SDHCI core.
 storage-sdhci = { path = "../../source/drivers/storage/sdhci" }
 nexus-driverkit = { path = "../../source/libs/nexus-driverkit" }
@@ -42,3 +41,6 @@ storage-sdhci-model = { path = "../../source/drivers/storage/sdhci/model" }
 # warning-free under the hard warning gate.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+storage-virtio-blk = { path = "../../source/drivers/storage/virtio-blk" }

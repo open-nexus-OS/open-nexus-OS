@@ -452,7 +452,7 @@ impl RowCanvas<'_> {
             }
             let xs = &mut xs[..m];
             xs.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
-            for pair in xs.chunks_exact(2) {
+            for pair in xs.as_chunks::<2>().0 {
                 row_spans[counts[k]] = (pair[0], pair[1]);
                 counts[k] += 1;
                 min_x = min_x.min(pair[0]);

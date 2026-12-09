@@ -143,7 +143,7 @@ pub(crate) fn probe_debug_write_words() {
         return;
     }
     const PROBE_WORDS: usize = 4;
-    let base = nexus_abi::debug_write as usize;
+    let base = nexus_abi::debug_write as *const () as usize;
     debug_write_bytes(b"!dbg-probe base=0x");
     debug_write_hex(base);
     debug_write_byte(b'\n');

@@ -101,7 +101,7 @@ pub fn decode_surface_buffers(frame: &[u8]) -> Option<Buffers> {
     let sane = if b.status == crate::client_surface::SURFACE_STATUS_OK {
         b.surface_id != 0
             && b.stride != 0
-            && b.stride % STRIDE_ALIGN == 0
+            && b.stride.is_multiple_of(STRIDE_ALIGN)
             && b.stride >= u32::from(b.width) * 4
             && b.width != 0
             && b.rows != 0

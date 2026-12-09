@@ -25,13 +25,9 @@ features = ["os-lite"]
 
 [dependencies]
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-nexus-display-proto = { path = "../../libs/nexus-display-proto" }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
-nexus-vfs-types = { path = "../../../userspace/vfs-types" }
 nexus-wire = { path = "../../libs/nexus-wire" }
-png-encode = { path = "../../../userspace/png-encode" }
 
 [[bin]]
 name = "screencapd"
@@ -39,3 +35,9 @@ path = "src/main.rs"
 test = false
 bench = false
 doctest = false
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-display-proto = { path = "../../libs/nexus-display-proto" }
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-vfs-types = { path = "../../../userspace/vfs-types" }
+png-encode = { path = "../../../userspace/png-encode" }

@@ -215,9 +215,9 @@ impl VmSpace {
         if self.page == 0 || binding.len == 0 {
             return Err(VmError::Unaligned);
         }
-        if binding.va.0 % self.page != 0
-            || binding.len % self.page != 0
-            || binding.offset % self.page != 0
+        if !binding.va.0.is_multiple_of(self.page)
+            || !binding.len.is_multiple_of(self.page)
+            || !binding.offset.is_multiple_of(self.page)
         {
             return Err(VmError::Unaligned);
         }

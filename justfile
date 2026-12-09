@@ -3,7 +3,7 @@
 
 set shell := ["/usr/bin/env", "bash", "-c"]
 
-toolchain := "nightly-2025-01-15"
+toolchain := "nightly-2026-11-07"
 cargo_target_dir := env_var_or_default("NEXUS_CARGO_TARGET_DIR", justfile_directory() / "target")
 
 # Common flags (suppress unexpected_cfgs and set nexus_env)
@@ -623,7 +623,7 @@ fmt-check:
 
 lint: inputs
     @echo "==> clippy (host cfg, exclude kernel)"
-    @env RUSTFLAGS='--cfg nexus_env="host"' cargo +{{toolchain}} clippy --workspace --exclude neuron --exclude neuron-boot -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -W dead_code -A unexpected_cfgs
+    @env RUSTFLAGS='{{host_rustflags}}' cargo +{{toolchain}} clippy --workspace --exclude neuron --exclude neuron-boot -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -W dead_code -A unexpected_cfgs
 
 test-host: inputs
     @echo "==> Running host test suite (exclude kernel)"
@@ -850,10 +850,12 @@ ci-verify *recipes='check':
     echo "[ok] ci-verify: {{recipes}} green in a pristine checkout of $sha"
 
 # Kernel clippy (nightly, build-std). Split out of the host `lint` because it
-# needs -Z build-std and the bare-metal target.
+# needs -Z build-std and the bare-metal target. Immediate abort is a panic strategy since the
+# 1.101 line (it was a build-std feature): core is rebuilt with it.
 lint-kernel:
     {{os_cargo}} clippy \
-        -Z build-std=core,alloc -Z build-std-features=panic_immediate_abort \
+        -Z build-std=core,alloc \
+        --config 'target.{{kernel_target}}.rustflags=["-Zunstable-options","-Cpanic=immediate-abort"]' \
         --target {{kernel_target}} -p neuron -- -D warnings
 
 # Dead-code scan against the time-boxed allowlist (config/deadcode.allow).

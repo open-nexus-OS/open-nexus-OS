@@ -228,7 +228,10 @@ pub(crate) fn flatten_kernel(elf: &[u8]) -> Result<(Vec<u8>, u64), NxError> {
 }
 
 /// The RISC-V global pointer a program is entered with: its `__global_pointer$` symbol, else
-/// `.sdata + 0x800` (the psABI convention; release artifacts are stripped).
+/// `.sdata + 0x800` (the psABI convention; release artifacts are stripped), else 0 — the program
+/// addresses nothing through `gp` (the linker relaxes an access to `gp` only when it defines the
+/// symbol, and it defines it only beside small data; LLVM since the 1.101 line emits none), and the
+/// kernel enters it with its convention, the first writable segment + 0x800 (`exec.rs`).
 pub(crate) fn global_pointer(elf: &[u8]) -> Result<u64, String> {
     use object::{Object, ObjectSection, ObjectSymbol};
     let file = object::File::parse(elf).map_err(|err| format!("parse ELF: {err}"))?;
@@ -237,9 +240,7 @@ pub(crate) fn global_pointer(elf: &[u8]) -> Result<u64, String> {
     {
         return Ok(addr);
     }
-    file.section_by_name(".sdata")
-        .map(|s| s.address().saturating_add(0x800))
-        .ok_or_else(|| "no __global_pointer$ and no .sdata (cannot derive gp)".to_string())
+    Ok(file.section_by_name(".sdata").map_or(0, |s| s.address().saturating_add(0x800)))
 }
 
 #[cfg(test)]
@@ -300,11 +301,15 @@ mod tests {
     }
 
     #[test]
-    fn a_tiny_program_has_a_global_pointer_or_is_refused_honestly() {
+    fn a_program_without_small_data_leaves_the_global_pointer_to_the_kernel() {
         let tiny = exec_image::tiny::build_elf(&exec_image::tiny::print_and_exit(0, b"x\n\0"));
-        // The tiny ELF carries neither the symbol nor `.sdata`: the derivation says so.
-        let why = global_pointer(&tiny).unwrap_err();
-        assert!(why.contains("cannot derive gp"), "{why}");
+        // The tiny ELF carries neither the symbol nor `.sdata`: 0, the kernel's convention.
+        assert_eq!(global_pointer(&tiny), Ok(0));
+    }
+
+    #[test]
+    fn test_reject_an_elf_that_does_not_parse() {
+        assert!(global_pointer(b"not an elf").is_err());
     }
 
     #[test]

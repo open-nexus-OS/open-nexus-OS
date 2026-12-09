@@ -9,8 +9,9 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-capnp = "0.24.1"
-windowd = { path = "../../source/services/windowd" }
 
 [build-dependencies]
 capnpc = "0.24.1"
+
+[dev-dependencies]
+windowd = { path = "../../source/services/windowd" }

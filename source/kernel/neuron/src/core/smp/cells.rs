@@ -37,7 +37,7 @@ pub(crate) fn hart_cells() -> Option<&'static HartCells> {
     }
     let offset = raw_tp.wrapping_sub(HART_LOCALS.as_ptr() as usize);
     if offset > core::mem::size_of::<HartLocalBlock>() * (HART_LOCALS.len() - 1)
-        || offset % core::mem::align_of::<HartLocalBlock>() != 0
+        || !offset.is_multiple_of(core::mem::align_of::<HartLocalBlock>())
     {
         return None;
     }

@@ -100,7 +100,7 @@ impl<B: Bus, P: Platform, M: DmaMemory, C: CacheOps> Disk<B, P, M, C> {
     }
 
     fn check(&self, lba: u32, len: usize) -> Result<(), Error> {
-        if len == 0 || len % SECTOR != 0 {
+        if len == 0 || !len.is_multiple_of(SECTOR) {
             return Err(Error::Range);
         }
         let blocks = u64::try_from(len / SECTOR).map_err(|_| Error::Range)?;

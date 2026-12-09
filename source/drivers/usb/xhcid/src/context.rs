@@ -172,7 +172,7 @@ pub fn slot_state(slot_context: &[u8]) -> u8 {
 }
 
 fn put_words(out: &mut [u8], words: &[u32]) {
-    for (chunk, word) in out.chunks_exact_mut(4).zip(words) {
+    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
 }

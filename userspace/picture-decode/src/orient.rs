@@ -56,7 +56,7 @@ pub(crate) fn turn(
     stride: usize,
 ) {
     for (sy, row) in stored.chunks_exact(sw * 4).take(sh).enumerate() {
-        for (sx, px) in row.chunks_exact(4).enumerate() {
+        for (sx, px) in row.as_chunks::<4>().0.iter().enumerate() {
             let (dx, dy) = shown_at(orientation, sx, sy, sw, sh);
             let at = dy * stride + dx * 4;
             out[at..at + 4].copy_from_slice(px);

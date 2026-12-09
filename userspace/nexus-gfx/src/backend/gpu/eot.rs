@@ -50,7 +50,7 @@ pub fn retarget(program: &[u8], target_va: u64) -> Result<[u8; PROGRAM_BYTES], E
     {
         return Err(EotError::Shape);
     }
-    if target_va >> 40 != 0 || target_va % TARGET_ALIGN != 0 {
+    if target_va >> 40 != 0 || !target_va.is_multiple_of(TARGET_ALIGN) {
         return Err(EotError::Target);
     }
     let mut out = [0u8; PROGRAM_BYTES];
@@ -77,7 +77,7 @@ pub fn data(captured: &[u8], code_offset: u32) -> Result<[u8; DATA_BYTES], EotEr
     if captured.len() != DATA_BYTES {
         return Err(EotError::Shape);
     }
-    if code_offset % PROGRAM_ALIGN != 0 {
+    if !code_offset.is_multiple_of(PROGRAM_ALIGN) {
         return Err(EotError::Offset);
     }
     let mut out = [0u8; DATA_BYTES];

@@ -219,22 +219,18 @@ fn match_at(
 
 /// How many leading bytes two equal-length slices share, compared eight at a time.
 fn common_prefix(a: &[u8], b: &[u8]) -> usize {
-    let mut words_a = a.chunks_exact(8);
-    let mut words_b = b.chunks_exact(8);
+    let (words_a, rest_a) = a.as_chunks::<8>();
+    let (words_b, rest_b) = b.as_chunks::<8>();
     let mut n = 0;
-    for (x, y) in (&mut words_a).zip(&mut words_b) {
-        let diff = word(x) ^ word(y);
+    for (x, y) in words_a.iter().zip(words_b) {
+        let diff = u64::from_le_bytes(*x) ^ u64::from_le_bytes(*y);
         if diff != 0 {
             // Little-endian words: the lowest set bit is in the first differing byte.
             return n + (diff.trailing_zeros() / 8) as usize;
         }
         n += 8;
     }
-    n + words_a.remainder().iter().zip(words_b.remainder()).take_while(|(x, y)| x == y).count()
-}
-
-fn word(bytes: &[u8]) -> u64 {
-    <[u8; 8]>::try_from(bytes).map_or(0, u64::from_le_bytes)
+    n + rest_a.iter().zip(rest_b).take_while(|(x, y)| x == y).count()
 }
 
 #[cfg(test)]

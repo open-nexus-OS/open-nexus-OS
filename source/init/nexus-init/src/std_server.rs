@@ -525,7 +525,7 @@ mod runtime {
         let name = service.name.clone();
         let (tx, rx) = mpsc::channel();
         let join = thread::Builder::new()
-            .name(format!("svc-{}", &name))
+            .name(format!("svc-{}", name))
             .spawn(move || service_registry::launch(service, tx))
             .map_err(|source| InitError::Spawn { name: name.clone(), source })?;
         Ok(ServiceHandle { name, ready: rx, join, endpoint: None })

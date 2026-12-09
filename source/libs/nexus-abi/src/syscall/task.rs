@@ -310,7 +310,7 @@ pub mod thread {
             let raw = unsafe {
                 ecall5(
                     SYSCALL_THREAD_SPAWN,
-                    __nexus_thread_trampoline as usize,
+                    __nexus_thread_trampoline as *const () as usize,
                     entry as usize,
                     arg,
                     stack_bytes,

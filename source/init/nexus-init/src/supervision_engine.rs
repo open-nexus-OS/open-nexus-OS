@@ -123,9 +123,9 @@ impl SupervisedChild {
         let cutoff = now_ns.saturating_sub(window_ns);
         let mut kept: [u64; MAX_WINDOW] = [0; MAX_WINDOW];
         let mut n = 0usize;
-        for i in 0..self.window_len as usize {
-            if self.window[i] >= cutoff {
-                kept[n] = self.window[i];
+        for &at in &self.window[..self.window_len as usize] {
+            if at >= cutoff {
+                kept[n] = at;
                 n += 1;
             }
         }

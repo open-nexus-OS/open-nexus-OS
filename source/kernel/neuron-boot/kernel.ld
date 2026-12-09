@@ -48,8 +48,10 @@ SECTIONS
   .gnu.hash : { *(.gnu.hash) } : text
   .hash     : { *(.hash) } : text
 
-  . = ALIGN(16);
-  .data ALIGN(16) : {
+  /* 64, not 16: the section holds the cache-line words below, so its own alignment is 64 and its
+   * start must be one (the linker reports a start that is not, rust-lld since the 1.101 line). */
+  . = ALIGN(64);
+  .data ALIGN(64) : {
     /* RISC-V psABI: gp points 0x800 bytes past the start of the small-data region.
      * We define this symbol explicitly so PC-relative `la gp, __global_pointer$` works even when
      * the toolchain would otherwise default it to a low address (breaking kernel statics). */

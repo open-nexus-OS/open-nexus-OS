@@ -30,8 +30,6 @@ macro_rules! nexus_interface {
 
 #[cfg(test)]
 mod tests {
-    use super::nexus_interface;
-
     nexus_interface!(interface testsvc {
         fn ping(&self, token: u32) -> u32;
         fn shutdown(&self) -> ();

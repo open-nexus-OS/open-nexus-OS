@@ -5,7 +5,10 @@ title: "DSoftBus discovery/authz hardening: NXSB TTL/backoff + pre-session ACL +
 status: draft
 owner: ["@runtime"]
 created: 2025-12-22
+updated: 2026-12-09
 subsystem: distributed
+estimate: 2
+consumer: TASK-0040
 depends_on: [TASK-0003, TASK-0020, TASK-0021]
 links:
   - label: Vision
@@ -18,6 +21,11 @@ links:
     target: docs/network/dsoftbus.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P1
+    story: "discovery refuses before it trusts: announce TTL and backoff as declared deadlines with a slack, token buckets with a derived refill deadline, the ACL decided before any session state"
+    state: planned
+    gate: "host: test_reject_stale_announce, test_reject_unlisted_peer, test_reject_announce_flood; QEMU 2-VM: an unlisted node refused before the handshake, hardening markers"
 ---
 
 ## Short description

@@ -48,24 +48,15 @@ path = "src/lib.rs"
 stack_pages = 0
 
 [dependencies]
-updates = { path = "../../../userspace/updates", optional = true, default-features = false }
-nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
-capnp = { version = "0.24", optional = true }
-nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 # TASK-0324 P4f-3: capability slots have one home.
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 thiserror = { version = "2", optional = true }
 # The v2 engine's per-stage allocations once rode a 768 KiB bump that never freed
 # (TASK-0034, until TASK-0333 6b-3); since TASK-0352 P8 every service has the runtime's
 # one heap — an `alloc-fail svc=updated` line still names a stage that reaches it.
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-nexus-log = { path = "../../libs/nexus-log", default-features = false, features = ["sink-logd"], optional = true }
-ed25519-dalek = { version = "2", default-features = false, features = ["alloc"], optional = true }
-statefs = { path = "../../../userspace/statefs", optional = true, default-features = false }
 # TASK-0050 PR-2 (ADR-0055): the boot-state authority's wire constants —
 # updated delegates every slot mutation to bootctld.
-bootctld = { path = "../bootctld", optional = true, default-features = false }
 # TASK-0140: wire SSOT for the cfg-free `updates.manage` gate (host tests
 # prove the exact op classification the OS loop executes).
 nexus-wire = { path = "../../libs/nexus-wire" }
@@ -73,9 +64,23 @@ nexus-wire = { path = "../../libs/nexus-wire" }
 storage = { path = "../../../userspace/storage", optional = true, default-features = false }
 # TASK-0321 P3: NXBD/NXSV decode for the restage probe + volume pairing.
 bootfmt = { path = "../../../userspace/bootfmt", optional = true, default-features = false }
-nexus-vfs-types = { path = "../../../userspace/vfs-types", optional = true, default-features = false }
 sha2 = { version = "0.10", optional = true, default-features = false }
 
 [[bin]]
 name = "updated"
 path = "src/main.rs"
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+capnp = { version = "0.24", optional = true }
+nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["alloc"], optional = true }
+statefs = { path = "../../../userspace/statefs", optional = true, default-features = false }
+updates = { path = "../../../userspace/updates", optional = true, default-features = false }
+nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
+nexus-log = { path = "../../libs/nexus-log", default-features = false, features = ["sink-logd"], optional = true }
+bootctld = { path = "../bootctld", optional = true, default-features = false }
+nexus-vfs-types = { path = "../../../userspace/vfs-types", optional = true, default-features = false }
+
+[dev-dependencies]
+bootctld = { path = "../bootctld", default-features = false }

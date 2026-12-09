@@ -145,7 +145,9 @@ pub mod payload {
             if self.kernel_len == 0 || self.bootfs_len == 0 {
                 return Err(Error::Empty);
             }
-            if self.bootfs_offset % SECTOR != 0 || self.bootfs_len % super::PAGE != 0 {
+            if !self.bootfs_offset.is_multiple_of(SECTOR)
+                || !self.bootfs_len.is_multiple_of(super::PAGE)
+            {
                 return Err(Error::Alignment);
             }
             let kernel_end =
@@ -297,7 +299,7 @@ pub mod toc {
                 return Err(Error::TooManyFiles);
             }
             let total_len = u64_at(page, 16);
-            if total_len % PAGE != 0 {
+            if !total_len.is_multiple_of(PAGE) {
                 return Err(Error::Alignment);
             }
             let toc = Self { page, count, total_len };

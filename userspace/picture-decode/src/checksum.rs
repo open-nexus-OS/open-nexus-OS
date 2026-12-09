@@ -42,8 +42,8 @@ static CRC: [[u32; 256]; 8] = crc_tables();
 pub(crate) fn crc32(parts: &[&[u8]]) -> u32 {
     let mut c = !0u32;
     for part in parts {
-        let mut words = part.chunks_exact(8);
-        for w in &mut words {
+        let (words, rest) = part.as_chunks::<8>();
+        for w in words {
             let lo = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) ^ c;
             let hi = u32::from_le_bytes([w[4], w[5], w[6], w[7]]);
             c = CRC[7][(lo & 0xFF) as usize]
@@ -55,7 +55,7 @@ pub(crate) fn crc32(parts: &[&[u8]]) -> u32 {
                 ^ CRC[1][((hi >> 16) & 0xFF) as usize]
                 ^ CRC[0][(hi >> 24) as usize];
         }
-        for &b in words.remainder() {
+        for &b in rest {
             c = CRC[0][((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8);
         }
     }

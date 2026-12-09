@@ -27,10 +27,10 @@ pub enum LayoutId {
     Zh,
 }
 
-impl TryFrom<&str> for LayoutId {
-    type Error = KeymapError;
+impl core::str::FromStr for LayoutId {
+    type Err = KeymapError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.trim().to_ascii_lowercase().as_str() {
             "us" => Ok(Self::Us),
             "de" => Ok(Self::De),

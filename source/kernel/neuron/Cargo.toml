@@ -74,6 +74,3 @@ sbi-rt = { version = "0.0.2", default-features = false }
 
 [dev-dependencies]
 proptest = "1.3"
-
-[build-dependencies]
-cc = "1"

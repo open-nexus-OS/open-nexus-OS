@@ -163,7 +163,7 @@ fn wallpaper_row(sy: usize, out: &mut [u8]) -> Option<()> {
 }
 
 pub fn frame_checksum(frame: &FirstFrame) -> u32 {
-    frame.pixels.chunks_exact(4).fold(0_u32, |acc, pixel| {
+    frame.pixels.as_chunks::<4>().0.iter().fold(0_u32, |acc, pixel| {
         acc.wrapping_add(u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]))
     })
 }

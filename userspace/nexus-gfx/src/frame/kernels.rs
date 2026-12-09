@@ -78,10 +78,9 @@ impl Gaussian {
 
     /// Taps a side at this resolution.
     pub const fn taps(&self) -> u32 {
-        if self.scale == 0 {
-            0
-        } else {
-            self.radius / self.scale
+        match self.radius.checked_div(self.scale) {
+            Some(taps) => taps,
+            None => 0,
         }
     }
 

@@ -9,4 +9,6 @@ name = "rtc_goldfish"
 path = "src/lib.rs"
 
 [dependencies]
+
+[target.'cfg(nexus_env = "os")'.dependencies]
 nexus-abi = { path = "../../../libs/nexus-abi" }

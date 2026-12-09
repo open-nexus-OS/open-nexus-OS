@@ -125,7 +125,7 @@ pub fn measured() -> [u8; 512] {
         include_str!("../../../../../../docs/board/measurements/2026-09-24-emmc-sdhci/ext_csd.hex");
     let digits: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
     let mut raw = [0u8; 512];
-    for (i, pair) in digits.chunks_exact(2).take(512).enumerate() {
+    for (i, pair) in digits.as_chunks::<2>().0.iter().take(512).enumerate() {
         raw[i] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
     }
     raw

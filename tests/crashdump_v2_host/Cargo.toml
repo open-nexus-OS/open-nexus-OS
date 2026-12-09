@@ -7,10 +7,9 @@ authors = ["Open Nexus OS Contributors"]
 
 [dependencies]
 crash = { path = "../../userspace/crash" }
-nxcd = { path = "../../userspace/crash/nxcd", features = ["zst"] }
-nxsym = { path = "../../tools/nxsym" }
 object = "0.36"
-serde_json = "1.0.145"
 
 [dev-dependencies]
+nxcd = { path = "../../userspace/crash/nxcd", features = ["zst"] }
+nxsym = { path = "../../tools/nxsym" }
 tempfile = "3.23.0"

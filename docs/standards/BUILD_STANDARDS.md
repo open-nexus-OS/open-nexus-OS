@@ -31,7 +31,7 @@ error: can't find crate for `std`
 
 ## Toolchain
 
-One pinned nightly, `nightly-2025-01-15` (`rust-toolchain.toml`; `toolchain :=` in the
+One pinned nightly, `nightly-2026-11-07` (`rust-toolchain.toml`; `toolchain :=` in the
 `justfile`, `NIGHTLY ?=` in the `Makefile`), for lint, fmt, host tests, the OS cross-build and CI.
 Never a floating `+stable` in a recipe — a split silently diverges (a newer clippy accepts APIs the
 pinned build rejects; a newer rustfmt reorders imports). A green `just test-all` predicts a green
@@ -58,6 +58,18 @@ extern crate alloc; // required for Vec, String, BTreeMap in no_std
 mod host_impl;
 #[cfg(feature = "os-lite")]
 mod os_impl;
+```
+
+A dependency sits where it is used — cargo reports every other one (`unused dependency`, a warning
+the OS build's warning gate turns into a failure). Workspace-wide builds unify features, so an
+`os-lite` dependency is switched on for the host too; scope it by the build's cfg instead:
+
+```toml
+[target.'cfg(nexus_env = "os")'.dependencies]    # the device only (optional + `dep:` still work)
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+
+[target.'cfg(nexus_env = "host")'.dependencies]  # the host only
+[dev-dependencies]                                # only tests name it
 ```
 
 - **Features select dependencies; `nexus_env` selects code.** A `std`-only crate is gated behind

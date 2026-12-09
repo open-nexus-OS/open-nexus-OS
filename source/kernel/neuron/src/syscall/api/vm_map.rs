@@ -35,7 +35,7 @@ pub(super) fn vm_map(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
     if flags.contains(PageFlags::EXECUTE) {
         return Err(AddressSpaceError::from(MapError::PermissionDenied).into());
     }
-    if len == 0 || len % PAGE_SIZE != 0 || offset % PAGE_SIZE != 0 {
+    if len == 0 || !len.is_multiple_of(PAGE_SIZE) || !offset.is_multiple_of(PAGE_SIZE) {
         return Err(AddressSpaceError::InvalidArgs.into());
     }
     let pinned = super::pinned::pin(&ipc.caps(), slot.0, Rights::MAP, "map")?;
@@ -158,7 +158,7 @@ pub(super) fn sys_mmio_map_auto(ctx: &mut Context<'_>, args: &Args) -> SysResult
     let slot = SlotIndex::decode(args.get(0));
     let offset = args.get(1);
     let len = args.get(2);
-    if len == 0 || len % PAGE_SIZE != 0 || offset % PAGE_SIZE != 0 {
+    if len == 0 || !len.is_multiple_of(PAGE_SIZE) || !offset.is_multiple_of(PAGE_SIZE) {
         return Err(AddressSpaceError::InvalidArgs.into());
     }
     let cap = ctx.tasks.current_caps_mut().derive(slot.0, Rights::MAP)?;

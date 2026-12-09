@@ -317,7 +317,7 @@ pub fn kmain() -> ! {
                 static __text_start: u8;
                 static __text_end: u8;
             }
-            let target_pc = selftest::entry as usize;
+            let target_pc = selftest::entry as *const () as usize;
             let start = unsafe { &__text_start as *const u8 as usize };
             let end = unsafe { &__text_end as *const u8 as usize };
             if !(target_pc >= start && target_pc < end && (target_pc & 0x3) == 0) {

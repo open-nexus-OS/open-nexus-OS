@@ -11,10 +11,15 @@ path = "src/lib.rs"
 [dependencies]
 nexus-layout = { path = "../../userspace/ui/layout" }
 nexus-layout-types = { path = "../../userspace/ui/layout-types" }
-nexus-style = { path = "../../userspace/ui/style" }
-nexus-theme-tokens = { path = "../../userspace/ui/theme-tokens" }
-nexus-widget-button = { path = "../../userspace/ui/widgets/button" }
 nexus-scene-raster = { path = "../../userspace/ui/scene_raster" }
+
+[dev-dependencies]
+nexus-widget-text-field = { path = "../../userspace/ui/widgets/text_field" }
+nexus-widget-spinner = { path = "../../userspace/ui/widgets/spinner" }
+nexus-widget-icon = { path = "../../userspace/ui/widgets/icon" }
+nexus-theme-tokens = { path = "../../userspace/ui/theme-tokens" }
+nexus-style = { path = "../../userspace/ui/style" }
+nexus-widget-button = { path = "../../userspace/ui/widgets/button" }
 nexus-widget-badge = { path = "../../userspace/ui/widgets/badge" }
 nexus-widget-toggle = { path = "../../userspace/ui/widgets/toggle" }
 nexus-widget-app-icon = { path = "../../userspace/ui/widgets/app_icon" }
@@ -22,7 +27,6 @@ nexus-widget-card = { path = "../../userspace/ui/widgets/card" }
 nexus-widget-checkbox = { path = "../../userspace/ui/widgets/checkbox" }
 nexus-widget-radio = { path = "../../userspace/ui/widgets/radio" }
 nexus-widget-segment = { path = "../../userspace/ui/widgets/segment" }
-nexus-widget-text-field = { path = "../../userspace/ui/widgets/text_field" }
 nexus-widget-search-bar = { path = "../../userspace/ui/widgets/search_bar" }
 nexus-widget-slider = { path = "../../userspace/ui/widgets/slider" }
 nexus-widget-stepper = { path = "../../userspace/ui/widgets/stepper" }
@@ -36,9 +40,7 @@ nexus-widget-pagination = { path = "../../userspace/ui/widgets/pagination" }
 nexus-widget-accordion = { path = "../../userspace/ui/widgets/accordion" }
 nexus-widget-sidebar = { path = "../../userspace/ui/widgets/sidebar" }
 nexus-widget-tree-view = { path = "../../userspace/ui/widgets/tree_view" }
-nexus-widget-icon = { path = "../../userspace/ui/widgets/icon" }
 nexus-widget-rating = { path = "../../userspace/ui/widgets/rating" }
-nexus-widget-spinner = { path = "../../userspace/ui/widgets/spinner" }
 nexus-widget-progress-bar = { path = "../../userspace/ui/widgets/progress_bar" }
 nexus-widget-toast = { path = "../../userspace/ui/widgets/toast" }
 nexus-widget-skeleton = { path = "../../userspace/ui/widgets/skeleton" }

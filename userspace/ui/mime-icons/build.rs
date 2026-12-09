@@ -269,7 +269,7 @@ fn box_average_downscale(src: &[u8], sw: u32, sh: u32, factor: u32) -> Vec<u8> {
 /// `Rgba8` per pixel).
 fn straight_rgba_from_premul_bgra(src: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; src.len()];
-    for (i, px) in src.chunks_exact(4).enumerate() {
+    for (i, px) in src.as_chunks::<4>().0.iter().enumerate() {
         let (b, g, r, a) = (px[0] as u32, px[1] as u32, px[2] as u32, px[3] as u32);
         let un = |c: u32| -> u8 {
             if a == 0 {

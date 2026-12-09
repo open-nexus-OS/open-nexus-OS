@@ -282,7 +282,7 @@ fn start_hart(cpu: usize) -> Option<sbi::SbiRet> {
     // hart_start is asynchronous, and the secondary's trap install reads this block.
     hart_local_prepare(CpuId::from_raw(cpu as u16), stack_top);
     SECONDARY_BOOT_SATP.store(crate::phys::boot_satp(), Ordering::Release);
-    let stub = crate::phys::virt_to_phys(__secondary_hart_start as usize);
+    let stub = crate::phys::virt_to_phys(__secondary_hart_start as *const () as usize);
     let record = crate::phys::virt_to_phys(entry as *const HartEntry as usize);
     Some(sbi::hart_start(hart.as_sbi(), stub, record))
 }

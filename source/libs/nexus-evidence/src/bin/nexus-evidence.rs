@@ -374,13 +374,7 @@ fn decode_key_bytes(bytes: &[u8], want_len: usize, label: &str) -> Result<Vec<u8
 /// Hand-rolled to avoid pulling another runtime dep into the host
 /// crate. Returns `None` if the input contains a non-alphabet byte.
 fn decode_base64(s: &str) -> Option<Vec<u8>> {
-    // `usize::is_multiple_of` is unstable on the pinned workspace
-    // toolchain (nightly-2025-01-15) AND the lint name was added to
-    // clippy only after that pin; silence both unknown_lints (older
-    // pinned clippy) and the lint itself (newer +stable clippy) so
-    // `scripts/fmt-clippy-deny.sh` and `just lint` both stay quiet.
-    #[allow(unknown_lints, clippy::manual_is_multiple_of)]
-    if s.len() % 4 != 0 {
+    if !s.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(s.len() / 4 * 3);

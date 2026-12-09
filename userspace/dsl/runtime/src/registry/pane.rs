@@ -20,7 +20,7 @@ impl Tokens for PaneTokens<'_> {
         match token {
             ColorToken::GlassCard => {
                 let fill = self.0.color(ColorToken::Fill);
-                Rgba8 { a: ((u16::from(fill.a) + 1) / 2) as u8, ..fill }
+                Rgba8 { a: u16::from(fill.a).div_ceil(2) as u8, ..fill }
             }
             other => self.0.color(other),
         }

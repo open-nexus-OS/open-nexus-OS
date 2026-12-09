@@ -5,11 +5,14 @@ edition = "2021"
 license.workspace = true
 
 [features]
-default = []
+# Every user picks the userspace sink (or logd, which builds on it); the crate alone builds with it
+# too (a workspace check compiles it on its own). Turning defaults off without a sink still fails.
+default = ["sink-userspace"]
 sink-userspace = ["dep:nexus-abi"]
 sink-logd = ["sink-userspace", "dep:nexus-ipc"]
 userspace-linker-bounds = []
 
-[dependencies]
+[target.'cfg(nexus_env = "os")'.dependencies]
+# The console syscall and the logd sink over kernel IPC exist on the device only.
 nexus-abi = { path = "../nexus-abi", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false, features = ["os-lite", "kernel-ipc"] }

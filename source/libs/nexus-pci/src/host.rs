@@ -144,7 +144,7 @@ impl PciHost {
         let v = node.prop("ranges").unwrap_or(&[]);
         let pac = node.parent().and_then(|p| p.prop_u32("#address-cells")).unwrap_or(2) as usize;
         let entry = 3 + pac + 2;
-        if v.len() % (entry * 4) != 0 {
+        if !v.len().is_multiple_of(entry * 4) {
             return Err(HostError::Ranges);
         }
         for i in 0..v.len() / (entry * 4) {

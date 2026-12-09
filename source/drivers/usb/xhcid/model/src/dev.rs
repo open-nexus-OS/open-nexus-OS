@@ -189,12 +189,10 @@ impl Hub {
                             }
                         }
                     }
-                    4 => {
-                        if p.powered && p.device.is_some() {
-                            p.enabled = true;
-                            p.c_reset = true;
-                            p.notify = true;
-                        }
+                    4 if p.powered && p.device.is_some() => {
+                        p.enabled = true;
+                        p.c_reset = true;
+                        p.notify = true;
                     }
                     _ => {}
                 }

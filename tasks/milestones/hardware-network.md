@@ -178,7 +178,7 @@ steps:
   - key: B3.6
     section: B3
     story: "the toolchain moves to the engine's compiler cycle and the dependencies it held back follow"
-    state: planned
+    state: active
     tasks: [TASK-0374]
     gate: "just check green on the last 1.101.0-nightly; the pin-tied deny exceptions gone"
   - key: B3.7

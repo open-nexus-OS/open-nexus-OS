@@ -135,8 +135,10 @@ impl Journal {
         }
         let next_seq = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
         let records = bytes[HEADER_BYTES..]
-            .chunks_exact(RECORD_BYTES)
-            .map(KillRecord::decode)
+            .as_chunks::<RECORD_BYTES>()
+            .0
+            .iter()
+            .map(|record| KillRecord::decode(record))
             .collect::<Option<Vec<_>>>()?;
         Some(Self { records, next_seq })
     }
@@ -149,8 +151,10 @@ impl Journal {
         out[4] = VERSION;
         out[5] = self.records.len() as u8;
         out[8..12].copy_from_slice(&self.next_seq.to_le_bytes());
-        for (record, at) in
-            self.records.iter().zip(out[HEADER_BYTES..].chunks_exact_mut(RECORD_BYTES))
+        for (record, at) in self
+            .records
+            .iter()
+            .zip(out[HEADER_BYTES..].as_chunks_mut::<RECORD_BYTES>().0.iter_mut())
         {
             record.encode(at);
         }

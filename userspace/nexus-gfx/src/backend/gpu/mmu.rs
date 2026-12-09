@@ -228,7 +228,7 @@ impl PageTables {
     }
 
     fn check(va: u64, phys: u64) -> Result<(), MmuError> {
-        if va % PAGE != 0 || phys % PAGE != 0 {
+        if !va.is_multiple_of(PAGE) || !phys.is_multiple_of(PAGE) {
             return Err(MmuError::Unaligned);
         }
         if va >= (1u64 << VA_BITS) || phys >= PHYS_LIMIT {

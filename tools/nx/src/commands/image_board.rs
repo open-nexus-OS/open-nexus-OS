@@ -176,7 +176,11 @@ fn boot0_image(header: &[u8], spl: &[u8], sectors: u64) -> Result<(Vec<u8>, usiz
     let size = usize::try_from(sectors.saturating_mul(SECTOR as u64)).unwrap_or(usize::MAX);
     let offset = word(header, BOOT_HEADER_SPL0_OFFSET) as usize;
     let limit = word(header, BOOT_HEADER_SPL_LIMIT) as usize;
-    if offset < BOOT_HEADER_LEN || offset % SECTOR != 0 || spl.is_empty() || spl.len() > limit {
+    if offset < BOOT_HEADER_LEN
+        || !offset.is_multiple_of(SECTOR)
+        || spl.is_empty()
+        || spl.len() > limit
+    {
         return Err(reject(format!(
             "image: the SPL ({} B) does not fit the header's offset {offset:#x} and limit {limit:#x}",
             spl.len()

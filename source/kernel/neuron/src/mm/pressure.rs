@@ -271,8 +271,8 @@ pub fn decode_drops(frame: &[u8], out: &mut [u32; DROP_BATCH]) -> Option<usize> 
     if op != OP_SWAP_DROP || n > DROP_BATCH || slots.len() != n * 4 {
         return None;
     }
-    for (i, bytes) in slots.chunks_exact(4).enumerate() {
-        out[i] = u32::from_le_bytes(bytes.try_into().ok()?);
+    for (i, bytes) in slots.as_chunks::<4>().0.iter().enumerate() {
+        out[i] = u32::from_le_bytes(*bytes);
     }
     Some(n)
 }

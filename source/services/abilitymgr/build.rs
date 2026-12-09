@@ -194,5 +194,5 @@ fn export_entries(text: &str) -> Vec<(String, String)> {
             break;
         }
     }
-    strings.chunks_exact(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect()
+    strings.as_chunks::<2>().0.iter().map(|pair| (pair[0].clone(), pair[1].clone())).collect()
 }

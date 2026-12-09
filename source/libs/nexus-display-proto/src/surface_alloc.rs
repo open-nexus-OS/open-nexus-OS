@@ -195,7 +195,7 @@ pub fn decode_allocated(frame: &[u8]) -> Option<Allocated> {
     };
     let ok = a.status != crate::STATUS_OK
         || (a.buffer != 0
-            && a.stride % STRIDE_ALIGN == 0
+            && a.stride.is_multiple_of(STRIDE_ALIGN)
             && a.stride >= u32::from(a.width) * 4
             && a.rows != 0
             && (1..=SLOTS_MAX).contains(&a.slots));

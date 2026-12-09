@@ -91,7 +91,7 @@ Decode logs with `docs/testing/run-logs.md`.
 
 ```bash
 env RUSTFLAGS='--check-cfg=cfg(nexus_env,values("host","os")) --cfg nexus_env="host"' \
-  cargo +nightly-2025-01-15 test -q -p dsl_apps_conformance --test frame_arena_budget
+  cargo +nightly-2026-11-07 test -q -p dsl_apps_conformance --test frame_arena_budget
 ```
 
 Measure first, then change: a budget in a test is raised in the same change that adds the

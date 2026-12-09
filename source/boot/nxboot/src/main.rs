@@ -335,6 +335,11 @@ mod boot {
                     handoff_trace.as_deref(),
                     (bootfs.0 as u64, bootfs.1 as u64),
                 );
+                // A loader whose frames reached the stack's floor overwrote statics below it:
+                // it stops loudly instead of handing over a kernel from corrupted state.
+                if !arch::stack_guard_intact() {
+                    panic_reset("loader stack overflow");
+                }
                 // RFC-0098 C6: the image is position-independent; it runs where
                 // this loader put it and fixes itself up there.
                 arch::uart_puts(&format!(

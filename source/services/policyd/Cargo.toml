@@ -21,7 +21,6 @@ os-lite = [
     "dep:nexus-service-entry",
     "dep:nexus-abi",
     "dep:nexus-ipc",
-    "dep:nexus-log",
     "dep:nexus-sel",
     "dep:nexus-metrics",
     "nexus-metrics/os-lite",
@@ -43,14 +42,10 @@ nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = 
 capnp = { version = "0.24", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 # TASK-0324 P4f-2: capability slots have one home.
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 serde_json = { version = "1.0.145", optional = true }
 thiserror = { version = "2", optional = true }
-nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
-nexus-log = { path = "../../libs/nexus-log", default-features = false, features = ["sink-logd"], optional = true }
 nexus-sel = { path = "../../libs/nexus-sel", default-features = false, optional = true }
-nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -69,3 +64,8 @@ tempfile = "3.27.0"
 [[bin]]
 name = "policyd"
 path = "src/main.rs"
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }

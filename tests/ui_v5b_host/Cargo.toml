@@ -9,10 +9,10 @@ name = "ui_v5b_host"
 path = "src/lib.rs"
 
 [dependencies]
-nexus-layout-types = { path = "../../userspace/ui/layout-types" }
-nexus-virtual-list = { path = "../../userspace/ui/widgets/virtual_list" }
-nexus-gfx = { path = "../../userspace/nexus-gfx" }
-nexus-theme = { path = "../../userspace/ui/theme" }
-windowd = { path = "../../source/services/windowd" }
 
 [dev-dependencies]
+nexus-layout-types = { path = "../../userspace/ui/layout-types" }
+nexus-gfx = { path = "../../userspace/nexus-gfx" }
+nexus-virtual-list = { path = "../../userspace/ui/widgets/virtual_list" }
+nexus-theme = { path = "../../userspace/ui/theme" }
+windowd = { path = "../../source/services/windowd" }

@@ -24,7 +24,6 @@ use crate::syscall::{
     SYSCALL_TASK_SUSPEND,
 };
 use crate::task::{Pid, TransferError, WaitError};
-use crate::{log_error, log_info};
 
 /// The slot of the process's table the proof reads through its thread.
 const HELD: usize = 58;

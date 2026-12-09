@@ -79,7 +79,9 @@ pub(crate) fn paint_row(
             let src = &scratch[(a - at) as usize * 4..(b - at) as usize * 4];
             let plain = span.opaque && op == 255 && !corner;
             if !(plain && canvas.copy_run(a, src)) {
-                for (xx, px) in (a..b).zip(src.chunks_exact(4)).filter(|(_, px)| px[3] != 0) {
+                for (xx, px) in
+                    (a..b).zip(src.as_chunks::<4>().0.iter()).filter(|(_, px)| px[3] != 0)
+                {
                     let c = straight(px, op);
                     if corner {
                         let cov = round_rect_coverage(xx as f32 + 0.5, py, rect, r as f32);
@@ -140,7 +142,7 @@ mod tests {
                 let mut buf = std::vec![0u8; (w as usize + 4) * 4];
                 let mut canvas = RowCanvas::new(&mut buf, y, w + 4);
                 paint_row(&mut canvas, core::slice::from_ref(&b));
-                buf.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect()
+                buf.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2], p[3]]).collect()
             })
             .collect()
     }

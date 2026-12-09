@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-09 (the toolchain moves to the 1.101 line — TASK-0374 P0, P1)
+
+- **One pinned nightly, `nightly-2026-11-07`** (rustc 1.101.0-nightly, the last of its line) in every
+  place that names it: the web engine's compiler (1.99.1, edition 2024) and the held-back network
+  crates are now within reach. The kernel lint builds `core` with the immediate-abort panic strategy
+  (no longer a build-std feature); the `lint` recipe declares the `nexus_env` cfg it sets.
+- **Every dependency sits where it is used**: cargo's new `unused dependency` warning is met by
+  scoping, not allowing — device-only crates under `[target.'cfg(nexus_env = "os")'.dependencies]`,
+  host-only under `"host"`, test-only as dev-dependencies, unused ones removed
+  (`docs/standards/BUILD_STANDARDS.md`).
+- Found by the new compiler and fixed: the loader's `boot::run` frame (~29 KiB) overran its 16 KiB
+  stack and silenced its console mid-boot — the stack is 64 KiB with a guard on its floor checked
+  before the jump; the kernel's `.data` starts 64-byte aligned; LLVM emits no small data, so the
+  image tool passes `gp = 0` and the kernel applies its convention (one rule for boot payload and
+  system bundles); windowd's title-bar rejection test sat in an OS-only `impl` and never ran — it
+  runs now. About 160 lint sites fixed (`is_multiple_of`, `as_chunks`, `checked_div`, function-item
+  casts, `try_update`); the guards that kept old forms for the previous pin are gone.
+
 ### Added - 2026-12-08 (the runtime uses every hart: locks that sleep, a heap with a magazine per thread, the compute pool on two words — TASK-0366 P1–P3; RFC-0124)
 
 - **Locks and threads for every service** (`nexus-sync`): `Mutex`, `Condvar`, `Once`,

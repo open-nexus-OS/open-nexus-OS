@@ -191,7 +191,7 @@ impl<'a> FirmwareImage<'a> {
     /// Parses and validates `bytes` for `expected` — the order of refusals is the open
     /// interface's: blocks, info version, format, open build + version, id, layout, device info.
     pub fn parse(bytes: &'a [u8], expected: CoreId) -> Result<Self, FwImageError> {
-        if bytes.len() < BLOCK || bytes.len() % BLOCK != 0 {
+        if bytes.len() < BLOCK || !bytes.len().is_multiple_of(BLOCK) {
             return Err(FwImageError::NotBlockAligned);
         }
         let h = bytes.len() - BLOCK;

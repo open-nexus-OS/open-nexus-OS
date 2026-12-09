@@ -157,7 +157,7 @@ pub(crate) fn cmd_render(args: &[String]) -> ExitCode {
 
     let bgra = paint(view.scene(), &layout.boxes, (w, h), tokens, dark, surface);
     let mut rgba = bgra;
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     if let Err(e) = std::fs::write(&out, crate::png::encode_rgba(w, h, &rgba)) {
@@ -251,7 +251,7 @@ fn paint(
     if let Some((c, a)) = base {
         let pre = |v: u8| (u32::from(v) * u32::from(a) / 255) as u8;
         let px = [pre(c.b), pre(c.g), pre(c.r), a];
-        for p in buf.chunks_exact_mut(4) {
+        for p in buf.as_chunks_mut::<4>().0 {
             p.copy_from_slice(&px);
         }
     }
@@ -294,14 +294,14 @@ fn paint(
         let t = y * 255 / h.max(1);
         let lerp = |a: u8, b: u8| ((u32::from(a) * (255 - t) + u32::from(b) * t) / 255) as u8;
         let px = [lerp(top[2], bottom[2]), lerp(top[1], bottom[1]), lerp(top[0], bottom[0])];
-        for p in wall[(y * w * 3) as usize..((y + 1) * w * 3) as usize].chunks_exact_mut(3) {
+        for p in wall[(y * w * 3) as usize..((y + 1) * w * 3) as usize].as_chunks_mut::<3>().0 {
             p.copy_from_slice(&px);
         }
     }
     for b in boxes.iter().filter(|b| is_shadowed_region(b)) {
         region_shadow(&mut wall, (w, h), b);
     }
-    for (p, wp) in buf.chunks_exact_mut(4).zip(wall.chunks_exact(3)) {
+    for (p, wp) in buf.as_chunks_mut::<4>().0.iter_mut().zip(wall.as_chunks::<3>().0.iter()) {
         let inv = 255 - u32::from(p[3]);
         for k in 0..3 {
             p[k] = (u32::from(p[k]) + u32::from(wp[k]) * inv / 255).min(255) as u8;

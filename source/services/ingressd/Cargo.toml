@@ -43,7 +43,6 @@ nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 # TASK-0324 P4f-1a: capability slots have one home.
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # `ingress_denies_total{subject}` (TASK-0043 P4 shape): the gateway counts its
 # own refusals where they happen (policyd only sees the intent-level ones).
 nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }
@@ -51,3 +50,6 @@ nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, de
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }

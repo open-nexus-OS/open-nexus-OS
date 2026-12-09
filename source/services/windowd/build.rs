@@ -280,7 +280,7 @@ fn box_average_downscale(src: &[u8], sw: u32, sh: u32, factor: u32) -> Vec<u8> {
 /// Transparent pixels (a=0) stay zero. Matches gpud's straight-alpha layer blend.
 fn unpremultiply_bgra(src: &[u8]) -> Vec<u8> {
     let mut out = src.to_vec();
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a == 0 {
             px[0] = 0;

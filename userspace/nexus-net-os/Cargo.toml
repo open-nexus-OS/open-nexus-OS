@@ -18,7 +18,6 @@ os-lite = [
 ]
 
 [dependencies]
-nexus-net = { path = "../nexus-net" }
 
 # OS bring-up deps (unsafe MMIO + DMA + smoltcp)
 nexus-abi = { path = "../../source/libs/nexus-abi", optional = true }
@@ -34,3 +33,6 @@ smoltcp = { version = "0.10", default-features = false, features = ["alloc", "pr
 # Deterministic host-first unit tests:
 # - Validate DHCP integration logic and on-wire invariants (ports/IPs) without QEMU.
 smoltcp = { version = "0.10", default-features = false, features = ["alloc", "proto-ipv4", "socket-udp", "socket-dhcpv4", "medium-ethernet"] }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-net = { path = "../nexus-net" }

@@ -94,8 +94,8 @@ fn floats(a: K, b: K, f: impl Fn(f32, f32) -> f32) -> K {
 fn ints(a: K, b: K, f: impl Fn(u32, u32) -> Option<u32>) -> Option<K> {
     let lanes = a.ty.lanes.max(b.ty.lanes);
     let mut out = K::of(a.ty.scalar, lanes, |_| 0);
-    for i in 0..usize::from(lanes) {
-        out.bits[i] = f(a.lane(i), b.lane(i))?;
+    for (i, bits) in out.bits.iter_mut().enumerate().take(usize::from(lanes)) {
+        *bits = f(a.lane(i), b.lane(i))?;
     }
     Some(out)
 }
@@ -103,14 +103,14 @@ fn ints(a: K, b: K, f: impl Fn(u32, u32) -> Option<u32>) -> Option<K> {
 fn compare(a: K, b: K, f: impl Fn(core::cmp::Ordering) -> bool) -> Option<K> {
     let lanes = a.ty.lanes.max(b.ty.lanes);
     let mut out = K::of(Scalar::Bool, lanes, |_| 0);
-    for i in 0..usize::from(lanes) {
+    for (i, bits) in out.bits.iter_mut().enumerate().take(usize::from(lanes)) {
         let ord = match a.ty.scalar {
             Scalar::F32 => a.lane_f32(i).partial_cmp(&b.lane_f32(i))?,
             Scalar::I32 => (a.lane(i) as i32).cmp(&(b.lane(i) as i32)),
             Scalar::U32 | Scalar::Bool => a.lane(i).cmp(&b.lane(i)),
             Scalar::F16 => return None,
         };
-        out.bits[i] = u32::from(f(ord));
+        *bits = u32::from(f(ord));
     }
     Some(out)
 }
@@ -194,8 +194,8 @@ pub(super) fn convert(a: K, to: Scalar) -> Option<K> {
         })
     };
     let mut out = K::of(to, a.ty.lanes, |_| 0);
-    for i in 0..usize::from(a.ty.lanes) {
-        out.bits[i] = lane(i)?;
+    for (i, bits) in out.bits.iter_mut().enumerate().take(usize::from(a.ty.lanes)) {
+        *bits = lane(i)?;
     }
     Some(out)
 }

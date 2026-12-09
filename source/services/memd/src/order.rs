@@ -19,7 +19,7 @@
 //!   tests (the decode)
 
 /// abilitymgr's envelope.
-pub const ABILITYMGR_MAGIC: [u8; 2] = [b'A', b'M'];
+pub const ABILITYMGR_MAGIC: [u8; 2] = *b"AM";
 /// abilitymgr's wire version.
 pub const ABILITYMGR_VERSION: u8 = 1;
 /// abilitymgr's `OP_MEM_KILL`.
@@ -127,7 +127,7 @@ pub fn mem_squeeze_reply(frame: &[u8], pid: u32) -> Option<Squeezed> {
 
 /// The RNG service's envelope (`rngd::protocol`, string-identical) — the pager's one request to
 /// it (TASK-0333 6f-2, ADR-0088): seed the kernel's swap key, now that a swap is due.
-pub const RNGD_MAGIC: [u8; 2] = [b'R', b'G'];
+pub const RNGD_MAGIC: [u8; 2] = *b"RG";
 /// rngd's wire version.
 pub const RNGD_VERSION: u8 = 1;
 /// rngd's `OP_SEED_SWAP_KEY`.

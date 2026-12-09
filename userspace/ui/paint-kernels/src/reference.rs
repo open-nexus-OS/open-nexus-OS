@@ -41,7 +41,7 @@ impl Over {
 
 /// Every whole pixel of `row` becomes `px`. Bytes past the last whole pixel stay.
 pub fn fill(row: &mut [u8], px: [u8; 4]) {
-    for dst in row.chunks_exact_mut(4) {
+    for dst in row.as_chunks_mut::<4>().0 {
         dst.copy_from_slice(&px);
     }
 }
@@ -50,7 +50,7 @@ pub fn fill(row: &mut [u8], px: [u8; 4]) {
 /// Bytes past the last whole pixel stay.
 pub fn blend(row: &mut [u8], bgra: [u8; 4]) {
     let over = Over::of(bgra);
-    for dst in row.chunks_exact_mut(4) {
+    for dst in row.as_chunks_mut::<4>().0 {
         for (k, c) in dst.iter_mut().enumerate() {
             *c = over.channel(*c, k);
         }
@@ -61,7 +61,7 @@ pub fn blend(row: &mut [u8], bgra: [u8; 4]) {
 /// alpha `alpha[i]` — the painter's covered pixel (`RowCanvas::blend` of the colour at the alpha
 /// its coverage left), as many pixels as both hold. An alpha of 0 leaves the pixel.
 pub fn cover(row: &mut [u8], bgr: [u8; 3], alpha: &[u8]) {
-    for (dst, &a) in row.chunks_exact_mut(4).zip(alpha) {
+    for (dst, &a) in row.as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
         if a != 0 {
             let over = Over::of([bgr[0], bgr[1], bgr[2], a]);
             for (k, c) in dst.iter_mut().enumerate() {
@@ -76,7 +76,7 @@ pub fn cover(row: &mut [u8], bgr: [u8; 3], alpha: &[u8]) {
 /// painter's sprite blit (`RowCanvas::blend` of each source pixel), as many pixels as both hold.
 /// A clear source pixel leaves its destination.
 pub fn over(row: &mut [u8], src: &[u8]) {
-    for (dst, s) in row.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+    for (dst, s) in row.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0.iter()) {
         if s[3] != 0 {
             let over = Over::of([s[2], s[1], s[0], s[3]]);
             for (k, c) in dst.iter_mut().enumerate() {
@@ -109,9 +109,8 @@ pub fn unpremultiply(span: &mut [u8]) {
     // The last quad divided and its result, as words: an equal quad is two compares and two
     // stores (a slice compare is a call per quad on the OS target).
     let (mut seen, mut straight, mut known) = (0u128, 0u128, false);
-    let mut quads = span.chunks_exact_mut(16);
-    for q in &mut quads {
-        let Ok(q) = <&mut [u8; 16]>::try_from(q) else { continue };
+    let (quads, rest) = span.as_chunks_mut::<16>();
+    for q in quads {
         let (a0, a1, a2, a3) = (q[3], q[7], q[11], q[15]);
         if a0 & a1 & a2 & a3 == 255 || a0 | a1 | a2 | a3 == 0 {
             continue;
@@ -121,12 +120,12 @@ pub fn unpremultiply(span: &mut [u8]) {
             *q = straight.to_ne_bytes();
             continue;
         }
-        for px in q.chunks_exact_mut(4) {
+        for px in q.as_chunks_mut::<4>().0 {
             divide(px);
         }
         (seen, straight, known) = (word, u128::from_ne_bytes(*q), true);
     }
-    for px in quads.into_remainder().chunks_exact_mut(4) {
+    for px in rest.as_chunks_mut::<4>().0 {
         divide(px);
     }
 }

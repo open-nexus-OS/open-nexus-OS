@@ -6,8 +6,10 @@ status: draft
 status_note: "due here: curve25519-dalek >= 5.1 (dsoftbus, bootfmt); drop the RUSTSEC-2026-0620 ignore in config/deny.toml then (operator 2026-11-30)"
 owner: ["@runtime"]
 created: 2025-12-22
-updated: 2026-11-30
+updated: 2026-12-09
 subsystem: distributed
+estimate: 3
+consumer: TASK-0030
 depends_on: [TASK-0003, TASK-0020, TASK-0022]
 links:
   - label: Vision
@@ -24,6 +26,11 @@ links:
     target: scripts/qemu-test.sh
   - label: follow-up
     target: "[]  # TASK-0044 superseded 2026-08-14; its real residual (pacing) folds into this task"
+phases:
+  - id: P1
+    story: "a bus transfer survives loss, reordering and duplication: retransmit, probe timeout and pacing are declared protocol deadlines on the bus's service loop, malformed DATA and ACK frames are refused"
+    state: planned
+    gate: "host: loss/reorder/duplication suites, test_reject_* for malformed DATA/ACK; QEMU 2-VM: a transfer survives injected loss, the marker ladder; board: regression"
 ---
 
 ## Short description

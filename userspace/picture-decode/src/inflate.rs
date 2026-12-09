@@ -73,8 +73,8 @@ impl Table {
         }
         self.count[0] = 0;
         let mut left = 1i32;
-        for len in 1..=MAX_BITS {
-            left = (left << 1) - i32::from(self.count[len]);
+        for &count in &self.count[1..=MAX_BITS] {
+            left = (left << 1) - i32::from(count);
             if left < 0 {
                 return Err(Error::Malformed("inflate: code lengths"));
             }

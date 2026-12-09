@@ -93,7 +93,43 @@ _start:
 /// boot flow.
 #[no_mangle]
 extern "C" fn nxboot_main(hartid: usize, dtb: usize) -> ! {
+    stack_guard_arm();
     crate::boot::run(hartid, dtb)
+}
+
+// ---- the loader stack's floor --------------------------------------------
+
+/// The pattern the stack's lowest words hold while nothing has reached them ("STACKGRD").
+const STACK_GUARD: u64 = 0x5354_4143_4b47_5244;
+/// How many words of the floor are watched: a frame that overruns writes far more than one.
+const STACK_GUARD_WORDS: usize = 8;
+
+extern "C" {
+    static mut __boot_stack_base: u64;
+}
+
+/// Fills the floor of the loader stack with the guard pattern — before `run` takes its frame,
+/// while the stack pointer is at the top (`_start`), so nothing live is down there.
+fn stack_guard_arm() {
+    // SAFETY: `__boot_stack_base` is the lowest address of the loader's own 64 KiB stack
+    // (`linker.ld`), 16-byte aligned; the guard words are far below any frame at this point,
+    // and one hart runs the loader.
+    unsafe {
+        let floor = core::ptr::addr_of_mut!(__boot_stack_base);
+        for i in 0..STACK_GUARD_WORDS {
+            floor.add(i).write_volatile(STACK_GUARD);
+        }
+    }
+}
+
+/// Whether the stack never reached its floor. A loader whose frames outgrew the stack wrote over
+/// the statics below it (the console base among them) and must not hand over a kernel.
+pub fn stack_guard_intact() -> bool {
+    // SAFETY: as in `stack_guard_arm`; reads only.
+    unsafe {
+        let floor = core::ptr::addr_of!(__boot_stack_base);
+        (0..STACK_GUARD_WORDS).all(|i| floor.add(i).read_volatile() == STACK_GUARD)
+    }
 }
 
 // ---- console: the UART the tree named (RFC-0098 C3) ----------------------

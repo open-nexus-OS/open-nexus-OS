@@ -157,7 +157,7 @@ impl MotionBatch {
         let newest = u64::from_le_bytes(rest[2..10].try_into().ok()?);
         let mut batch = Self { folded, ..Self::new() };
         let mut last_age = u32::MAX;
-        for i in 0..len {
+        for (i, sample) in batch.samples.iter_mut().enumerate().take(len) {
             let at = MOTION_HEAD_LEN + i * MOTION_SAMPLE_WIRE_LEN;
             let field = |o: usize, w: usize| &bytes[at + o..at + o + w];
             let age = u32::from_le_bytes(field(4, 4).try_into().ok()?);
@@ -165,7 +165,7 @@ impl MotionBatch {
                 return None;
             }
             last_age = age;
-            batch.samples[i] = MotionSample {
+            *sample = MotionSample {
                 x: i32::from(i16::from_le_bytes(field(0, 2).try_into().ok()?)),
                 y: i32::from(i16::from_le_bytes(field(2, 2).try_into().ok()?)),
                 t_ns: newest.saturating_sub(u64::from(age) * 1_000),

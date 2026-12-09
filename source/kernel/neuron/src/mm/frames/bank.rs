@@ -258,7 +258,7 @@ impl Bank {
         if block.order > MAX_ORDER {
             return Err(FrameError::BadOrder);
         }
-        if !self.contains(block.base) || block.base % block.size() != 0 {
+        if !self.contains(block.base) || !block.base.is_multiple_of(block.size()) {
             return Err(FrameError::NotOwned);
         }
         let idx = ((block.base - self.origin) >> (u32::from(block.order) + FRAME_SHIFT)) as usize;

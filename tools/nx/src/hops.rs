@@ -356,7 +356,7 @@ fn render_frame(f: &Frame, out: &mut String) {
         .unwrap_or(t_min);
     let total = end.saturating_sub(t_min);
     if let Some((v, name)) = best {
-        let share = if total > 0 { v * 100 / total } else { 0 };
+        let share = (v * 100).checked_div(total).unwrap_or(0);
         let _ = writeln!(out, "  total={total}us longest hop: {name}={v}us ({share}% of frame)");
     }
     for (proc, gap) in gaps(f) {

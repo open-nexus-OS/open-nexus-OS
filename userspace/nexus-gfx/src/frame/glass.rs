@@ -366,7 +366,7 @@ impl GlassCache {
             return None;
         }
         let held = self.slots.get_mut(slot)?;
-        let was = core::mem::replace(&mut held.prints, Some(now));
+        let was = held.prints.replace(now);
         matches!(step, CacheStep::Write(_)).then(|| now.differs(was))
     }
 

@@ -67,7 +67,7 @@ pub(crate) fn stage_idle_reentry_frame(frame: &mut crate::trap::TrapFrame) {
     }
 
     *frame = crate::trap::TrapFrame::EMPTY;
-    frame.sepc = idle_reentry as usize;
+    frame.sepc = idle_reentry as *const () as usize;
     // Fresh stack: cpu_main never returns and holds nothing at entry, so the
     // hart's full stack is available again. The trap epilogue reads the whole
     // frame BEFORE it switches sp (sp is restored last), so overlapping the

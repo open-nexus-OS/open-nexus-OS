@@ -201,7 +201,9 @@ impl Scaler {
             }
         }
         // acc = sum(weight * value * 256), the weights summing to src_h.
-        for (px, acc) in out.chunks_exact_mut(4).zip(self.acc.chunks_exact(4)) {
+        for (px, acc) in
+            out.as_chunks_mut::<4>().0.iter_mut().zip(self.acc.as_chunks::<4>().0.iter())
+        {
             for c in 0..4 {
                 px[c] = ((acc[c] * plan.recip_y + (1 << 39)) >> 40).min(255) as u8;
             }
@@ -222,7 +224,7 @@ impl Scaler {
         }
         self.sums.fill(0);
         let channels = if plan.opaque { 3 } else { 4 };
-        for (px, tap) in self.native.chunks_exact(4).zip(&plan.taps) {
+        for (px, tap) in self.native.as_chunks::<4>().0.iter().zip(&plan.taps) {
             let at = tap.to as usize * 4;
             let near = u32::from(tap.near);
             for (sum, &value) in self.sums[at..at + channels].iter_mut().zip(px) {
@@ -258,7 +260,7 @@ mod tests {
         for (t, row) in out.chunks_exact_mut(dst.0 * 4).enumerate() {
             scaler
                 .row(&plan, t, row, |n, native| {
-                    for (x, p) in native.chunks_exact_mut(4).enumerate() {
+                    for (x, p) in native.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         p.copy_from_slice(&px(x, n));
                     }
                     Ok(())
@@ -272,7 +274,7 @@ mod tests {
     fn a_constant_picture_stays_constant_at_every_ratio() {
         for dst in [(1, 1), (3, 2), (7, 5), (16, 9), (31, 17), (33, 19)] {
             let out = run((33, 19), dst, |_, _| [200, 100, 50, 255]);
-            assert!(out.chunks_exact(4).all(|p| p == [200, 100, 50, 255]), "{dst:?}");
+            assert!(out.as_chunks::<4>().0.iter().all(|p| *p == [200, 100, 50, 255]), "{dst:?}");
         }
     }
 
@@ -306,7 +308,7 @@ mod tests {
         for t in 6..11 {
             scaler
                 .row(&plan, t, &mut row, |n, native| {
-                    for (x, p) in native.chunks_exact_mut(4).enumerate() {
+                    for (x, p) in native.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         p.copy_from_slice(&px(x, n));
                     }
                     Ok(())
@@ -337,7 +339,7 @@ mod tests {
                     scaler
                         .row(&plan, t, &mut row, |n, native| {
                             assert_eq!(native.len(), plan.src_cols * 4);
-                            for (i, p) in native.chunks_exact_mut(4).enumerate() {
+                            for (i, p) in native.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                                 p.copy_from_slice(&px(plan.src_x0 + i, n));
                             }
                             Ok(())

@@ -293,7 +293,7 @@ impl Lines<'_> {
                 self.expand().run(&self.cur[..bytes], 0, &mut line[..pass_w * 4])?;
                 let y = START_Y[pass] + r * STEP_Y[pass];
                 let row = &mut self.placed[y * width * 4..(y + 1) * width * 4];
-                for (i, px) in line[..pass_w * 4].chunks_exact(4).enumerate() {
+                for (i, px) in line[..pass_w * 4].as_chunks::<4>().0.iter().enumerate() {
                     let x = START_X[pass] + i * STEP_X[pass];
                     row[x * 4..x * 4 + 4].copy_from_slice(px);
                 }
@@ -343,7 +343,8 @@ impl<'a> Png<'a> {
                         return Err(Error::Malformed("png: PLTE"));
                     }
                     entries = chunk.data.len() / 3;
-                    for (entry, rgb) in palette.iter_mut().zip(chunk.data.chunks_exact(3)) {
+                    for (entry, rgb) in palette.iter_mut().zip(chunk.data.as_chunks::<3>().0.iter())
+                    {
                         *entry = [rgb[2], rgb[1], rgb[0], 255];
                     }
                 }

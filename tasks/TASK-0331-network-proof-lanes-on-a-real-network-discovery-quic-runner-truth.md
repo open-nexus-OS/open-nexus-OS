@@ -6,8 +6,9 @@ status: draft
 status_note: "seeded 2026-09-21 by the hardware fast track — `tasks/IMPLEMENTATION-ORDER.md`; rewritten to end state at its block's P0"
 owner: ["@runtime"]
 created: 2026-09-21
-updated: 2026-12-08
+updated: 2026-12-09
 subsystem: networking
+estimate: 4
 consumer: TASK-0024
 depends_on: [TASK-0248, TASK-0249, TASK-0193]
 implements: [RFC-0014]

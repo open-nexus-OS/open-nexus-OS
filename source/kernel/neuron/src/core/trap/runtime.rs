@@ -172,7 +172,7 @@ pub unsafe fn install_trap_vector_for(cpu: crate::types::CpuId) {
     unsafe {
         riscv::register::sscratch::write(crate::smp::hart_local_sscratch_value(cpu));
         riscv::register::stvec::write(
-            __trap_vector as usize,
+            __trap_vector as *const () as usize,
             riscv::register::mtvec::TrapMode::Direct,
         );
     }

@@ -84,7 +84,7 @@ impl Rng {
     }
 
     fn fill(&mut self, bytes: &mut [u8]) {
-        for chunk in bytes.chunks_exact_mut(8) {
+        for chunk in bytes.as_chunks_mut::<8>().0 {
             chunk.copy_from_slice(&self.next().to_le_bytes());
         }
     }
@@ -164,7 +164,7 @@ pub fn run() -> Result<u64, Differs> {
 /// the rest partial.
 fn mix_alphas(rng: &mut Rng, span: &mut [u8]) {
     let mut before = [0u8; 4];
-    for px in span.chunks_exact_mut(4) {
+    for px in span.as_chunks_mut::<4>().0 {
         match rng.next() & 3 {
             0 => px[3] = 0,
             1 => px[3] = 255,

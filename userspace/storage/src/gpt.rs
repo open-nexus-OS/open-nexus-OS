@@ -158,7 +158,7 @@ pub fn parse_gpt<D: BlockDevice>(device: &D) -> Result<Vec<Partition>, GptError>
             return Err(GptError::Invalid);
         }
         let mut name = String::new();
-        for pair in entry[56..128].chunks_exact(2) {
+        for pair in entry[56..128].as_chunks::<2>().0 {
             let code = u16::from_le_bytes([pair[0], pair[1]]);
             if code == 0 {
                 break;

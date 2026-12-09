@@ -86,7 +86,7 @@ impl Expand<'_> {
     /// Pixels `x0 .. x0 + out.len() / 4` of the unfiltered `line` as premultiplied BGRA.
     pub(crate) fn run(&self, line: &[u8], x0: usize, out: &mut [u8]) -> Result<(), Error> {
         let depth = usize::from(self.header.depth);
-        let pixels = out.chunks_exact_mut(4).enumerate().map(|(i, px)| (x0 + i, px));
+        let pixels = out.as_chunks_mut::<4>().0.iter_mut().enumerate().map(|(i, px)| (x0 + i, px));
         match (self.header.color, depth) {
             (0, 1 | 2 | 4) => {
                 let scale = [0u8, 255, 85, 0, 17][depth];

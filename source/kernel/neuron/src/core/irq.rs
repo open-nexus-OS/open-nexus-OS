@@ -234,7 +234,7 @@ fn irq_payload(irq: IrqId) -> [u8; 4] {
 /// trap back-to-back and never reached its idle loop's `dispatch_external`:
 /// the block-plane IRQ was never delivered (`init: volume spawn FAIL
 /// reason=query`, 2026-09-08).
-const STASH_WORDS: usize = (TABLE_LEN + 63) / 64;
+const STASH_WORDS: usize = TABLE_LEN.div_ceil(64);
 type Stash = [AtomicU64; STASH_WORDS];
 
 const fn empty_stash() -> Stash {

@@ -28,11 +28,7 @@ os-lite = [
 stack_pages = 0
 
 [dependencies]
-nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
-capnp = { version = "0.24", optional = true }
-nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 # TASK-0324 P4f-1a: capability slots have one home.
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 # TASK-0049C: evidence spill client (statefs wire + txn ops; engine stays in statefsd).
@@ -42,8 +38,15 @@ statefs = { path = "../../../userspace/statefs", optional = true, default-featur
 nexus-event = { path = "../../libs/nexus-event" }
 
 [dev-dependencies]
+nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false }
 proptest = "1.3"
 
 [[bin]]
 name = "logd"
 path = "src/main.rs"
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+capnp = { version = "0.24", optional = true }
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
+nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }

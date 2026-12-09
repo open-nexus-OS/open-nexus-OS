@@ -92,7 +92,7 @@ fn parse_level(bus: Node<'_>, v: &[u8]) -> Result<Level, Error> {
     let sc = bus.size_cells();
     let pac = bus.parent().map_or(2, |p| p.address_cells());
     let entry = (cac + pac + sc) * 4;
-    if entry == 0 || v.len() % entry != 0 {
+    if entry == 0 || !v.len().is_multiple_of(entry) {
         return Err(Error::ShortProp);
     }
     let mut out = ([DmaWindow::default(); MAX_DMA_WINDOWS], 0usize);

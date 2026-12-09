@@ -50,7 +50,7 @@ pub(super) fn run_vmo_clean_selftest(table: &SyscallTable, sys_ctx: &mut api::Co
         _ => panic!("unexpected cap kind"),
     };
     let block = crate::hal::platform::cbom_block();
-    let per_page = if block == 0 { 0 } else { PAGE_SIZE / block };
+    let per_page = PAGE_SIZE.checked_div(block).unwrap_or(0);
 
     // 1. The kernel commits page 0: its zeroes are cleaned before the page is entered.
     let before = lines_cleaned();

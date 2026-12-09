@@ -30,7 +30,6 @@ use crate::syscall::api::futex::wake_key;
 use crate::task::wake::{abort_block, prepare_block};
 use crate::task::{BlockReason, Pid};
 use crate::types::CpuId;
-use crate::{log_error, log_info};
 
 /// The budgets the owner is driven through.
 const BUDGETS: usize = 20;

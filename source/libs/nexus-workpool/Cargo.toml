@@ -9,11 +9,14 @@ license = "Apache-2.0"
 authors = ["Open Nexus OS Contributors"]
 
 [dependencies]
-nexus-abi = { path = "../nexus-abi" }
 # TASK-0366 P3: the workers are threads of the runtime's library and sleep on its word seam.
 nexus-sync = { path = "../nexus-sync" }
 # The CPU set the pool is sized from (pure; the kernel's answers come through nexus-abi).
 nexus-sched = { path = "../nexus-sched" }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+# The kernel's answers (the CPU set a process may run on) exist on the device only.
+nexus-abi = { path = "../nexus-abi" }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow" }

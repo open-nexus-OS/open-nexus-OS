@@ -225,7 +225,7 @@ impl<'a> Head<'a> {
             _ => return Err(Error::Malformed("jpeg: components")),
         }
         limits.admit(u32::from(width), u32::from(height))?;
-        for (i, c) in p[6..].chunks_exact(3).enumerate() {
+        for (i, c) in p[6..].as_chunks::<3>().0.iter().enumerate() {
             let (h, v, tq) = (usize::from(c[1] >> 4), usize::from(c[1] & 15), usize::from(c[2]));
             if h == 0 || v == 0 || h > 4 || v > 4 || tq > 3 {
                 return Err(Error::Malformed("jpeg: frame header"));
@@ -293,7 +293,7 @@ impl<'a> Head<'a> {
             return Err(Error::Malformed("jpeg: scan header"));
         }
         let mut comps = [(0, 0, 0); 3];
-        for (i, c) in p[1..1 + 2 * ncomp].chunks_exact(2).enumerate() {
+        for (i, c) in p[1..1 + 2 * ncomp].as_chunks::<2>().0.iter().enumerate() {
             let ci = self.comps[..self.ncomp]
                 .iter()
                 .position(|comp| comp.id == c[0])
