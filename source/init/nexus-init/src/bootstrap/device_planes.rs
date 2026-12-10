@@ -24,7 +24,8 @@ use crate::service_topology::ServiceId;
 
 /// The services the device planes go to.
 pub(crate) struct PlaneOwners {
-    pub netstackd: u32,
+    /// The net plane's owner (RFC-0105 §1): the NIC's driver process — the stack holds no device.
+    pub virtionetd: u32,
     pub rngd: u32,
     pub timed: u32,
     pub gpud: u32,
@@ -46,8 +47,8 @@ pub(crate) fn grant_device_planes(
         Some(net) => grant_mmio_with_wait(
             stats,
             pol_route,
-            o.netstackd,
-            "netstackd",
+            o.virtionetd,
+            "virtionetd",
             "device.mmio.net",
             net,
             DEVICE_MMIO_CAP_SLOT,
@@ -80,17 +81,8 @@ pub(crate) fn grant_device_planes(
         None => debug_write_bytes(b"init: gpu plane none (no device in the tree)\n"),
     }
     grant_display_plane(stats, pol_route, o.gpud)?;
-    if let Some(net) = devices.net {
-        grant_mmio_with_wait(
-            stats,
-            pol_route,
-            o.selftest,
-            "selftest-client",
-            "device.mmio.net",
-            net,
-            DEVICE_MMIO_CAP_SLOT,
-        )?;
-    }
+    // RFC-0105 §3 rule 2: `device.mmio.net` belongs to the NIC's driver and to nothing else —
+    // the harness's second grant of the same window is gone.
 
     // The tree, read-only: the harness reads its boot mode and profile there; gpud, the display-
     // mode authority, the lane's display-mode request (RFC-0098 C7).

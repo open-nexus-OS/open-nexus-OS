@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/sched, source/kernel/neuron/src/task/wake.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/libs/nexus-sched/src/time_right.rs]
 contracts: [RFC-0120, RFC-0124, RFC-0021, ADR-0052, ADR-0096, ADR-0101]
-verified: 2026-12-08
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -93,6 +93,7 @@ admitted against the hart's capacity (80 %; the fair class keeps the rest).
   an app the right has nothing left for runs fair. Lines: `init: time rights (root_ppm=
   delegated_ppm= apps_ppm= bound_ppm= handed= bound= fail=)`, `execd: app time right ok (pid=
   share_ppm= apps_own_ppm=)`, `apphost: time right (held_ppm= own_ppm=)`.
+  `virtionetd` holds a devices' right (`DEVICES`): 50 000 ppm every 4 ms.
 - **A grain** is the smallest part a derive or a bind may take from a right; it is inherited
   and only made coarser. A right fills at most `total / grain` of the kernel's slots — an app
   cannot fill the table with crumbs.
@@ -176,5 +177,5 @@ with a time right first, earliest deadline first (R2); an owner that wakes while
 still waits on the word gives the right back in that wake (R3). The loan also ends by the
 waiter's wake and by every other way out of its wait. Marker:
 `KSELFTEST: futex pi ok (budgets= of_us= ran_us= after_wake= lent=)`.
-`KINIT: yield top` — the three tasks that yield most (`sched/yield_stats.rs`). Both print at the
+`KINIT: yield top` — the three tasks that yield most; `KINIT: wake top (window_ms= total= pid=<pid>:<sid>:<n> ×3)` — the three tasks woken most (one tally, `sched/task_tally.rs`). Both print at the
 boot-end fence and in the observer's 10 s windows (`core/trap/baseline.rs`).

@@ -22,6 +22,12 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+// By `#[path]`: policyd includes this file by path, where a plain `mod` would resolve elsewhere.
+#[path = "schema_net.rs"]
+mod net;
+pub use net::parse_cidr;
+use net::{parse_connect_ports, parse_ports};
+
 /// Rules per subject (mirrors `nexus_abi::abi_filter::MAX_RULES`).
 pub const MAX_RULES: usize = 24;
 /// Longest statefs prefix (mirrors `MAX_PATH_PREFIX_BYTES`).
@@ -34,8 +40,19 @@ pub const MAX_QUOTA_PREFIXES: usize = 8;
 /// Quota rules a build carries.
 pub const MAX_QUOTA_RULES: usize = 16;
 
-/// RFC-0092 / ADR-0061: the ONE subject that may bind a non-loopback address.
-pub const GATEWAY_SUBJECT: &str = "ingressd";
+/// RFC-0092 / ADR-0061 (amended 2026-12-10): the NIC-facing fronts, the only subjects whose
+/// profile may allow a non-loopback bind — `ingressd` for exposure intents, `dsoftbusd` for
+/// DSoftBus discovery and sessions (on the ports its profile names).
+pub const NIC_FACING_SUBJECTS: &[&str] = &["ingressd", "dsoftbusd"];
+
+/// The port token of `net.connect` that names `PING`'s ICMP echo (carried as port 0).
+pub const ECHO_PORT_TOKEN: &str = "echo";
+
+/// Whether `subject` is one of [`NIC_FACING_SUBJECTS`] (case- and space-insensitive).
+pub fn is_nic_facing(subject: &str) -> bool {
+    let s = subject.trim();
+    NIC_FACING_SUBJECTS.iter().any(|f| f.eq_ignore_ascii_case(s))
+}
 
 /// Bytes that would read as pattern syntax; a prefix is a literal.
 const PATTERN_BYTES: &[u8] = b"*?[]{}()|^$+\\";
@@ -220,7 +237,7 @@ pub enum SchemaError {
         max: usize,
     },
     /// `[[net.bind]] action = "allow" address = "any"` for a subject other than
-    /// the gateway (RFC-0092 §2, ADR-0061).
+    /// the NIC-facing fronts (RFC-0092 §2, ADR-0061 as amended).
     AnyBindNeedsGateway {
         subject: String,
     },
@@ -295,7 +312,8 @@ impl fmt::Display for SchemaError {
             Self::TooManyQuotas { count, max } => write!(f, "too many quotas: {count} > {max}"),
             Self::AnyBindNeedsGateway { subject } => write!(
                 f,
-                "net.bind address=\"any\" is reserved for the ingress gateway ({GATEWAY_SUBJECT}); {subject:?} must declare an [[expose]] intent instead"
+                "net.bind address=\"any\" is reserved for the NIC-facing fronts ({}); {subject:?} must declare an [[expose]] intent instead",
+                NIC_FACING_SUBJECTS.join(", ")
             ),
             Self::ExposeUnknownProto(p) => write!(f, "unknown expose proto {p:?} (tcp|udp)"),
             Self::ExposeUnknownTls(t) => write!(f, "unknown expose tls {t:?} (none|tls|mtls)"),
@@ -344,70 +362,6 @@ fn parse_address(s: Option<&str>) -> Result<AddressClass, SchemaError> {
     }
 }
 
-fn parse_port(s: &str, spec: &str) -> Result<u16, SchemaError> {
-    let v: u16 = s.parse().map_err(|_| SchemaError::BadPort(spec.to_string()))?;
-    if v == 0 {
-        return Err(SchemaError::BadPort(spec.to_string()));
-    }
-    Ok(v)
-}
-
-/// `"n"` or `"a-b"` (inclusive, ascending, 1..=65535).
-pub fn parse_port_range(spec: &str) -> Result<PortRange, SchemaError> {
-    let s = spec.trim();
-    let (min, max) = match s.split_once('-') {
-        Some((a, b)) => (parse_port(a.trim(), spec)?, parse_port(b.trim(), spec)?),
-        None => {
-            let p = parse_port(s, spec)?;
-            (p, p)
-        }
-    };
-    if min > max {
-        return Err(SchemaError::BadPort(spec.to_string()));
-    }
-    Ok(PortRange { min, max })
-}
-
-fn parse_ports(list: &[String]) -> Result<Vec<PortRange>, SchemaError> {
-    if list.is_empty() {
-        return Err(SchemaError::NoPortRanges);
-    }
-    if list.len() > MAX_PORT_RANGES_PER_RULE {
-        return Err(SchemaError::TooManyPortRanges {
-            count: list.len(),
-            max: MAX_PORT_RANGES_PER_RULE,
-        });
-    }
-    list.iter().map(|s| parse_port_range(s)).collect()
-}
-
-/// `"a.b.c.d/n"` with canonical host bits (`10.0.2.1/24` is rejected).
-pub fn parse_cidr(spec: &str) -> Result<([u8; 4], u8), SchemaError> {
-    let bad = || SchemaError::BadCidr(spec.to_string());
-    let (addr, len) = spec.trim().split_once('/').ok_or_else(bad)?;
-    let len: u8 = len.parse().map_err(|_| bad())?;
-    if len > 32 {
-        return Err(bad());
-    }
-    let mut octets = [0u8; 4];
-    let mut count = 0;
-    for part in addr.split('.') {
-        if count == 4 || part.is_empty() || part.len() > 3 {
-            return Err(bad());
-        }
-        octets[count] = part.parse().map_err(|_| bad())?;
-        count += 1;
-    }
-    if count != 4 {
-        return Err(bad());
-    }
-    let mask = if len == 0 { 0 } else { u32::MAX << (32 - u32::from(len)) };
-    if u32::from_be_bytes(octets) & !mask != 0 {
-        return Err(bad());
-    }
-    Ok((octets, len))
-}
-
 /// A bounded literal, absolute, canonical prefix; pattern bytes rejected.
 pub fn validate_prefix(prefix: &str) -> Result<String, SchemaError> {
     let p = prefix.trim();
@@ -446,7 +400,7 @@ pub fn compile(raw: &RawAbiProfile) -> Result<Profile, SchemaError> {
 }
 
 /// Validates and canonicalizes one authored profile for `subject`. Only the
-/// ingress gateway ([`GATEWAY_SUBJECT`]) may allow a non-loopback bind
+/// NIC-facing fronts ([`NIC_FACING_SUBJECTS`]) may allow a non-loopback bind
 /// (RFC-0092 §2); every other subject exposes ports through an intent.
 pub fn compile_for(subject: &str, raw: &RawAbiProfile) -> Result<Profile, SchemaError> {
     let has_v1 = raw.statefs_put_allow_prefix.is_some() || raw.net_bind_min_port.is_some();
@@ -504,10 +458,7 @@ pub fn compile_for(subject: &str, raw: &RawAbiProfile) -> Result<Profile, Schema
         for r in &net.bind {
             let action = parse_action(&r.action)?;
             let address = parse_address(r.address.as_deref())?;
-            if action == Action::Allow
-                && address == AddressClass::Any
-                && subject.trim().to_ascii_lowercase() != GATEWAY_SUBJECT
-            {
+            if action == Action::Allow && address == AddressClass::Any && !is_nic_facing(subject) {
                 return Err(SchemaError::AnyBindNeedsGateway { subject: subject.to_string() });
             }
             profile.rules.push(Rule::NetBind { action, address, ports: parse_ports(&r.ports)? });
@@ -518,7 +469,7 @@ pub fn compile_for(subject: &str, raw: &RawAbiProfile) -> Result<Profile, Schema
                 action: parse_action(&r.action)?,
                 cidr,
                 cidr_len,
-                ports: parse_ports(&r.ports)?,
+                ports: parse_connect_ports(&r.ports)?,
             });
         }
     }

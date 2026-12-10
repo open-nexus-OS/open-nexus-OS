@@ -164,6 +164,11 @@ pub mod dsoftbusd {
     pub const STATEFSD: SlotPair = SlotPair::new(0x0D, REPLY.recv);
     /// Structured logs.
     pub const LOGD: SlotPair = SlotPair::new(0x0F, REPLY.recv);
+    /// Socket event endpoint (RFC-0105 §2): RECV a waitset member, SEND moved with `OPEN`.
+    pub const NET_EVENTS: SlotPair = SlotPair::new(0x11, 0x10);
+    /// The one-shot of its declared deadlines (TASK-0370 P1): announce interval, handshake
+    /// give-up — `nexus_ipc::service_loop::Deadlines`.
+    pub const TIMER: SlotPair = SlotPair::new(0x13, 0x12);
 }
 
 /// execd (TASK-0324 P4e-2; its table is `slots/execd.rs`).
@@ -260,11 +265,11 @@ pub mod ingressd {
     pub const REPLY: SlotPair = SlotPair::new(6, 5);
     /// `net.expose` checks for the declared subject (RFC-0092).
     pub const POLICYD: SlotPair = SlotPair::new(7, REPLY.recv);
-    /// The facade client leg: listen/accept/connect/relay.
+    /// The socket contract leg (RFC-0105 §2): `OPEN`, then listen/accept/connect/close.
     pub const NETSTACKD: SlotPair = SlotPair::new(8, REPLY.recv);
-    /// Timer-notify endpoint (TASK-0054C P2-b): the gateway's accept/relay service cadence —
-    /// a periodic timer on a waitset beside the server endpoint.
-    pub const TIMER: SlotPair = SlotPair::new(10, 9);
+    /// Socket event endpoint (RFC-0105 §2): RECV a notify source of the service loop, SEND
+    /// moved with `OPEN`. The gateway has no timer: accepts and relays follow these events.
+    pub const NET_EVENTS: SlotPair = SlotPair::new(0x0C, 0x0B);
 }
 
 /// inputd (TASK-0324 P4b).
@@ -340,22 +345,8 @@ pub mod metricsd {
     pub const LOGD: SlotPair = SlotPair::new(8, REPLY.recv);
 }
 
-/// netstackd (TASK-0324 P4f-4). Its facade listened on 5/6 while the pair distributed at spawn
-/// landed on 3/4, so init handed netstackd the SAME server pair twice (order at 3/4, pinned at
-/// 5/6). Declared once, at the fleet convention, read by the facade and by init.
-pub mod netstackd {
-    use super::SlotPair;
-
-    /// netstackd's own server endpoint (the facade).
-    pub const SERVER: SlotPair = crate::SERVER_SLOTS;
-    /// The seam's `@reply` pair.
-    pub const REPLY: SlotPair = SlotPair::new(6, 5);
-    /// RFC-0091 seam: connect/listen/bind evaluated at policyd.
-    pub const POLICYD: SlotPair = SlotPair::new(7, REPLY.recv);
-    /// Timer-notify endpoint (TASK-0054C P2-b): the network stack's poll cadence (timers,
-    /// retransmits, DHCP) — a periodic timer on a waitset beside the facade endpoint.
-    pub const TIMER: SlotPair = SlotPair::new(9, 8);
-}
+/// netstackd (TASK-0324 P4f-4; its table is `slots/netstackd.rs`).
+pub mod netstackd;
 
 /// packagefsd (TASK-0324 P4f-1a).
 pub mod packagefsd {
@@ -493,6 +484,10 @@ pub mod screencapd {
 /// memd — the one memory authority (RFC-0100 §3, ADR-0086, TASK-0333 6e-2; its table is
 /// `slots/memd.rs`).
 pub mod memd;
+
+/// virtionetd — the network device's driver process (RFC-0105 §1; its table is
+/// `slots/virtionetd.rs`).
+pub mod virtionetd;
 
 /// sessiond (TASK-0324 P4f-1a). A pure server.
 pub mod sessiond {

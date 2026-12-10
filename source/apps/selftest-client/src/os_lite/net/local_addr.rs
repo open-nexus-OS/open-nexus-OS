@@ -1,41 +1,34 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Helper to fetch the local IPv4 address from `netstackd` for use by
-//! DSoftBus / discovery probes. Extracted verbatim from the previous
-//! monolithic `os_lite` block in `main.rs` (TASK-0023B / RFC-0038 phase 1,
-//! cut 2). No behavior, marker, or reject-path change.
+//! CONTEXT: the interface's address as the stack holds it (`IF_INFO`, RFC-0105 §2), for the
+//! os2vm classification and the probes that dial the interface. An interface without an address
+//! yet is waited for by its `ADDR` event (the session hears the level as its first edge), bounded
+//! by the harness's FAIL witness — never polled.
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal (binary crate)
-//! TEST_COVERAGE: Indirect via QEMU `just test-os` (DSoftBus discovery path).
-//! ADR: docs/adr/0027-selftest-client-two-axis-architecture.md, docs/rfcs/RFC-0038-*.md
+//! TEST_COVERAGE: Indirect via QEMU `just test-os` (os2vm classification, the gateway probes).
+//! ADR: docs/adr/0027-selftest-client-two-axis-architecture.md
 
-use nexus_service_topology::slots::selftest_client::REPLY;
+use nexus_net::layout::{event, SESSION_SOCK};
+use nexus_net::wire::IfInfo;
 
-use super::super::ipc::clients::cached_netstackd_client;
+use super::{Net, STEP_MS};
 
-pub(crate) fn netstackd_local_addr() -> Option<[u8; 4]> {
-    const MAGIC0: u8 = b'N';
-    const MAGIC1: u8 = b'S';
-    const VERSION: u8 = 1;
-    const OP_LOCAL_ADDR: u8 = 10;
-    const STATUS_OK: u8 = 0;
-
-    let net = cached_netstackd_client().ok()?;
-    let req = [MAGIC0, MAGIC1, VERSION, OP_LOCAL_ADDR];
-    // This used to take the FIRST frame off the harness' shared inbox and read bytes 5..9 out
-    // of it, whatever protocol it belonged to; the answer is the frame that carries OUR op
-    // (TASK-0054C P2-c), and the 5 000-spin budget is gone with the poll.
-    let mut buf = [0u8; 512];
-    nexus_ipc::exchange::call_matching(net.slots().0, REPLY, &req, &mut buf, |rsp| {
-        (rsp.len() >= 9
-            && rsp[0] == MAGIC0
-            && rsp[1] == MAGIC1
-            && rsp[2] == VERSION
-            && rsp[3] == (OP_LOCAL_ADDR | 0x80)
-            && rsp[4] == STATUS_OK)
-            .then(|| [rsp[5], rsp[6], rsp[7], rsp[8]])
-    })
-    .ok()
+/// The interface's address and its full `IF_INFO`, waiting for `ADDR` when there is none yet.
+pub(crate) fn local_addr(net: &mut Net) -> Option<([u8; 4], IfInfo)> {
+    let mut info = net.session.if_info().ok()?;
+    if info.configured().is_none() {
+        // DHCP still running: the stack raises `ADDR` when the address is set.
+        let is_up = |e: &nexus_net::layout::Event| {
+            e.sock == SESSION_SOCK && e.kind == event::ADDR && (e.b >> 8) & 1 == 1
+        };
+        net.wait_for(STEP_MS * 3, is_up)?;
+        info = net.session.if_info().ok()?;
+    }
+    let ip = info.configured()?;
+    // The address level is read: its queued edges are of no further use to the probes.
+    net.session.forget(SESSION_SOCK);
+    Some((ip, info))
 }

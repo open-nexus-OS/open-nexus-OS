@@ -4,39 +4,44 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
+description = "The network stack service (RFC-0105 §2): socket contract v2 over the engine — sessions, sockets as shared objects, events — and the driver's ATTACH; it holds no device capability"
 
 [features]
-default = ["std"]
-std = []
-os-lite = []
-# QEMU smoke harness compatibility:
-# - Prefer the slirp/usernet-compatible fallback IP (10.0.2.15) when DHCP is unavailable
-# - This keeps loopback-based DSoftBus bring-up deterministic in single-VM smoke runs
-# - 2-VM os2vm profile keeps deterministic MAC-derived fallback in 10.42.0.0/24
-qemu-smoke = []
+default = []
+# The OS glue: the service loop, the kernel's capability and policy calls.
+os-lite = [
+    "dep:nexus-service-entry",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+]
 
 [package.metadata.nexus-service]
 stack_pages = 0
 features = ["os-lite"]
 
-# Build-truth SSOT (TASK-0324 P0): proof boots (QEMU_SESSION_MODE=proof, the
-# harness default) add `qemu-smoke` — the slirp fallback IP that keeps the
-# single-VM ladders deterministic. Interactive boots (`just start`) do not.
-# This used to be a harness-side *_CARGO_FLAGS override that the system-volume
-# bundle build silently ignored.
-[package.metadata.nexus-service.feature_profiles]
-qemu_session_mode = { proof = ["qemu-smoke"] }
-
 [dependencies]
-
-[target.'cfg(not(target_os = "none"))'.dependencies]
-# Host stub for now (this service is OS-first).
-
-[target.'cfg(all(target_os = "none", target_arch = "riscv64"))'.dependencies]
-nexus-service-entry = { path = "../../libs/nexus-service-entry" }
+# `SharedMem`, the policy classes and, on the OS, the syscalls.
 nexus-abi = { path = "../../libs/nexus-abi" }
-nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, features = ["os-lite", "kernel-ipc"] }
-# TASK-0324 P4f-4: capability slots have one home.
-nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+# The device object's bound (`netring`) and the session's event ring (`shared_ring`).
+nexus-driverkit = { path = "../../libs/nexus-driverkit" }
+# The seam's decision (`policyd::seam_admits`, both builds); on the OS the service loop.
+nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false }
+# Socket contract v2: frames, object layouts, the kick word.
 nexus-net = { path = "../../../userspace/nexus-net" }
-nexus-net-os = { path = "../../../userspace/nexus-net-os", default-features = false, features = ["os-lite"] }
+# The engine: both interfaces, the sockets against their objects.
+nexus-net-os = { path = "../../../userspace/nexus-net-os" }
+# Capability slots and the Net plane's owner have one home.
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+
+[[bin]]
+name = "netstackd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+# The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
+# warning-free under the hard warning gate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

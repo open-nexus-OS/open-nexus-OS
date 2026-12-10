@@ -39,8 +39,9 @@ fn set_key(client: &nexus_ipc::KernelClient, key: &str, value: &str) -> Result<(
 }
 
 /// The harness's timer on its declared notify pair (TASK-0054C P2-b): the FAIL witness for
-/// an event that must arrive, and the settle before a verdict. Never a receive deadline.
-fn probe_timer() -> Result<NotifyTimer, ()> {
+/// an event that must arrive, and the settle before a verdict. Never a receive deadline. The
+/// ONE bind site of the harness's probes (the net probes borrow it, `net::Net`).
+pub(crate) fn probe_timer() -> Result<NotifyTimer, ()> {
     NotifyTimer::bind(nexus_service_topology::slots::selftest_client::TIMER).map_err(|_| ())
 }
 

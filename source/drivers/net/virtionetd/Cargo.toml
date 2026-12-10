@@ -1,0 +1,51 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "virtionetd"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The virtio-net driver process (RFC-0105 §1, ADR-0106): the one owner of the network card — its window, its line, its DMA — speaking the device ring to the stack, woken by its interrupt and the ring's doorbell, never polled"
+
+[features]
+default = []
+# The OS glue: the window and line from the device capability, DMA memory made for it, the
+# service loop over the line and the ring's doorbell.
+os-lite = [
+    "dep:nexus-ipc",
+    "dep:nexus-service-entry",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 8
+features = ["os-lite"]
+
+[dependencies]
+# `SharedMem`, `DmaRun` and, on the OS, the syscalls and `MappedMem`.
+nexus-abi = { path = "../../../libs/nexus-abi" }
+# The device ring (`netring::DriverSide`) and the register bus (`Mmio`).
+nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
+nexus-hal = { path = "../../../libs/nexus-hal" }
+# The virtio-mmio transport: probe, feature handshake, queue programming.
+nexus-virtio = { path = "../../../libs/nexus-virtio" }
+nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default-features = false }
+nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+
+[[bin]]
+name = "virtionetd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+# The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
+# warning-free under the hard warning gate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

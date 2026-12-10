@@ -2,6 +2,8 @@
 # Consumed by `just dep-gate`, `just diag-os`, and `make dep-gate`.
 # One name per line; '#' starts a comment.
 dsoftbusd
+# RFC-0105 §1 (TASK-0375): the NIC's driver process (source/drivers/net/virtionetd).
+virtionetd
 netstackd
 ingressd
 keystored

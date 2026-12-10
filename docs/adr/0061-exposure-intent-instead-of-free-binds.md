@@ -57,3 +57,29 @@ microkernel split (policy authority lives in userspace, the kernel has no networ
 - Kernel firewall — rejected (policy authority is userspace, the kernel has no stack).
 - Gateway inside netstackd — rejected (the stack is not the policy actor; the facade's hot
   loop must stay free of accept-side policy; independent restart).
+
+## Amendment 2026-12-10 — DSoftBus ports (the follow-up named above)
+
+Task: TASK-0370 P1 / TASK-0375 P3. Contract: RFC-0092 §2, RFC-0091 §1/§7, RFC-0105 §2.
+
+- **The NIC-facing set.** The grammar's `NIC_FACING_SUBJECTS = ["ingressd", "dsoftbusd"]`
+  replaces the single gateway subject; only these may author `[[net.bind]] address = "any"`
+  (`AnyBindNeedsGateway` keeps its name and names the set). `dsoftbusd` is a front in its own
+  right because discovery needs a fixed port, multicast and the sender's address — a loopback
+  relay through `ingressd` carries none of these (it has no UDP plane, TASK-0323) — and its
+  sessions are Noise XK, authenticated before the remote proxy forwards anything. Its profile
+  names exactly its ports (discovery UDP 37020 + multicast `239.42.0.1`, sessions TCP/QUIC
+  34567-34568), connects to private ranges only, and writes `/state/shared/` only.
+- **A client socket is not a bind.** A TCP connect and a UDP socket on an ephemeral port (a
+  `UDP_BIND` to port 0: the stack picks the port, no `net.bind` is asked) hear only from the
+  remotes they were admitted to reach; a client UDP socket drops and counts anything else.
+- **Every client of the network seam is governed.** netstackd refuses an un-profiled subject
+  (`STATUS_UNSUPPORTED`) like a deny; the "governed = authored" rule of RFC-0091 §7 stays for
+  statefsd's capability-only writers.
+- **Accepted risk and its guard.** dsoftbusd's sessions still use deterministic bring-up keys
+  ("NOT production custody") and its remote proxy reaches statefs read-write. Today its NIC
+  exposure is wider than the profile (un-governed: any port, any address); the amendment
+  narrows it to two port sets and private ranges and makes it visible in the policy file. On
+  QEMU (slirp NAT, no host forwarding) the exposure is nil. **Guard:** before the first board
+  network lane (N1) ships, dsoftbusd's keys come from keystored or its `any` rule narrows to
+  loopback.

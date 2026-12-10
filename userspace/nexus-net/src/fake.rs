@@ -1,175 +1,258 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Deterministic in-memory backend for nexus-net contract tests (host-first)
+//! CONTEXT: Deterministic in-memory backend of the `Net` client trait for host tests. It raises
+//! the events of socket contract v2 (RFC-0105 §2) — `READABLE` when a receive queue goes from
+//! empty to non-empty, `ACCEPTED` when a listener gains an established connection, `CONNECTED`
+//! at connect, `CLOSED` when the peer or the listener closes — and parks a waiter on a condvar
+//! until the event it asked for is queued. An event is kept once per (socket, kind) until a
+//! waiter takes it (an edge of a level the socket holds), so the queue is bounded by the
+//! sockets and nothing is lost. A clone is the same client of the same network (one queue);
+//! `FakeNet::new` makes a new network.
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: Covered by 8 unit tests in `src/lib.rs`
+//! TEST_COVERAGE: Covered by 9 unit tests in `src/lib.rs` and the dsoftbus facade tests
 //!
 //! TEST_SCENARIOS (implemented, in `src/lib.rs`):
 //!   - fake_udp_delivers_datagrams_deterministically()
 //!   - fake_udp_multibind_broadcasts_to_all_receivers()
 //!   - fake_tcp_connect_and_accept()
-//!   - fake_accept_respects_deadline()
-//!   - fake_read_respects_deadline()
+//!   - fake_accept_would_block_then_accepted_event()
+//!   - fake_read_would_block_then_readable_event()
+//!   - fake_close_raises_closed_and_ends_a_wait()
 //!
 //! ADR: docs/adr/0005-dsoftbus-architecture.md
 
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use crate::layout::{event, Event};
 use crate::{
-    validate_tcp_write_len, validate_udp_payload_len, NetError, NetInstant, NetIpAddrV4,
-    NetSocketAddrV4, NetStack, TcpListener, TcpStream, UdpSocket,
+    validate_tcp_write_len, validate_udp_payload_len, Net, NetError, NetIpAddrV4, NetSocketAddrV4,
+    TcpListener, TcpStream, UdpSocket,
 };
 
 type UdpDatagram = (Vec<u8>, NetSocketAddrV4);
-type UdpRecvQueue = VecDeque<UdpDatagram>;
-type UdpMultiBind = Vec<UdpRecvQueue>;
-type UdpState = HashMap<NetSocketAddrV4, UdpMultiBind>;
+
+/// One direction-pair of a connection, seen from one end.
+struct Pipe {
+    rx: VecDeque<u8>,
+    peer: u32,
+    /// The peer closed: what is queued is still read, then the stream is over.
+    peer_closed: bool,
+    closed: bool,
+}
 
 #[derive(Default)]
 struct State {
-    // UDP receive queues per bound socket, keyed by local bind address.
-    udp: UdpState,
-    tcp_listeners: HashMap<NetSocketAddrV4, VecDeque<FakeTcpStream>>,
+    next_handle: u32,
+    next_port: u16,
+    // UDP sockets per bind address (several binds of one address all receive: broadcast).
+    udp_binds: HashMap<NetSocketAddrV4, Vec<u32>>,
+    udp_rx: HashMap<u32, VecDeque<UdpDatagram>>,
+    listeners: HashMap<NetSocketAddrV4, u32>,
+    backlog: HashMap<u32, VecDeque<u32>>,
+    pipes: HashMap<u32, Pipe>,
+    events: VecDeque<Event>,
 }
 
-/// Deterministic, bounded in-memory network backend.
-///
-/// Scope: host-first tests and contract validation. This is not a performance model.
-#[derive(Clone, Default)]
+impl State {
+    fn handle(&mut self) -> u32 {
+        self.next_handle = self.next_handle.wrapping_add(1).max(1);
+        self.next_handle
+    }
+
+    fn ephemeral(&mut self) -> u16 {
+        if self.next_port < 10_000 {
+            self.next_port = 10_000;
+        }
+        let p = self.next_port;
+        self.next_port = self.next_port.checked_add(1).unwrap_or(10_000);
+        p
+    }
+
+    /// Queues an edge once per (socket, kind).
+    fn raise(&mut self, kind: u8, sock: u32) {
+        if !self.events.iter().any(|e| e.kind == kind && e.sock == sock) {
+            self.events.push_back(Event { kind, flags: 0, sock, a: 0, b: 0 });
+        }
+    }
+
+    /// A socket that is gone takes its queued events along.
+    fn forget(&mut self, sock: u32) {
+        self.events.retain(|e| e.sock != sock);
+    }
+}
+
+struct World {
+    state: Mutex<State>,
+    cond: Condvar,
+}
+
+impl World {
+    fn lock(&self) -> Result<MutexGuard<'_, State>, NetError> {
+        self.state.lock().map_err(|_| NetError::Internal("poisoned mutex"))
+    }
+}
+
+/// Deterministic in-memory network (host tests and contract validation; not a performance model).
+#[derive(Clone)]
 pub struct FakeNet {
-    state: Arc<Mutex<State>>,
-    next_port: Arc<AtomicU16>,
-    now: Arc<AtomicU64>,
+    world: Arc<World>,
+}
+
+impl Default for FakeNet {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FakeNet {
     pub fn new() -> Self {
         Self {
-            state: Arc::new(Mutex::new(State::default())),
-            next_port: Arc::new(AtomicU16::new(10_000)),
-            now: Arc::new(AtomicU64::new(0)),
+            world: Arc::new(World { state: Mutex::new(State::default()), cond: Condvar::new() }),
         }
     }
 
-    fn alloc_ephemeral(&mut self) -> u16 {
-        let p = self.next_port.fetch_add(1, Ordering::SeqCst);
-        // Ensure we stay non-zero and in a non-privileged range.
-        if p < 10_000 {
-            self.next_port.store(10_000, Ordering::SeqCst);
-            10_000
-        } else {
-            p
-        }
+    /// Runs `f` under the lock and wakes every waiter (an event may have been raised).
+    fn with<T>(world: &World, f: impl FnOnce(&mut State) -> T) -> Result<T, NetError> {
+        let mut s = world.lock()?;
+        let out = f(&mut s);
+        drop(s);
+        world.cond.notify_all();
+        Ok(out)
     }
 }
 
-impl NetStack for FakeNet {
+impl Net for FakeNet {
     type Udp = FakeUdpSocket;
-    type TcpListener = FakeTcpListener;
-    type TcpStream = FakeTcpStream;
-
-    fn poll(&mut self, now: NetInstant) {
-        self.now.store(now, Ordering::SeqCst);
-    }
-
-    fn next_wake(&self) -> Option<NetInstant> {
-        None
-    }
+    type Listener = FakeTcpListener;
+    type Stream = FakeTcpStream;
 
     fn udp_bind(&mut self, mut local: NetSocketAddrV4) -> Result<Self::Udp, NetError> {
-        if local.port == 0 {
-            local.port = self.alloc_ephemeral();
-        }
-        let mut s = self.state.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        let slots = s.udp.entry(local).or_default();
-        let idx = slots.len();
-        slots.push(VecDeque::new());
-        Ok(FakeUdpSocket { state: Arc::clone(&self.state), local, idx })
+        let handle = Self::with(&self.world, |s| {
+            if local.port == 0 {
+                local.port = s.ephemeral();
+            }
+            let handle = s.handle();
+            s.udp_binds.entry(local).or_default().push(handle);
+            s.udp_rx.insert(handle, VecDeque::new());
+            handle
+        })?;
+        Ok(FakeUdpSocket { world: Arc::clone(&self.world), local, handle })
     }
 
     fn tcp_listen(
         &mut self,
         mut local: NetSocketAddrV4,
         _backlog: usize,
-    ) -> Result<Self::TcpListener, NetError> {
-        if local.port == 0 {
-            local.port = self.alloc_ephemeral();
-        }
-        let mut s = self.state.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        if s.tcp_listeners.contains_key(&local) {
-            return Err(NetError::AddrInUse);
-        }
-        s.tcp_listeners.insert(local, VecDeque::new());
-        Ok(FakeTcpListener { state: Arc::clone(&self.state), local, now: Arc::clone(&self.now) })
+    ) -> Result<Self::Listener, NetError> {
+        let handle = Self::with(&self.world, |s| {
+            if local.port == 0 {
+                local.port = s.ephemeral();
+            }
+            if s.listeners.contains_key(&local) {
+                return Err(NetError::AddrInUse);
+            }
+            let handle = s.handle();
+            s.listeners.insert(local, handle);
+            s.backlog.insert(handle, VecDeque::new());
+            Ok(handle)
+        })??;
+        Ok(FakeTcpListener { world: Arc::clone(&self.world), local, handle, closed: false })
     }
 
-    fn tcp_connect(
-        &mut self,
-        remote: NetSocketAddrV4,
-        deadline: Option<NetInstant>,
-    ) -> Result<Self::TcpStream, NetError> {
-        let now = self.now.load(Ordering::SeqCst);
-        if let Some(dl) = deadline {
-            if now > dl {
-                return Err(NetError::TimedOut);
+    fn tcp_connect(&mut self, remote: NetSocketAddrV4) -> Result<Self::Stream, NetError> {
+        let handle = Self::with(&self.world, |s| {
+            let lid = *s.listeners.get(&remote).ok_or(NetError::InvalidInput("no listener"))?;
+            let client = s.handle();
+            let server = s.handle();
+            let pipe = |peer| Pipe { rx: VecDeque::new(), peer, peer_closed: false, closed: false };
+            s.pipes.insert(client, pipe(server));
+            s.pipes.insert(server, pipe(client));
+            if let Some(q) = s.backlog.get_mut(&lid) {
+                q.push_back(server);
             }
+            s.raise(event::ACCEPTED, lid);
+            s.raise(event::CONNECTED, client);
+            Ok(client)
+        })??;
+        Ok(FakeTcpStream { world: Arc::clone(&self.world), handle })
+    }
+
+    fn next_event(&mut self) -> Option<Event> {
+        self.world.lock().ok()?.events.pop_front()
+    }
+
+    fn wait(&mut self) -> Result<(), NetError> {
+        let mut s = self.world.lock()?;
+        while s.events.is_empty() {
+            s = self.world.cond.wait(s).map_err(|_| NetError::Internal("poisoned mutex"))?;
         }
-        let mut s = self.state.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        let queue =
-            s.tcp_listeners.get_mut(&remote).ok_or(NetError::InvalidInput("no listener"))?;
+        Ok(())
+    }
 
-        // Create a connected pair (client ↔ server) with bounded mailboxes.
-        let a_to_b = Arc::new(Mutex::new(VecDeque::<u8>::new()));
-        let b_to_a = Arc::new(Mutex::new(VecDeque::<u8>::new()));
-        let closed = Arc::new(AtomicBool::new(false));
-
-        let client = FakeTcpStream {
-            rx: Arc::clone(&b_to_a),
-            tx: Arc::clone(&a_to_b),
-            closed: Arc::clone(&closed),
-            now: Arc::clone(&self.now),
-        };
-        let server = FakeTcpStream { rx: a_to_b, tx: b_to_a, closed, now: Arc::clone(&self.now) };
-
-        queue.push_back(server);
-        Ok(client)
+    fn wait_for<F: FnMut(&Event) -> bool>(&mut self, mut want: F) -> Result<Event, NetError> {
+        let mut s = self.world.lock()?;
+        loop {
+            if let Some(pos) = s.events.iter().position(&mut want) {
+                if let Some(e) = s.events.remove(pos) {
+                    return Ok(e);
+                }
+            }
+            s = self.world.cond.wait(s).map_err(|_| NetError::Internal("poisoned mutex"))?;
+        }
     }
 }
 
 pub struct FakeUdpSocket {
-    state: Arc<Mutex<State>>,
+    world: Arc<World>,
     local: NetSocketAddrV4,
-    idx: usize,
+    handle: u32,
 }
 
 impl UdpSocket for FakeUdpSocket {
+    fn handle(&self) -> u32 {
+        self.handle
+    }
+
     fn local_addr(&self) -> NetSocketAddrV4 {
         self.local
     }
 
     fn send_to(&mut self, buf: &[u8], remote: NetSocketAddrV4) -> Result<usize, NetError> {
         validate_udp_payload_len(buf.len())?;
-        let mut s = self.state.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        let slots =
-            s.udp.get_mut(&remote).ok_or(NetError::InvalidInput("udp destination not bound"))?;
-        // Broadcast semantics (host-first): deliver to every socket bound to `remote`.
-        for q in slots.iter_mut() {
-            q.push_back((buf.to_vec(), self.local));
-        }
-        Ok(buf.len())
+        let from = self.local;
+        FakeNet::with(&self.world, |s| {
+            let targets = s
+                .udp_binds
+                .get(&remote)
+                .cloned()
+                .ok_or(NetError::InvalidInput("udp destination not bound"))?;
+            // Broadcast semantics (host-first): every socket bound to `remote` receives.
+            for h in targets {
+                let was_empty = match s.udp_rx.get_mut(&h) {
+                    Some(q) => {
+                        let empty = q.is_empty();
+                        q.push_back((buf.to_vec(), from));
+                        empty
+                    }
+                    None => false,
+                };
+                if was_empty {
+                    s.raise(event::READABLE, h);
+                }
+            }
+            Ok(buf.len())
+        })?
     }
 
     fn recv_from(&mut self, buf: &mut [u8]) -> Result<(usize, NetSocketAddrV4), NetError> {
-        let mut s = self.state.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        let slots = s.udp.get_mut(&self.local).ok_or(NetError::InvalidInput("udp not bound"))?;
-        let q = slots.get_mut(self.idx).ok_or(NetError::Internal("udp socket index"))?;
+        let mut s = self.world.lock()?;
+        let q = s.udp_rx.get_mut(&self.handle).ok_or(NetError::InvalidInput("udp not bound"))?;
         match q.pop_front() {
             Some((payload, from)) => {
                 if payload.len() > buf.len() {
@@ -183,100 +266,163 @@ impl UdpSocket for FakeUdpSocket {
     }
 }
 
+impl Drop for FakeUdpSocket {
+    fn drop(&mut self) {
+        let (local, handle) = (self.local, self.handle);
+        let _ = FakeNet::with(&self.world, |s| {
+            if let Some(binds) = s.udp_binds.get_mut(&local) {
+                binds.retain(|h| *h != handle);
+            }
+            s.udp_rx.remove(&handle);
+            s.forget(handle);
+        });
+    }
+}
+
 pub struct FakeTcpListener {
-    state: Arc<Mutex<State>>,
+    world: Arc<World>,
     local: NetSocketAddrV4,
-    now: Arc<AtomicU64>,
+    handle: u32,
+    closed: bool,
 }
 
 impl TcpListener for FakeTcpListener {
     type Stream = FakeTcpStream;
 
+    fn handle(&self) -> u32 {
+        self.handle
+    }
+
     fn local_addr(&self) -> NetSocketAddrV4 {
         self.local
     }
 
-    fn accept(&mut self, _deadline: Option<NetInstant>) -> Result<Self::Stream, NetError> {
-        let now = self.now.load(Ordering::SeqCst);
-        if let Some(dl) = _deadline {
-            if now > dl {
-                return Err(NetError::TimedOut);
-            }
+    fn accept(&mut self) -> Result<Self::Stream, NetError> {
+        if self.closed {
+            return Err(NetError::Disconnected);
         }
-        let mut s = self.state.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        let q = s
-            .tcp_listeners
-            .get_mut(&self.local)
-            .ok_or(NetError::InvalidInput("listener missing"))?;
+        let mut s = self.world.lock()?;
+        let q =
+            s.backlog.get_mut(&self.handle).ok_or(NetError::InvalidInput("listener missing"))?;
         match q.pop_front() {
-            Some(stream) => Ok(stream),
+            Some(handle) => Ok(FakeTcpStream { world: Arc::clone(&self.world), handle }),
             None => Err(NetError::WouldBlock),
         }
     }
+
+    fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        let (local, handle) = (self.local, self.handle);
+        let _ = FakeNet::with(&self.world, |s| {
+            s.listeners.remove(&local);
+            // Connections nobody accepted end with the listener: their clients see `CLOSED`.
+            for server in s.backlog.remove(&handle).unwrap_or_default() {
+                if let Some(client) = s.pipes.remove(&server).map(|p| p.peer) {
+                    if let Some(p) = s.pipes.get_mut(&client) {
+                        p.peer_closed = true;
+                        s.raise(event::CLOSED, client);
+                    }
+                }
+            }
+            s.raise(event::CLOSED, handle);
+        });
+    }
 }
 
-#[derive(Clone, Debug)]
+impl Drop for FakeTcpListener {
+    fn drop(&mut self) {
+        self.close();
+        let handle = self.handle;
+        let _ = FakeNet::with(&self.world, |s| s.forget(handle));
+    }
+}
+
 pub struct FakeTcpStream {
-    rx: Arc<Mutex<VecDeque<u8>>>,
-    tx: Arc<Mutex<VecDeque<u8>>>,
-    closed: Arc<AtomicBool>,
-    now: Arc<AtomicU64>,
+    world: Arc<World>,
+    handle: u32,
 }
 
 impl TcpStream for FakeTcpStream {
-    fn read(&mut self, deadline: Option<NetInstant>, buf: &mut [u8]) -> Result<usize, NetError> {
-        if self.closed.load(Ordering::SeqCst) {
+    fn handle(&self) -> u32 {
+        self.handle
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetError> {
+        let mut s = self.world.lock()?;
+        let pipe = s.pipes.get_mut(&self.handle).ok_or(NetError::NotConnected)?;
+        if pipe.closed {
             return Err(NetError::Disconnected);
         }
-        let now = self.now.load(Ordering::SeqCst);
-        if let Some(dl) = deadline {
-            if now > dl {
-                return Err(NetError::TimedOut);
-            }
+        if pipe.rx.is_empty() {
+            return Err(if pipe.peer_closed {
+                NetError::Disconnected
+            } else {
+                NetError::WouldBlock
+            });
         }
-        let mut rx = self.rx.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        if rx.is_empty() {
-            return Err(NetError::WouldBlock);
-        }
-        let mut n = 0usize;
-        while n < buf.len() {
-            match rx.pop_front() {
-                Some(b) => {
-                    buf[n] = b;
-                    n += 1;
-                }
-                None => break,
-            }
+        let n = buf.len().min(pipe.rx.len());
+        for (dst, src) in buf.iter_mut().zip(pipe.rx.drain(..n)) {
+            *dst = src;
         }
         Ok(n)
     }
 
-    fn write(&mut self, deadline: Option<NetInstant>, buf: &[u8]) -> Result<usize, NetError> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(NetError::Disconnected);
-        }
-        let now = self.now.load(Ordering::SeqCst);
-        if let Some(dl) = deadline {
-            if now > dl {
-                return Err(NetError::TimedOut);
-            }
-        }
+    fn write(&mut self, buf: &[u8]) -> Result<usize, NetError> {
         validate_tcp_write_len(buf.len())?;
-        let mut tx = self.tx.lock().map_err(|_| NetError::Internal("poisoned mutex"))?;
-        for &b in buf {
-            tx.push_back(b);
-        }
-        Ok(buf.len())
+        let handle = self.handle;
+        FakeNet::with(&self.world, |s| {
+            let (peer, open) = match s.pipes.get(&handle) {
+                Some(p) => (p.peer, !p.closed && !p.peer_closed),
+                None => return Err(NetError::NotConnected),
+            };
+            if !open {
+                return Err(NetError::Disconnected);
+            }
+            let was_empty = match s.pipes.get_mut(&peer) {
+                Some(p) => {
+                    let empty = p.rx.is_empty();
+                    p.rx.extend(buf.iter().copied());
+                    empty
+                }
+                None => return Err(NetError::Disconnected),
+            };
+            if was_empty && !buf.is_empty() {
+                s.raise(event::READABLE, peer);
+            }
+            Ok(buf.len())
+        })?
     }
 
     fn close(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
+        let handle = self.handle;
+        let _ = FakeNet::with(&self.world, |s| {
+            let peer = match s.pipes.get_mut(&handle) {
+                Some(p) if !p.closed => {
+                    p.closed = true;
+                    p.peer
+                }
+                _ => return,
+            };
+            s.forget(handle);
+            if let Some(p) = s.pipes.get_mut(&peer) {
+                p.peer_closed = true;
+                s.raise(event::CLOSED, peer);
+            }
+        });
     }
 }
 
 impl Drop for FakeTcpStream {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.close();
+        let handle = self.handle;
+        let _ = FakeNet::with(&self.world, |s| {
+            s.pipes.remove(&handle);
+            s.forget(handle);
+        });
     }
 }
 

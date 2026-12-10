@@ -223,6 +223,8 @@ pub fn wake(pid: Pid, scheduler: &mut Scheduler) -> WakeOutcome {
     }
     thread.end_wait();
     drop(thread);
+    // TASK-0375 P0 (M2): a blocked task made runnable is one wake of its task (lock-free tally).
+    crate::task_tally::WAKES.record(pid.as_raw(), rec.service_id());
     if migrated {
         // An explicit migration, as a steal's: its device lines follow its home.
         crate::irq::rehome(pid);

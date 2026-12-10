@@ -31,24 +31,21 @@ fn os_entry() -> core::result::Result<(), ()> {
     #[cfg(nexus_env = "os")]
     let _ = nexus_abi::task_qos_set_self(nexus_abi::QosClass::Idle);
 
-    // dsoftbusd must NOT own MMIO; it uses netstackd's IPC facade. Its slots are provisioned
-    // before the task is resumed (TASK-0324 P4) — the 10 000-yield "waiting for slots" probe
-    // that used to sit here waited for nothing (P7).
-    let net = os::entry::init_netstack_client()?;
+    // dsoftbusd must NOT own MMIO; it is a client of netstackd (socket contract v2, RFC-0105
+    // §2): ONE session on its declared `NET_EVENTS` pair, provisioned before the task is
+    // resumed (TASK-0324 P4). Every wait below is a park on that session's socket events.
+    let mut net = os::entry::open_netstack()?;
     // The logd sink on the declared leg (ask-free, TASK-0324 P7-b).
     nexus_log::configure_sink_logd(nexus_service_topology::slots::dsoftbusd::LOGD.send);
 
-    let mut nonce_ctr: u64 = 1;
-    // Shared reply inbox correlation lives in the ONE netstack RPC (`os::netstack::rpc`): the
-    // answer is the frame carrying this op and this nonce (TASK-0054C P2-c).
-
-    // Wait for netstackd to finish IPv4 configuration (DHCP or deterministic static fallback).
-    let local_ip = os::entry::resolve_local_ip_with_wait(&net, &mut nonce_ctr);
+    // The interface's address: the `IF_INFO` level, then its `ADDR` edges (DHCP or the
+    // declared static profile of the 2-VM harness).
+    let local_ip = os::entry::resolve_local_ip(&mut net);
     let is_cross_vm = os::entry::is_cross_vm_ip(local_ip);
     if is_cross_vm {
         // Cross-VM mode (TASK-0005 / RFC-0010): real UDP datagrams + TCP sessions across two QEMU instances.
         // This path is opt-in via the 2-VM harness (socket/mcast backend) and MUST remain deterministic.
-        cross_vm_main(&net, local_ip)?;
+        cross_vm_main(&mut net, local_ip)?;
         return Ok(());
     }
 
@@ -67,32 +64,25 @@ fn os_entry() -> core::result::Result<(), ()> {
 
     // UDP discovery socket bind (Phase 1): bind to 0.0.0.0:<port>.
     let disc_port: u16 = 37_020;
-    let udp_id = os::entry::bind_discovery_udp_with_wait(&net, &mut nonce_ctr, disc_port);
+    let udp = os::session::single_vm::bind_discovery_udp(&mut net, disc_port);
 
     let port: u16 = 34_567;
     // A bring-up failure is the network family's known red (HOLD): the daemon HOLDS instead
     // of dying — an unsupervised error exit would fail every proof boot's death accounting
     // for a lane that is on hold by decision (TASK-0324 P7).
-    let Ok((lid, transport_selection)) = os::session::single_vm::run_single_vm_dual_node_bringup(
-        &net,
-        &mut nonce_ctr,
-        udp_id,
-        disc_port,
-        port,
-    ) else {
+    let Ok(transport_selection) =
+        os::session::single_vm::run_single_vm_dual_node_bringup(&mut net, udp, disc_port, port)
+    else {
         os::entry::hold_forever("dsoftbusd: single-vm bring-up rejected (held)");
     };
-    os::session::selftest_server::run_selftest_server_loop(
-        &net,
-        &mut nonce_ctr,
-        lid,
-        port,
-        transport_selection,
-    );
+    os::session::selftest_server::run_selftest_server_loop(&mut net, port, transport_selection);
 }
 
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
-fn cross_vm_main(net: &nexus_ipc::KernelClient, local_ip: [u8; 4]) -> core::result::Result<(), ()> {
+fn cross_vm_main(
+    net: &mut os::netstack::Session,
+    local_ip: [u8; 4],
+) -> core::result::Result<(), ()> {
     os::session::cross_vm::run_cross_vm_main(net, local_ip)
 }
 

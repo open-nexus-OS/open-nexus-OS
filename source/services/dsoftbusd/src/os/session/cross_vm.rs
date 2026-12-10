@@ -1,7 +1,14 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Cross-VM DSoftBus orchestration runner (discovery + session establishment)
+//! CONTEXT: Cross-VM DSoftBus orchestration runner (discovery + session establishment). The
+//! setup loop parks ONCE per pass on the session's events for exactly its sockets — a discovery
+//! datagram (`READABLE` on the UDP socket), the dial's `CONNECTED|ERROR|CLOSED`, a connection on
+//! the listener (`ACCEPTED`) — or the session's end. Announces are events too: at a round's
+//! start, the responder's answer to its peer, the initiator's ask after a failed dial
+//! (`steps::should_send_announce`), plus a declared re-announce deadline while unconnected
+//! (`session::announce`, `Design`). The handshake and the mux ladder are byte-identical; their
+//! reads and writes park on the stream's own edges.
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
@@ -10,37 +17,32 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use nexus_abi::yield_;
 use nexus_discovery_packet::{decode_announce_v1, encode_announce_v1, AnnounceV1};
-use nexus_ipc::KernelClient;
+use nexus_net::client::Woke;
+use nexus_net::wire::status;
 use nexus_peer_lru::{PeerEntry, PeerLru};
 
 use crate::os::discovery::state::{get_peer_ip, set_peer_ip, DISC_PORT, MCAST_IP};
-use crate::os::entry::{DSOFT_REPLY_RECV_SLOT, DSOFT_REPLY_SEND_SLOT};
 use crate::os::entry_pure::{OS2VM_NODE_A_IP, OS2VM_NODE_B_IP, QEMU_USERNET_FALLBACK_IP};
 use crate::os::mux_v2::{
     MuxHostEndpoint, MuxSessionState, MuxWireEvent, PriorityClass, SendBudgetOutcome, StreamId,
     StreamName, StreamState, WindowCredit, DEFAULT_INITIAL_STREAM_CREDIT, MAX_FRAME_PAYLOAD_BYTES,
 };
-use crate::os::netstack::{
-    next_nonce, rpc_nonce, stream_read_exact, stream_write_all, tcp_listen, udp_bind, udp_send_to,
-    CrossVmTransport, SessionId, UdpSocketId, STATUS_IO, STATUS_WOULD_BLOCK,
+use crate::os::netstack::rules::{self, Dial, ACCEPT_ENDS, DIAL_ENDS, UDP_ENDS};
+use crate::os::netstack::stream_io::{
+    dial, dial_state, tcp_listen, try_accept, DIAL_PROTOCOL, DIAL_TRANSPORT,
 };
+use crate::os::netstack::udp_io::{forget_readable, udp_bind, udp_send_to, udp_try_recv};
+use crate::os::netstack::{close, stream_read_exact, stream_write_all, Session, Tcp, Udp};
+use crate::os::session::announce::Reannounce;
 use crate::os::session::fsm::SessionFsm;
 use crate::os::session::handshake::derive_test_secret;
 use crate::os::session::records::{MAX_REQ, REQ_CIPH, REQ_PLAIN};
 use crate::os::session::steps::{
-    identity_binding_matches, on_handshake_failure, should_poll_discovery, should_send_announce,
+    identity_binding_matches, on_handshake_failure, should_dial, should_send_announce,
+    AnnounceCause,
 };
 
-const MAGIC0: u8 = b'N';
-const MAGIC1: u8 = b'S';
-const VERSION: u8 = 1;
-const OP_UDP_RECV_FROM: u8 = 8;
-const STATUS_OK: u8 = 0;
-const STATUS_NOT_FOUND: u8 = 1;
-const STATUS_MALFORMED: u8 = 2;
-const STATUS_TIMED_OUT: u8 = 5;
 const MUX_PROTO_MAGIC0: u8 = b'M';
 const MUX_PROTO_MAGIC1: u8 = b'X';
 const MUX_PROTO_VERSION: u8 = 1;
@@ -172,11 +174,8 @@ fn decode_mux_wire_batch(payload: &[u8]) -> core::result::Result<Vec<MuxWireEven
 
 fn send_mux_control_record(
     transport: &mut nexus_noise_xk::Transport,
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
+    net: &mut Session,
+    sock: &mut Tcp,
     opcode: u8,
     payload: &[u8],
 ) -> core::result::Result<(), ()> {
@@ -192,19 +191,16 @@ fn send_mux_control_record(
     if encrypted != REQ_CIPH {
         return Err(());
     }
-    stream_write_all(nonce_ctr, net, sid, &ciph, reply_recv_slot, reply_send_slot)
+    stream_write_all(net, sock, &ciph)
 }
 
 fn recv_mux_control_record(
     transport: &mut nexus_noise_xk::Transport,
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
+    net: &mut Session,
+    sock: &mut Tcp,
 ) -> core::result::Result<(u8, Vec<u8>), ()> {
     let mut ciph = [0u8; REQ_CIPH];
-    stream_read_exact(nonce_ctr, net, sid, &mut ciph, reply_recv_slot, reply_send_slot)?;
+    stream_read_exact(net, sock, &mut ciph)?;
     let mut plain = [0u8; REQ_PLAIN];
     let decrypted = transport.decrypt(&ciph, &mut plain).map_err(|_| ())?;
     if decrypted != REQ_PLAIN {
@@ -267,11 +263,8 @@ fn mux_priority_backpressure_local_ok(
 fn run_cross_vm_mux_ladder(
     is_initiator: bool,
     transport: &mut nexus_noise_xk::Transport,
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
+    net: &mut Session,
+    sock: &mut Tcp,
 ) -> core::result::Result<(), ()> {
     let control_id = StreamId::new(1).ok_or(())?;
     let bulk_id = StreamId::new(2).ok_or(())?;
@@ -288,24 +281,8 @@ fn run_cross_vm_mux_ladder(
             .map_err(|_| ())?;
         endpoint.open_stream(bulk_id, bulk_priority, bulk_name.clone(), credit).map_err(|_| ())?;
         let open_payload = encode_mux_wire_batch(&endpoint.drain_outbound())?;
-        send_mux_control_record(
-            transport,
-            nonce_ctr,
-            net,
-            sid,
-            reply_recv_slot,
-            reply_send_slot,
-            MUX_OP_OPEN_BATCH,
-            &open_payload,
-        )?;
-        let (open_ack_opcode, open_ack_payload) = recv_mux_control_record(
-            transport,
-            nonce_ctr,
-            net,
-            sid,
-            reply_recv_slot,
-            reply_send_slot,
-        )?;
+        send_mux_control_record(transport, net, sock, MUX_OP_OPEN_BATCH, &open_payload)?;
+        let (open_ack_opcode, open_ack_payload) = recv_mux_control_record(transport, net, sock)?;
         if open_ack_opcode != MUX_OP_OPEN_ACK_BATCH {
             return Err(());
         }
@@ -331,24 +308,8 @@ fn run_cross_vm_mux_ladder(
             return Err(());
         }
         let data_payload = encode_mux_wire_batch(&endpoint.drain_outbound())?;
-        send_mux_control_record(
-            transport,
-            nonce_ctr,
-            net,
-            sid,
-            reply_recv_slot,
-            reply_send_slot,
-            MUX_OP_DATA_BATCH,
-            &data_payload,
-        )?;
-        let (data_echo_opcode, data_echo_payload) = recv_mux_control_record(
-            transport,
-            nonce_ctr,
-            net,
-            sid,
-            reply_recv_slot,
-            reply_send_slot,
-        )?;
+        send_mux_control_record(transport, net, sock, MUX_OP_DATA_BATCH, &data_payload)?;
+        let (data_echo_opcode, data_echo_payload) = recv_mux_control_record(transport, net, sock)?;
         if data_echo_opcode != MUX_OP_DATA_ECHO_BATCH {
             return Err(());
         }
@@ -370,32 +331,15 @@ fn run_cross_vm_mux_ladder(
         let _ = nexus_abi::debug_println("SELFTEST: mux crossvm bulk ok");
         let _ = nexus_abi::debug_println("SELFTEST: mux crossvm backpressure ok");
 
-        send_mux_control_record(
-            transport,
-            nonce_ctr,
-            net,
-            sid,
-            reply_recv_slot,
-            reply_send_slot,
-            MUX_OP_FINAL_SYNC,
-            &[],
-        )?;
-        let (final_opcode, _) = recv_mux_control_record(
-            transport,
-            nonce_ctr,
-            net,
-            sid,
-            reply_recv_slot,
-            reply_send_slot,
-        )?;
+        send_mux_control_record(transport, net, sock, MUX_OP_FINAL_SYNC, &[])?;
+        let (final_opcode, _) = recv_mux_control_record(transport, net, sock)?;
         if final_opcode != MUX_OP_FINAL_ACK {
             return Err(());
         }
         return Ok(());
     }
 
-    let (open_opcode, open_payload) =
-        recv_mux_control_record(transport, nonce_ctr, net, sid, reply_recv_slot, reply_send_slot)?;
+    let (open_opcode, open_payload) = recv_mux_control_record(transport, net, sock)?;
     if open_opcode != MUX_OP_OPEN_BATCH {
         return Err(());
     }
@@ -416,20 +360,10 @@ fn run_cross_vm_mux_ladder(
         return Err(());
     }
     let open_ack_payload = encode_mux_wire_batch(&endpoint.drain_outbound())?;
-    send_mux_control_record(
-        transport,
-        nonce_ctr,
-        net,
-        sid,
-        reply_recv_slot,
-        reply_send_slot,
-        MUX_OP_OPEN_ACK_BATCH,
-        &open_ack_payload,
-    )?;
+    send_mux_control_record(transport, net, sock, MUX_OP_OPEN_ACK_BATCH, &open_ack_payload)?;
     let _ = nexus_abi::debug_println("dsoftbus:mux crossvm session up");
 
-    let (data_opcode, data_payload) =
-        recv_mux_control_record(transport, nonce_ctr, net, sid, reply_recv_slot, reply_send_slot)?;
+    let (data_opcode, data_payload) = recv_mux_control_record(transport, net, sock)?;
     if data_opcode != MUX_OP_DATA_BATCH {
         return Err(());
     }
@@ -453,16 +387,7 @@ fn run_cross_vm_mux_ladder(
         return Err(());
     }
     let data_echo_payload = encode_mux_wire_batch(&endpoint.drain_outbound())?;
-    send_mux_control_record(
-        transport,
-        nonce_ctr,
-        net,
-        sid,
-        reply_recv_slot,
-        reply_send_slot,
-        MUX_OP_DATA_ECHO_BATCH,
-        &data_echo_payload,
-    )?;
+    send_mux_control_record(transport, net, sock, MUX_OP_DATA_ECHO_BATCH, &data_echo_payload)?;
     let _ = nexus_abi::debug_println("dsoftbus:mux crossvm data ok");
 
     if !mux_priority_backpressure_local_ok(control_id, bulk_id, control_priority, bulk_priority) {
@@ -472,25 +397,195 @@ fn run_cross_vm_mux_ladder(
     let _ = nexus_abi::debug_println("SELFTEST: mux crossvm bulk ok");
     let _ = nexus_abi::debug_println("SELFTEST: mux crossvm backpressure ok");
 
-    let (final_opcode, _) =
-        recv_mux_control_record(transport, nonce_ctr, net, sid, reply_recv_slot, reply_send_slot)?;
+    let (final_opcode, _) = recv_mux_control_record(transport, net, sock)?;
     if final_opcode != MUX_OP_FINAL_SYNC {
         return Err(());
     }
-    send_mux_control_record(
-        transport,
-        nonce_ctr,
-        net,
-        sid,
-        reply_recv_slot,
-        reply_send_slot,
-        MUX_OP_FINAL_ACK,
-        &[],
-    )
+    send_mux_control_record(transport, net, sock, MUX_OP_FINAL_ACK, &[])
+}
+
+/// Diagnostic lines printed once per boot (one bit each).
+#[derive(Default)]
+struct Once(u64);
+
+impl Once {
+    fn line(&mut self, bit: u32, text: &str) {
+        if self.0 & (1u64 << bit) == 0 {
+            self.0 |= 1u64 << bit;
+            let _ = nexus_abi::debug_println(text);
+        }
+    }
+
+    fn trace(&mut self, bit: u32, text: &str) {
+        if self.0 & (1u64 << bit) == 0 {
+            self.0 |= 1u64 << bit;
+            let _ = nexus_abi::trace_line(text);
+        }
+    }
+}
+
+const ONCE_DIAL_FALLBACK: u32 = 0;
+const ONCE_DIAL_TARGET: u32 = 1;
+const ONCE_DIAL_START: u32 = 2;
+const ONCE_DIAL_CONNECTED: u32 = 3;
+const ONCE_ACCEPT_WAIT: u32 = 4;
+const ONCE_ACCEPT_PENDING: u32 = 5;
+const ONCE_ACCEPT_CONNECTED: u32 = 6;
+const ONCE_RECV_FAIL: u32 = 7;
+const ONCE_HS_INIT_W1: u32 = 8;
+const ONCE_HS_INIT_R2: u32 = 9;
+const ONCE_HS_RESP_R1: u32 = 10;
+const ONCE_HS_RESP_W2: u32 = 11;
+const ONCE_ANNOUNCED: u32 = 12;
+/// Dial statuses: one bit each from here.
+const ONCE_DIAL_STATUS: u32 = 16;
+
+/// The once-line of a failed dial's status.
+fn dial_status_line(st: u8) -> (u32, &'static str) {
+    match st {
+        status::IO => (0, "dbg:dsoftbusd: dial status io"),
+        DIAL_TRANSPORT => (1, "dbg:dsoftbusd: dial status rpc_err"),
+        DIAL_PROTOCOL => (2, "dbg:dsoftbusd: dial status parse_err"),
+        status::NOT_FOUND => (3, "dbg:dsoftbusd: dial status not_found"),
+        status::MALFORMED => (4, "dbg:dsoftbusd: dial status malformed"),
+        status::TIMED_OUT => (5, "dbg:dsoftbusd: dial status timed_out"),
+        _ => (6, "dbg:dsoftbusd: dial status other"),
+    }
+}
+
+fn attempt_line(n: u32, at_1: &str, at_512: &str, at_4096: &str) {
+    let line = match n {
+        1 => at_1,
+        512 => at_512,
+        4096 => at_4096,
+        _ => return,
+    };
+    let _ = nexus_abi::debug_println(line);
+}
+
+/// This node's announce to the multicast group and to the peer's declared address. The socket
+/// contract has no group join, so a node receives the unicast copy; the multicast copy is sent
+/// as before (RFC-0105 §2, Findings of TASK-0370 P1).
+fn send_announce(net: &Session, udp: &mut Udp, bytes: &[u8], peer_ip: [u8; 4], once: &mut Once) {
+    let _ = udp_send_to(net, udp, MCAST_IP, DISC_PORT, bytes);
+    let _ = udp_send_to(net, udp, peer_ip, DISC_PORT, bytes);
+    once.trace(ONCE_ANNOUNCED, "dsoftbusd: discovery announce sent");
+}
+
+/// Takes every announce the discovery socket holds (its stale `READABLE` edges dropped first);
+/// `true` when one came from `peer_device_id`.
+fn drain_discovery(
+    net: &mut Session,
+    udp: &mut Udp,
+    peers: &mut PeerLru,
+    peer_ips: &mut Vec<(String, [u8; 4])>,
+    peer_device_id: &str,
+    once: &mut Once,
+) -> bool {
+    forget_readable(net, udp);
+    let mut frame = [0u8; 256];
+    let mut from_peer = false;
+    loop {
+        let (from_ip, n) = match udp_try_recv(net, udp, &mut frame) {
+            Ok(Some((from_ip, _port, n))) => (from_ip, n),
+            Ok(None) => return from_peer,
+            Err(()) => {
+                once.line(ONCE_RECV_FAIL, "dsoftbusd: discovery recv FAIL");
+                return from_peer;
+            }
+        };
+        match decode_announce_v1(&frame[..n]) {
+            Ok(pkt) => {
+                let is_peer = pkt.device_id == peer_device_id;
+                let entry =
+                    PeerEntry::new(pkt.device_id.clone(), pkt.port, pkt.noise_static, pkt.services);
+                peers.insert(entry);
+                set_peer_ip(peer_ips, &pkt.device_id, from_ip);
+                if is_peer {
+                    from_peer = true;
+                    if peers.peek(peer_device_id).is_some()
+                        && get_peer_ip(peer_ips, peer_device_id).is_some()
+                    {
+                        let _ = nexus_abi::debug_println("dsoftbusd: discovery peer learned");
+                    }
+                }
+            }
+            Err(_) => {
+                let _ = nexus_abi::debug_println("dsoftbusd: announce ignored (malformed)");
+            }
+        }
+    }
+}
+
+/// ONE park of the setup loop: a discovery datagram, the dial's outcome, a connection on the
+/// listener, the re-announce deadline, or the session's end (`Err`). Every other event stays
+/// queued.
+fn park_setup(
+    net: &mut Session,
+    again: &mut Reannounce,
+    udp: u32,
+    lid: u32,
+    dial: Option<u32>,
+) -> Result<(), ()> {
+    let woke = again.wait(net, |e| {
+        rules::ends(udp, UDP_ENDS, e)
+            || rules::ends(lid, ACCEPT_ENDS, e)
+            || dial.is_some_and(|d| rules::ends(d, DIAL_ENDS, e))
+    });
+    match woke {
+        Ok(Woke::Event(e)) if rules::session_closed(&e) => Err(()),
+        Ok(_) => Ok(()),
+        Err(_) => Err(()),
+    }
+}
+
+/// The dial target: the peer's discovered address and port, else the declared os2vm pair.
+fn dial_target(
+    peers: &PeerLru,
+    peer_ips: &[(String, [u8; 4])],
+    peer_device_id: &str,
+    fallback: ([u8; 4], u16),
+    once: &mut Once,
+) -> ([u8; 4], u16) {
+    let (mut ip, mut port) = fallback;
+    let mut used_discovery_mapping = false;
+    if let Some(peer) = peers.peek(peer_device_id) {
+        port = peer.port;
+        if let Some(mapped_ip) = get_peer_ip(peer_ips, peer_device_id) {
+            ip = mapped_ip;
+            used_discovery_mapping = true;
+        }
+    }
+    if !used_discovery_mapping {
+        once.line(ONCE_DIAL_FALLBACK, "dbg:dsoftbusd: dial fallback no-discovery");
+    }
+    if once.0 & (1u64 << ONCE_DIAL_TARGET) == 0 {
+        once.0 |= 1u64 << ONCE_DIAL_TARGET;
+        let _ = nexus_abi::debug_println(if used_discovery_mapping {
+            "dbg:dsoftbusd: dial target mode discovery"
+        } else {
+            "dbg:dsoftbusd: dial target mode fallback"
+        });
+        let _ = nexus_abi::debug_println(if ip == OS2VM_NODE_A_IP {
+            "dbg:dsoftbusd: dial target ip 10.42.0.10"
+        } else if ip == OS2VM_NODE_B_IP {
+            "dbg:dsoftbusd: dial target ip 10.42.0.11"
+        } else if ip == QEMU_USERNET_FALLBACK_IP {
+            "dbg:dsoftbusd: dial target ip 10.0.2.15"
+        } else {
+            "dbg:dsoftbusd: dial target ip other"
+        });
+        let _ = nexus_abi::debug_println(match port {
+            34_567 => "dbg:dsoftbusd: dial target port 34567",
+            34_568 => "dbg:dsoftbusd: dial target port 34568",
+            _ => "dbg:dsoftbusd: dial target port other",
+        });
+    }
+    (ip, port)
 }
 
 pub(crate) fn run_cross_vm_main(
-    net: &KernelClient,
+    net: &mut Session,
     local_ip: [u8; 4],
 ) -> core::result::Result<(), ()> {
     let (device_id, listen_port, peer_ip, peer_port, peer_device_id, key_tag_self, key_tag_peer) =
@@ -500,402 +595,132 @@ pub(crate) fn run_cross_vm_main(
             ("node-b", 34_568u16, OS2VM_NODE_A_IP, 34_567u16, "node-a", 0xD1u8, 0xD0u8)
         };
 
-    let mut nonce_ctr: u64 = 1;
-
-    let udp_id = {
-        let mut out: Option<UdpSocketId> = None;
-        for _ in 0..50_000 {
-            if let Ok(id) = udp_bind(
-                &mut nonce_ctr,
-                net,
-                local_ip,
-                DISC_PORT,
-                DSOFT_REPLY_RECV_SLOT,
-                DSOFT_REPLY_SEND_SLOT,
-            ) {
-                out = Some(id);
-                break;
-            }
-            let _ = yield_();
-        }
-        out.ok_or(())?
-    };
+    // One `UDP_BIND` (v1 retried `WOULD_BLOCK` 50 000 times with a yield each).
+    let mut udp = udp_bind(net, local_ip, DISC_PORT)?;
     let _ = nexus_abi::trace_line("dsoftbusd: discovery cross-vm up");
 
     let mut peers = PeerLru::with_default_capacity();
     let mut peer_ips: Vec<(String, [u8; 4])> = Vec::new();
 
-    let lid = tcp_listen(
-        &mut nonce_ctr,
-        net,
-        local_ip,
-        listen_port,
-        DSOFT_REPLY_RECV_SLOT,
-        DSOFT_REPLY_SEND_SLOT,
-    )?;
+    // The listener stands before the first announce: a peer that hears us may dial at once.
+    let lid = tcp_listen(net, local_ip, listen_port)?;
+
+    let ann = AnnounceV1 {
+        device_id: String::from(device_id),
+        port: listen_port,
+        // SECURITY: bring-up test keys, NOT production custody
+        noise_static: nexus_noise_xk::StaticKeypair::from_secret(derive_test_secret(
+            key_tag_self,
+            listen_port,
+        ))
+        .public,
+        services: alloc::vec!["samgrd".into(), "bundlemgrd".into()],
+    };
+    let announce = encode_announce_v1(&ann).map_err(|_| ())?;
 
     let is_initiator = device_id == "node-a";
-    let mut fsm: SessionFsm<SessionId> = SessionFsm::new();
+    let mut fsm: SessionFsm<u32> = SessionFsm::new();
     fsm.set_listening();
-    let mut announced_once = false;
-    let mut announce_send_failed = false;
-    let mut udp_recv_failed = false;
-    let mut dial_logged = false;
-    let mut accept_logged = false;
+    let mut once = Once::default();
     let mut dial_attempts: u32 = 0;
     let mut accept_attempts: u32 = 0;
-    let mut dial_fallback_logged = false;
-    let mut dial_status_would_block_logged = false;
-    let mut dial_status_io_logged = false;
-    let mut dial_status_rpc_err_logged = false;
-    let mut dial_status_parse_err_logged = false;
-    let mut dial_status_not_found_logged = false;
-    let mut dial_status_malformed_logged = false;
-    let mut dial_status_timed_out_logged = false;
-    let mut dial_status_other_logged = false;
-    let mut dial_target_mode_logged = false;
-    let mut dial_target_ip_logged = false;
-    let mut dial_target_port_logged = false;
-    let mut accept_pending_logged = false;
-    let mut dial_connected_logged = false;
-    let mut accept_connected_logged = false;
-    let mut hs_init_write_msg1_fail_logged = false;
-    let mut hs_init_read_msg2_fail_logged = false;
-    let mut hs_resp_read_msg1_fail_logged = false;
-    let mut hs_resp_write_msg2_fail_logged = false;
     let session_setup_start_ns = nexus_abi::nsec().ok().unwrap_or(0);
     let mut session_fail_counted = false;
+    let mut again = Reannounce::new(net);
 
-    let mut transport = 'session_setup: loop {
-        loop {
-            let now = (nexus_abi::nsec().unwrap_or(0) / 1_000_000) as u64;
-            if should_send_announce(announced_once, now) {
-                let ann = AnnounceV1 {
-                    device_id: String::from(device_id),
-                    port: listen_port,
-                    // SECURITY: bring-up test keys, NOT production custody
-                    noise_static: nexus_noise_xk::StaticKeypair::from_secret(derive_test_secret(
-                        key_tag_self,
-                        listen_port,
-                    ))
-                    .public,
-                    services: alloc::vec!["samgrd".into(), "bundlemgrd".into()],
-                };
-                if let Ok(bytes) = encode_announce_v1(&ann) {
-                    let ok1 = udp_send_to(
-                        &mut nonce_ctr,
-                        net,
-                        udp_id,
-                        MCAST_IP,
-                        DISC_PORT,
-                        &bytes,
-                        DSOFT_REPLY_RECV_SLOT,
-                        DSOFT_REPLY_SEND_SLOT,
-                    )
-                    .is_ok();
-                    let ok2 = udp_send_to(
-                        &mut nonce_ctr,
-                        net,
-                        udp_id,
-                        peer_ip,
-                        DISC_PORT,
-                        &bytes,
-                        DSOFT_REPLY_RECV_SLOT,
-                        DSOFT_REPLY_SEND_SLOT,
-                    )
-                    .is_ok();
-                    if !(ok1 && ok2) && !announce_send_failed {
-                        announce_send_failed = true;
-                    }
-                    if !announced_once {
-                        let _ = nexus_abi::trace_line("dsoftbusd: discovery announce sent");
-                        announced_once = true;
-                    }
-                }
-            }
-
-            let peer_known = peers.peek(peer_device_id).is_some()
-                && get_peer_ip(&peer_ips, peer_device_id).is_some();
-            let should_poll_discovery = should_poll_discovery(peer_known, now);
-            if should_poll_discovery {
-                let nonce = next_nonce(&mut nonce_ctr);
-                let mut r = [0u8; 18];
-                r[0] = MAGIC0;
-                r[1] = MAGIC1;
-                r[2] = VERSION;
-                r[3] = OP_UDP_RECV_FROM;
-                r[4..8].copy_from_slice(&udp_id.as_raw().to_le_bytes());
-                r[8..10].copy_from_slice(&(256u16).to_le_bytes());
-                r[10..18].copy_from_slice(&nonce.to_le_bytes());
-                if let Ok(rsp) = rpc_nonce(
-                    net,
-                    &r,
-                    OP_UDP_RECV_FROM | 0x80,
-                    nonce,
-                    DSOFT_REPLY_RECV_SLOT,
-                    DSOFT_REPLY_SEND_SLOT,
-                ) {
-                    if rsp[0] == MAGIC0
-                        && rsp[1] == MAGIC1
-                        && rsp[2] == VERSION
-                        && rsp[3] == (OP_UDP_RECV_FROM | 0x80)
-                    {
-                        if rsp[4] == STATUS_OK {
-                            let n = u16::from_le_bytes([rsp[5], rsp[6]]) as usize;
-                            let from_ip = [rsp[7], rsp[8], rsp[9], rsp[10]];
-                            let base = 13;
-                            if n <= 256 && base + n <= rsp.len() {
-                                let payload = &rsp[base..base + n];
-                                match decode_announce_v1(payload) {
-                                    Ok(pkt) => {
-                                        let entry = PeerEntry::new(
-                                            pkt.device_id.clone(),
-                                            pkt.port,
-                                            pkt.noise_static,
-                                            pkt.services,
-                                        );
-                                        peers.insert(entry);
-                                        set_peer_ip(&mut peer_ips, &pkt.device_id, from_ip);
-                                        if peers.peek(peer_device_id).is_some()
-                                            && get_peer_ip(&peer_ips, peer_device_id).is_some()
-                                        {
-                                            let _ = nexus_abi::debug_println(
-                                                "dsoftbusd: discovery peer learned",
-                                            );
-                                        }
-                                    }
-                                    Err(_) => {
-                                        let _ = nexus_abi::debug_println(
-                                            "dsoftbusd: announce ignored (malformed)",
-                                        );
-                                    }
-                                }
-                            }
-                        } else if rsp[4] == STATUS_IO && !udp_recv_failed {
-                            let _ = nexus_abi::debug_println("dsoftbusd: discovery recv FAIL");
-                            udp_recv_failed = true;
-                        }
-                    }
-                }
-            }
-
-            if fsm.sid().is_none() {
-                if is_initiator {
-                    fsm.set_dialing();
-                    let mut ip = peer_ip;
-                    let mut port = peer_port;
-                    let mut used_discovery_mapping = false;
-                    if let Some(peer) = peers.peek(peer_device_id) {
-                        port = peer.port;
-                        if let Some(mapped_ip) = get_peer_ip(&peer_ips, peer_device_id) {
-                            ip = mapped_ip;
-                            used_discovery_mapping = true;
-                        }
-                    }
-                    if !used_discovery_mapping && !dial_fallback_logged {
-                        dial_fallback_logged = true;
-                        let _ =
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial fallback no-discovery");
-                    }
-                    if !dial_target_mode_logged {
-                        dial_target_mode_logged = true;
-                        // #region agent log
-                        let _ = if used_discovery_mapping {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target mode discovery")
-                        } else {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target mode fallback")
-                        };
-                        // #endregion
-                    }
-                    if !dial_target_ip_logged {
-                        dial_target_ip_logged = true;
-                        // #region agent log
-                        let _ = if ip == OS2VM_NODE_A_IP {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target ip 10.42.0.10")
-                        } else if ip == OS2VM_NODE_B_IP {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target ip 10.42.0.11")
-                        } else if ip == QEMU_USERNET_FALLBACK_IP {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target ip 10.0.2.15")
-                        } else {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target ip other")
-                        };
-                        // #endregion
-                    }
-                    if !dial_target_port_logged {
-                        dial_target_port_logged = true;
-                        // #region agent log
-                        let _ = if port == 34_567 {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target port 34567")
-                        } else if port == 34_568 {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target port 34568")
-                        } else {
-                            nexus_abi::debug_println("dbg:dsoftbusd: dial target port other")
-                        };
-                        // #endregion
-                    }
-                    if !dial_logged {
-                        let _ = nexus_abi::trace_line("dsoftbusd: cross-vm dial start");
-                        dial_logged = true;
-                    }
-                    dial_attempts = dial_attempts.wrapping_add(1);
-                    if dial_attempts == 1 {
-                        // #region agent log
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: dial attempts 1");
-                        // #endregion
-                    } else if dial_attempts == 512 {
-                        // #region agent log
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: dial attempts 512");
-                        // #endregion
-                    } else if dial_attempts == 4096 {
-                        // #region agent log
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: dial attempts 4096");
-                        // #endregion
-                    }
-                    let mut netio = CrossVmTransport::new(
-                        &mut nonce_ctr,
-                        net,
-                        DSOFT_REPLY_RECV_SLOT,
-                        DSOFT_REPLY_SEND_SLOT,
-                    );
-                    match netio.connect(ip, port) {
-                        Ok(s) => {
-                            if !dial_connected_logged {
-                                dial_connected_logged = true;
-                                // #region agent log
-                                let _ = nexus_abi::debug_println("dbg:dsoftbusd: dial connected");
-                                // #endregion
-                            }
-                            fsm.set_connected(s);
-                        }
-                        Err(status) => {
-                            match status {
-                                STATUS_WOULD_BLOCK => {
-                                    if !dial_status_would_block_logged {
-                                        dial_status_would_block_logged = true;
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status would_block",
-                                        );
-                                    }
-                                }
-                                STATUS_IO => {
-                                    if !dial_status_io_logged {
-                                        dial_status_io_logged = true;
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status io",
-                                        );
-                                    }
-                                }
-                                0xfd => {
-                                    if !dial_status_rpc_err_logged {
-                                        dial_status_rpc_err_logged = true;
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status rpc_err",
-                                        );
-                                    }
-                                }
-                                0xfe => {
-                                    if !dial_status_parse_err_logged {
-                                        dial_status_parse_err_logged = true;
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status parse_err",
-                                        );
-                                    }
-                                }
-                                STATUS_NOT_FOUND => {
-                                    if !dial_status_not_found_logged {
-                                        dial_status_not_found_logged = true;
-                                        // #region agent log
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status not_found",
-                                        );
-                                        // #endregion
-                                    }
-                                }
-                                STATUS_MALFORMED => {
-                                    if !dial_status_malformed_logged {
-                                        dial_status_malformed_logged = true;
-                                        // #region agent log
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status malformed",
-                                        );
-                                        // #endregion
-                                    }
-                                }
-                                STATUS_TIMED_OUT => {
-                                    if !dial_status_timed_out_logged {
-                                        dial_status_timed_out_logged = true;
-                                        // #region agent log
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status timed_out",
-                                        );
-                                        // #endregion
-                                    }
-                                }
-                                _ => {
-                                    if !dial_status_other_logged {
-                                        dial_status_other_logged = true;
-                                        // #region agent log
-                                        let _ = nexus_abi::debug_println(
-                                            "dbg:dsoftbusd: dial status other",
-                                        );
-                                        // #endregion
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    fsm.set_accepting();
-                    if !accept_logged {
-                        let _ = nexus_abi::trace_line("dsoftbusd: cross-vm accept wait");
-                        accept_logged = true;
-                    }
-                    accept_attempts = accept_attempts.wrapping_add(1);
-                    if accept_attempts == 1 {
-                        // #region agent log
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: accept attempts 1");
-                        // #endregion
-                    } else if accept_attempts == 512 {
-                        // #region agent log
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: accept attempts 512");
-                        // #endregion
-                    } else if accept_attempts == 4096 {
-                        // #region agent log
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: accept attempts 4096");
-                        // #endregion
-                    }
-                    let mut netio = CrossVmTransport::new(
-                        &mut nonce_ctr,
-                        net,
-                        DSOFT_REPLY_RECV_SLOT,
-                        DSOFT_REPLY_SEND_SLOT,
-                    );
-                    match netio.accept(lid) {
-                        Ok(s) => {
-                            if !accept_connected_logged {
-                                accept_connected_logged = true;
-                                // #region agent log
-                                let _ = nexus_abi::debug_println("dbg:dsoftbusd: accept connected");
-                                // #endregion
-                            }
-                            fsm.set_connected(s);
-                        }
-                        Err(()) => {
-                            if !accept_pending_logged {
-                                accept_pending_logged = true;
-                                let _ = nexus_abi::debug_println("dbg:dsoftbusd: accept pending");
-                            }
-                        }
-                    }
-                }
-            }
-
-            if fsm.sid().is_some() {
-                break;
-            }
-            let _ = yield_();
+    let (mut transport, mut sock) = 'session_setup: loop {
+        if should_send_announce(is_initiator, AnnounceCause::SetupStart) {
+            send_announce(net, &mut udp, &announce, peer_ip, &mut once);
+            again.sent();
         }
-        let session_id = fsm.sid().ok_or(())?;
+        let mut dialing: Option<Tcp> = None;
+        let mut round_start = true;
+        let sock = loop {
+            let peer_announced = drain_discovery(
+                net,
+                &mut udp,
+                &mut peers,
+                &mut peer_ips,
+                peer_device_id,
+                &mut once,
+            );
+            if peer_announced && should_send_announce(is_initiator, AnnounceCause::PeerAnnounced) {
+                send_announce(net, &mut udp, &announce, peer_ip, &mut once);
+                again.sent();
+            }
+            if is_initiator {
+                if should_dial(is_initiator, dialing.is_some(), round_start, peer_announced) {
+                    fsm.set_dialing();
+                    let (ip, port) = dial_target(
+                        &peers,
+                        &peer_ips,
+                        peer_device_id,
+                        (peer_ip, peer_port),
+                        &mut once,
+                    );
+                    once.trace(ONCE_DIAL_START, "dsoftbusd: cross-vm dial start");
+                    dial_attempts = dial_attempts.wrapping_add(1);
+                    attempt_line(
+                        dial_attempts,
+                        "dbg:dsoftbusd: dial attempts 1",
+                        "dbg:dsoftbusd: dial attempts 512",
+                        "dbg:dsoftbusd: dial attempts 4096",
+                    );
+                    match dial(net, ip, port) {
+                        Ok(s) => dialing = Some(s),
+                        Err(st) => {
+                            let (bit, line) = dial_status_line(st);
+                            once.line(ONCE_DIAL_STATUS + bit, line);
+                        }
+                    }
+                }
+                round_start = false;
+                if let Some(s) = dialing.take() {
+                    match dial_state(net, &s) {
+                        Dial::Connected => {
+                            once.line(ONCE_DIAL_CONNECTED, "dbg:dsoftbusd: dial connected");
+                            break s;
+                        }
+                        Dial::Failed(st) => {
+                            let (bit, line) = dial_status_line(st);
+                            once.line(ONCE_DIAL_STATUS + bit, line);
+                            close(net, s);
+                            if should_send_announce(is_initiator, AnnounceCause::DialFailed) {
+                                send_announce(net, &mut udp, &announce, peer_ip, &mut once);
+                                again.sent();
+                            }
+                        }
+                        Dial::Pending => dialing = Some(s),
+                    }
+                }
+            } else {
+                fsm.set_accepting();
+                once.trace(ONCE_ACCEPT_WAIT, "dsoftbusd: cross-vm accept wait");
+                accept_attempts = accept_attempts.wrapping_add(1);
+                attempt_line(
+                    accept_attempts,
+                    "dbg:dsoftbusd: accept attempts 1",
+                    "dbg:dsoftbusd: accept attempts 512",
+                    "dbg:dsoftbusd: accept attempts 4096",
+                );
+                if let Some(s) = try_accept(net, &lid)? {
+                    once.line(ONCE_ACCEPT_CONNECTED, "dbg:dsoftbusd: accept connected");
+                    break s;
+                }
+                once.line(ONCE_ACCEPT_PENDING, "dbg:dsoftbusd: accept pending");
+            }
+            let dial_sock = dialing.as_ref().map(|s| s.handle());
+            park_setup(net, &mut again, udp.handle(), lid.handle(), dial_sock)?;
+            // The re-announce deadline fired (TASK-0370 P1): a lost announce is sent again.
+            if again.take_owed() {
+                send_announce(net, &mut udp, &announce, peer_ip, &mut once);
+                again.sent();
+            }
+        };
+        // Connected: no re-announce owed (a retried round arms it again with its announce).
+        again.stop();
+        fsm.set_connected(sock.handle());
+        let mut sock = sock;
         fsm.set_handshaking();
 
         use nexus_noise_xk::{
@@ -918,32 +743,14 @@ pub(crate) fn run_cross_vm_main(
                 let mut initiator = XkInitiator::new(self_static, peer_expected_pub, self_eph_seed);
                 let mut msg1 = [0u8; MSG1_LEN];
                 initiator.write_msg1(&mut msg1);
-                let mut netio = CrossVmTransport::new(
-                    &mut nonce_ctr,
-                    net,
-                    DSOFT_REPLY_RECV_SLOT,
-                    DSOFT_REPLY_SEND_SLOT,
-                );
-                if netio.write_all(session_id, &msg1).is_err() {
-                    if !hs_init_write_msg1_fail_logged {
-                        hs_init_write_msg1_fail_logged = true;
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: hs init write msg1 fail");
-                    }
+                if stream_write_all(net, &mut sock, &msg1).is_err() {
+                    once.line(ONCE_HS_INIT_W1, "dbg:dsoftbusd: hs init write msg1 fail");
                     return Err(());
                 }
 
                 let mut msg2 = [0u8; MSG2_LEN];
-                let mut netio = CrossVmTransport::new(
-                    &mut nonce_ctr,
-                    net,
-                    DSOFT_REPLY_RECV_SLOT,
-                    DSOFT_REPLY_SEND_SLOT,
-                );
-                if netio.read_exact(session_id, &mut msg2).is_err() {
-                    if !hs_init_read_msg2_fail_logged {
-                        hs_init_read_msg2_fail_logged = true;
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: hs init read msg2 fail");
-                    }
+                if stream_read_exact(net, &mut sock, &mut msg2).is_err() {
+                    once.line(ONCE_HS_INIT_R2, "dbg:dsoftbusd: hs init read msg2 fail");
                     return Err(());
                 }
 
@@ -952,57 +759,27 @@ pub(crate) fn run_cross_vm_main(
                     Ok(k) => k,
                     Err(_) => return Err(()),
                 };
-                let mut netio = CrossVmTransport::new(
-                    &mut nonce_ctr,
-                    net,
-                    DSOFT_REPLY_RECV_SLOT,
-                    DSOFT_REPLY_SEND_SLOT,
-                );
-                if netio.write_all(session_id, &msg3).is_err() {
+                if stream_write_all(net, &mut sock, &msg3).is_err() {
                     return Err(());
                 }
                 Transport::new(keys)
             } else {
                 let mut responder = XkResponder::new(self_static, peer_expected_pub, self_eph_seed);
                 let mut msg1 = [0u8; MSG1_LEN];
-                let mut netio = CrossVmTransport::new(
-                    &mut nonce_ctr,
-                    net,
-                    DSOFT_REPLY_RECV_SLOT,
-                    DSOFT_REPLY_SEND_SLOT,
-                );
-                if netio.read_exact(session_id, &mut msg1).is_err() {
-                    if !hs_resp_read_msg1_fail_logged {
-                        hs_resp_read_msg1_fail_logged = true;
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: hs resp read msg1 fail");
-                    }
+                if stream_read_exact(net, &mut sock, &mut msg1).is_err() {
+                    once.line(ONCE_HS_RESP_R1, "dbg:dsoftbusd: hs resp read msg1 fail");
                     return Err(());
                 }
                 let mut msg2 = [0u8; MSG2_LEN];
                 if responder.read_msg1_write_msg2(&msg1, &mut msg2).is_err() {
                     return Err(());
                 }
-                let mut netio = CrossVmTransport::new(
-                    &mut nonce_ctr,
-                    net,
-                    DSOFT_REPLY_RECV_SLOT,
-                    DSOFT_REPLY_SEND_SLOT,
-                );
-                if netio.write_all(session_id, &msg2).is_err() {
-                    if !hs_resp_write_msg2_fail_logged {
-                        hs_resp_write_msg2_fail_logged = true;
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: hs resp write msg2 fail");
-                    }
+                if stream_write_all(net, &mut sock, &msg2).is_err() {
+                    once.line(ONCE_HS_RESP_W2, "dbg:dsoftbusd: hs resp write msg2 fail");
                     return Err(());
                 }
                 let mut msg3 = [0u8; MSG3_LEN];
-                let mut netio = CrossVmTransport::new(
-                    &mut nonce_ctr,
-                    net,
-                    DSOFT_REPLY_RECV_SLOT,
-                    DSOFT_REPLY_SEND_SLOT,
-                );
-                if netio.read_exact(session_id, &mut msg3).is_err() {
+                if stream_read_exact(net, &mut sock, &mut msg3).is_err() {
                     return Err(());
                 }
                 let keys = match responder.read_msg3_finish(&msg3) {
@@ -1024,7 +801,7 @@ pub(crate) fn run_cross_vm_main(
                     "dsoftbusd.handshake.duration_ns",
                     now.saturating_sub(session_setup_start_ns),
                 );
-                break 'session_setup transport;
+                break 'session_setup (transport, sock);
             }
             Err(()) => {
                 if !session_fail_counted {
@@ -1034,19 +811,13 @@ pub(crate) fn run_cross_vm_main(
                     );
                 }
                 let action = on_handshake_failure(&mut fsm);
-                if let Some(old_sid) = action.close_sid {
-                    let mut netio = CrossVmTransport::new(
-                        &mut nonce_ctr,
-                        net,
-                        DSOFT_REPLY_RECV_SLOT,
-                        DSOFT_REPLY_SEND_SLOT,
-                    );
-                    let _ = netio.close(old_sid);
+                if action.close_sid.is_some() {
+                    close(net, sock);
                     let _ = nexus_abi::debug_println("dbg:dsoftbusd: hs sid close");
                 }
                 if action.retry {
+                    // The next round re-announces and re-dials: the peer's events pace it.
                     let _ = nexus_abi::debug_println("dbg:dsoftbusd: hs retry");
-                    let _ = yield_();
                     continue 'session_setup;
                 }
                 return Err(());
@@ -1054,7 +825,10 @@ pub(crate) fn run_cross_vm_main(
         }
     };
     let _ = nexus_abi::debug_println("dbg:dsoftbusd: hs transport ready");
-    let sid = fsm.sid().ok_or(())?;
+    // The FSM names the stream the gateway loops serve.
+    if fsm.sid() != Some(sock.handle()) {
+        return Err(());
+    }
 
     let mut sess_buf = [0u8; 64];
     let mut pos = 0usize;
@@ -1069,17 +843,7 @@ pub(crate) fn run_cross_vm_main(
         let _ = nexus_abi::debug_println(s);
     }
 
-    if run_cross_vm_mux_ladder(
-        is_initiator,
-        &mut transport,
-        &mut nonce_ctr,
-        net,
-        sid,
-        DSOFT_REPLY_RECV_SLOT,
-        DSOFT_REPLY_SEND_SLOT,
-    )
-    .is_err()
-    {
+    if run_cross_vm_mux_ladder(is_initiator, &mut transport, net, &mut sock).is_err() {
         let _ = nexus_abi::debug_println("dsoftbus:mux crossvm fail");
         return Err(());
     }
@@ -1087,20 +851,10 @@ pub(crate) fn run_cross_vm_main(
     if !is_initiator {
         return crate::os::gateway::remote_proxy::run_remote_proxy_loop(
             &mut transport,
-            &mut nonce_ctr,
             net,
-            sid,
-            DSOFT_REPLY_RECV_SLOT,
-            DSOFT_REPLY_SEND_SLOT,
+            &mut sock,
         );
     }
 
-    crate::os::gateway::local_ipc::run_local_ipc_loop(
-        &mut transport,
-        &mut nonce_ctr,
-        net,
-        sid,
-        DSOFT_REPLY_RECV_SLOT,
-        DSOFT_REPLY_SEND_SLOT,
-    )
+    crate::os::gateway::local_ipc::run_local_ipc_loop(&mut transport, net, &mut sock)
 }

@@ -414,6 +414,11 @@ impl Node {
 impl Drop for Node {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        // A facade accept parks on its listener's event (no deadline): closing the listener is
+        // the event that wakes it, so the thread sees the stop flag and the join returns.
+        if let AuthBackend::Facade(auth) = &self.authenticator {
+            auth.close();
+        }
         if let Some(h) = self.accept_thread.take() {
             let _ = h.join();
         }

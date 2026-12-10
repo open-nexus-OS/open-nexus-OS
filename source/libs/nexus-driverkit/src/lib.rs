@@ -56,9 +56,13 @@ mod dma;
 /// RFC-0101: the GPU's device-side vocabulary and the context's own address space.
 pub mod gpu;
 mod mmio;
+/// RFC-0105 §1: the network device ring — descriptors and buffer ownership per side.
+pub mod netring;
 mod qos;
 mod ring;
 mod shared;
+/// RFC-0125: the single-producer/single-consumer ring two processes share.
+pub mod shared_ring;
 
 pub use buffers::{BufferBudget, BufferError};
 pub use dma::{CacheOps, Direction, DmaBuffer, DmaError, DmaMemory, InFlight, Zicbom};

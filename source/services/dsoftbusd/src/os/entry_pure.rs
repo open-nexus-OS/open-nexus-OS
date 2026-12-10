@@ -1,7 +1,7 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Pure entry helpers extracted for host-testable logic checks — cross-VM IP detection, nonce generation, and peer-IP map rebuild/set helpers.
+//! CONTEXT: Pure entry helpers extracted for host-testable logic checks — cross-VM IP detection and peer-IP map rebuild/set helpers.
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Stable
@@ -16,13 +16,6 @@ pub(crate) const OS2VM_NODE_B_IP: [u8; 4] = [10, 42, 0, 11];
 #[inline]
 pub(crate) fn is_cross_vm_ip(local_ip: [u8; 4]) -> bool {
     local_ip[0] == 10 && local_ip[1] == 42 && local_ip[2] == 0
-}
-
-#[inline]
-pub(crate) fn next_nonce(n: &mut u64) -> u64 {
-    let out = *n;
-    *n = n.wrapping_add(1);
-    out
 }
 
 pub(crate) fn rebuild_peer_ips(

@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/core/smp, source/kernel/neuron/src/sync, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/baseline.rs]
 contracts: [RFC-0021, RFC-0118, RFC-0102, ADR-0052]
-verified: 2026-12-06
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -81,7 +81,7 @@ verdict is the one-hart lanes' and the board's
 (`source/kernel/neuron/src/sched/ready_stats.rs`); a wait above one millisecond is attributed to
 what the task's hart ran when the task became runnable — `late_idle` (the wake did not reach
 the hart in time), `late_lower` (a lower class it did not preempt), `late_peer` (placement).
-`KINIT: yield top` names the three tasks that called `yield` most (`sched/yield_stats.rs`). The
+`KINIT: yield top` names the three tasks that called `yield` most (`sched/task_tally.rs`); `KINIT: wake top (window_ms= total= pid=<pid>:<sid>:<n> ×3)` names the three tasks woken most in the window, from the same tally. The
 proof harness's observer prints the lines again in 10 s windows from
 `SELFTEST: input window open` on (telemetry op 6).
 

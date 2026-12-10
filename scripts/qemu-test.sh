@@ -423,14 +423,15 @@ agent_on_exit() {
   local code=$?
   local saw_init=false
   local dhcp_bound=false
-  local dhcp_fallback=false
+  local static_profile=false
   if [[ -f "$UART_LOG" ]]; then
     if grep -aFq "init: start" "$UART_LOG"; then saw_init=true; fi
     if grep -aFq "net: dhcp bound" "$UART_LOG"; then dhcp_bound=true; fi
-    if grep -aFq "net: dhcp unavailable (fallback static" "$UART_LOG"; then dhcp_fallback=true; fi
+    # RFC-0105 §2: no DHCP fallback by deadline — a declared static profile or DHCP.
+    if grep -aFq "net: static address" "$UART_LOG"; then static_profile=true; fi
   fi
   agent_debug_log "$RUN_ID" "A" "scripts/qemu-test.sh:exit" "qemu smoke exit summary" \
-    "{\"exit_code\":$code,\"saw_init_start\":$saw_init,\"dhcp_bound\":$dhcp_bound,\"dhcp_fallback\":$dhcp_fallback}"
+    "{\"exit_code\":$code,\"saw_init_start\":$saw_init,\"dhcp_bound\":$dhcp_bound,\"static_profile\":$static_profile}"
   # TASK-0325: what this lane actually cost, every run — the evidence the
   # declared envelope is derived from.
   lane_resource_snapshot "exit"
@@ -505,7 +506,9 @@ declare -A PHASE_START_MARKER=(
 declare -A PHASE_END_MARKER=(
   ["bring-up"]="execd: ready"
   ["input-startup"]="inputd: os service payload ready"
-  ["mmio"]="SELFTEST: cap query vmo ok"
+  # RFC-0105 §3 rule 2 (TASK-0375): the harness holds no device on QEMU either — its device
+  # probes say so (`skipped (no device granted)`), never a faked ok.
+  ["mmio"]="SELFTEST: cap query vmo skipped (no device granted)"
   ["routing"]="SELFTEST: ipc routing ok"
   ["ota"]="SELFTEST: ota rollback ok"
   ["policy"]="SELFTEST: policy malformed ok"
@@ -1026,9 +1029,12 @@ expected_sequence=(
   "timed: walltime anchored"
   "imed: ready"
   "netstackd: ready"
-  # TASK-0052 P3 (RFC-0092 Layer B): the inbound gateway is up once its
-  # init-wired slots (server, reply inbox, policyd, netstackd) answer.
+  # TASK-0052 P3 (RFC-0092 Layer B): the inbound gateway is up once its socket contract v2
+  # session is open (RFC-0105 §2) — its OPEN is the stack's first: `netstackd: facade up`.
+  "netstackd: facade up"
   "ingressd: ready"
+  # RFC-0105 §1 (TASK-0375): the NIC's driver process owns the device and attaches its ring.
+  "virtionetd: ready"
   "net: virtio-net up"
   "SELFTEST: net iface ok"
   "net: smoltcp iface up"
@@ -1101,8 +1107,6 @@ expected_sequence=(
   # replay path in-VM).
   "SELFTEST: statefs enc roundtrip ok"
   "SELFTEST: device key persist ok"
-  "SELFTEST: net tcp listen ok"
-  "netstackd: facade up"
   "SELFTEST: ipc routing samgrd ok"
   "SELFTEST: samgrd v1 register ok"
   "SELFTEST: samgrd v1 lookup ok"
@@ -1214,6 +1218,9 @@ expected_sequence=(
   # address is refused at the seam — inbound is default-deny.
   "!cap-deny: enforcer=netstackd class=net.bind port=40000 addr=any subject=0x52c6c4a34ffb3f69"
   "SELFTEST: ingress deny ok"
+  # TASK-0375 P3: a loopback listen through socket contract v2 — the proof left the stack
+  # and is the selftest's own (RFC-0105 §2).
+  "SELFTEST: net tcp listen ok"
   # TASK-0052 P3 (RFC-0092 Layer B): declared exposures fronted by ingressd
   # over the real facade — port open after the NIC-facing bind, bytes cross
   # the gateway, refusals labelled at the gateway before the selftest sees
@@ -1334,8 +1341,11 @@ expected_sequence=(
   # TASK-0333 6b-1 (ADR-0077): memory committed on first touch, proven from user mode.
   "SELFTEST: vm commit on touch ok ("
   "SELFTEST: heap 32m ok ("
-  "SELFTEST: dma buffer ok ("
-  "SELFTEST: cap query vmo ok"
+  # RFC-0105 §3 rule 2 (TASK-0375): `device.mmio.net` is virtionetd's alone — the harness has
+  # no device to prove the DMA/contiguous contracts on and says so (the board's DMA proof is
+  # blkd's backend line; the device's own is virtionetd's ring).
+  "SELFTEST: dma buffer skipped (no device granted)"
+  "SELFTEST: cap query vmo skipped (no device granted)"
   "SELFTEST: ipc routing ok"
   "SELFTEST: ipc routing packagefsd ok"
   "SELFTEST: vfs stat ok"
@@ -1693,6 +1703,7 @@ case "${PROFILE:-full}" in
       "vfsd: ready"
       "execd: ready"
       "netstackd: ready"
+      "virtionetd: ready"
       "net: virtio-net up"
       "SELFTEST: net iface ok"
       "net: smoltcp iface up"
@@ -2103,22 +2114,22 @@ if $kernel_still_missing || $init_still_missing; then
 fi
 # #endregion
 # #region agent log (hypothesis DNS1-DNS5: DHCP DNS proof path diagnostics)
+# RFC-0105 §2 (TASK-0375 P3): the address is DHCP or a declared static profile (no fallback by
+# deadline); the DNS/ping proofs are the selftest's own (socket contract v2 clients).
 count_dhcp_bound=0
-count_dhcp_fallback=0
+count_static_profile=0
 count_dns_ok=0
-count_dns_unavailable=0
 count_dns_fail=0
-count_dns_rx_other=0
+count_ping_ok=0
 if [[ -f "$UART_LOG" ]]; then
   count_dhcp_bound=$(count_lines "net: dhcp bound")
-  count_dhcp_fallback=$(count_lines "net: dhcp unavailable (fallback static")
+  count_static_profile=$(count_lines "net: static address")
   count_dns_ok=$(count_lines "SELFTEST: net udp dns ok")
-  count_dns_unavailable=$(count_lines "netstackd: udp dns unavailable (fallback dhcp proof)")
-  count_dns_fail=$(count_lines "netstackd: net dns proof fail")
-  count_dns_rx_other=$(count_lines "netstackd: udp dns rx other")
+  count_dns_fail=$(count_lines "SELFTEST: net udp dns FAIL")
+  count_ping_ok=$(count_lines "SELFTEST: net ping ok")
 fi
-agent_debug_log "$RUN_ID" "DNS" "scripts/qemu-test.sh:diag-net-dns-proof" "dhcp/dns proof markers and dns loop stats" \
-  "{\"dhcp_bound\":$count_dhcp_bound,\"dhcp_fallback\":$count_dhcp_fallback,\"dns_ok\":$count_dns_ok,\"dns_unavailable\":$count_dns_unavailable,\"dns_fail\":$count_dns_fail,\"dns_rx_other\":$count_dns_rx_other}"
+agent_debug_log "$RUN_ID" "DNS" "scripts/qemu-test.sh:diag-net-dns-proof" "address and dns/ping proof markers" \
+  "{\"dhcp_bound\":$count_dhcp_bound,\"static_profile\":$count_static_profile,\"dns_ok\":$count_dns_ok,\"dns_fail\":$count_dns_fail,\"ping_ok\":$count_ping_ok}"
 # #endregion
 # #endregion agent log
 
@@ -2277,7 +2288,7 @@ agent_debug_log "$RUN_ID" "H13" "scripts/qemu-test.sh:diag-sink-selftest-probe-m
 # #region agent log (hypotheses N1-N4: selftest failure locus and net/mmio side effects)
 line_selftest_service_error=$(grep -aFn "service error svc=selftest-client type=()" "$UART_LOG" | head -n1 | cut -d: -f1 || echo 0)
 line_net_withheld=$(grep -aFn "init: withheld svc=netstackd" "$UART_LOG" | head -n1 | cut -d: -f1 || echo 0)
-line_net_mmio_map_fail=$(grep -aFn "netstackd: net FAIL mmio-map" "$UART_LOG" | head -n1 | cut -d: -f1 || echo 0)
+line_net_mmio_map_fail=$(grep -aFn "virtionetd: FAIL" "$UART_LOG" | head -n1 | cut -d: -f1 || echo 0)
 line_sink_slots_configured=$(grep -aFn "dbg: selftest sink slots configured" "$UART_LOG" | head -n1 | cut -d: -f1 || echo 0)
 line_sink_slots_config_fail=$(grep -aFn "dbg: selftest sink slots configure-fail" "$UART_LOG" | head -n1 | cut -d: -f1 || echo 0)
 count_statefs_denied_keystore=$( (grep -aF "statefsd: access denied path=/state/keystore/" "$UART_LOG" || true) | wc -l | tr -d ' ' )
@@ -2421,49 +2432,45 @@ fi
 # Optional deterministic DHCP proof:
 # - By default, QEMU smoke tests validate "network stack configured" via `net: smoltcp iface up`
 #   and do NOT require slirp/usernet DHCP to be present (which can vary across environments).
-# - When REQUIRE_QEMU_DHCP=1, we prefer enforcing DHCP + dependent L3/L4 proofs, but some host
-#   environments still lack functional slirp DHCP under icount. In that case, we accept the honest
-#   fallback marker and skip the DHCP-dependent proofs.
+# - When REQUIRE_QEMU_DHCP=1, the run must have a DHCP lease (RFC-0105 §2: there is no fallback
+#   by deadline any more — a static address is a declared os2vm profile, never a DHCP stand-in)
+#   and the selftest's own proofs over it: `SELFTEST: net ping ok`, `SELFTEST: net udp dns ok`.
 #
-# If you want strict enforcement, use REQUIRE_QEMU_DHCP_STRICT=1.
+# If you want strict enforcement (ICMP as well), use REQUIRE_QEMU_DHCP_STRICT=1.
 REQUIRE_QEMU_DHCP_STRICT=${REQUIRE_QEMU_DHCP_STRICT:-0}
 REQUIRE_QEMU_DHCP=${REQUIRE_QEMU_DHCP:-0}
 if [[ "$REQUIRE_QEMU_DHCP" == "1" ]]; then
   dhcp_bound_seen=false
-  dhcp_fallback_seen=false
+  static_profile_seen=false
   dns_ok_seen=false
   dns_fail_seen=false
-  dns_unavailable_seen=false
   if grep -aFq "net: dhcp bound" "$UART_LOG"; then
     dhcp_bound_seen=true
   fi
-  if grep -aFq "net: dhcp unavailable (fallback static" "$UART_LOG"; then
-    dhcp_fallback_seen=true
+  if grep -aFq "net: static address" "$UART_LOG"; then
+    static_profile_seen=true
   fi
   if grep -aFq "SELFTEST: net udp dns ok" "$UART_LOG"; then
     dns_ok_seen=true
   fi
-  if grep -aFq "netstackd: net dns proof fail" "$UART_LOG"; then
+  if grep -aFq "SELFTEST: net udp dns FAIL" "$UART_LOG"; then
     dns_fail_seen=true
-  fi
-  if grep -aFq "netstackd: udp dns unavailable (fallback dhcp proof)" "$UART_LOG"; then
-    dns_unavailable_seen=true
   fi
   # #region agent log (DHCP gate determinism / fake-green guard)
   agent_debug_log "$RUN_ID" "DNS_GATE" "scripts/qemu-test.sh:dhcp-gate" "dhcp gate marker state snapshot" \
-    "{\"dhcp_bound\":$dhcp_bound_seen,\"dhcp_fallback\":$dhcp_fallback_seen,\"dns_ok\":$dns_ok_seen,\"dns_fail\":$dns_fail_seen,\"dns_unavailable\":$dns_unavailable_seen,\"require_dhcp_strict\":$REQUIRE_QEMU_DHCP_STRICT}"
+    "{\"dhcp_bound\":$dhcp_bound_seen,\"static_profile\":$static_profile_seen,\"dns_ok\":$dns_ok_seen,\"dns_fail\":$dns_fail_seen,\"require_dhcp_strict\":$REQUIRE_QEMU_DHCP_STRICT}"
   # #endregion
-  if [[ "$dhcp_bound_seen" == "true" && "$dhcp_fallback_seen" == "true" ]]; then
-    echo "[error] first_failed_phase=mmio missing_marker='dhcp-state-exclusive'" >&2
-    echo "[error] Contradictory DHCP markers: both bound and fallback seen in same run" >&2
+  if [[ "$dhcp_bound_seen" == "true" && "$static_profile_seen" == "true" ]]; then
+    echo "[error] first_failed_phase=mmio missing_marker='address-state-exclusive'" >&2
+    echo "[error] Contradictory address markers: both a DHCP lease and a static profile in one run" >&2
     print_uart_excerpt "${PHASE_START_MARKER[mmio]}" "SELFTEST: net iface ok"
     exit 1
   fi
   if [[ "$dhcp_bound_seen" == "true" ]]; then
-    if [[ "$dns_fail_seen" == "true" || "$dns_unavailable_seen" == "true" ]]; then
-      echo "[error] first_failed_phase=mmio missing_marker='dns-proof-no-fail-marker'" >&2
-      echo "[error] DHCP bound run emitted DNS failure marker (fake-green guard tripped)" >&2
-      print_uart_excerpt "netstackd: net dns proof fail" "SELFTEST: net ping ok"
+    if [[ "$dns_ok_seen" == "true" && "$dns_fail_seen" == "true" ]]; then
+      echo "[error] first_failed_phase=net missing_marker='dns-proof-exclusive'" >&2
+      echo "[error] DNS proof printed both ok and FAIL (fake-green guard tripped)" >&2
+      print_uart_excerpt "SELFTEST: net udp dns FAIL" "SELFTEST: net ping ok"
       exit 1
     fi
      for m in \
@@ -2492,27 +2499,25 @@ if [[ "$REQUIRE_QEMU_DHCP" == "1" ]]; then
       print_uart_excerpt "${PHASE_START_MARKER[mmio]}" "SELFTEST: net iface ok"
       exit 1
     fi
-    if ! grep -aFq "net: dhcp unavailable (fallback static" "$UART_LOG"; then
-      echo "[error] first_failed_phase=mmio missing_marker='net: dhcp bound|net: dhcp unavailable'" >&2
-      echo "[error] Missing UART marker (REQUIRE_QEMU_DHCP=1): net: dhcp bound (or fallback marker)" >&2
-      print_uart_excerpt "${PHASE_START_MARKER[mmio]}" "SELFTEST: net iface ok"
-      exit 1
-    fi
-    echo "[warn] REQUIRE_QEMU_DHCP=1: DHCP not bound; static fallback in use (skipping DHCP-dependent proofs)" >&2
+    # No fallback by deadline exists (RFC-0105 §2): without a lease the DHCP proof is missing.
+    echo "[error] first_failed_phase=mmio missing_marker='net: dhcp bound'" >&2
+    echo "[error] Missing UART marker (REQUIRE_QEMU_DHCP=1): net: dhcp bound" >&2
+    print_uart_excerpt "${PHASE_START_MARKER[mmio]}" "SELFTEST: net iface ok"
+    exit 1
   fi
 fi
 
 # #region agent log (post-run summary; Slice B)
 {
   dhcp_bound=false
-  dhcp_fallback=false
+  static_profile=false
   if grep -aFq "net: dhcp bound" "$UART_LOG"; then dhcp_bound=true; fi
-  if grep -aFq "net: dhcp unavailable (fallback static" "$UART_LOG"; then dhcp_fallback=true; fi
+  if grep -aFq "net: static address" "$UART_LOG"; then static_profile=true; fi
   # Sanitize missing_marker for JSON (avoid quotes/newlines).
   mm=${missing_marker//$'\"'/"'"}
   mm=${mm//$'\n'/ }
   agent_debug_log "$RUN_ID" "A" "scripts/qemu-test.sh:post-run" "qemu smoke uart summary" \
-    "{\"exit_code\":$qemu_status,\"dhcp_bound\":$dhcp_bound,\"dhcp_fallback\":$dhcp_fallback,\"first_failed_phase\":\"${failed_phase:-}\",\"missing_marker\":\"$mm\"}"
+    "{\"exit_code\":$qemu_status,\"dhcp_bound\":$dhcp_bound,\"static_profile\":$static_profile,\"first_failed_phase\":\"${failed_phase:-}\",\"missing_marker\":\"$mm\"}"
 }
 # #endregion agent log
 

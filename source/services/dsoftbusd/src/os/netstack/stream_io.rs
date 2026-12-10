@@ -1,487 +1,149 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Bounded netstack RPC stream I/O helpers for cross-VM transport
+//! CONTEXT: dsoftbusd's TCP steps over THE client library (`nexus_net::client`, RFC-0105 §2).
+//! Each step reads its socket's level and, when there is nothing, parks ONCE on the session's
+//! event endpoint for that socket's edge (`READABLE|CLOSED|ERROR` for a read, `WRITABLE|…` for a
+//! write, `CONNECTED|…` for a dial, `ACCEPTED` for an accept) — the retry loops and their
+//! `WOULD_BLOCK` budgets of the v1 RPC are gone with it. Stale edges of a level are discarded
+//! before the level is read again; other sockets' events stay queued.
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: Host transport validation tests + QEMU 2-VM session markers
+//! TEST_COVERAGE: rules host-tested (`tests/reject_transport_validation.rs`); QEMU: the single-VM
+//!   bring-up markers and the 2-VM session (`tools/os2vm.sh`)
 //! ADR: docs/adr/0005-dsoftbus-architecture.md
 
-use super::ids::{ListenerId, SessionId, UdpSocketId};
-use super::rpc::{next_nonce, rpc_nonce};
-use super::validate::{
-    is_valid_udp_payload_len, parse_read_ok_len, parse_status_frame, parse_write_ok_wrote,
-};
-use nexus_ipc::KernelClient;
+use nexus_net::client::{CallError, Listener, Session, Tcp, TcpOptions, Woke};
+use nexus_net::layout::event;
+use nexus_net::wire::{status, WireAddr};
 
-const MAGIC0: u8 = b'N';
-const MAGIC1: u8 = b'S';
-const VERSION: u8 = 1;
-const OP_LISTEN: u8 = 1;
-const OP_ACCEPT: u8 = 2;
-const OP_CONNECT: u8 = 3;
-const OP_READ: u8 = 4;
-const OP_WRITE: u8 = 5;
-const OP_UDP_BIND: u8 = 6;
-const OP_UDP_SEND_TO: u8 = 7;
-const OP_WAIT_WRITABLE: u8 = 12;
-const OP_CLOSE: u8 = 11;
-const STATUS_OK: u8 = 0;
-pub(crate) const STATUS_WOULD_BLOCK: u8 = 3;
-pub(crate) const STATUS_IO: u8 = 4;
-// Cross-VM QEMU under -icount can delay ACCEPT progress substantially; keep bounded but generous.
-const STREAM_WOULD_BLOCK_BUDGET: u32 = 8_192;
+use super::rules::{self, Dial, Next, ACCEPT_ENDS, DIAL_ENDS, READ_ENDS, WRITE_ENDS};
 
-pub(crate) fn stream_write_all(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    data: &[u8],
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<(), ()> {
-    fn stream_wait_writable(
-        nonce_ctr: &mut u64,
-        net: &KernelClient,
-        sid: SessionId,
-        reply_recv_slot: u32,
-        reply_send_slot: u32,
-    ) -> core::result::Result<bool, ()> {
-        let nonce = next_nonce(nonce_ctr);
-        let mut req = [0u8; 16];
-        req[0] = MAGIC0;
-        req[1] = MAGIC1;
-        req[2] = VERSION;
-        req[3] = OP_WAIT_WRITABLE;
-        req[4..8].copy_from_slice(&sid.as_raw().to_le_bytes());
-        req[8..16].copy_from_slice(&nonce.to_le_bytes());
-        let rsp = match rpc_nonce(
-            net,
-            &req,
-            OP_WAIT_WRITABLE | 0x80,
-            nonce,
-            reply_recv_slot,
-            reply_send_slot,
-        ) {
-            Ok(v) => v,
-            Err(()) => {
-                // #region agent log
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: wait_writable rpc err");
-                // #endregion
-                return Err(());
-            }
-        };
-        let status = match parse_status_frame(&rsp, OP_WAIT_WRITABLE | 0x80) {
-            Ok(v) => v,
-            Err(()) => {
-                // #region agent log
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: wait_writable parse err");
-                // #endregion
-                return Err(());
-            }
-        };
-        if status == STATUS_OK {
-            return Ok(true);
-        }
-        if status == STATUS_WOULD_BLOCK {
-            return Ok(false);
-        }
-        Err(())
+/// A dial status the stack never sends: the exchange itself failed (no answer / stack gone).
+pub(crate) const DIAL_TRANSPORT: u8 = 0xfd;
+/// A dial status the stack never sends: the answer broke the contract or could not be mapped.
+pub(crate) const DIAL_PROTOCOL: u8 = 0xfe;
+
+/// Parks until `sock` raises one of `kinds`. `Err` = the session ended or the stack is gone; an
+/// `Ok` (an edge or `Rescan`) means: read the level again.
+pub(crate) fn park(net: &mut Session, sock: u32, kinds: &[u8]) -> Result<(), ()> {
+    match net.wait_for(|e| rules::ends(sock, kinds, e)) {
+        Ok(Woke::Event(e)) if rules::session_closed(&e) => Err(()),
+        Ok(_) => Ok(()),
+        Err(_) => Err(()),
     }
+}
 
+/// The status a failed control op reports in the dial diagnostics.
+pub(crate) fn call_status(err: CallError) -> u8 {
+    match err {
+        CallError::Status(s) => s,
+        CallError::Transport | CallError::Closed => DIAL_TRANSPORT,
+        CallError::Protocol | CallError::Memory => DIAL_PROTOCOL,
+    }
+}
+
+/// Writes all of `data`, parking on `WRITABLE` whenever the lease is spent.
+pub(crate) fn stream_write_all(net: &mut Session, s: &mut Tcp, data: &[u8]) -> Result<(), ()> {
+    let sock = s.handle();
     let mut off = 0usize;
-    let mut would_block_spins: u32 = 0;
     while off < data.len() {
-        if would_block_spins == 0 || (would_block_spins & 0xff) == 0 {
-            match stream_wait_writable(nonce_ctr, net, sid, reply_recv_slot, reply_send_slot) {
-                Ok(true) => {}
-                Ok(false) => {
-                    would_block_spins = would_block_spins.wrapping_add(1);
-                    if would_block_spins >= STREAM_WOULD_BLOCK_BUDGET {
-                        let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream write timeout");
-                        return Err(());
-                    }
-                    let _ = nexus_abi::yield_();
-                    continue;
-                }
-                Err(()) => {
-                    // #region agent log
-                    let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream wait_writable err");
-                    // #endregion
-                    return Err(());
-                }
-            }
-        }
-        let chunk = core::cmp::min(480, data.len() - off);
-        let nonce = next_nonce(nonce_ctr);
-        let mut w = [0u8; 512 + 8];
-        w[0] = MAGIC0;
-        w[1] = MAGIC1;
-        w[2] = VERSION;
-        w[3] = OP_WRITE;
-        w[4..8].copy_from_slice(&sid.as_raw().to_le_bytes());
-        w[8..10].copy_from_slice(&(chunk as u16).to_le_bytes());
-        w[10..10 + chunk].copy_from_slice(&data[off..off + chunk]);
-        w[10 + chunk..10 + chunk + 8].copy_from_slice(&nonce.to_le_bytes());
-        let rsp = match rpc_nonce(
-            net,
-            &w[..10 + chunk + 8],
-            OP_WRITE | 0x80,
-            nonce,
-            reply_recv_slot,
-            reply_send_slot,
-        ) {
-            Ok(v) => v,
-            Err(()) => {
-                // #region agent log
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream write rpc err");
-                // #endregion
-                return Err(());
-            }
-        };
-        let status = match parse_status_frame(&rsp, OP_WRITE | 0x80) {
-            Ok(v) => v,
-            Err(()) => {
-                // #region agent log
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream write parse err");
-                // #endregion
-                return Err(());
-            }
-        };
-        if status == STATUS_OK {
-            let wrote = match parse_write_ok_wrote(&rsp) {
-                Ok(v) => v,
-                Err(()) => {
-                    // #region agent log
-                    let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream write wrote parse err");
-                    // #endregion
-                    return Err(());
-                }
-            };
-            would_block_spins = 0;
-            off = off.saturating_add(wrote);
+        net.discard(|e| rules::stale(sock, event::WRITABLE, e));
+        let n = net.write(s, &data[off..]);
+        off += n;
+        if n > 0 {
             continue;
         }
-        if status == STATUS_WOULD_BLOCK {
-            would_block_spins = would_block_spins.wrapping_add(1);
-            if would_block_spins >= STREAM_WOULD_BLOCK_BUDGET {
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream write timeout");
-                return Err(());
-            }
-            let _ = nexus_abi::yield_();
-            continue;
+        match rules::after_full_write(s.state(), s.error(), s.room().is_some()) {
+            Next::Again => {}
+            Next::Wait => park(net, sock, WRITE_ENDS)?,
+            Next::Over => return Err(()),
         }
-        if status == STATUS_IO {
-            // #region agent log
-            let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream write status io");
-            // #endregion
-        } else {
-            // #region agent log
-            let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream write status other");
-            // #endregion
-        }
-        return Err(());
     }
     Ok(())
 }
 
-pub(crate) fn stream_read_exact(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    out: &mut [u8],
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<(), ()> {
+/// Fills all of `out`, parking on `READABLE` whenever the RX ring is empty.
+pub(crate) fn stream_read_exact(net: &mut Session, s: &mut Tcp, out: &mut [u8]) -> Result<(), ()> {
+    let sock = s.handle();
     let mut off = 0usize;
-    let mut would_block_spins: u32 = 0;
     while off < out.len() {
-        let want = core::cmp::min(460, out.len() - off);
-        let nonce = next_nonce(nonce_ctr);
-        let mut r = [0u8; 18];
-        r[0] = MAGIC0;
-        r[1] = MAGIC1;
-        r[2] = VERSION;
-        r[3] = OP_READ;
-        r[4..8].copy_from_slice(&sid.as_raw().to_le_bytes());
-        r[8..10].copy_from_slice(&(want as u16).to_le_bytes());
-        r[10..18].copy_from_slice(&nonce.to_le_bytes());
-        let rsp = match rpc_nonce(net, &r, OP_READ | 0x80, nonce, reply_recv_slot, reply_send_slot)
-        {
-            Ok(v) => v,
-            Err(()) => {
-                // #region agent log
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream read rpc err");
-                // #endregion
-                return Err(());
-            }
-        };
-        let status = match parse_status_frame(&rsp, OP_READ | 0x80) {
-            Ok(v) => v,
-            Err(()) => {
-                // #region agent log
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream read parse err");
-                // #endregion
-                return Err(());
-            }
-        };
-        if status == STATUS_OK {
-            let n = match parse_read_ok_len(&rsp) {
-                Ok(v) => v,
-                Err(()) => {
-                    // #region agent log
-                    let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream read len parse err");
-                    // #endregion
-                    return Err(());
-                }
-            };
-            would_block_spins = 0;
-            out[off..off + n].copy_from_slice(&rsp[7..7 + n]);
-            off += n;
+        net.discard(|e| rules::stale(sock, event::READABLE, e));
+        let n = net.read(s, &mut out[off..]);
+        off += n;
+        if n > 0 {
             continue;
         }
-        if status == STATUS_WOULD_BLOCK {
-            would_block_spins = would_block_spins.wrapping_add(1);
-            if would_block_spins >= STREAM_WOULD_BLOCK_BUDGET {
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: stream read timeout");
-                return Err(());
-            }
-            let _ = nexus_abi::yield_();
-            continue;
+        match rules::after_empty_read(s.state(), s.error(), s.readable()) {
+            Next::Again => {}
+            Next::Wait => park(net, sock, READ_ENDS)?,
+            Next::Over => return Err(()),
         }
-        return Err(());
     }
     Ok(())
 }
 
-pub(crate) fn udp_bind(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    ip: [u8; 4],
-    port: u16,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<UdpSocketId, ()> {
-    let nonce = next_nonce(nonce_ctr);
-    let mut req = [0u8; 18];
-    req[0] = MAGIC0;
-    req[1] = MAGIC1;
-    req[2] = VERSION;
-    req[3] = OP_UDP_BIND;
-    req[4..8].copy_from_slice(&ip);
-    req[8..10].copy_from_slice(&port.to_le_bytes());
-    req[10..18].copy_from_slice(&nonce.to_le_bytes());
-    let rsp = rpc_nonce(net, &req, OP_UDP_BIND | 0x80, nonce, reply_recv_slot, reply_send_slot)
-        .map_err(|_| ())?;
-    let status = parse_status_frame(&rsp, OP_UDP_BIND | 0x80).map_err(|_| ())?;
-    if status != STATUS_OK {
-        return Err(());
-    }
-    Ok(UdpSocketId::from_raw(u32::from_le_bytes([rsp[5], rsp[6], rsp[7], rsp[8]])))
+/// `TCP_CONNECT` to `ip:port`: the socket now, its `CONNECTED|ERROR` later ([`dial_state`]).
+pub(crate) fn dial(net: &mut Session, ip: [u8; 4], port: u16) -> Result<Tcp, u8> {
+    net.tcp_connect(WireAddr { ip, port }, TcpOptions::default()).map_err(call_status)
 }
 
-pub(crate) fn udp_send_to(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    udp_id: UdpSocketId,
-    ip: [u8; 4],
-    port: u16,
-    payload: &[u8],
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<(), ()> {
-    if !is_valid_udp_payload_len(payload.len()) {
-        return Err(());
-    }
-    let nonce = next_nonce(nonce_ctr);
-    let mut send = [0u8; 16 + 256 + 8];
-    send[0] = MAGIC0;
-    send[1] = MAGIC1;
-    send[2] = VERSION;
-    send[3] = OP_UDP_SEND_TO;
-    send[4..8].copy_from_slice(&udp_id.as_raw().to_le_bytes());
-    send[8..12].copy_from_slice(&ip);
-    send[12..14].copy_from_slice(&port.to_le_bytes());
-    send[14..16].copy_from_slice(&(payload.len() as u16).to_le_bytes());
-    send[16..16 + payload.len()].copy_from_slice(payload);
-    let end = 16 + payload.len();
-    send[end..end + 8].copy_from_slice(&nonce.to_le_bytes());
-    let rsp = rpc_nonce(
-        net,
-        &send[..end + 8],
-        OP_UDP_SEND_TO | 0x80,
-        nonce,
-        reply_recv_slot,
-        reply_send_slot,
-    )?;
-    let status = parse_status_frame(&rsp, OP_UDP_SEND_TO | 0x80)?;
-    if status == STATUS_OK || status == STATUS_WOULD_BLOCK {
-        return Ok(());
-    }
-    Err(())
+/// A dial's level, its stale `CONNECTED|ERROR` edges discarded first.
+pub(crate) fn dial_state(net: &mut Session, s: &Tcp) -> Dial {
+    let sock = s.handle();
+    net.discard(|e| e.sock == sock && (e.kind == event::CONNECTED || e.kind == event::ERROR));
+    rules::dial_state(s.state(), s.error())
 }
 
-pub(crate) fn tcp_listen(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    ip: [u8; 4],
-    port: u16,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<ListenerId, ()> {
-    let nonce = next_nonce(nonce_ctr);
-    let mut req = [0u8; 18];
-    req[0] = MAGIC0;
-    req[1] = MAGIC1;
-    req[2] = VERSION;
-    req[3] = OP_LISTEN;
-    req[4..8].copy_from_slice(&ip);
-    req[8..10].copy_from_slice(&port.to_le_bytes());
-    req[10..18].copy_from_slice(&nonce.to_le_bytes());
-    let rsp = rpc_nonce(net, &req, OP_LISTEN | 0x80, nonce, reply_recv_slot, reply_send_slot)?;
-    let status = parse_status_frame(&rsp, OP_LISTEN | 0x80)?;
-    if status != STATUS_OK {
-        return Err(());
+/// Dials and parks until the connection stands; a failed one is closed.
+pub(crate) fn tcp_connect(net: &mut Session, ip: [u8; 4], port: u16) -> Result<Tcp, u8> {
+    let s = dial(net, ip, port)?;
+    let sock = s.handle();
+    loop {
+        match dial_state(net, &s) {
+            Dial::Connected => return Ok(s),
+            Dial::Failed(st) => {
+                close(net, s);
+                return Err(st);
+            }
+            Dial::Pending => {}
+        }
+        if park(net, sock, DIAL_ENDS).is_err() {
+            close(net, s);
+            return Err(status::IO);
+        }
     }
-    Ok(ListenerId::from_raw(u32::from_le_bytes([rsp[5], rsp[6], rsp[7], rsp[8]])))
 }
 
-pub(crate) fn tcp_connect(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    ip: [u8; 4],
-    port: u16,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<SessionId, u8> {
-    let nonce = next_nonce(nonce_ctr);
-    let mut c = [0u8; 18];
-    c[0] = MAGIC0;
-    c[1] = MAGIC1;
-    c[2] = VERSION;
-    c[3] = OP_CONNECT;
-    c[4..8].copy_from_slice(&ip);
-    c[8..10].copy_from_slice(&port.to_le_bytes());
-    c[10..18].copy_from_slice(&nonce.to_le_bytes());
-    let rsp = rpc_nonce(net, &c, OP_CONNECT | 0x80, nonce, reply_recv_slot, reply_send_slot)
-        .map_err(|_| 0xfd)?;
-    let status = parse_status_frame(&rsp, OP_CONNECT | 0x80).map_err(|_| 0xfe)?;
-    if status == STATUS_OK {
-        return Ok(SessionId::from_raw(u32::from_le_bytes([rsp[5], rsp[6], rsp[7], rsp[8]])));
-    }
-    Err(status)
+/// `TCP_LISTEN` on `ip:port` (backlog 1: the bus has one peer per listener).
+pub(crate) fn tcp_listen(net: &mut Session, ip: [u8; 4], port: u16) -> Result<Listener, ()> {
+    net.tcp_listen(WireAddr { ip, port }, 1, TcpOptions::default()).map_err(|_| ())
 }
 
-pub(crate) fn tcp_accept(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    lid: ListenerId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<SessionId, ()> {
-    let nonce = next_nonce(nonce_ctr);
-    let mut a = [0u8; 16];
-    a[0] = MAGIC0;
-    a[1] = MAGIC1;
-    a[2] = VERSION;
-    a[3] = OP_ACCEPT;
-    a[4..8].copy_from_slice(&lid.as_raw().to_le_bytes());
-    a[8..16].copy_from_slice(&nonce.to_le_bytes());
-    let rsp = rpc_nonce(net, &a, OP_ACCEPT | 0x80, nonce, reply_recv_slot, reply_send_slot)?;
-    let status = parse_status_frame(&rsp, OP_ACCEPT | 0x80)?;
-    if status == STATUS_OK {
-        return Ok(SessionId::from_raw(u32::from_le_bytes([rsp[5], rsp[6], rsp[7], rsp[8]])));
+/// `TCP_ACCEPT`: `Ok(None)` = nothing established yet (`ACCEPTED` says when).
+pub(crate) fn try_accept(net: &mut Session, l: &Listener) -> Result<Option<Tcp>, ()> {
+    let lid = l.handle();
+    net.discard(|e| rules::stale(lid, event::ACCEPTED, e));
+    match net.tcp_accept(l) {
+        Ok(Some((s, _peer))) => Ok(Some(s)),
+        Ok(None) => Ok(None),
+        Err(_) => Err(()),
     }
-    if status == STATUS_WOULD_BLOCK {
-        return Err(());
-    }
-    Err(())
 }
 
-pub(crate) fn tcp_close(
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-) -> core::result::Result<(), ()> {
-    let nonce = next_nonce(nonce_ctr);
-    let mut c = [0u8; 16];
-    c[0] = MAGIC0;
-    c[1] = MAGIC1;
-    c[2] = VERSION;
-    c[3] = OP_CLOSE;
-    c[4..8].copy_from_slice(&sid.as_raw().to_le_bytes());
-    c[8..16].copy_from_slice(&nonce.to_le_bytes());
-    let rsp = rpc_nonce(net, &c, OP_CLOSE | 0x80, nonce, reply_recv_slot, reply_send_slot)?;
-    let status = parse_status_frame(&rsp, OP_CLOSE | 0x80)?;
-    if status == STATUS_OK {
-        return Ok(());
+/// Parks until a connection is established on `l` and takes it.
+pub(crate) fn tcp_accept(net: &mut Session, l: &Listener) -> Result<Tcp, ()> {
+    loop {
+        if let Some(s) = try_accept(net, l)? {
+            return Ok(s);
+        }
+        park(net, l.handle(), ACCEPT_ENDS)?;
     }
-    Err(())
 }
 
-pub(crate) struct CrossVmTransport<'a> {
-    nonce_ctr: &'a mut u64,
-    net: &'a KernelClient,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
-}
-
-impl<'a> CrossVmTransport<'a> {
-    pub(crate) fn new(
-        nonce_ctr: &'a mut u64,
-        net: &'a KernelClient,
-        reply_recv_slot: u32,
-        reply_send_slot: u32,
-    ) -> Self {
-        Self { nonce_ctr, net, reply_recv_slot, reply_send_slot }
-    }
-
-    pub(crate) fn connect(
-        &mut self,
-        ip: [u8; 4],
-        port: u16,
-    ) -> core::result::Result<SessionId, u8> {
-        tcp_connect(self.nonce_ctr, self.net, ip, port, self.reply_recv_slot, self.reply_send_slot)
-    }
-
-    pub(crate) fn accept(&mut self, lid: ListenerId) -> core::result::Result<SessionId, ()> {
-        tcp_accept(self.nonce_ctr, self.net, lid, self.reply_recv_slot, self.reply_send_slot)
-    }
-
-    pub(crate) fn close(&mut self, sid: SessionId) -> core::result::Result<(), ()> {
-        tcp_close(self.nonce_ctr, self.net, sid, self.reply_recv_slot, self.reply_send_slot)
-    }
-
-    pub(crate) fn write_all(
-        &mut self,
-        sid: SessionId,
-        data: &[u8],
-    ) -> core::result::Result<(), ()> {
-        stream_write_all(
-            self.nonce_ctr,
-            self.net,
-            sid,
-            data,
-            self.reply_recv_slot,
-            self.reply_send_slot,
-        )
-    }
-
-    pub(crate) fn read_exact(
-        &mut self,
-        sid: SessionId,
-        out: &mut [u8],
-    ) -> core::result::Result<(), ()> {
-        stream_read_exact(
-            self.nonce_ctr,
-            self.net,
-            sid,
-            out,
-            self.reply_recv_slot,
-            self.reply_send_slot,
-        )
-    }
+/// `CLOSE` of a socket (its queued events go with it), then its mapping.
+pub(crate) fn close(net: &mut Session, s: Tcp) {
+    let _ = net.close(s.handle());
+    drop(s);
 }

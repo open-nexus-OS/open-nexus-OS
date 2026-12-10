@@ -9,6 +9,7 @@
 //! ADR: docs/adr/0005-dsoftbus-architecture.md
 //! Session lifecycle helpers (FSM, handshake seeds, record constants).
 
+pub(crate) mod announce;
 pub(crate) mod cross_vm;
 pub(crate) mod fsm;
 pub(crate) mod handshake;

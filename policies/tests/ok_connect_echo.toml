@@ -1,0 +1,10 @@
+# expect: ok
+# RFC-0091 §1 (amendment 2026-12-10): in a net.connect rule `echo` names PING's ICMP
+# echo (carried as port 0); it may stand next to numeric specs.
+[abi_profile."demo.ping"]
+epoch = 1
+
+[[abi_profile."demo.ping".net.connect]]
+action = "allow"
+cidr = "10.0.2.2/32"
+ports = ["echo", "443"]

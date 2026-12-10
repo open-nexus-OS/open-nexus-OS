@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tools/os2vm.sh, scripts/qemu-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/pcap_summary.py]
 contracts: [RFC-0007, RFC-0010, ADR-0025]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -37,7 +37,7 @@ Every lane requires `net: smoltcp iface up`. Profiles add:
 
 | Profile | Env it declares | Requires |
 |---|---|---|
-| `dhcp` | `REQUIRE_QEMU_DHCP=1` | the DHCP path (deterministic fallback allowed) |
+| `dhcp` | `REQUIRE_QEMU_DHCP=1` | a DHCP lease (no fallback by deadline, RFC-0105 §2) |
 | `dhcp-strict` | + `REQUIRE_QEMU_DHCP_STRICT=1` | DHCP bound, ping and DNS proof; DNS fail markers rejected |
 | `quic-required` | `REQUIRE_DSOFTBUS=1` | `dsoftbusd: transport selected quic`, `dsoftbusd: auth ok`, `SELFTEST: quic session ok`; `dsoftbusd: transport selected tcp` is forbidden |
 | `os2vm` | `REQUIRE_DSOFTBUS=1`, `REQUIRE_DSOFTBUS_REMOTE_PKGFS=1`, `REQUIRE_DSOFTBUS_REMOTE_STATEFS=1` | read by `tools/os2vm.sh` |
@@ -129,7 +129,7 @@ RUN_OS2VM=1 RUN_TIMEOUT=180s OS2VM_PCAP=on tools/os2vm.sh
 
 Filters: `arp`, `udp.port == 37020` (discovery), `tcp.port == 34567 || tcp.port == 34568`
 (sessions). Connections to `127/8` or the interface's own address are served inside netstackd
-(RFC-0092 §5) and never reach the NIC, so they are invisible to a capture.
+(RFC-0092 §5; loopback is a second smoltcp interface `lo`) and never reach the NIC, so they are invisible to a capture.
 
 | Markers say | Wire shows | Look at |
 |---|---|---|

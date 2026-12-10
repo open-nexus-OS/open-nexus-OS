@@ -62,6 +62,17 @@ mod host {
         assert!(disc_b.get(identity_a.device_id()).unwrap().is_some());
     }
 
+    /// Event form of the former tick budget: a watch takes what the socket holds and ends when
+    /// it holds nothing (`READABLE` says when to watch again) — no budget, no wait.
+    #[test]
+    fn facade_discovery_watch_over_an_empty_socket_ends_at_once() {
+        let net = FakeNet::new();
+        let bus = SocketAddr::from(([127, 0, 0, 1], 37023));
+        let disc = FacadeDiscovery::new(net, bus, bus).expect("disc");
+        let mut stream = disc.watch().expect("watch");
+        assert!(stream.next().is_none());
+    }
+
     #[test]
     fn facade_discovery_watch_seeds_cache() {
         let net = FakeNet::new();

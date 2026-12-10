@@ -18,8 +18,9 @@ pub use nexus_service_topology::*;
 /// CPU placement for a service (init applies it at resume; kernel-side comments in
 /// `core/trap/runtime.rs` refer to this by name).
 pub use crate::affinity::{
-    apps_time_ppm, display_time_ppm, placement_for, reservation_for, soft_realtime, Reservation,
-    APPS_GRAIN_PPM, APP_SPAWNER, CHAIN, SUPERVISION,
+    apps_time_ppm, device_reservation_for, devices_time_ppm, display_time_ppm, placement_for,
+    reservation_for, reserved_time_ppm, soft_realtime, Reservation, APPS_GRAIN_PPM, APP_SPAWNER,
+    CHAIN, DEVICES, SUPERVISION,
 };
 
 #[cfg(test)]

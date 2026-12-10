@@ -24,11 +24,27 @@
 # API_STABILITY: Stable; literals are the contract surface (referenced as
 #                `M_<KEY>` constants from `markers_generated.rs`)
 
+# RFC-0105 §1 (TASK-0375): the NIC belongs to its driver process. `virtionetd: ready` = the
+# device is up and its ring attached to the stack; `net: virtio-net up` is the driver's line.
+[marker."virtionetd: ready"]
+phase = "net"
+proves = "the NIC's driver process brought the virtio-net device up and handed its device ring to netstackd (ATTACH, NOTIFY, RING answered) — the one holder of device.mmio.net (RFC-0105 §1)"
+
 [marker."net: virtio-net up"]
+phase = "net"
+
+# A diagnostic of the driver (counters when the selftest's end asks or the ring closes).
+[marker."virtionetd: stats ("]
 phase = "net"
 
 [marker."SELFTEST: net iface ok"]
 phase = "net"
+
+# The 2-VM harness's declared address profile (RFC-0105 §2 "Timers": no fallback by
+# deadline — a table MAC → static address for the os2vm nodes, DHCP for every other MAC).
+[marker."net: static address"]
+phase = "net"
+proves = "netstackd applied the declared static address profile for this node's MAC (os2vm), with no DHCP deadline in between"
 
 [marker."net: smoltcp iface up"]
 phase = "net"
@@ -36,19 +52,24 @@ phase = "net"
 [marker."blk: virtio-blk up"]
 phase = "net"
 
-[marker."SELFTEST: net tcp listen ok"]
-phase = "net"
-
 [marker."netstackd: facade up"]
 phase = "net"
+proves = "netstackd served its first socket contract v2 OPEN (a client's session object answered on its event endpoint)"
+
+[marker."SELFTEST: net tcp listen ok"]
+phase = "net"
+proves = "the selftest's TCP_LISTEN on 127.0.0.1 through socket contract v2 was admitted by the seam and answered with a listener (TASK-0375 P3: the proof left the stack)"
 
 [marker."SELFTEST: net ping ok"]
 phase = "net"
-proves = "smoltcp ICMP echo round-trip succeeded over the configured iface"
+proves = "an ICMP echo to the gateway IF_INFO names came back as the session's PING event with a round trip (socket contract v2; the proof left the stack)"
 
 [marker."SELFTEST: net udp dns ok"]
 phase = "net"
-proves = "netstackd UDP socket bound and DNS round-trip completed"
+proves = "a UDP socket of the selftest sent a DNS query record to the name server IF_INFO names and an answer record with the query's id came back (socket contract v2; the proof left the stack)"
+
+[marker."SELFTEST: net udp dns FAIL"]
+phase = "net"
 
 [marker."dsoftbusd: entry"]
 phase = "net"
@@ -198,48 +219,6 @@ phase = "net"
 [marker."SELFTEST: icmp ping FAIL"]
 phase = "net"
 
-[marker."SELFTEST: smoltcp bind FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp bmap FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp bquery FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp bvmo FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp diag rx="]
-phase = "net"
-
-[marker."SELFTEST: smoltcp no virtio-net"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp probe FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp q0 FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp q1 FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp qmap FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp qquery FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp qvmo FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp route FAIL"]
-phase = "net"
-
-[marker."SELFTEST: smoltcp send FAIL"]
-phase = "net"
-
 [marker."SELFTEST: egress deny ok"]
 phase = "net"
 proves = "netstackd's seam refused connects outside the subject's net.connect CIDR and on a refused port with STATUS_DENY (policyd decision, never dialled)"
@@ -287,6 +266,17 @@ phase = "net"
 proves = "a peer outside the exposure's cidr_allow was accepted and closed by the gateway (observed as end-of-stream), counted as reason=cidr"
 
 [marker."SELFTEST: ingress cidr deny FAIL"]
+phase = "net"
+
+[marker."SELFTEST: net bulk tcp (bytes="]
+phase = "net"
+proves = "the data path's throughput as a client sees it: 120 KiB over a loopback connection through netstackd (256 x 480-byte blocks, each read back before the next — the before/after workload of TASK-0375 P0, M3), intact; a bench line (bytes, us, kbit_s), judged by measurement"
+
+[marker."SELFTEST: net bulk tcp (mode=window bytes="]
+phase = "net"
+proves = "the same 120 KiB through socket contract v2's own shape: 64 KiB windows, every lease filled whole and committed once, the reader taking what is readable, intact; a bench line (bytes, us, kbit_s), judged by measurement (TASK-0375 P3)"
+
+[marker."SELFTEST: net bulk tcp FAIL"]
 phase = "net"
 
 [marker."SELFTEST: ingress rate ok"]

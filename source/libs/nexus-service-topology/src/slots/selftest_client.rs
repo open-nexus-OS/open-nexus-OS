@@ -86,3 +86,6 @@ pub const MEMD: SlotPair = SlotPair::new(0x3D, REPLY.recv);
 /// Timer-notify endpoint (TASK-0054C P2-b): the harness's FAIL witness for an event that
 /// must arrive, and its settle before a verdict — never a recv deadline.
 pub const TIMER: SlotPair = SlotPair::new(0x36, 0x35);
+/// Socket event endpoint (RFC-0105 §2): the stack answers the harness's `OPEN` here and signals
+/// its session's event ring; RECV a waitset member, SEND moved with `OPEN`.
+pub const NET_EVENTS: SlotPair = SlotPair::new(0x3F, 0x3E);

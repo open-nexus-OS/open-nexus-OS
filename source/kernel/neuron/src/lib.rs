@@ -497,9 +497,9 @@ mod run_queue;
 // TASK-0363 P5: where a woken task runs — pure, host-tested; `pub` like `deadline_rule`.
 #[path = "sched/placement.rs"]
 pub mod placement;
-// TASK-0363 P0: who yields, per task — host-tested; fed by the yield syscall.
-#[path = "sched/yield_stats.rs"]
-mod yield_stats;
+// TASK-0363 P0 / TASK-0375 P0: who yields and who is woken, per task (host-tested).
+#[path = "sched/task_tally.rs"]
+mod task_tally;
 // The pure rules of `trap::cache_right` (ADR-0079) and `trap::fatal` (TASK-0330 P7), host-tested.
 #[path = "core/trap/cbo_rule.rs"]
 mod cbo_rule;

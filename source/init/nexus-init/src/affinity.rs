@@ -71,6 +71,47 @@ pub const CHAIN: &[(&str, Option<Reservation>)] = &[
 /// (ADR-0102), so the path needs no second holder.
 pub const SUPERVISION: Reservation = Reservation { share_ppm: 50_000, period_ns: 10_000_000 };
 
+/// The devices' time (RFC-0105 "Time", RFC-0120 amendment, TASK-0375): a device driver whose
+/// work comes from its interrupts, not from a waiting client, holds a reservation of its own —
+/// a waiting client could lend it nothing (ADR-0102). init derives the devices' right from the
+/// root, the fourth beside the chain's, the supervision path's and the apps', and from it one
+/// right per row, handed and bound before the driver's wake like a chain service's. The network
+/// driver takes inputd's values (a twentieth of a CPU every 4 ms). The stack holds none: its
+/// control calls run on the caller's loan, its kicks and frames in the fair class.
+pub const DEVICES: &[(&str, Reservation)] =
+    &[("virtionetd", Reservation { share_ppm: 50_000, period_ns: 4_000_000 })];
+
+/// `name`'s row of the devices' table.
+const fn device_row(name: &str) -> Option<usize> {
+    let mut i = 0;
+    while i < DEVICES.len() {
+        if eq(DEVICES[i].0, name) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The reservation init binds to device driver `name` — and the right it hands it — with its row
+/// of the devices' table (what init keeps its right under).
+pub const fn device_reservation_for(name: &str) -> Option<(usize, Reservation)> {
+    match device_row(name) {
+        Some(row) => Some((row, DEVICES[row].1)),
+        None => None,
+    }
+}
+
+/// What the devices' right holds: the sum of its drivers' shares.
+pub const fn devices_time_ppm() -> u32 {
+    let (mut sum, mut i) = (0, 0);
+    while i < DEVICES.len() {
+        sum += DEVICES[i].1.share_ppm;
+        i += 1;
+    }
+    sum
+}
+
 /// `name`'s row of the chain.
 const fn chain_row(name: &str) -> Option<usize> {
     let mut i = 0;
@@ -121,11 +162,18 @@ pub const APP_SPAWNER: &str = "execd";
 /// slots, never the table.
 pub const APPS_GRAIN_PPM: u32 = 50_000;
 
+/// What the chain, the supervision path and the devices hold together: the part of the root
+/// spoken for before the apps' right is cut.
+pub const fn reserved_time_ppm() -> u32 {
+    display_time_ppm() + SUPERVISION.share_ppm + devices_time_ppm()
+}
+
 /// What the apps' right holds on a machine whose root right is `root_ppm`: a quarter of what
-/// the display chain and the supervision path leave, in whole grains — it scales with the CPUs, never a fixed number.
-/// Zero (no right: every app runs in the fair class) when that is less than one grain.
+/// the display chain, the supervision path and the devices leave, in whole grains — it scales
+/// with the CPUs, never a fixed number. Zero (no right: every app runs in the fair class) when
+/// that is less than one grain — on a machine of one CPU since the devices' right (TASK-0375).
 pub const fn apps_time_ppm(root_ppm: u32) -> u32 {
-    let rest = root_ppm.saturating_sub(display_time_ppm() + SUPERVISION.share_ppm);
+    let rest = root_ppm.saturating_sub(reserved_time_ppm());
     let quarter = rest / 4;
     quarter - quarter % APPS_GRAIN_PPM
 }

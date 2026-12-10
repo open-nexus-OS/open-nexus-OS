@@ -216,20 +216,41 @@ pub fn log_smp_baseline() {
         since(2, crate::sched::loan::count())
     );
     // TASK-0363 P0: the three tasks that yield most (pid, the kernel's service id, yields).
-    let (y, yields) = crate::yield_stats::top();
+    let (y, yields) = crate::task_tally::YIELDS.top();
     log_info!(
         target: "smp",
         "KINIT: yield top total={} pid={}:{:#x}:{} pid={}:{:#x}:{} pid={}:{:#x}:{}",
         yields,
         y[0].pid,
         y[0].service_id,
-        y[0].yields,
+        y[0].count,
         y[1].pid,
         y[1].service_id,
-        y[1].yields,
+        y[1].count,
         y[2].pid,
         y[2].service_id,
-        y[2].yields
+        y[2].count
+    );
+    // TASK-0375 P0 (M2): the three tasks woken most in THIS window (since the last line) — an
+    // idle system's sleeping services show zero; a polling one names itself.
+    let (w, wakes) = crate::task_tally::WAKES.top();
+    crate::task_tally::WAKES.reset();
+    log_info!(
+        target: "smp",
+        "KINIT: wake top (window_ms={} total={} pid={}:{:#x}:{} pid={}:{:#x}:{} pid={}:{:#x}:{})",
+        // The hart line's window: the time since the previous report, the one the wakes
+        // were counted in.
+        busy_ns / 1_000_000,
+        wakes,
+        w[0].pid,
+        w[0].service_id,
+        w[0].count,
+        w[1].pid,
+        w[1].service_id,
+        w[1].count,
+        w[2].pid,
+        w[2].service_id,
+        w[2].count
     );
     let (ipi_max_us, ipi_mean_us, ipi_n) = super::budgets::wake_ipi_report();
     log_info!(

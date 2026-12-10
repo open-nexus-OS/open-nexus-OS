@@ -1065,7 +1065,9 @@ build_os_once() {
 
   # Keep this aligned with init-lite expectations (os_payload): include updated + logd + metricsd + statefsd
   # so policy-gated MMIO grants and persistence bring-up don't fatal during cross-VM runs.
-  local services="logd,metricsd,updated,timed,keystored,rngd,policyd,samgrd,bundlemgrd,packagefsd,vfsd,execd,statefsd,netstackd,dsoftbusd,selftest-client"
+  # RFC-0105 §1 (TASK-0375): the NIC's driver process (`virtionetd`) attaches its device ring
+  # to netstackd — without it a node has no network.
+  local services="logd,metricsd,updated,timed,keystored,rngd,policyd,samgrd,bundlemgrd,packagefsd,vfsd,execd,statefsd,netstackd,virtionetd,dsoftbusd,selftest-client"
   export INIT_LITE_SERVICE_LIST="$services"
 
   # ADR-0081: the bootfs manifest — init first, then the services in boot order. The
@@ -1189,6 +1191,7 @@ launch_qemu() {
 verify_required_artifacts() {
   local -a required=(
     "$BUILD_TARGET_DIR/$TARGET/release/netstackd"
+    "$BUILD_TARGET_DIR/$TARGET/release/virtionetd"
     "$BUILD_TARGET_DIR/$TARGET/release/dsoftbusd"
     "$BUILD_TARGET_DIR/$TARGET/release/selftest-client"
     "$BUILD_TARGET_DIR/$TARGET/release/init-lite"
@@ -1313,8 +1316,12 @@ phase_discovery() {
   if [[ $rc -ne 0 ]]; then
     EVIDENCE["a_discovery"]=$(count_marker "$UART_A" "dsoftbusd: discovery cross-vm up")
     EVIDENCE["b_discovery"]=$(count_marker "$UART_B" "dsoftbusd: discovery cross-vm up")
-    EVIDENCE["a_fallback_100215"]=$(count_marker "$UART_A" "fallback static 10.0.2.15/24")
-    EVIDENCE["b_fallback_100215"]=$(count_marker "$UART_B" "fallback static 10.0.2.15/24")
+    # RFC-0105 §2: an os2vm node takes its declared static profile; a DHCP lease there means
+    # the node's MAC is missing from the profile table.
+    EVIDENCE["a_static_profile"]=$(count_marker "$UART_A" "net: static address 10.42.")
+    EVIDENCE["b_static_profile"]=$(count_marker "$UART_B" "net: static address 10.42.")
+    EVIDENCE["a_dhcp_bound"]=$(count_marker "$UART_A" "net: dhcp bound")
+    EVIDENCE["b_dhcp_bound"]=$(count_marker "$UART_B" "net: dhcp bound")
     MISSING_MARKER="$marker (both nodes)"
     if [[ $rc -eq 2 ]]; then
       set_failure "OS2VM_E_DISCOVERY_NODE_A_ENDED" "discovery" "A" "node A ended before discovery marker"
@@ -2450,10 +2457,11 @@ rc=0
 wait_dual_markers "$UART_A" "dsoftbusd: discovery cross-vm up" "$UART_B" "dsoftbusd: discovery cross-vm up" "SELFTEST: end" || rc=$?
 if [[ $rc -ne 0 ]]; then
   #region agent log
-  a_fallback_100215=$(grep -c "fallback static 10.0.2.15/24" "$UART_A" || true)
-  b_fallback_100215=$(grep -c "fallback static 10.0.2.15/24" "$UART_B" || true)
-  a_fallback_1042=$(grep -c "fallback static 10.42." "$UART_A" || true)
-  b_fallback_1042=$(grep -c "fallback static 10.42." "$UART_B" || true)
+  # RFC-0105 §2: the declared static profile (10.42.0.x) or, wrongly for an os2vm node, DHCP.
+  a_fallback_100215=$(grep -c "net: dhcp bound" "$UART_A" || true)
+  b_fallback_100215=$(grep -c "net: dhcp bound" "$UART_B" || true)
+  a_fallback_1042=$(grep -c "net: static address 10.42." "$UART_A" || true)
+  b_fallback_1042=$(grep -c "net: static address 10.42." "$UART_B" || true)
   a_listen_loopback=$(grep -c "dbg:netstackd: listen mode loopback" "$UART_A" || true)
   b_listen_loopback=$(grep -c "dbg:netstackd: listen mode loopback" "$UART_B" || true)
   a_listen_tcp=$(grep -c "dbg:netstackd: listen mode tcp" "$UART_A" || true)

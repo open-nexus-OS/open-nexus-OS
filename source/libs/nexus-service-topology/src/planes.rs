@@ -66,19 +66,28 @@ impl Planes {
     }
 }
 
-/// The services that run only on a machine with the plane: the plane's owner and the services
-/// whose whole job stands on it. A client that merely may call the owner (the proof harness) is
-/// not listed — it runs everywhere and skips what the machine lacks.
+/// The services that run only on a machine with the plane: the plane's owner — its FIRST entry,
+/// the one holder of the device's window and line — and the services whose whole job stands on
+/// it. A client that merely may call the stack (the proof harness) is not listed — it runs
+/// everywhere and skips what the machine lacks.
 pub const PLANE_NEEDS: &[(ServiceId, DevicePlane)] = &[
-    (ServiceId::Netstackd, DevicePlane::Net), // the plane's owner
-    (ServiceId::Ingressd, DevicePlane::Net),  // exposes listeners on the network
-    (ServiceId::Dsoftbusd, DevicePlane::Net), // the distributed bus over the network
+    (ServiceId::Virtionetd, DevicePlane::Net), // the plane's owner: the NIC's driver (RFC-0105)
+    (ServiceId::Netstackd, DevicePlane::Net),  // the stack the driver attaches its ring to
+    (ServiceId::Ingressd, DevicePlane::Net),   // exposes listeners on the network
+    (ServiceId::Dsoftbusd, DevicePlane::Net),  // the distributed bus over the network
 ];
 
 /// The plane `service` needs, if it needs one.
 #[must_use]
 pub fn needs_plane(service: ServiceId) -> Option<DevicePlane> {
     PLANE_NEEDS.iter().find(|(svc, _)| *svc == service).map(|(_, plane)| *plane)
+}
+
+/// The owner of `plane`: the service init grants the plane's device to, and the one service the
+/// stack accepts a device ring from (RFC-0105 §1 `ATTACH`: the sender must be the plane's driver).
+#[must_use]
+pub fn plane_owner(plane: DevicePlane) -> Option<ServiceId> {
+    PLANE_NEEDS.iter().find(|(_, p)| *p == plane).map(|(svc, _)| *svc)
 }
 
 #[cfg(test)]
@@ -115,19 +124,38 @@ mod tests {
         }
     }
 
-    /// The owner of a plane is called by the services standing on it: a listed non-owner without
-    /// a declared route to a listed service would be withheld for a plane it never uses.
+    /// A listed non-owner is connected to the plane by a declared route, either way: it calls a
+    /// listed service (ingressd and dsoftbusd call the stack) or the plane's owner calls it (the
+    /// driver attaches its ring to the stack). A listed service with neither would be withheld
+    /// for a plane it never uses.
     #[test]
     fn test_reject_a_plane_need_without_a_route_into_the_plane() {
         for (svc, plane) in PLANE_NEEDS {
-            let owner = PLANE_NEEDS.iter().find(|(_, p)| p == plane).map(|(s, _)| *s);
+            let owner = plane_owner(*plane);
             if owner == Some(*svc) {
                 continue;
             }
             let reaches = crate::REQUIRED_ROUTES.iter().any(|(from, to)| {
                 from == svc && PLANE_NEEDS.iter().any(|(s, p)| s == to && p == plane)
             });
-            assert!(reaches, "{} needs {} but calls nobody on it", svc.name(), plane.name());
+            let reached =
+                crate::REQUIRED_ROUTES.iter().any(|(from, to)| Some(*from) == owner && to == svc);
+            assert!(
+                reaches || reached,
+                "{} needs {} but no route connects it to the plane",
+                svc.name(),
+                plane.name()
+            );
+        }
+    }
+
+    /// RFC-0105 §1: the net plane's owner is its driver process — the stack holds no device
+    /// capability, so it must never be the service the plane's window goes to.
+    #[test]
+    fn test_reject_the_stack_as_the_net_planes_owner() {
+        assert_eq!(plane_owner(DevicePlane::Net), Some(ServiceId::Virtionetd));
+        for plane in DevicePlane::ALL {
+            assert!(plane_owner(plane).is_some(), "{} has no owner", plane.name());
         }
     }
 }

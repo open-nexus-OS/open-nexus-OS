@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar};
 use std::time::Duration;
 
 use once_cell::sync::Lazy;
@@ -35,20 +35,31 @@ use crate::{
 /// Port allocator for in-process listeners (used when bind port is 0).
 static NEXT_PORT: AtomicU16 = AtomicU16::new(40_000);
 
+/// Protocol deadline of the in-proc listener: an accept no peer reaches gives up (the harness's
+/// accept threads re-check their stop flag on it).
+const INPROC_ACCEPT_GIVE_UP: Duration = Duration::from_secs(5);
+
 /// Registry mapping port -> listener inbox sender.
 static LISTENERS: Lazy<Mutex<HashMap<u16, mpsc::Sender<InProcDuplex>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-#[derive(Clone)]
+/// One direction of a duplex: the bytes, whether the writing end is gone, and the condvar a
+/// reader parks on until either changes (the in-proc form of `READABLE` / `CLOSED`).
+#[derive(Default)]
+struct Pipe {
+    bytes: std::sync::Mutex<(VecDeque<u8>, bool)>,
+    ready: Condvar,
+}
+
 struct InProcDuplex {
-    rx: Arc<Mutex<VecDeque<u8>>>,
-    tx: Arc<Mutex<VecDeque<u8>>>,
+    rx: Arc<Pipe>,
+    tx: Arc<Pipe>,
 }
 
 impl InProcDuplex {
     fn pair() -> (Self, Self) {
-        let a_to_b = Arc::new(Mutex::new(VecDeque::<u8>::new()));
-        let b_to_a = Arc::new(Mutex::new(VecDeque::<u8>::new()));
+        let a_to_b = Arc::new(Pipe::default());
+        let b_to_a = Arc::new(Pipe::default());
 
         let a = Self { rx: Arc::clone(&b_to_a), tx: Arc::clone(&a_to_b) };
         let b = Self { rx: a_to_b, tx: b_to_a };
@@ -56,21 +67,20 @@ impl InProcDuplex {
     }
 }
 
+fn poisoned() -> std::io::Error {
+    std::io::Error::other("inproc pipe poisoned")
+}
+
 impl Read for InProcDuplex {
+    /// Parks until bytes are there or the writing end is gone (then `Ok(0)`, end of stream).
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let mut rx = self.rx.lock();
-        if rx.is_empty() {
-            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "no data"));
+        let mut guard = self.rx.bytes.lock().map_err(|_| poisoned())?;
+        while guard.0.is_empty() && !guard.1 {
+            guard = self.rx.ready.wait(guard).map_err(|_| poisoned())?;
         }
-        let mut n = 0usize;
-        while n < buf.len() {
-            match rx.pop_front() {
-                Some(b) => {
-                    buf[n] = b;
-                    n += 1;
-                }
-                None => break,
-            }
+        let n = buf.len().min(guard.0.len());
+        for (dst, src) in buf.iter_mut().zip(guard.0.drain(..n)) {
+            *dst = src;
         }
         Ok(n)
     }
@@ -78,15 +88,25 @@ impl Read for InProcDuplex {
 
 impl Write for InProcDuplex {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut tx = self.tx.lock();
-        for &b in buf {
-            tx.push_back(b);
-        }
+        let mut guard = self.tx.bytes.lock().map_err(|_| poisoned())?;
+        guard.0.extend(buf.iter().copied());
+        drop(guard);
+        self.tx.ready.notify_all();
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+impl Drop for InProcDuplex {
+    /// The writing end is gone: a reader parked on the other end wakes to end of stream.
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tx.bytes.lock() {
+            guard.1 = true;
+        }
+        self.tx.ready.notify_all();
     }
 }
 
@@ -163,7 +183,7 @@ impl Authenticator for InProcAuthenticator {
     }
 
     fn accept(&self) -> Result<Self::Session, AuthError> {
-        let mut duplex = self.rx.lock().recv_timeout(Duration::from_secs(5)).map_err(|_| {
+        let mut duplex = self.rx.lock().recv_timeout(INPROC_ACCEPT_GIVE_UP).map_err(|_| {
             AuthError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "accept timed out"))
         })?;
 

@@ -3,9 +3,10 @@ schema: 1
 id: TASK-0248
 title: "The SDIO function and the WiFi chip's host side, host-tested against recorded frames"
 status: draft
+status_note: "Body's old virtio-net bring-up superseded by TASK-0375 (RFC-0105); task = WiFi host side (N1), body rewritten at N1 planning"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-08
+updated: 2026-12-09
 subsystem: networking
 links:
   - label: Vision

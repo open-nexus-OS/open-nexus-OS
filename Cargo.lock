@@ -1031,6 +1031,7 @@ dependencies = [
  "nexus-ipc",
  "nexus-log",
  "nexus-metrics",
+ "nexus-net",
  "nexus-noise-xk",
  "nexus-peer-lru",
  "nexus-service-entry",
@@ -1749,6 +1750,7 @@ dependencies = [
  "nexus-abi",
  "nexus-ipc",
  "nexus-metrics",
+ "nexus-net",
  "nexus-service-entry",
  "nexus-service-topology",
  "serde",
@@ -2153,18 +2155,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "net-virtio"
-version = "0.1.0"
-dependencies = [
- "nexus-hal",
- "nexus-virtio",
-]
-
-[[package]]
 name = "netstackd"
 version = "0.1.0"
 dependencies = [
  "nexus-abi",
+ "nexus-driverkit",
  "nexus-ipc",
  "nexus-net",
  "nexus-net-os",
@@ -2491,17 +2486,20 @@ dependencies = [
 [[package]]
 name = "nexus-net"
 version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+ "nexus-driverkit",
+ "nexus-ipc",
+ "nexus-service-topology",
+]
 
 [[package]]
 name = "nexus-net-os"
 version = "0.1.0"
 dependencies = [
- "net-virtio",
  "nexus-abi",
  "nexus-driverkit",
- "nexus-hal",
  "nexus-net",
- "nexus-service-topology",
  "smoltcp",
 ]
 
@@ -4381,7 +4379,6 @@ dependencies = [
  "inputd",
  "keymaps",
  "keystored",
- "net-virtio",
  "nexus-abi",
  "nexus-driverkit",
  "nexus-fdt",
@@ -4411,7 +4408,6 @@ dependencies = [
  "policyd",
  "samgrd",
  "sha2",
- "smoltcp",
  "statefs",
  "systemui",
  "touch",
@@ -5342,6 +5338,19 @@ dependencies = [
  "nexus-abi",
  "nexus-driverkit",
  "nexus-hal",
+]
+
+[[package]]
+name = "virtionetd"
+version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+ "nexus-driverkit",
+ "nexus-hal",
+ "nexus-ipc",
+ "nexus-service-entry",
+ "nexus-service-topology",
+ "nexus-virtio",
 ]
 
 [[package]]

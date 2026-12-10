@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest/markers, source/apps/selftest-client/proof-manifest/phases.toml, tools/nx/chains/markers.txt, scripts/qemu-test.sh, scripts/check-chain-markers.sh, config/fail-marker-allow.txt, config/fail-marker-allow-mttcg.txt]
 contracts: [RFC-0013, RFC-0014, RFC-0038, RFC-0108]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -44,11 +44,11 @@ verified: 2026-12-09
 | 7 | `exec` | 79 | exec.toml |
 | 8 | `logd` | 56 | logd.toml |
 | 9 | `vfs` | 29 | vfs.toml |
-| 10 | `net` | 80 | net.toml |
+| 10 | `net` | 73 | net.toml |
 | 11 | `remote` | 21 | remote.toml |
 | 12 | `end` | 217 | board.toml, end.toml, ui.toml, usb.toml |
 
-1387 markers in 15 files.
+1380 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker

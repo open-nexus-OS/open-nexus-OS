@@ -6,4 +6,11 @@ license = "Apache-2.0"
 authors = ["Open Nexus OS Contributors"]
 
 [dependencies]
+nexus-abi = { path = "../../source/libs/nexus-abi" }
+nexus-driverkit = { path = "../../source/libs/nexus-driverkit" }
+
+# The client library's OS half (`client::session`): the exchange, the waitset, the slot pairs.
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-ipc = { path = "../nexus-ipc", default-features = false, features = ["os-lite"] }
+nexus-service-topology = { path = "../../source/libs/nexus-service-topology" }
 

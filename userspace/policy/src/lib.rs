@@ -397,6 +397,11 @@ impl PolicyDoc {
     pub fn abi_profile(&self, subject: &str) -> Option<&AbiProfile> {
         self.abi_profile.get(&canonical(subject))
     }
+
+    /// Every authored RFC-0091 profile, by canonical subject (sorted).
+    pub fn abi_profiles(&self) -> impl Iterator<Item = (&str, &AbiProfile)> {
+        self.abi_profile.iter().map(|(subject, profile)| (subject.as_str(), profile))
+    }
 }
 
 impl PolicyTree {

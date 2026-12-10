@@ -96,8 +96,8 @@ backend    = 18080                   # loopback backend port the subject listens
 
 #### 2. Layer A — the bind gate (facade, RFC-0091 `net.bind`)
 
-- The only subject whose RFC-0091 profile may carry `[[net.bind]] address = "any"` is `ingressd`; the shared grammar rejects `address = "any"` for every other subject (`SchemaError::AnyBindNeedsGateway`). Every other service binds loopback-only, so a non-loopback bind without an exposure intent is refused at the facade with `STATUS_DENY`, `!cap-deny: enforcer=netstackd class=net.bind port=<p> addr=any subject=0x<sid>`, policyd audit `reason=ingress-denied`, counter `ingress_denies_total{subject}`.
-- Proof: `test_reject_nonloopback_bind_without_intent` (host: the shipped policy compiled + matcher: a non-gateway subject's `any` bind ⇒ deny; the schema rejects the rule) and `SELFTEST: ingress deny ok` (the selftest binds `0.0.0.0:<non-loopback port>` through the facade and receives `STATUS_DENY`).
+- The only subjects whose RFC-0091 profile may carry `[[net.bind]] address = "any"` are the NIC-facing fronts (`NIC_FACING_SUBJECTS`: `ingressd`; `dsoftbusd` on its own discovery and session ports, ADR-0061 amendment 2026-12-10); the shared grammar rejects `address = "any"` for every other subject (`SchemaError::AnyBindNeedsGateway`). Every other service binds loopback-only, so a non-loopback bind without an exposure intent is refused at the facade with `STATUS_DENY`, `!cap-deny: enforcer=netstackd class=net.bind port=<p> addr=any subject=0x<sid>`, policyd audit `reason=ingress-denied`, counter `ingress_denies_total{subject}`. A client socket (a TCP connect, a UDP socket on an ephemeral port) is not a bind.
+- Proof: `test_reject_nonloopback_bind_without_intent` (host: every profile of the shipped policy compiled + matcher: an `any` allow only for a NIC-facing front; dsoftbusd allowed on its ports, refused off them; the schema rejects the rule for anyone else) and `SELFTEST: ingress deny ok` (the selftest binds `<iface>:<non-loopback port>` through the facade and receives `STATUS_DENY`).
 
 #### 3. Layer B — `ingressd` (new OS service `source/services/ingressd/`, wire `I`,`G` v1)
 

@@ -1,0 +1,10 @@
+# expect: ok
+# ADR-0061 amendment 2026-12-10: dsoftbusd is a NIC-facing front — it may allow an
+# any-address bind on its own discovery and session ports.
+[abi_profile."dsoftbusd"]
+epoch = 1
+
+[[abi_profile."dsoftbusd".net.bind]]
+action = "allow"
+address = "any"
+ports = ["34567-34568", "37020"]

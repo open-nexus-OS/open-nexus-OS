@@ -1,0 +1,9 @@
+# expect: BadPort
+# Port 0 is never a numeric spec: PING's echo is admitted only by a rule that names `echo`.
+[abi_profile."demo.port"]
+epoch = 1
+
+[[abi_profile."demo.port".net.connect]]
+action = "allow"
+cidr = "10.0.2.2/32"
+ports = ["0"]

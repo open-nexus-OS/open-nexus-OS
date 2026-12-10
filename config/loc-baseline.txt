@@ -50,7 +50,6 @@
 764	userspace/dsoftbus/src/mux_v2.rs
 872	userspace/nexus-gfx/src/command/buffer.rs
 944	userspace/nexus-metrics/src/lib.rs
-1160	userspace/nexus-net-os/src/smoltcp_virtio.rs
 602	userspace/nexus-vfs/src/lib.rs
 1064	userspace/statefs/src/lib.rs
 983	userspace/ui/layout/src/engine.rs

@@ -159,7 +159,12 @@ where
                 let _ = writeln!(toml, "[[abi_profile.{:?}.net.connect]]", opts.subject_name);
                 let _ = writeln!(toml, "action = \"allow\"");
                 let _ = writeln!(toml, "cidr = \"{}.{}.{}.{}/32\"", a[0], a[1], a[2], a[3]);
-                let _ = writeln!(toml, "ports = [\"{port}\"]");
+                // Port 0 is `PING`'s echo: the grammar names it, no numeric spec reaches it.
+                if port == 0 {
+                    let _ = writeln!(toml, "ports = [\"{}\"]", crate::schema::ECHO_PORT_TOKEN);
+                } else {
+                    let _ = writeln!(toml, "ports = [\"{port}\"]");
+                }
                 emitted += 1;
             }
         }
@@ -258,7 +263,7 @@ mod tests {
         // Deterministic: same input ⇒ same bytes.
         assert_eq!(generate(lines.iter().map(String::as_str), &opts(false)).toml, out.toml);
         // --allow-any lifts the hold — but RFC-0092 reserves an any-address
-        // allow for the ingress gateway: the skeleton compiles for `ingressd`
+        // allow for the NIC-facing fronts: the skeleton compiles for `ingressd`
         // and is refused for anyone else (they declare an exposure instead).
         let out = generate(lines.iter().map(String::as_str), &opts(true));
         assert_eq!((out.rules_emitted, out.rules_held), (4, 0));
@@ -268,11 +273,28 @@ mod tests {
             crate::schema::compile_for("demo.learn", raw),
             Err(crate::schema::SchemaError::AnyBindNeedsGateway { .. })
         ));
-        let profile = crate::schema::compile_for(crate::schema::GATEWAY_SUBJECT, raw).unwrap();
+        let profile = crate::schema::compile_for("ingressd", raw).unwrap();
         assert!(profile
             .rules
             .iter()
             .any(|r| matches!(r, Rule::NetBind { address: AddressClass::Any, .. })));
+    }
+
+    #[test]
+    fn a_learned_ping_is_written_as_echo_and_compiles_to_port_zero_only() {
+        let lines = [rec(LearnArg::NetConnect([10, 0, 2, 2], 0), 1)];
+        let out = generate(lines.iter().map(String::as_str), &opts(false));
+        assert_eq!(out.rules_emitted, 1);
+        assert!(out.toml.contains("ports = [\"echo\"]\n"), "{}", out.toml);
+        assert!(!out.toml.contains("ports = [\"0\"]"));
+        let fixture: Fixture = toml::from_str(&out.toml).unwrap();
+        let profile = compile(&fixture.abi_profile["demo.learn"]).unwrap();
+        assert_eq!(profile.rules.len(), 1);
+        let Rule::NetConnect { action, cidr, cidr_len, ports } = &profile.rules[0] else {
+            panic!("a connect rule");
+        };
+        assert_eq!((*action, *cidr, *cidr_len), (Action::Allow, [10, 0, 2, 2], 32));
+        assert_eq!(ports.as_slice(), &[crate::schema::PortRange { min: 0, max: 0 }]);
     }
 
     #[test]

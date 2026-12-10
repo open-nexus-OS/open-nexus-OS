@@ -10,7 +10,7 @@ members = [
     "source/apps/selftest-client",
     "source/apps/init-lite",
     "source/apps/demo-exit0",
-    "source/drivers/net/virtio",
+    "source/drivers/net/virtionetd",
     "source/drivers/rtc/goldfish-rtc",
     "source/drivers/storage/virtio-blk",
     "source/drivers/storage/sdhci",

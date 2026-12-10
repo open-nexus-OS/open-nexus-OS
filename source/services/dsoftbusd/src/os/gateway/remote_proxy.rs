@@ -22,7 +22,7 @@ use statefs::protocol as sfp;
 
 use crate::os::gateway::packagefs_ro as pkg;
 use crate::os::gateway::statefs_rw as stfs;
-use crate::os::netstack::{stream_read_exact, stream_write_all, SessionId};
+use crate::os::netstack::{stream_read_exact, stream_write_all, Session, Tcp};
 use crate::os::observability;
 use crate::os::service_clients;
 use crate::os::session::records::{MAX_REQ, MAX_RSP, REQ_CIPH, REQ_PLAIN, RSP_CIPH, RSP_PLAIN};
@@ -35,17 +35,13 @@ static STATEFS_PROXY_NONCE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn run_remote_proxy_loop(
     transport: &mut nexus_noise_xk::Transport,
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
+    net: &mut Session,
+    sock: &mut Tcp,
 ) -> core::result::Result<(), ()> {
     let samgrd = service_clients::cached_client_slots_bounded(
         "samgrd",
         &service_clients::SAMGRD_SEND_SLOT_CACHE,
         &service_clients::SAMGRD_RECV_SLOT_CACHE,
-        128,
     )
     .ok_or_else(|| {
         // #region agent log
@@ -60,7 +56,6 @@ pub(crate) fn run_remote_proxy_loop(
         "bundlemgrd",
         &service_clients::BUNDLEMGRD_SEND_SLOT_CACHE,
         &service_clients::BUNDLEMGRD_RECV_SLOT_CACHE,
-        128,
     )
     .ok_or_else(|| {
         // #region agent log
@@ -80,23 +75,18 @@ pub(crate) fn run_remote_proxy_loop(
     let mut pkgfs_served_logged = false;
     let mut statefs_served_logged = false;
     // The declared reply inbox both proxied service legs wait on (TASK-0054C P2-c).
-    let reply = nexus_service_topology::SlotPair::new(reply_send_slot, reply_recv_slot);
+    let reply = nexus_service_topology::slots::dsoftbusd::REPLY;
     let _ = nexus_abi::trace_line("dsoftbusd: remote proxy up");
     let mut rx_logged = false;
-    let mut proxy_io_retry_logged = false;
     let mut proxy_rsp_write_ok_logged = false;
     let mut proxy_rsp_write_fail_logged = false;
     loop {
         let mut ciph = [0u8; REQ_CIPH];
-        if stream_read_exact(nonce_ctr, net, sid, &mut ciph, reply_recv_slot, reply_send_slot)
-            .is_err()
-        {
-            if !proxy_io_retry_logged {
-                proxy_io_retry_logged = true;
-                let _ = nexus_abi::debug_println("dbg:dsoftbusd: proxy io retry");
-            }
-            let _ = nexus_abi::yield_();
-            continue;
+        // An idle peer is a park on the stream's `READABLE`; an error here means the stream is
+        // over (FIN, reset, the session's end) — retrying it would only spin, so the proxy ends.
+        if stream_read_exact(net, sock, &mut ciph).is_err() {
+            let _ = nexus_abi::debug_println("dbg:dsoftbusd: proxy stream over");
+            return Err(());
         }
         if !rx_logged {
             let _ = nexus_abi::trace_line("dsoftbusd: remote proxy rx");
@@ -176,7 +166,6 @@ pub(crate) fn run_remote_proxy_loop(
                     "packagefsd",
                     &service_clients::PACKAGEFSD_SEND_SLOT_CACHE,
                     &service_clients::PACKAGEFSD_RECV_SLOT_CACHE,
-                    128,
                 ) {
                     if !pkg_dep_ok_logged {
                         pkg_dep_ok_logged = true;
@@ -217,7 +206,6 @@ pub(crate) fn run_remote_proxy_loop(
                     "statefsd",
                     &service_clients::STATEFSD_SEND_SLOT_CACHE,
                     &service_clients::STATEFSD_RECV_SLOT_CACHE,
-                    128,
                 ) {
                     if !statefs_dep_ok_logged {
                         statefs_dep_ok_logged = true;
@@ -272,9 +260,7 @@ pub(crate) fn run_remote_proxy_loop(
         if n != RSP_CIPH {
             continue;
         }
-        if stream_write_all(nonce_ctr, net, sid, &rsp_ciph, reply_recv_slot, reply_send_slot)
-            .is_err()
-        {
+        if stream_write_all(net, sock, &rsp_ciph).is_err() {
             if !proxy_rsp_write_fail_logged {
                 proxy_rsp_write_fail_logged = true;
                 // #region agent log

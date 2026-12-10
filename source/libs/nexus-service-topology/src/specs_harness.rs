@@ -74,5 +74,14 @@ pub(crate) const SELFTEST_CLIENT: ServiceSpec = ServiceSpec {
             name: NamedSlot::TimerNotifySend,
             slot: slots::selftest_client::TIMER.send,
         },
+        // RFC-0105 §2: the harness is a socket client of the stack like any other.
+        NamedSlotBinding {
+            name: NamedSlot::NetEventsRecv,
+            slot: slots::selftest_client::NET_EVENTS.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetEventsSend,
+            slot: slots::selftest_client::NET_EVENTS.send,
+        },
     ],
 };

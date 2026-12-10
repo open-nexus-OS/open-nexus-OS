@@ -1,7 +1,8 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Service declarations for the policy authority, entropy and the network edge —
+//! CONTEXT: Service declarations for the policy authority, entropy and the network edge (the
+//! stack, its device driver, the gateway, the bus) —
 //! one named `ServiceSpec` per service; `specs::SERVICE_SPECS` lists them. Split per plane under the module-size ratchet
 //! (TASK-0324 P4f-2) so the table can keep growing without a monolith.
 //! OWNERS: @runtime
@@ -100,8 +101,10 @@ pub(crate) const INGRESSD: ServiceSpec = ServiceSpec {
     server_slots: slots::ingressd::SERVER,
     reply_slots: slots::ingressd::REPLY,
     extra_slots: &[
-        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::ingressd::TIMER.recv },
-        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::ingressd::TIMER.send },
+        // RFC-0105 §2: its socket event endpoint (the SEND half moved with `OPEN`) — the
+        // gateway's only clock-free wake beside its server; no timer (TASK-0375 P3).
+        NamedSlotBinding { name: NamedSlot::NetEventsRecv, slot: slots::ingressd::NET_EVENTS.recv },
+        NamedSlotBinding { name: NamedSlot::NetEventsSend, slot: slots::ingressd::NET_EVENTS.send },
     ],
 };
 
@@ -123,6 +126,48 @@ pub(crate) const NETSTACKD: ServiceSpec = ServiceSpec {
     extra_slots: &[
         NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::netstackd::TIMER.recv },
         NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::netstackd::TIMER.send },
+        // RFC-0105 §1: the device ring's notify endpoint (the SEND half moved to the plane's
+        // driver in the answer to its `ATTACH`). The stack holds no device capability.
+        NamedSlotBinding {
+            name: NamedSlot::NetDeviceNotifyRecv,
+            slot: slots::netstackd::DEVICE_NOTIFY.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetDeviceNotifySend,
+            slot: slots::netstackd::DEVICE_NOTIFY.send,
+        },
+    ],
+};
+
+/// The declaration of `virtionetd` (RFC-0105 §1, ADR-0106, TASK-0375): the network device's
+/// driver process, the net plane's owner. Its window is the fleet-wide `DEVICE_MMIO_SLOT`
+/// (`device.mmio.net`, granted by init from the device tree — not a named slot: the fleet-reserved
+/// slot is refused as a declaration); its loop waits on its server endpoint, the device's line and
+/// the stack's ring notify. Its one outbound leg is the stack: `ATTACH` with the device ring, then
+/// the ring notify's SEND half; the stack's answer arrives on its inbox.
+pub(crate) const VIRTIONETD: ServiceSpec = ServiceSpec {
+    id: ServiceId::Virtionetd,
+    stage: Stage::Platform,
+    exposes_server: true,
+    reply_inbox: true,
+    routes_to: &[Route {
+        to: ServiceId::Netstackd,
+        kind: RouteKind::ReplyInbox,
+        slots: slots::virtionetd::NETSTACKD,
+    }],
+    announce: false,
+    server_slots: slots::virtionetd::SERVER,
+    reply_slots: slots::virtionetd::REPLY,
+    extra_slots: &[
+        NamedSlotBinding { name: NamedSlot::IrqNotify, slot: slots::virtionetd::IRQ_NOTIFY },
+        NamedSlotBinding {
+            name: NamedSlot::NetRingNotifyRecv,
+            slot: slots::virtionetd::RING_NOTIFY.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetRingNotifySend,
+            slot: slots::virtionetd::RING_NOTIFY.send,
+        },
     ],
 };
 
@@ -164,5 +209,19 @@ pub(crate) const DSOFTBUSD: ServiceSpec = ServiceSpec {
     announce: true,
     server_slots: slots::dsoftbusd::SERVER,
     reply_slots: slots::dsoftbusd::REPLY,
-    extra_slots: &[],
+    extra_slots: &[
+        // RFC-0105 §2: its socket event endpoint (the SEND half moved with `OPEN`).
+        NamedSlotBinding {
+            name: NamedSlot::NetEventsRecv,
+            slot: slots::dsoftbusd::NET_EVENTS.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetEventsSend,
+            slot: slots::dsoftbusd::NET_EVENTS.send,
+        },
+        // TASK-0370 P1: the one-shot its declared deadlines (announce interval, handshake
+        // give-up) are spent on — `nexus_ipc::service_loop::Deadlines`.
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::dsoftbusd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::dsoftbusd::TIMER.send },
+    ],
 };

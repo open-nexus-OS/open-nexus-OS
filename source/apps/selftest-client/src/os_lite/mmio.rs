@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: MMIO selftest helpers — the RFC-0085 `vm_map` roundtrip proof and
-//!   the `cap_query` probes consumed by `phases::mmio` (the opt-in `smoltcp-probe`
-//!   lane maps its device through `nexus_driverkit::Mmio`, the MMIO seam).
+//!   the `cap_query` probes consumed by `phases::mmio`. The harness holds no NIC
+//!   (RFC-0105 §3 rule 2: `device.mmio.net` is the driver process's alone).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable

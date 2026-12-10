@@ -5,7 +5,7 @@ role: guide
 subsystem: distributed
 sources: [userspace/dsoftbus, source/services/dsoftbusd, source/libs/nexus-noise-xk, source/libs/nexus-discovery-packet, tools/os2vm.sh]
 contracts: [ADR-0005, RFC-0007, RFC-0008, RFC-0037, RFC-0060, RFC-0028, RFC-0030]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -16,14 +16,14 @@ verified: 2026-12-09
 > **Purpose** — how two devices find each other, authenticate, multiplex streams and reach each other's services and files, on the host and on the OS.
 > **Owns** — `userspace/dsoftbus/` (host library + `core/` no_std contract), `source/services/dsoftbusd/` (OS daemon)
 > **Contracts** — [ADR-0005](../adr/0005-dsoftbus-architecture.md) (architecture), [RFC-0007](../rfcs/RFC-0007-dsoftbus-os-transport-v1.md) (UDP discovery + TCP sessions), [RFC-0008](../rfcs/RFC-0008-dsoftbus-noise-xk-v1.md) (Noise XK + identity binding), [RFC-0037](../rfcs/RFC-0037-dsoftbus-quic-v2-os-enabled-gated.md) (OS QUIC v2), [RFC-0060](../rfcs/RFC-0060-dsoftbus-streams-v2-mux-flow-control-keepalive.md) (mux v2), [RFC-0028](../rfcs/RFC-0028-dsoftbus-remote-packagefs-ro-v1.md) (remote packagefs RO), [RFC-0030](../rfcs/RFC-0030-dsoftbus-remote-statefs-rw-v1.md) (remote statefs RW)
-> **Invariants** — dsoftbusd never owns MMIO; all I/O goes through netstackd's IPC facade. Nothing crosses a session before Noise XK authenticates it. Remote access is deny-by-default and bounded, and every reject fails closed.
+> **Invariants** — dsoftbusd never owns MMIO; all I/O goes through netstackd's socket contract v2 (RFC-0105). Nothing crosses a session before Noise XK authenticates it. Remote access is deny-by-default and bounded, and every reject fails closed.
 > **Read next** — [authority.md](authority.md), [address-matrix.md](address-matrix.md), [../security/identity.md](../security/identity.md)
 
 ## Shape
 
 | Layer | Host (`userspace/dsoftbus`, `nexus_env="host"`) | OS (`source/services/dsoftbusd`) |
 |---|---|---|
-| Discovery | in-process registry (`InProcAuthenticator`) or sockets facade over `userspace/nexus-net` (`FacadeAuthenticator`, `FakeNet` in tests) | UDP announce/receive through netstackd (`nexus-discovery-packet`, `nexus-peer-lru`); port 37020 |
+| Discovery | in-process registry (`InProcAuthenticator`) or the sockets API over `userspace/nexus-net` (`FacadeAuthenticator`, `FakeNet` in tests) | UDP announce/receive through netstackd (`nexus-discovery-packet`, `nexus-peer-lru`); port 37020 |
 | Handshake | Noise XK (`snow`), static key derived from the device `Identity`, signed proof | Noise XK (`source/libs/nexus-noise-xk`), bring-up test static keys; binding = expected peer static key ([identity](../security/identity.md)) |
 | Transport | TCP; QUIC v1 selection `auto\|tcp\|quic` (`transport_selection.rs`, `host_quic.rs`) | TCP streams; QUIC-v2 frames over UDP (`src/os/session/quic_frame.rs`: `MSG1..3`, `PING`/`PONG`) |
 | Mux | `mux_v2` | the same `userspace/dsoftbus/src/mux_v2.rs`, included by path |
@@ -43,7 +43,7 @@ The discovery announce has a versioned, bounded byte layout with golden vectors 
 
 `select_os_transport_for_session` always returns QUIC-over-UDP and prints `dsoftbusd: transport selected quic`. The `quic-required` profile forbids the TCP fallback markers (`dsoftbusd: transport selected tcp`, `dsoftbus: quic os disabled (fallback tcp)`).
 
-IPC with netstackd: every RPC carries a trailing `u64` nonce, and dsoftbusd accepts only the reply that carries its op and nonce. Slots come from `nexus-service-topology` (`slots::dsoftbusd::REPLY`, `slots::dsoftbusd::NETSTACKD`), and a CAP_MOVE reply cap is closed on every exit path.
+IO with netstackd: a `nexus_net::client` session (`Session::open` over the `slots::dsoftbusd::NETSTACKD` / `REPLY` / `NET_EVENTS` slots of `nexus-service-topology`) — control by `exchange`, one event ring per session, sessions keyed by (kernel sender id, number) (RFC-0105 §2). dsoftbusd waits on socket events and never yields; it has one declared deadline, the re-announce (Design, 250 ms while no peer is connected), on the `nexus_ipc::service_loop` deadlines with a timer pair. TODO(TASK-0375): the reply-nonce rule of the old facade RPCs is gone from this path; confirm against `source/services/dsoftbusd/src/os/netstack/mod.rs` before restating any nonce rule.
 
 ## Mux v2
 

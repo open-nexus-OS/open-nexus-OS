@@ -9,9 +9,6 @@
 # The selftest harness's observers (RFC-0061): they watch the fleet from outside and pace probes.
 yield 1 source/apps/selftest-client/src/os_lite/boot_cfg.rs
 yield 3 source/apps/selftest-client/src/os_lite/display_bootstrap_observer.rs
-yield 2 source/apps/selftest-client/src/os_lite/dsoftbus/quic_os.rs
-yield 4 source/apps/selftest-client/src/os_lite/net/ingress_gateway.rs
-yield 1 source/apps/selftest-client/src/os_lite/net/smoltcp_probe.rs
 yield 1 source/apps/selftest-client/src/os_lite/observer/markers.rs
 yield 2 source/apps/selftest-client/src/os_lite/phases/exec.rs
 yield 4 source/apps/selftest-client/src/os_lite/phases/logd.rs
@@ -32,40 +29,6 @@ yield 5 source/apps/selftest-client/src/os_lite/services/metricsd.rs
 timer 1 source/apps/selftest-client/src/os_lite/phases/end.rs
 timer 1 source/apps/selftest-client/src/os_lite/settings_watch.rs
 timer 1 source/apps/selftest-client/src/os_lite/timed.rs
-
-# The network stack and its clients until TASK-0375 (P2: the stack sleeps on its device ring;
-# P3: socket events replace the facade polls, ingressd's dial retry and its 5 ms service timer).
-yield 7 source/services/netstackd/src/os/bootstrap.rs
-yield 4 source/services/netstackd/src/os/facade/handlers/accept.rs
-yield 4 source/services/netstackd/src/os/facade/handlers/close.rs
-yield 6 source/services/netstackd/src/os/facade/handlers/connect.rs
-yield 2 source/services/netstackd/src/os/facade/handlers/listen.rs
-yield 2 source/services/netstackd/src/os/facade/handlers/local_addr.rs
-yield 4 source/services/netstackd/src/os/facade/handlers/peer_addr.rs
-yield 1 source/services/netstackd/src/os/facade/handlers/ping.rs
-yield 4 source/services/netstackd/src/os/facade/handlers/read.rs
-yield 3 source/services/netstackd/src/os/facade/handlers/udp/bind.rs
-yield 6 source/services/netstackd/src/os/facade/handlers/udp/recv_from.rs
-yield 9 source/services/netstackd/src/os/facade/handlers/udp/send_to.rs
-yield 3 source/services/netstackd/src/os/facade/handlers/wait_writable.rs
-yield 9 source/services/netstackd/src/os/facade/handlers/write.rs
-yield 1 source/services/netstackd/src/os/facade/tcp.rs
-timer 1 source/services/netstackd/src/os/facade/runtime.rs
-yield 1 source/services/ingressd/src/os_lite/gateway.rs
-timer 1 source/services/ingressd/src/os_lite/mod.rs
-
-# The distributed bus until TASK-0370 P1.
-yield 7 source/services/dsoftbusd/src/os/entry.rs
-yield 1 source/services/dsoftbusd/src/os/gateway/local_ipc.rs
-yield 1 source/services/dsoftbusd/src/os/gateway/remote_proxy.rs
-yield 3 source/services/dsoftbusd/src/os/netstack/stream_io.rs
-yield 1 source/services/dsoftbusd/src/os/service_clients.rs
-yield 3 source/services/dsoftbusd/src/os/session/cross_vm.rs
-yield 16 source/services/dsoftbusd/src/os/session/selftest_server.rs
-yield 1 source/services/dsoftbusd/src/os/session/single_vm.rs
-yield 1 userspace/dsoftbus/src/facade_discovery.rs
-yield 2 userspace/dsoftbus/src/host.rs
-yield 2 userspace/dsoftbus/src/net_facade.rs
 
 # The exit storm probe in execd (TASK-0330 P10): the kernel releases a killed thread's task at
 # its hart's next trap and announces no event for it; the probe watches mm_stats settle.

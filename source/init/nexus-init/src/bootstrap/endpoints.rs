@@ -146,7 +146,8 @@ pub(crate) struct Endpoints {
     /// ingressd server response endpoint (nominal: the gateway replies via
     /// CAP_MOVE; kept so the pair shape matches every other declared server).
     pub ingress_rsp: Option<u32>,
-    /// The app-plane facades' server pairs (clipboardd, screencapd).
+    /// The app-plane facades' server pairs (clipboardd, screencapd, memd) and the network
+    /// driver's.
     pub facades: FacadePairs,
 }
 
@@ -163,9 +164,14 @@ pub(crate) struct FacadePairs {
     /// The one memory authority (TASK-0333 6e-2, ADR-0086): the lifecycle authority's band
     /// pushes and the harness's status/drill legs clone this pair.
     pub memd: Option<(u32, u32)>,
+    /// The network driver process (RFC-0105 §1, TASK-0375): not a facade, but minted by the same
+    /// body — the generic wiring arm transfers only a pre-minted pair, and its request endpoint
+    /// is the driver loop's first member.
+    pub virtionetd: Option<(u32, u32)>,
 }
 
-/// Pre-mints every facade's pair (one body per facade would grow the orchestrator).
+/// Pre-mints every facade's pair and the network driver's (one body per service would grow the
+/// orchestrator).
 pub(crate) fn mint_facade_pairs(
     ctrl_channels: &[crate::bootstrap::CtrlChannel],
 ) -> crate::os_payload::Result<FacadePairs> {
@@ -174,6 +180,7 @@ pub(crate) fn mint_facade_pairs(
         clipboardd: pair("clipboardd")?,
         screencapd: pair("screencapd")?,
         memd: pair("memd")?,
+        virtionetd: pair("virtionetd")?,
     })
 }
 
@@ -240,6 +247,8 @@ impl Endpoints {
             ServiceId::Screencapd => self.facades.screencapd,
             // The one memory authority (TASK-0333 6e-2): abilitymgr and the harness hold legs.
             ServiceId::Memd => self.facades.memd,
+            // The network driver (RFC-0105 §1): no client leg yet; its loop serves the pair.
+            ServiceId::Virtionetd => self.facades.virtionetd,
             _ => None,
         }
     }

@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/sync, source/kernel/neuron/src/core/trap/ipc_entry.rs, source/kernel/neuron/src/core/trap/budgets.rs, source/kernel/neuron/src/core/smp, source/libs/nexus-sync]
 contracts: [RFC-0021, RFC-0102, ADR-0102, ADR-0104]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

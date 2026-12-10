@@ -11,14 +11,38 @@
 
 use super::fsm::SessionFsm;
 
-#[inline]
-pub(crate) fn should_send_announce(announced_once: bool, now_tick: u64) -> bool {
-    !announced_once || (now_tick & 0x3f) == 0
+/// What makes a node announce (TASK-0370 P1: discovery is driven by events, not a clock tick).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnnounceCause {
+    /// A session setup round begins (the listener already stands).
+    SetupStart,
+    /// The expected peer's announce arrived.
+    PeerAnnounced,
+    /// The initiator's dial failed.
+    DialFailed,
 }
 
+/// The responder answers its peer's announce (a node that came up later learns of us); the
+/// initiator asks again after a failed dial (its peer answers, which re-arms the dial). Neither
+/// answers an answer, so the exchange ends.
 #[inline]
-pub(crate) fn should_poll_discovery(peer_known: bool, now_tick: u64) -> bool {
-    !peer_known || (now_tick & 0x1f) == 0
+pub(crate) fn should_send_announce(is_initiator: bool, cause: AnnounceCause) -> bool {
+    match cause {
+        AnnounceCause::SetupStart => true,
+        AnnounceCause::PeerAnnounced => !is_initiator,
+        AnnounceCause::DialFailed => is_initiator,
+    }
+}
+
+/// The initiator dials when no dial is out and the round just began or its peer announced.
+#[inline]
+pub(crate) fn should_dial(
+    is_initiator: bool,
+    dial_out: bool,
+    round_start: bool,
+    peer_announced: bool,
+) -> bool {
+    is_initiator && !dial_out && (round_start || peer_announced)
 }
 
 #[inline]

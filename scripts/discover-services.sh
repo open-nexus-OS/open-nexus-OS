@@ -83,6 +83,7 @@ ORDER = [
     'execd',
     'abilitymgr',
     'sessiond',
+    'virtionetd',
     'netstackd',
     'ingressd',
     'dsoftbusd',

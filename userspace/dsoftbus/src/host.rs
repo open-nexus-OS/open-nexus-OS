@@ -64,7 +64,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use capnp::message::{Builder, ReaderOptions};
 use capnp::serialize;
@@ -83,7 +83,9 @@ use identity::{DeviceId, Identity};
 use nexus_idl_runtime::dsoftbus_capnp::{connect_request, connect_response, frame};
 
 const MAX_MESSAGE: usize = 64 * 1024;
-const DEFAULT_FRAME_DEADLINE: Duration = Duration::from_secs(5);
+/// Protocol deadline of the host TCP backend: a std socket whose peer stays silent this long
+/// gives up (the socket's own read/write timeout, surfaced as `TimedOut`).
+const HOST_SOCKET_GIVE_UP: Duration = Duration::from_secs(5);
 struct Registry {
     announcements: HashMap<String, Announcement>,
     watchers: Vec<mpsc::Sender<Announcement>>,
@@ -172,41 +174,13 @@ fn noise_params() -> NoiseParams {
     }
 }
 
+/// Reads one length-prefixed frame. Every transport's `read` blocks until bytes are there (the
+/// facade and in-proc streams park on their event); a `WouldBlock`/`TimedOut` that still comes
+/// back is the transport's own give-up (a std socket's [`HOST_SOCKET_GIVE_UP`]) and ends the
+/// read — it is never retried.
 pub(crate) fn read_frame<R: Read>(stream: &mut R) -> Result<Vec<u8>, std::io::Error> {
-    read_frame_with_deadline(stream, DEFAULT_FRAME_DEADLINE)
-}
-
-pub(crate) fn read_frame_with_deadline<R: Read>(
-    stream: &mut R,
-    deadline: Duration,
-) -> Result<Vec<u8>, std::io::Error> {
-    let until = Instant::now() + deadline;
     let mut len_buf = [0u8; 4];
-    loop {
-        match stream.read_exact(&mut len_buf) {
-            Ok(()) => break,
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() > until {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "timed out waiting for frame length",
-                    ));
-                }
-                std::thread::yield_now();
-                continue;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
-                if Instant::now() > until {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "timed out waiting for frame length",
-                    ));
-                }
-                continue;
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    read_exact_or_give_up(stream, &mut len_buf, "timed out waiting for frame length")?;
     let len = u32::from_be_bytes(len_buf) as usize;
     if len > MAX_MESSAGE {
         return Err(std::io::Error::new(
@@ -215,32 +189,26 @@ pub(crate) fn read_frame_with_deadline<R: Read>(
         ));
     }
     let mut buf = vec![0u8; len];
-    loop {
-        match stream.read_exact(&mut buf) {
-            Ok(()) => break,
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() > until {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "timed out waiting for frame bytes",
-                    ));
-                }
-                std::thread::yield_now();
-                continue;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
-                if Instant::now() > until {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "timed out waiting for frame bytes",
-                    ));
-                }
-                continue;
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    read_exact_or_give_up(stream, &mut buf, "timed out waiting for frame bytes")?;
     Ok(buf)
+}
+
+fn read_exact_or_give_up<R: Read>(
+    stream: &mut R,
+    buf: &mut [u8],
+    what: &'static str,
+) -> Result<(), std::io::Error> {
+    match stream.read_exact(buf) {
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, what))
+        }
+        other => other,
+    }
 }
 
 pub(crate) fn try_read_frame<R: Read>(stream: &mut R) -> Result<Option<Vec<u8>>, std::io::Error> {
@@ -634,8 +602,8 @@ impl crate::Authenticator for HostAuthenticator {
     fn accept(&self) -> Result<Self::Session, AuthError> {
         let (mut stream, _) = self.listener.accept()?;
         stream.set_nodelay(true)?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_read_timeout(Some(HOST_SOCKET_GIVE_UP));
+        let _ = stream.set_write_timeout(Some(HOST_SOCKET_GIVE_UP));
         let (mut transport, device_id) =
             handshake_accept(&self.identity, &self.noise_secret, &self.noise_public, &mut stream)?;
 
@@ -656,8 +624,8 @@ impl crate::Authenticator for HostAuthenticator {
         let addr = SocketAddr::from(([127, 0, 0, 1], announcement.port()));
         let mut stream = TcpStream::connect(addr)?;
         stream.set_nodelay(true)?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_read_timeout(Some(HOST_SOCKET_GIVE_UP));
+        let _ = stream.set_write_timeout(Some(HOST_SOCKET_GIVE_UP));
         let (mut transport, device_id) = handshake_connect(
             &self.identity,
             &self.noise_secret,

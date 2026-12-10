@@ -11,14 +11,14 @@
 //!   - Reconnect path (session close + epoch bump)
 //!   - Identity binding mismatch rejection
 //!   - Absent identity binding (non-fatal)
-//!   - Discovery step cadence rules (announce/poll intervals)
+//!   - Discovery step event rules (who announces on which event, when the initiator dials)
 //!   - FSM phase setter coverage
 //!
 //! TEST_SCENARIOS:
 //!   - test_reconnect_path_closes_old_session_and_advances_retry_state(): Handshake failure triggers reconnect with SID close and epoch advance
 //!   - test_reject_identity_binding_mismatch(): Mismatched Noise static keys are rejected
 //!   - test_identity_binding_absent_mapping_is_nonfatal(): Missing discovery mapping passes through
-//!   - test_discovery_step_cadence_rules(): Announce and poll cadence bitmask rules are correct
+//!   - test_discovery_step_event_rules(): announce/dial triggers are events, never a clock tick
 //!   - test_fsm_phase_setters_are_exercised(): SessionFsm phase transitions work end-to-end
 //!
 //! DEPENDENCIES:
@@ -58,15 +58,25 @@ fn test_identity_binding_absent_mapping_is_nonfatal() {
     assert!(steps::identity_binding_matches(None, expected));
 }
 
+/// Event form of the former clock-cadence test (announce every 64 ms tick, poll every 32): a
+/// node announces at a setup round's start; the responder answers its peer, the initiator asks
+/// again after a failed dial; nobody answers an answer. Discovery is the socket's `READABLE`.
 #[test]
-fn test_discovery_step_cadence_rules() {
-    assert!(steps::should_send_announce(false, 1));
-    assert!(steps::should_send_announce(true, 64));
-    assert!(!steps::should_send_announce(true, 65));
+fn test_discovery_step_event_rules() {
+    use steps::AnnounceCause::{DialFailed, PeerAnnounced, SetupStart};
+    for initiator in [true, false] {
+        assert!(steps::should_send_announce(initiator, SetupStart));
+    }
+    assert!(steps::should_send_announce(false, PeerAnnounced));
+    assert!(!steps::should_send_announce(true, PeerAnnounced), "the initiator never answers");
+    assert!(steps::should_send_announce(true, DialFailed));
+    assert!(!steps::should_send_announce(false, DialFailed), "the responder never dials");
 
-    assert!(steps::should_poll_discovery(false, 7));
-    assert!(steps::should_poll_discovery(true, 32));
-    assert!(!steps::should_poll_discovery(true, 33));
+    assert!(steps::should_dial(true, false, true, false));
+    assert!(steps::should_dial(true, false, false, true));
+    assert!(!steps::should_dial(true, false, false, false), "no trigger, no dial");
+    assert!(!steps::should_dial(true, true, true, true), "one dial out at a time");
+    assert!(!steps::should_dial(false, false, true, true), "the responder accepts");
 }
 
 #[test]

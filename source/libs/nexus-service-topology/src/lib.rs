@@ -126,6 +126,25 @@ pub enum NamedSlot {
     UsbHidRecv,
     /// USB HID push channel: the SEND half, moved once with the SUBSCRIBE to xhcid.
     UsbHidSend,
+    /// Device-ring notify endpoint of the network stack (netstackd, RFC-0105 §1): the RECV half,
+    /// a waitset member — the network driver signals frames and buffers it handed back
+    /// (`rx_done`, `tx_done`) and a link change here, on RFC-0125's empty→non-empty edge.
+    NetDeviceNotifyRecv,
+    /// Device-ring notify endpoint: the SEND half, moved once to the plane's driver in netstackd's
+    /// answer to its `ATTACH`.
+    NetDeviceNotifySend,
+    /// Ring notify endpoint of the network driver (virtionetd, RFC-0105 §1): the RECV half, a
+    /// waitset member beside the device's line — the stack signals empty buffers (`rx_free`) and
+    /// frames to send (`tx`) here.
+    NetRingNotifyRecv,
+    /// Ring notify endpoint: the SEND half, moved once to netstackd in the message after `ATTACH`.
+    NetRingNotifySend,
+    /// Socket event endpoint of a network client (RFC-0105 §2): the RECV half, a waitset member —
+    /// the stack answers `OPEN` here (the session object moved along) and signals the session's
+    /// event ring on RFC-0125's `cons_need_wake`.
+    NetEventsRecv,
+    /// Socket event endpoint: the SEND half, moved once to netstackd with the client's `OPEN`.
+    NetEventsSend,
     /// Timer-notify endpoint (TASK-0324 P7-d): the RECV half, a waitset member. Pacing
     /// without a recv timeout — the kernel one-shot timer fires a frame here.
     TimerNotifyRecv,
@@ -230,7 +249,7 @@ pub mod bootfs {
 }
 
 pub use ids::ServiceId;
-pub use planes::{needs_plane, DevicePlane, Planes, PLANE_NEEDS};
+pub use planes::{needs_plane, plane_owner, DevicePlane, Planes, PLANE_NEEDS};
 pub use routes::{Route, RouteKind, REQUIRED_ROUTES};
 pub use specs::{exposes_server, spec_for, ServiceSpec, SERVICE_SPECS};
 pub use stage::Stage;
@@ -293,6 +312,72 @@ mod tests {
             .map(|spec| spec.id)
             .collect();
         assert_eq!(readers, [ServiceId::Blkd]);
+    }
+
+    /// RFC-0105 §1–§2: the network's notify channels are push channels — the receiver holds both
+    /// halves and moves the SEND half to its peer by a message. A pair with one half declared is
+    /// a channel init cannot mint; a SEND half whose peer is not connected to the holder by a
+    /// declared route is a capability with nowhere declared to go.
+    #[test]
+    fn test_reject_a_net_notify_pair_without_its_half_or_its_peer() {
+        let pairs = [
+            (NamedSlot::NetDeviceNotifyRecv, NamedSlot::NetDeviceNotifySend),
+            (NamedSlot::NetRingNotifyRecv, NamedSlot::NetRingNotifySend),
+            (NamedSlot::NetEventsRecv, NamedSlot::NetEventsSend),
+        ];
+        let routes = |from: ServiceId, to: ServiceId| {
+            SERVICE_SPECS
+                .iter()
+                .any(|spec| spec.id == from && spec.routes_to.iter().any(|r| r.to == to))
+        };
+        let driver = plane_owner(DevicePlane::Net);
+        for spec in SERVICE_SPECS {
+            for (recv, send) in pairs {
+                let (r, s) = (extra_slot(spec.id, recv), extra_slot(spec.id, send));
+                assert_eq!(
+                    r.is_some(),
+                    s.is_some(),
+                    "{:?}: {recv:?}/{send:?} half-declared",
+                    spec.id
+                );
+                if r.is_none() {
+                    continue;
+                }
+                // Who the SEND half is moved to, and the route that carries the move.
+                let carried = match recv {
+                    // The stack answers the driver's ATTACH: the driver routes to the stack.
+                    NamedSlot::NetDeviceNotifyRecv => {
+                        spec.id == ServiceId::Netstackd
+                            && driver.is_some_and(|d| routes(d, ServiceId::Netstackd))
+                    }
+                    // The driver's second message after ATTACH: it routes to the stack.
+                    NamedSlot::NetRingNotifyRecv => {
+                        Some(spec.id) == driver && routes(spec.id, ServiceId::Netstackd)
+                    }
+                    // The client's OPEN: it routes to the stack.
+                    _ => routes(spec.id, ServiceId::Netstackd),
+                };
+                assert!(carried, "{:?}: {send:?} has no declared peer route", spec.id);
+            }
+        }
+        // The two device-ring channels exist exactly once, on the two ends of the ring.
+        let holders = |name| -> Vec<ServiceId> {
+            SERVICE_SPECS
+                .iter()
+                .filter(|s| extra_slot(s.id, name).is_some())
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(holders(NamedSlot::NetDeviceNotifyRecv), [ServiceId::Netstackd]);
+        assert_eq!(holders(NamedSlot::NetRingNotifyRecv), [ServiceId::Virtionetd]);
+    }
+
+    /// RFC-0105 §1: the stack holds no device capability — no interrupt endpoint, no line.
+    #[test]
+    fn test_reject_a_device_line_at_the_network_stack() {
+        assert_eq!(extra_slot(ServiceId::Netstackd, NamedSlot::IrqNotify), None);
+        let line = Some(slots::virtionetd::IRQ_NOTIFY);
+        assert_eq!(extra_slot(ServiceId::Virtionetd, NamedSlot::IrqNotify), line);
     }
 
     #[test]

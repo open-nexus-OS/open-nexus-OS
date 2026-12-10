@@ -563,7 +563,7 @@ where
     crate::bootstrap::resume::resume_core(&ctrl_channels);
 
     let owners = crate::bootstrap::device_planes::PlaneOwners {
-        netstackd: netstackd_pid,
+        virtionetd: find_pid(&ctrl_channels, "virtionetd").ok_or(InitError::MissingElf)?,
         rngd: rngd_pid,
         timed: timed_pid,
         gpud: gpud_pid,

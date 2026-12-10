@@ -5,7 +5,7 @@ role: reference
 subsystem: storage
 sources: [userspace/statefs/src/quota.rs, source/services/statefsd/src/quota_os.rs, source/services/statefsd/build.rs, userspace/policy/src/schema.rs, tests/state_quota_host]
 contracts: [RFC-0072]
-verified: 2026-11-02
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

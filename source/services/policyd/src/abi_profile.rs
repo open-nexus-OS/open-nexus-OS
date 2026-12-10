@@ -213,11 +213,37 @@ mod tests {
         assert_eq!(p.check_net_bind(1024, AddrClass::Any), RuleAction::Deny);
         assert_eq!(p.check_net_connect([10, 0, 2, 2], 443), RuleAction::Allow);
         assert_eq!(p.check_net_connect([10, 0, 3, 2], 443), RuleAction::Deny);
+        // `PING`'s echo (port 0): the gateway only, by the rule that names `echo`.
+        assert_eq!(p.check_net_connect([10, 0, 2, 2], 0), RuleAction::Allow);
+        assert_eq!(p.check_net_connect([10, 0, 2, 3], 0), RuleAction::Deny);
         assert_eq!(subject_epoch(selftest), p.epoch());
         // Wire v2, decodes back equal.
         let mut buf = [0u8; nexus_abi::abi_filter::MAX_PROFILE_BYTES];
         let n = encode_subject_profile(selftest, &mut buf).unwrap();
         assert_eq!(buf[2], nexus_abi::abi_filter::PROFILE_VERSION_V2);
+        assert_eq!(nexus_abi::abi_filter::decode_profile(&buf[..n]).unwrap(), p);
+    }
+
+    #[test]
+    fn dsoftbusd_profile_is_the_authored_front() {
+        let dsoftbusd = nexus_abi::service_id_from_name(b"dsoftbusd");
+        let p = subject_profile(dsoftbusd).unwrap();
+        assert_eq!((p.epoch(), p.rule_count()), (1, 6));
+        assert_eq!(subject_epoch(dsoftbusd), 1);
+        assert_eq!(p.check_statefs_put(b"/state/shared/rs/key", 4), RuleAction::Allow);
+        assert_eq!(p.check_statefs_put(b"/state/app/other/key", 4), RuleAction::Deny);
+        assert_eq!(p.check_net_bind(37_020, AddrClass::Any), RuleAction::Allow);
+        assert_eq!(p.check_net_bind(34_568, AddrClass::Any), RuleAction::Allow);
+        assert_eq!(p.check_net_bind(40_000, AddrClass::Any), RuleAction::Deny);
+        assert_eq!(p.check_net_connect([10, 42, 0, 11], 34_567), RuleAction::Allow);
+        assert_eq!(p.check_net_connect([172, 16, 0, 2], 49_152), RuleAction::Allow);
+        assert_eq!(p.check_net_connect([192, 168, 0, 2], 37_020), RuleAction::Allow);
+        assert_eq!(p.check_net_connect([239, 42, 0, 1], 37_020), RuleAction::Allow);
+        assert_eq!(p.check_net_connect([8, 8, 8, 8], 34_567), RuleAction::Deny);
+        assert_eq!(p.check_net_connect([10, 42, 0, 11], 0), RuleAction::Deny, "no echo");
+        // Wire v2, decodes back equal to what was authored.
+        let mut buf = [0u8; nexus_abi::abi_filter::MAX_PROFILE_BYTES];
+        let n = encode_subject_profile(dsoftbusd, &mut buf).unwrap();
         assert_eq!(nexus_abi::abi_filter::decode_profile(&buf[..n]).unwrap(), p);
     }
 

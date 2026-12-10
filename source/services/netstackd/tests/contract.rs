@@ -1,0 +1,23 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! CONTEXT: netstackd's host contract tests (socket contract v2, RFC-0105 §1–§2): the real
+//! `Stack` over the real engine, driven through its control plane and its drained hook; only
+//! the kernel (capabilities, policyd, the UART) is the recorder in `contract/common.rs`.
+//! OWNERS: @runtime
+//! STATUS: Functional
+//! API_STABILITY: Unstable
+//! TEST_COVERAGE: `contract/sessions.rs` (identity, sessions, bounds), `contract/policy.rs` (the
+//!   seam), `contract/attach.rs` (the driver's three frames, the address), `contract/sockets.rs`
+//!   (the data path over `lo`)
+
+#[path = "contract/attach.rs"]
+mod attach;
+#[path = "contract/common.rs"]
+mod common;
+#[path = "contract/policy.rs"]
+mod policy;
+#[path = "contract/sessions.rs"]
+mod sessions;
+#[path = "contract/sockets.rs"]
+mod sockets;

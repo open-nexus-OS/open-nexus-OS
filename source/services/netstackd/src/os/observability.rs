@@ -1,104 +1,96 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Deterministic marker and log formatting helpers for netstackd
+//! CONTEXT: netstackd's UART lines as text — the address markers, the refusal line, the stats
+//! line. Pure formatting: what a line says is decided where the event happens; a marker is
+//! written only after the behaviour it names (CLAUDE.md `no-fake-green`).
 //! OWNERS: @runtime
 //! STATUS: Experimental
-//! API_STABILITY: Unstable
-//! TEST_COVERAGE: Planned in netstackd host seam tests
+//! API_STABILITY: Unstable (the `net: …` strings are marker contracts)
+//! TEST_COVERAGE: `tests/contract/attach.rs`, `tests/contract/policy.rs` (the lines as the recorder saw them)
 //! ADR: docs/adr/0005-dsoftbus-architecture.md
 
-#[cfg(all(
-    nexus_env = "os",
-    target_arch = "riscv64",
-    target_os = "none",
-    feature = "os-lite"
-))]
-use nexus_net_os::DhcpConfig;
+use alloc::format;
+use alloc::string::String;
+use core::fmt;
 
-#[inline]
-pub(crate) fn write_u8(val: u8, out: &mut [u8]) -> usize {
-    if val >= 100 {
-        out[0] = b'0' + (val / 100);
-        out[1] = b'0' + ((val / 10) % 10);
-        out[2] = b'0' + (val % 10);
-        3
-    } else if val >= 10 {
-        out[0] = b'0' + (val / 10);
-        out[1] = b'0' + (val % 10);
-        2
+/// An IPv4 address as `a.b.c.d`.
+pub(crate) struct Ip(pub [u8; 4]);
+
+impl fmt::Display for Ip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c, d] = self.0;
+        write!(f, "{a}.{b}.{c}.{d}")
+    }
+}
+
+/// `net: dhcp bound <ip>/<prefix> gw=<ip|none>` — a lease was applied.
+pub(crate) fn dhcp_bound(addr: [u8; 4], prefix: u8, gateway: Option<[u8; 4]>) -> String {
+    match gateway {
+        Some(gw) => format!("net: dhcp bound {}/{prefix} gw={}", Ip(addr), Ip(gw)),
+        None => format!("net: dhcp bound {}/{prefix} gw=none", Ip(addr)),
+    }
+}
+
+/// `net: static address <ip>/<prefix> (profile <name>)` — a declared profile was applied.
+pub(crate) fn static_address(addr: [u8; 4], prefix: u8, profile: &str) -> String {
+    format!("net: static address {}/{prefix} (profile {profile})", Ip(addr))
+}
+
+/// `net: smoltcp iface up <ip>` — the interface carries that address.
+pub(crate) fn iface_up(addr: [u8; 4]) -> String {
+    format!("net: smoltcp iface up {}", Ip(addr))
+}
+
+/// `!cap-deny: enforcer=netstackd class=net.connect dst=<a.b.c.d>:<p> subject=0x<sid>` /
+/// `… class=net.bind port=<p> addr=<loopback|any> subject=0x<sid>` — the greppable refusal
+/// line (same shape as `nexus_ipc::policyd::authorize`).
+pub(crate) fn cap_deny(subject: u64, connect: bool, addr: [u8; 4], port: u16, any: bool) -> String {
+    if connect {
+        format!(
+            "!cap-deny: enforcer=netstackd class=net.connect dst={}:{port} subject=0x{subject:016x}",
+            Ip(addr)
+        )
     } else {
-        out[0] = b'0' + val;
-        1
+        let class = if any { "any" } else { "loopback" };
+        format!(
+            "!cap-deny: enforcer=netstackd class=net.bind port={port} addr={class} subject=0x{subject:016x}"
+        )
     }
 }
 
-#[inline]
-pub(crate) fn write_ip(ip: &[u8; 4], out: &mut [u8]) -> usize {
-    let mut pos = 0;
-    for (i, octet) in ip.iter().enumerate() {
-        if i > 0 {
-            out[pos] = b'.';
-            pos += 1;
-        }
-        pos += write_u8(*octet, &mut out[pos..]);
-    }
-    pos
+/// What the stats line reports (the copy counters are the P3 gate's evidence).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub sessions: usize,
+    pub tcp_rx: u64,
+    pub tcp_tx: u64,
+    pub tx_moved: u64,
+    pub udp_rx_copies: u64,
+    pub udp_tx_copies: u64,
+    pub denied: u32,
+    pub foreign: u32,
+    pub malformed: u32,
+    pub overflow: u32,
+    /// Datagrams client sockets dropped: not from a remote they were admitted to reach.
+    pub unsolicited: u64,
 }
 
-#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none", feature = "os-lite"))]
-pub(crate) fn emit_dhcp_bound_marker(config: &DhcpConfig) {
-    let mut buf = [0u8; 64];
-    let mut pos = 0;
-    let prefix = b"net: dhcp bound ";
-    buf[pos..pos + prefix.len()].copy_from_slice(prefix);
-    pos += prefix.len();
-    pos += write_ip(&config.ip, &mut buf[pos..]);
-    buf[pos] = b'/';
-    pos += 1;
-    pos += write_u8(config.prefix_len, &mut buf[pos..]);
-    let gw_prefix = b" gw=";
-    buf[pos..pos + gw_prefix.len()].copy_from_slice(gw_prefix);
-    pos += gw_prefix.len();
-    if let Some(gw) = config.gateway {
-        pos += write_ip(&gw, &mut buf[pos..]);
-    } else {
-        let none = b"none";
-        buf[pos..pos + none.len()].copy_from_slice(none);
-        pos += none.len();
-    }
-    if let Ok(s) = core::str::from_utf8(&buf[..pos]) {
-        let _ = nexus_abi::debug_println(s);
-    }
-}
-
-#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none", feature = "os-lite"))]
-pub(crate) fn emit_smoltcp_iface_marker(config: &DhcpConfig) {
-    let mut buf = [0u8; 48];
-    let mut pos = 0;
-    let prefix = b"net: smoltcp iface up ";
-    buf[pos..pos + prefix.len()].copy_from_slice(prefix);
-    pos += prefix.len();
-    pos += write_ip(&config.ip, &mut buf[pos..]);
-    if let Ok(s) = core::str::from_utf8(&buf[..pos]) {
-        let _ = nexus_abi::debug_println(s);
-    }
-}
-
-#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none", feature = "os-lite"))]
-pub(crate) fn emit_fallback_static_marker(ip: [u8; 4], prefix_len: u8) {
-    let mut buf = [0u8; 64];
-    let mut pos = 0usize;
-    let prefix = b"net: dhcp unavailable (fallback static ";
-    buf[pos..pos + prefix.len()].copy_from_slice(prefix);
-    pos += prefix.len();
-    pos += write_ip(&ip, &mut buf[pos..]);
-    buf[pos] = b'/';
-    pos += 1;
-    pos += write_u8(prefix_len, &mut buf[pos..]);
-    buf[pos] = b')';
-    pos += 1;
-    if let Ok(s) = core::str::from_utf8(&buf[..pos]) {
-        let _ = nexus_abi::debug_println(s);
-    }
+/// `netstackd: stats (sessions= tcp_rx= tcp_tx= tx_moved= udp_copies=<rx>/<tx> denied=
+/// foreign= malformed= overflow= unsolicited=)`.
+pub(crate) fn stats(s: &Stats) -> String {
+    format!(
+        "netstackd: stats (sessions={} tcp_rx={} tcp_tx={} tx_moved={} udp_copies={}/{} denied={} foreign={} malformed={} overflow={} unsolicited={})",
+        s.sessions,
+        s.tcp_rx,
+        s.tcp_tx,
+        s.tx_moved,
+        s.udp_rx_copies,
+        s.udp_tx_copies,
+        s.denied,
+        s.foreign,
+        s.malformed,
+        s.overflow,
+        s.unsolicited
+    )
 }

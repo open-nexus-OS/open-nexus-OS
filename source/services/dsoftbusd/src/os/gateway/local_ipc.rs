@@ -15,14 +15,16 @@
 //! ADR: docs/adr/0005-dsoftbus-architecture.md
 
 use alloc::vec::Vec;
-use nexus_ipc::{KernelClient, KernelServer, Server as _, Wait};
+use nexus_ipc::resilience::CircuitBreaker;
+use nexus_ipc::service_loop::{on_receive_error, ErrorStep, DEFECT_LIMIT, ERROR_LINES_MAX};
+use nexus_ipc::{KernelServer, Server as _, Wait};
 
 use crate::os::gateway::packagefs_ro as pkg;
 use crate::os::gateway::remote_proxy::{
     SVC_BUNDLE_LIST, SVC_PACKAGEFS_RO, SVC_SAMGR_RESOLVE_STATUS, SVC_STATEFS_RW,
 };
 use crate::os::gateway::statefs_rw as stfs;
-use crate::os::netstack::{stream_read_exact, stream_write_all, SessionId};
+use crate::os::netstack::{stream_read_exact, stream_write_all, Session, Tcp};
 use crate::os::observability;
 use crate::os::session::records::{MAX_REQ, MAX_RSP, REQ_CIPH, REQ_PLAIN, RSP_CIPH, RSP_PLAIN};
 
@@ -42,11 +44,8 @@ pub(crate) const LSTATUS_FAIL: u8 = 1;
 
 fn remote_exchange(
     transport: &mut nexus_noise_xk::Transport,
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
+    net: &mut Session,
+    sock: &mut Tcp,
     svc: u8,
     req: &[u8],
 ) -> core::result::Result<[u8; RSP_PLAIN], ()> {
@@ -60,10 +59,10 @@ fn remote_exchange(
     if n != REQ_CIPH {
         return Err(());
     }
-    stream_write_all(nonce_ctr, net, sid, &ciph, reply_recv_slot, reply_send_slot)?;
+    stream_write_all(net, sock, &ciph)?;
 
     let mut rsp_ciph = [0u8; RSP_CIPH];
-    stream_read_exact(nonce_ctr, net, sid, &mut rsp_ciph, reply_recv_slot, reply_send_slot)?;
+    stream_read_exact(net, sock, &mut rsp_ciph)?;
     let mut rsp_plain = [0u8; RSP_PLAIN];
     let n = transport.decrypt(&rsp_ciph, &mut rsp_plain).map_err(|_| ())?;
     if n != RSP_PLAIN {
@@ -74,11 +73,8 @@ fn remote_exchange(
 
 pub(crate) fn run_local_ipc_loop(
     transport: &mut nexus_noise_xk::Transport,
-    nonce_ctr: &mut u64,
-    net: &KernelClient,
-    sid: SessionId,
-    reply_recv_slot: u32,
-    reply_send_slot: u32,
+    net: &mut Session,
+    sock: &mut Tcp,
 ) -> core::result::Result<(), ()> {
     // The declared server pair is pinned before dsoftbusd ever runs (TASK-0324 P4f-4); asking
     // init for our own slots in an unbounded retry loop is gone with the order it compensated for.
@@ -86,15 +82,29 @@ pub(crate) fn run_local_ipc_loop(
     let server = KernelServer::new_with_slots(declared.recv, declared.send).map_err(|_| ())?;
     let mut ipc_logged = false;
     let mut remote_rpc_fail_logged = false;
+    // A failed receive goes straight back to the blocking receive (it parks); the service
+    // loop's breaker ends the gateway on a dead endpoint instead of the old yield-and-retry.
+    let mut breaker = CircuitBreaker::new(DEFECT_LIMIT, ERROR_LINES_MAX);
     // ONE request buffer: a receive allocates nothing (TASK-0054C P2-g).
     let mut recv_frame = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
     loop {
         let frame = match server.recv_request_with_meta_into(Wait::Blocking, &mut recv_frame) {
-            Ok((frame_len, _sid, _reply)) => &recv_frame[..frame_len],
-            Err(_) => {
-                let _ = nexus_abi::yield_();
-                continue;
+            Ok((frame_len, _sid, _reply)) => {
+                breaker.on_success();
+                &recv_frame[..frame_len]
             }
+            Err(err) => match on_receive_error(&mut breaker, err) {
+                ErrorStep::Continue { log } => {
+                    if log {
+                        let _ = nexus_abi::debug_println("dsoftbusd: gateway recv error");
+                    }
+                    continue;
+                }
+                ErrorStep::Exit(_) => {
+                    let _ = nexus_abi::debug_println("dsoftbusd: gateway recv exit");
+                    return Err(());
+                }
+            },
         };
         if !ipc_logged {
             ipc_logged = true;
@@ -160,24 +170,10 @@ pub(crate) fn run_local_ipc_loop(
                                 if n != REQ_CIPH {
                                     return Err(());
                                 }
-                                stream_write_all(
-                                    nonce_ctr,
-                                    net,
-                                    sid,
-                                    &ciph,
-                                    reply_recv_slot,
-                                    reply_send_slot,
-                                )?;
+                                stream_write_all(net, sock, &ciph)?;
 
                                 let mut rsp_ciph = [0u8; RSP_CIPH];
-                                stream_read_exact(
-                                    nonce_ctr,
-                                    net,
-                                    sid,
-                                    &mut rsp_ciph,
-                                    reply_recv_slot,
-                                    reply_send_slot,
-                                )?;
+                                stream_read_exact(net, sock, &mut rsp_ciph)?;
                                 let mut rsp_plain = [0u8; RSP_PLAIN];
                                 let n =
                                     transport.decrypt(&rsp_ciph, &mut rsp_plain).map_err(|_| ())?;
@@ -231,24 +227,10 @@ pub(crate) fn run_local_ipc_loop(
                         if n != REQ_CIPH {
                             return Err(());
                         }
-                        stream_write_all(
-                            nonce_ctr,
-                            net,
-                            sid,
-                            &ciph,
-                            reply_recv_slot,
-                            reply_send_slot,
-                        )?;
+                        stream_write_all(net, sock, &ciph)?;
 
                         let mut rsp_ciph = [0u8; RSP_CIPH];
-                        stream_read_exact(
-                            nonce_ctr,
-                            net,
-                            sid,
-                            &mut rsp_ciph,
-                            reply_recv_slot,
-                            reply_send_slot,
-                        )?;
+                        stream_read_exact(net, sock, &mut rsp_ciph)?;
                         let mut rsp_plain = [0u8; RSP_PLAIN];
                         let n = transport.decrypt(&rsp_ciph, &mut rsp_plain).map_err(|_| ())?;
                         if n != RSP_PLAIN {
@@ -318,16 +300,8 @@ pub(crate) fn run_local_ipc_loop(
                             let mut kind = 0u16;
                             let mut handle = 0u32;
                             let remote_result: core::result::Result<(), ()> = (|| {
-                                let rsp = remote_exchange(
-                                    transport,
-                                    nonce_ctr,
-                                    net,
-                                    sid,
-                                    reply_recv_slot,
-                                    reply_send_slot,
-                                    SVC_PACKAGEFS_RO,
-                                    &req,
-                                )?;
+                                let rsp =
+                                    remote_exchange(transport, net, sock, SVC_PACKAGEFS_RO, &req)?;
                                 if rsp[0] != 0 {
                                     return Err(());
                                 }
@@ -398,16 +372,8 @@ pub(crate) fn run_local_ipc_loop(
                         let mut data_len: u16 = 0;
                         let mut read_data: Vec<u8> = Vec::new();
                         let remote_result: core::result::Result<(), ()> = (|| {
-                            let rsp = remote_exchange(
-                                transport,
-                                nonce_ctr,
-                                net,
-                                sid,
-                                reply_recv_slot,
-                                reply_send_slot,
-                                SVC_PACKAGEFS_RO,
-                                &req,
-                            )?;
+                            let rsp =
+                                remote_exchange(transport, net, sock, SVC_PACKAGEFS_RO, &req)?;
                             if rsp[0] != 0 {
                                 return Err(());
                             }
@@ -471,16 +437,8 @@ pub(crate) fn run_local_ipc_loop(
                         req[4..8].copy_from_slice(&frame[4..8]);
                         let mut status = LSTATUS_FAIL;
                         let remote_result: core::result::Result<(), ()> = (|| {
-                            let rsp = remote_exchange(
-                                transport,
-                                nonce_ctr,
-                                net,
-                                sid,
-                                reply_recv_slot,
-                                reply_send_slot,
-                                SVC_PACKAGEFS_RO,
-                                &req,
-                            )?;
+                            let rsp =
+                                remote_exchange(transport, net, sock, SVC_PACKAGEFS_RO, &req)?;
                             if rsp[0] != 0 {
                                 return Err(());
                             }
@@ -545,16 +503,8 @@ pub(crate) fn run_local_ipc_loop(
                             let mut status = LSTATUS_FAIL;
                             let mut rsp_payload: Vec<u8> = Vec::new();
                             let remote_result: core::result::Result<(), ()> = (|| {
-                                let rsp = remote_exchange(
-                                    transport,
-                                    nonce_ctr,
-                                    net,
-                                    sid,
-                                    reply_recv_slot,
-                                    reply_send_slot,
-                                    SVC_STATEFS_RW,
-                                    req,
-                                )?;
+                                let rsp =
+                                    remote_exchange(transport, net, sock, SVC_STATEFS_RW, req)?;
                                 if rsp[0] != 0 {
                                     return Err(());
                                 }

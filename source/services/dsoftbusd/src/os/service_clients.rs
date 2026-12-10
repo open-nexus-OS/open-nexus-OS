@@ -75,20 +75,19 @@ pub(crate) fn cached_client_slots(
     Some(client)
 }
 
+/// The cached client, else ONE fresh route ask: routes are declared and provisioned before
+/// dsoftbusd runs (TASK-0324 P4), so the answer cannot change by asking again — the former
+/// yield-paced retry loop (TASK-0370 P1) only delayed the same refusal.
 pub(crate) fn cached_client_slots_bounded(
     target: &str,
     send_slot: &AtomicU32,
     recv_slot: &AtomicU32,
-    attempts: usize,
 ) -> Option<KernelClient> {
     if let Some(client) = cached_client_slots(target, send_slot, recv_slot, false) {
         return Some(client);
     }
-    for _ in 0..attempts {
-        if let Some(client) = cached_client_slots(target, send_slot, recv_slot, true) {
-            return Some(client);
-        }
-        let _ = nexus_abi::yield_();
+    if let Some(client) = cached_client_slots(target, send_slot, recv_slot, true) {
+        return Some(client);
     }
     if target == "packagefsd" {
         // #region agent log

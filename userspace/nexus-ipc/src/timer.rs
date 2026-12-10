@@ -72,10 +72,12 @@ impl NotifyTimer {
         if deadline_ns == self.armed_ns {
             return;
         }
-        if self.armed_ns != 0 {
-            let _ = nexus_abi::timer_cancel(self.cap);
-            self.armed_ns = 0;
-        }
+        // Cancel unconditionally (TASK-0375, seen on SMP): a fire frame drained late may be an
+        // EARLIER one-shot's while a later deadline is still armed in the kernel — `drain` then
+        // forgot `armed_ns`, and a set without the cancel is refused `AlreadyArmed` on every
+        // change until that deadline fires. Cancelling a disarmed timer is a no-op.
+        let _ = nexus_abi::timer_cancel(self.cap);
+        self.armed_ns = 0;
         if deadline_ns != 0 && nexus_abi::timer_set(self.cap, deadline_ns).is_ok() {
             self.armed_ns = deadline_ns;
         }

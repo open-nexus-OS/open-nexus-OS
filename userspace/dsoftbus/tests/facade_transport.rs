@@ -14,7 +14,8 @@
 //! TEST_SCENARIOS:
 //!   - facade_handshake_happy_path_and_ping_pong(): handshake succeeds and ping/pong completes
 //!   - facade_auth_failure_server_static_mismatch(): connect fails deterministically
-//!   - facade_accept_times_out_deterministically(): accept times out without connection (tick deadline)
+//!   - facade_accept_parks_until_an_event_and_ends_on_close(): accept parks on the listener and
+//!     ends on its CLOSED event (event form; the tick-deadline test is gone with the deadline)
 //!
 //! DEPENDENCIES:
 //!   - dsoftbus::FacadeAuthenticator: DSoftBus transport over sockets facade
@@ -153,16 +154,28 @@ mod host {
         server_thread.join().expect("server thread join");
     }
 
+    /// Event form of the former tick-deadline test: with no peer an accept parks on the
+    /// listener (no budget runs out, nothing spins) until an event ends it — here `CLOSED` from
+    /// `close`, deterministically an error.
     #[test]
-    fn facade_accept_times_out_deterministically() {
+    fn facade_accept_parks_until_an_event_and_ends_on_close() {
         let net = FakeNet::new();
         let identity = Identity::generate().expect("identity");
-        let auth = FacadeAuthenticator::new(net, SocketAddr::from(([127, 0, 0, 1], 0)), identity)
-            .expect("bind");
-        let err = match auth.accept() {
-            Ok(_) => panic!("expected timeout"),
-            Err(err) => err,
-        };
-        assert!(err.to_string().contains("timed out"), "err={err}");
+        let auth = std::sync::Arc::new(
+            FacadeAuthenticator::new(net, SocketAddr::from(([127, 0, 0, 1], 0)), identity)
+                .expect("bind"),
+        );
+        let (done_tx, done_rx) = mpsc::channel();
+        let acceptor = std::sync::Arc::clone(&auth);
+        let accept_thread = thread::spawn(move || {
+            let outcome = acceptor.accept().map(|_| ());
+            let _ = done_tx.send(());
+            outcome
+        });
+        // Parked: nothing completes while no event is there.
+        assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err(), "accept must park");
+        auth.close();
+        let outcome = accept_thread.join().expect("accept thread join");
+        assert!(outcome.is_err(), "a closed listener ends the accept with an error");
     }
 }

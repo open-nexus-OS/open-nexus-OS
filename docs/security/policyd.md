@@ -5,7 +5,7 @@ role: guide
 subsystem: security
 sources: [source/services/policyd, userspace/policy, policies, tools/nx/src/commands/policy.rs, source/init/nexus-init/src/bootstrap/policyd.rs]
 contracts: [ADR-0014, RFC-0015, RFC-0045, RFC-0091, ADR-0084, RFC-0111]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

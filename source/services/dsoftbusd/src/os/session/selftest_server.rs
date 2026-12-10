@@ -1,7 +1,7 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Selftest server loop runner for single-VM os_entry path — exercises Noise-XK handshake, QUIC frame exchange, and mux contract self-tests.
+//! CONTEXT: Selftest server loop runner for single-VM os_entry path — exercises Noise-XK handshake, QUIC frame exchange, and mux contract self-tests. Every frame is waited for as the UDP socket's `READABLE` edge; a failure or the end HOLDS in the kernel (no `yield_()` loop).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Stable
@@ -13,8 +13,9 @@ use super::quic_frame::{
     decode_quic_frame, encode_quic_frame, QUIC_OP_MSG1, QUIC_OP_MSG2, QUIC_OP_MSG3, QUIC_OP_PING,
     QUIC_OP_PONG,
 };
-use nexus_abi::yield_;
-use nexus_ipc::KernelClient;
+use crate::os::entry::{hold_forever, park_forever};
+use crate::os::netstack::udp_io::{udp_bind, udp_recv, udp_send_to};
+use crate::os::netstack::{Session, Udp};
 use nexus_noise_xk::{StaticKeypair, Transport, XkResponder, MSG1_LEN, MSG2_LEN, MSG3_LEN};
 
 fn run_mux_contract_selftest() -> bool {
@@ -146,15 +147,31 @@ fn run_mux_contract_selftest() -> bool {
     backpressure_ok
 }
 
-fn run_quic_udp_selftest_server_loop(net: &KernelClient, nonce_ctr: &mut u64, port: u16) -> ! {
-    let udp_id = match crate::os::entry::udp_bind(net, nonce_ctr, [0, 0, 0, 0], port) {
-        Ok(id) => id,
-        Err(()) => {
-            let _ = nexus_abi::debug_println("dsoftbusd: quic udp bind FAIL");
-            loop {
-                let _ = yield_();
-            }
+/// The next QUIC frame on `udp` that `accept` takes — `(from, op, nonce, payload length)`; a
+/// frame it refuses is dropped and the next one waited for. Parks on the socket's `READABLE`.
+fn recv_frame(
+    net: &mut Session,
+    udp: &mut Udp,
+    in_frame: &mut [u8; 256],
+    payload_out: &mut [u8],
+    mut accept: impl FnMut(([u8; 4], u16), u8, u32, &[u8]) -> bool,
+) -> core::result::Result<(([u8; 4], u16), u32, usize), ()> {
+    loop {
+        let (from_ip, from_port, n) = udp_recv(net, udp, in_frame)?;
+        let Some((op, nonce, payload)) = decode_quic_frame(in_frame, n) else {
+            continue;
+        };
+        if !accept((from_ip, from_port), op, nonce, payload) || payload.len() > payload_out.len() {
+            continue;
         }
+        payload_out[..payload.len()].copy_from_slice(payload);
+        return Ok(((from_ip, from_port), nonce, payload.len()));
+    }
+}
+
+fn run_quic_udp_selftest_server_loop(net: &mut Session, port: u16) -> ! {
+    let Ok(mut udp) = udp_bind(net, [0, 0, 0, 0], port) else {
+        hold_forever("dsoftbusd: quic udp bind FAIL");
     };
 
     let server_static =
@@ -166,170 +183,66 @@ fn run_quic_udp_selftest_server_loop(net: &KernelClient, nonce_ctr: &mut u64, po
 
     let mut in_frame = [0u8; 256];
     let mut out_frame = [0u8; 256];
-    let mut peer: Option<([u8; 4], u16)> = None;
-    let mut session_nonce: u32 = 0;
 
+    // msg1 from any peer: it names the peer and the session nonce.
     let mut msg1 = [0u8; MSG1_LEN];
-    let mut got_msg1 = false;
-    for _ in 0..50_000 {
-        match crate::os::entry::udp_recv_from(net, nonce_ctr, udp_id, &mut in_frame) {
-            Ok(Some((from_ip, from_port, n))) => {
-                let Some((op, nonce, payload)) = decode_quic_frame(&in_frame, n) else {
-                    continue;
-                };
-                if op != QUIC_OP_MSG1 || payload.len() != MSG1_LEN {
-                    continue;
-                }
-                msg1.copy_from_slice(payload);
-                peer = Some((from_ip, from_port));
-                session_nonce = nonce;
-                got_msg1 = true;
-                break;
-            }
-            Ok(None) => {}
-            Err(()) => {}
-        }
-        let _ = yield_();
-    }
-    if !got_msg1 {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic msg1 timeout");
-        loop {
-            let _ = yield_();
-        }
-    }
-
-    let Some((peer_ip, peer_port)) = peer else {
-        loop {
-            let _ = yield_();
-        }
+    let Ok((peer, session_nonce, _)) =
+        recv_frame(net, &mut udp, &mut in_frame, &mut msg1, |_, op, _, payload| {
+            op == QUIC_OP_MSG1 && payload.len() == MSG1_LEN
+        })
+    else {
+        hold_forever("dsoftbusd: quic msg1 timeout");
     };
+    let (peer_ip, peer_port) = peer;
     let mut msg2 = [0u8; MSG2_LEN];
     if responder.read_msg1_write_msg2(&msg1, &mut msg2).is_err() {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic msg2 gen FAIL");
-        loop {
-            let _ = yield_();
-        }
+        hold_forever("dsoftbusd: quic msg2 gen FAIL");
     }
     let Some(msg2_len) = encode_quic_frame(QUIC_OP_MSG2, session_nonce, &msg2, &mut out_frame)
     else {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic msg2 frame FAIL");
-        loop {
-            let _ = yield_();
-        }
+        hold_forever("dsoftbusd: quic msg2 frame FAIL");
     };
-    if crate::os::entry::udp_send_to(
-        net,
-        nonce_ctr,
-        udp_id,
-        peer_ip,
-        peer_port,
-        &out_frame[..msg2_len],
-    )
-    .is_err()
-    {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic msg2 send FAIL");
-        loop {
-            let _ = yield_();
-        }
+    if udp_send_to(net, &mut udp, peer_ip, peer_port, &out_frame[..msg2_len]).is_err() {
+        hold_forever("dsoftbusd: quic msg2 send FAIL");
     }
 
+    // msg3 and PING: only the peer of msg1, only this session's nonce.
     let mut msg3 = [0u8; MSG3_LEN];
-    let mut got_msg3 = false;
-    for _ in 0..50_000 {
-        match crate::os::entry::udp_recv_from(net, nonce_ctr, udp_id, &mut in_frame) {
-            Ok(Some((from_ip, from_port, n))) => {
-                if from_ip != peer_ip || from_port != peer_port {
-                    continue;
-                }
-                let Some((op, nonce, payload)) = decode_quic_frame(&in_frame, n) else {
-                    continue;
-                };
-                if nonce != session_nonce || op != QUIC_OP_MSG3 || payload.len() != MSG3_LEN {
-                    continue;
-                }
-                msg3.copy_from_slice(payload);
-                got_msg3 = true;
-                break;
-            }
-            Ok(None) => {}
-            Err(()) => {}
-        }
-        let _ = yield_();
-    }
-    if !got_msg3 {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic msg3 timeout");
-        loop {
-            let _ = yield_();
-        }
+    if recv_frame(net, &mut udp, &mut in_frame, &mut msg3, |from, op, nonce, payload| {
+        from == peer && nonce == session_nonce && op == QUIC_OP_MSG3 && payload.len() == MSG3_LEN
+    })
+    .is_err()
+    {
+        hold_forever("dsoftbusd: quic msg3 timeout");
     }
 
     let transport_keys = match responder.read_msg3_finish(&msg3) {
         Ok(keys) => keys,
         Err(nexus_noise_xk::NoiseError::StaticKeyMismatch) => {
-            let _ = nexus_abi::debug_println("dsoftbusd: noise static key mismatch");
-            loop {
-                let _ = yield_();
-            }
+            hold_forever("dsoftbusd: noise static key mismatch");
         }
         Err(_) => {
-            let _ = nexus_abi::debug_println("dsoftbusd: quic msg3 FAIL");
-            loop {
-                let _ = yield_();
-            }
+            hold_forever("dsoftbusd: quic msg3 FAIL");
         }
     };
     let mut _transport = Transport::new(transport_keys);
     let _ = nexus_abi::trace_line("dsoftbusd: auth ok");
 
-    let mut got_ping = false;
-    for _ in 0..50_000 {
-        match crate::os::entry::udp_recv_from(net, nonce_ctr, udp_id, &mut in_frame) {
-            Ok(Some((from_ip, from_port, n))) => {
-                if from_ip != peer_ip || from_port != peer_port {
-                    continue;
-                }
-                let Some((op, nonce, payload)) = decode_quic_frame(&in_frame, n) else {
-                    continue;
-                };
-                if nonce != session_nonce || op != QUIC_OP_PING || payload != b"PING" {
-                    continue;
-                }
-                got_ping = true;
-                break;
-            }
-            Ok(None) => {}
-            Err(()) => {}
-        }
-        let _ = yield_();
-    }
-    if !got_ping {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic ping timeout");
-        loop {
-            let _ = yield_();
-        }
+    let mut ping = [0u8; 4];
+    if recv_frame(net, &mut udp, &mut in_frame, &mut ping, |from, op, nonce, payload| {
+        from == peer && nonce == session_nonce && op == QUIC_OP_PING && payload == b"PING"
+    })
+    .is_err()
+    {
+        hold_forever("dsoftbusd: quic ping timeout");
     }
 
     let Some(pong_len) = encode_quic_frame(QUIC_OP_PONG, session_nonce, b"PONG", &mut out_frame)
     else {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic pong frame FAIL");
-        loop {
-            let _ = yield_();
-        }
+        hold_forever("dsoftbusd: quic pong frame FAIL");
     };
-    if crate::os::entry::udp_send_to(
-        net,
-        nonce_ctr,
-        udp_id,
-        peer_ip,
-        peer_port,
-        &out_frame[..pong_len],
-    )
-    .is_err()
-    {
-        let _ = nexus_abi::debug_println("dsoftbusd: quic pong send FAIL");
-        loop {
-            let _ = yield_();
-        }
+    if udp_send_to(net, &mut udp, peer_ip, peer_port, &out_frame[..pong_len]).is_err() {
+        hold_forever("dsoftbusd: quic pong send FAIL");
     }
 
     let _ = nexus_abi::trace_line("dsoftbusd: os session ok");
@@ -345,22 +258,18 @@ fn run_quic_udp_selftest_server_loop(net: &KernelClient, nonce_ctr: &mut u64, po
         let _ = nexus_abi::debug_println("dsoftbus:mux selftest fail");
     }
 
-    loop {
-        let _ = yield_();
-    }
+    // The selftest session is done: the daemon parks in the kernel (zero CPU, no line).
+    park_forever()
 }
 
 pub(crate) fn run_selftest_server_loop(
-    net: &KernelClient,
-    nonce_ctr: &mut u64,
-    lid: u32,
+    net: &mut Session,
     port: u16,
     transport_selection: crate::os::entry::OsTransportSelection,
 ) -> ! {
     match transport_selection {
         crate::os::entry::OsTransportSelection::QuicUdp => {
-            let _ = lid;
-            run_quic_udp_selftest_server_loop(net, nonce_ctr, port)
+            run_quic_udp_selftest_server_loop(net, port)
         }
     }
 }

@@ -168,6 +168,11 @@ pub mod mmio;
 pub use mmio::MmioWindow;
 
 pub mod console_ring;
+/// Memory two processes share while both run: atomic words, bounded volatile copies (RFC-0125).
+pub mod shared_mem;
+#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+pub use shared_mem::MappedMem;
+pub use shared_mem::SharedMem;
 #[cfg(nexus_env = "os")]
 pub mod slot_probe;
 

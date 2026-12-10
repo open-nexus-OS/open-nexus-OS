@@ -204,8 +204,11 @@ fn test_learn_roundtrip() {
     ));
     let profile = build_profile(
         subject,
-        &schema::compile_for(schema::GATEWAY_SUBJECT, &fixture.abi_profile["selftest-client"])
-            .unwrap(),
+        &schema::compile_for(
+            schema::NIC_FACING_SUBJECTS[0],
+            &fixture.abi_profile["selftest-client"],
+        )
+        .unwrap(),
     );
     assert_eq!(profile.check_net_bind(8080, AddrClass::Any), RuleAction::Allow);
     assert_eq!(profile.check_net_bind(8081, AddrClass::Any), RuleAction::Deny);

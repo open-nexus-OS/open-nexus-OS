@@ -1,0 +1,8 @@
+# expect: BadPort
+# `echo` is a destination, never a local port: net.bind takes numeric ports only.
+[abi_profile."demo.port"]
+epoch = 1
+
+[[abi_profile."demo.port".net.bind]]
+action = "allow"
+ports = ["echo"]

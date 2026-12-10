@@ -56,10 +56,6 @@ os-lite = [
     "dep:ime-ranker",
     "dep:input-live-protocol",
 ]
-# Optional: legacy/bounded smoltcp-over-virtio probe for bring-up debugging.
-# Keep off by default to avoid marker drift and unused-code warnings.
-smoltcp-probe = ["dep:smoltcp", "dep:net-virtio"]
-
 [package.metadata.nexus-service]
 stack_pages = 0
 
@@ -93,7 +89,9 @@ windowd = { path = "../../../source/services/windowd", optional = true }
 systemui = { path = "../../../source/services/systemui", optional = true }
 ime-ranker = { path = "../../../userspace/ime-ranker", optional = true }
 input-live-protocol = { path = "../../../userspace/input-live-protocol", optional = true }
-smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "socket-icmp", "socket-udp", "medium-ethernet"], optional = true }
+# RFC-0105 §2 (TASK-0375 P3): every net probe is a socket contract v2 client through THE
+# client library (`nexus_net::client`).
+nexus-net = { path = "../../../userspace/nexus-net", optional = true }
 
 [build-dependencies]
 # P4-03: marker manifest is the SSOT for the QEMU ladder; build.rs generates
@@ -105,8 +103,6 @@ nexus-proof-manifest = { path = "../../libs/nexus-proof-manifest" }
 input-live-protocol = { path = "../../../userspace/input-live-protocol" }
 
 [target.'cfg(nexus_env = "os")'.dependencies]
-# The bring-up probe's own virtio-net driver (feature `smoltcp-probe`).
-net-virtio = { path = "../../drivers/net/virtio", optional = true }
 nexus-idl-runtime = { path = "../../../userspace/nexus-idl-runtime", optional = true }
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 nexus-fdt = { path = "../../libs/nexus-fdt" }
@@ -130,7 +126,6 @@ touch = { path = "../../../userspace/touch", optional = true }
 hidrawd = { path = "../../../source/services/hidrawd", optional = true }
 touchd = { path = "../../../source/services/touchd", optional = true }
 keymaps = { path = "../../../userspace/keymaps", optional = true }
-nexus-net = { path = "../../../userspace/nexus-net", optional = true }
 updates = { path = "../../../userspace/updates", default-features = false, optional = true }
 nexus-vmo = { path = "../../../userspace/memory", default-features = false, features = ["os-lite"], optional = true }
 inputd = { path = "../../../source/services/inputd", optional = true }

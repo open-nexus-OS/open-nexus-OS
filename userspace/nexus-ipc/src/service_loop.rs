@@ -36,7 +36,9 @@ use crate::IpcError;
 #[cfg(all(nexus_env = "os", feature = "os-lite", feature = "kernel-ipc"))]
 mod kernel;
 #[cfg(all(nexus_env = "os", feature = "os-lite", feature = "kernel-ipc"))]
-pub use kernel::{NotifyHandler, NotifySource, Request, RequestHandler, Responder, ServiceLoop};
+pub use kernel::{
+    Deadlines, NotifyHandler, NotifySource, Request, RequestHandler, Responder, ServiceLoop,
+};
 
 /// The bound on a loop's waitset members (RFC-0033 §1).
 pub const MAX_MEMBERS: usize = 16;
@@ -172,6 +174,64 @@ pub fn on_receive_error(breaker: &mut CircuitBreaker, err: IpcError) -> ErrorSte
         (_, BreakerVerdict::EndpointDefect) => ErrorStep::Exit(ExitCause::EndpointDefect),
         (log, BreakerVerdict::Continue) => ErrorStep::Continue { log },
     }
+}
+
+/// What a service's drained hook asks for after its turn (TASK-0375, RFC-0125 consumers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterDrain {
+    /// Nothing left to do: the hook set its need-wake words and re-checked — park.
+    Park,
+    /// The turn made progress (or a re-check found work): serve every member once without
+    /// waiting, then run the hook again. Never parks.
+    Again,
+}
+
+/// The hook a ring consumer runs once per wake, last before the park decision: apply what
+/// the peers published, do the turn, then either report progress (`Again`) or store the
+/// need-wake words, re-check and `Park`. The argument is `now` (nsec).
+pub type DrainedHook<S> = fn(&mut S, u64) -> AfterDrain;
+
+/// The operations of one pass of the loop's waitset form, in the order [`pass`] uses them.
+/// The kernel half implements it; host tests implement it with a recorder.
+pub trait PassOps {
+    /// Whether the service declared a drained hook.
+    fn has_hook(&self) -> bool;
+    /// The clock (`None`: refused — counts against the breaker, the pass parks).
+    fn now(&mut self) -> Option<u64>;
+    /// Runs the hook.
+    fn drained(&mut self, now: u64) -> AfterDrain;
+    /// Serves every member once without waiting: requests (bounded), every notify, the
+    /// deadlines due at `now`.
+    fn serve_all(&mut self, now: u64);
+    /// Arms the one timer at the earliest declared deadline; `false` = the kernel refused.
+    fn arm(&mut self) -> bool;
+    /// Waits on the waitset and serves the member that woke it.
+    fn wait_and_serve(&mut self);
+    /// One failed step: the breaker decides (continue or exit).
+    fn error(&mut self);
+}
+
+/// One pass of the waitset form. Invariant (TASK-0375 D4): the hook is the last thing before
+/// the park decision; `Again` never parks; the timer is armed AFTER the hook (it may move a
+/// deadline); without a hook the pass is arm → wait → serve, as before.
+pub fn pass<O: PassOps>(ops: &mut O) {
+    if ops.has_hook() {
+        match ops.now() {
+            Some(now) => {
+                if ops.drained(now) == AfterDrain::Again {
+                    ops.serve_all(now);
+                    return;
+                }
+            }
+            None => ops.error(),
+        }
+    }
+    if !ops.arm() {
+        // A deadline the kernel did not take must not be slept through.
+        ops.error();
+        return;
+    }
+    ops.wait_and_serve();
 }
 
 #[cfg(test)]
@@ -345,5 +405,88 @@ mod tests {
         assert_eq!(member_count(3, 5), 5);
         assert!(member_count(14, 9) <= MAX_MEMBERS);
         assert!(member_count(15, 1) > MAX_MEMBERS);
+    }
+
+    /// Records the order of a pass's operations.
+    struct Recorder {
+        hook: Option<AfterDrain>,
+        clock: bool,
+        arm_ok: bool,
+        log: Vec<&'static str>,
+    }
+
+    impl PassOps for Recorder {
+        fn has_hook(&self) -> bool {
+            self.hook.is_some()
+        }
+        fn now(&mut self) -> Option<u64> {
+            self.log.push("now");
+            self.clock.then_some(5)
+        }
+        fn drained(&mut self, _now: u64) -> AfterDrain {
+            self.log.push("hook");
+            self.hook.unwrap_or(AfterDrain::Park)
+        }
+        fn serve_all(&mut self, _now: u64) {
+            self.log.push("serve_all");
+        }
+        fn arm(&mut self) -> bool {
+            self.log.push("arm");
+            self.arm_ok
+        }
+        fn wait_and_serve(&mut self) {
+            self.log.push("wait");
+        }
+        fn error(&mut self) {
+            self.log.push("error");
+        }
+    }
+
+    fn recorder(hook: Option<AfterDrain>) -> Recorder {
+        Recorder { hook, clock: true, arm_ok: true, log: Vec::new() }
+    }
+
+    #[test]
+    fn hook_runs_before_every_park() {
+        let mut r = recorder(Some(AfterDrain::Park));
+        pass(&mut r);
+        assert_eq!(r.log, ["now", "hook", "arm", "wait"]);
+    }
+
+    #[test]
+    fn again_never_parks() {
+        let mut r = recorder(Some(AfterDrain::Again));
+        pass(&mut r);
+        assert_eq!(r.log, ["now", "hook", "serve_all"]);
+        assert!(!r.log.contains(&"wait"));
+    }
+
+    #[test]
+    fn timer_is_armed_after_the_hook() {
+        let mut r = recorder(Some(AfterDrain::Park));
+        pass(&mut r);
+        let hook = r.log.iter().position(|s| *s == "hook");
+        let arm = r.log.iter().position(|s| *s == "arm");
+        assert!(hook < arm);
+    }
+
+    #[test]
+    fn without_a_hook_the_pass_is_arm_wait_serve() {
+        let mut r = recorder(None);
+        pass(&mut r);
+        assert_eq!(r.log, ["arm", "wait"]);
+    }
+
+    #[test]
+    fn test_reject_a_refused_clock_or_arm_as_a_park_without_sleep() {
+        let mut r = recorder(Some(AfterDrain::Again));
+        r.clock = false;
+        pass(&mut r);
+        // No clock: no hook run on a guess; counted, then the ordinary park.
+        assert_eq!(r.log, ["now", "error", "arm", "wait"]);
+        let mut r = recorder(None);
+        r.arm_ok = false;
+        pass(&mut r);
+        assert_eq!(r.log, ["arm", "error"]);
     }
 }

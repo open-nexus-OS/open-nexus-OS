@@ -24,8 +24,8 @@ use alloc::vec::Vec;
 use nexus_service_topology::SlotPair;
 
 use super::{
-    arm_value, member_count, on_receive_error, run_due, DeadlineSource, ErrorStep, ExitCause,
-    DEFECT_LIMIT, ERROR_LINES_MAX, MAX_MEMBERS,
+    arm_value, member_count, on_receive_error, pass, run_due, AfterDrain, DeadlineSource,
+    DrainedHook, ErrorStep, ExitCause, PassOps, DEFECT_LIMIT, ERROR_LINES_MAX, MAX_MEMBERS,
 };
 use crate::resilience::CircuitBreaker;
 use crate::timer::{NotifyTimer, Waitset};
@@ -113,6 +113,7 @@ pub struct ServiceLoop<S, const N: usize, const D: usize> {
     notifies: [NotifySource<S>; N],
     deadlines: [DeadlineSource<S>; D],
     timer: Option<SlotPair>,
+    drained: Option<DrainedHook<S>>,
     breaker: CircuitBreaker,
 }
 
@@ -126,6 +127,7 @@ impl<S> ServiceLoop<S, 0, 0> {
             notifies: [],
             deadlines: [],
             timer: None,
+            drained: None,
             breaker: CircuitBreaker::new(DEFECT_LIMIT, ERROR_LINES_MAX),
         }
     }
@@ -144,6 +146,7 @@ impl<S, const D: usize> ServiceLoop<S, 0, D> {
             notifies,
             deadlines: self.deadlines,
             timer: self.timer,
+            drained: self.drained,
             breaker: self.breaker,
         }
     }
@@ -164,6 +167,7 @@ impl<S, const N: usize> ServiceLoop<S, N, 0> {
             notifies: self.notifies,
             deadlines,
             timer: Some(timer),
+            drained: self.drained,
             breaker: self.breaker,
         }
     }
@@ -176,11 +180,18 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
         "a service loop waits on at most 16 members (RFC-0033 §1)"
     );
 
+    /// Declares the hook a ring consumer runs once per wake, last before the park decision
+    /// (`AfterDrain`). A loop with a hook always takes the waitset form.
+    pub fn on_drained(mut self, hook: DrainedHook<S>) -> Self {
+        self.drained = Some(hook);
+        self
+    }
+
     /// Runs the service until its request endpoint is disconnected or defective; then the
     /// process exits. Never returns.
     pub fn run(self, state: &mut S) -> ! {
         let () = Self::MEMBERS_OK;
-        if N == 0 && D == 0 {
+        if N == 0 && D == 0 && self.drained.is_none() {
             self.run_blocking(state)
         } else {
             self.run_waitset(state)
@@ -203,7 +214,7 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
                     let request = Request { hdr, frame, sender_service_id };
                     dispatch(self.on_request, state, &request, cap, Some(&mut pending));
                 }
-                Err(err) => self.on_error(err),
+                Err(err) => self.on_error(err, "serve"),
             }
         }
     }
@@ -219,32 +230,15 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
         };
         let mut recv_frame = request_buffer();
         loop {
-            if let Some(timer) = timer.as_mut() {
-                let want = arm_value(&self.deadlines, state);
-                timer.arm_at(want);
-                if timer.armed_ns() != want {
-                    // A deadline the kernel did not take must not be slept through.
-                    self.on_error(IpcError::Unsupported);
-                    continue;
-                }
-            }
-            let member = match waitset.wait() {
-                Ok(member) => member as usize,
-                Err(err) => {
-                    self.on_error(err);
-                    continue;
-                }
+            let mut ops = Pass {
+                svc: &mut self,
+                state: &mut *state,
+                server: &server,
+                waitset: &waitset,
+                timer: &mut timer,
+                recv_frame: &mut recv_frame,
             };
-            if member == 0 {
-                self.serve_requests(&server, state, &mut recv_frame);
-            } else if member <= N {
-                self.drain_notify(member - 1, state, &mut recv_frame);
-            } else if let (true, Some(timer)) = (member == N + 1, timer.as_mut()) {
-                self.fire(timer, state);
-            } else {
-                // A member nobody declared: the waitset is not the one built above.
-                self.on_error(IpcError::Unsupported);
-            }
+            pass(&mut ops);
         }
     }
 
@@ -277,7 +271,7 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
                 // Drained: back to the wait.
                 Err(IpcError::WouldBlock) => return,
                 Err(err) => {
-                    self.on_error(err);
+                    self.on_error(err, "requests");
                     return;
                 }
             }
@@ -318,17 +312,132 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
                 let _ = run_due(&self.deadlines, state, now_ns);
             }
             // Without the clock no source can be proven due; none is run on a guess.
-            Err(_) => self.on_error(IpcError::Unsupported),
+            Err(_) => self.on_error(IpcError::Unsupported, "clock"),
         }
     }
 
     /// One failed receive or wait: continue (the next blocking call parks) or end the service.
-    fn on_error(&mut self, err: IpcError) {
+    /// `at` names the step that failed (the line says which, and with which error).
+    fn on_error(&mut self, err: IpcError, at: &'static str) {
         match on_receive_error(&mut self.breaker, err) {
-            ErrorStep::Continue { log: true } => emit(self.name, "recv error (transient)"),
+            ErrorStep::Continue { log: true } => {
+                emit(self.name, &alloc::format!("recv error (transient at={at} err={err:?})"))
+            }
             ErrorStep::Continue { log: false } => {}
             ErrorStep::Exit(cause) => exit_with(self.name, cause),
         }
+    }
+}
+
+/// Declared deadlines for a service whose waits are procedures rather than one loop (dsoftbusd's
+/// sequential session setup): the same sources, arming and firing rules as [`ServiceLoop`], with
+/// the ONE one-shot timer bound here (wait gate rule 7 — a timer exists only as a declared
+/// deadline source). The caller adds [`Self::recv_slot`] to its own waitset, calls
+/// [`Self::arm`] before it waits and [`Self::fire`] when that member woke it.
+pub struct Deadlines<S, const D: usize> {
+    timer: NotifyTimer,
+    sources: [DeadlineSource<S>; D],
+}
+
+impl<S, const D: usize> Deadlines<S, D> {
+    /// Binds the one-shot timer on the service's declared notify pair.
+    pub fn bind(timer: SlotPair, sources: [DeadlineSource<S>; D]) -> Result<Self, IpcError> {
+        Ok(Self { timer: NotifyTimer::bind(timer)?, sources })
+    }
+
+    /// The timer's RECV half: a member of the caller's waitset.
+    pub fn recv_slot(&self) -> u32 {
+        self.timer.recv_slot()
+    }
+
+    /// Arms the timer at the earliest `next + slack` of the sources (0 = nothing owed: disarmed).
+    /// `false` = the kernel did not take the deadline; the caller must not sleep through it.
+    pub fn arm(&mut self, state: &S) -> bool {
+        let want = arm_value(&self.sources, state);
+        self.timer.arm_at(want);
+        self.timer.armed_ns() == want
+    }
+
+    /// The timer's member woke the caller: on a confirmed fire, runs every source whose `next`
+    /// the clock has reached (a stale fire runs nothing early). Returns how many ran.
+    pub fn fire(&mut self, state: &mut S) -> usize {
+        if !self.timer.drain() {
+            return 0;
+        }
+        match nexus_abi::nsec() {
+            Ok(now) => run_due(&self.sources, state, now),
+            Err(_) => 0,
+        }
+    }
+}
+
+/// One pass of the waitset form over the loop's parts (the order is `service_loop::pass`).
+struct Pass<'a, S, const N: usize, const D: usize> {
+    svc: &'a mut ServiceLoop<S, N, D>,
+    state: &'a mut S,
+    server: &'a KernelServer,
+    waitset: &'a Waitset,
+    timer: &'a mut Option<NotifyTimer>,
+    recv_frame: &'a mut [u8],
+}
+
+impl<S, const N: usize, const D: usize> PassOps for Pass<'_, S, N, D> {
+    fn has_hook(&self) -> bool {
+        self.svc.drained.is_some()
+    }
+
+    fn now(&mut self) -> Option<u64> {
+        nexus_abi::nsec().ok()
+    }
+
+    fn drained(&mut self, now: u64) -> AfterDrain {
+        match self.svc.drained {
+            Some(hook) => hook(self.state, now),
+            None => AfterDrain::Park,
+        }
+    }
+
+    fn serve_all(&mut self, now: u64) {
+        self.svc.serve_requests(self.server, self.state, self.recv_frame);
+        for index in 0..N {
+            self.svc.drain_notify(index, self.state, self.recv_frame);
+        }
+        let _ = run_due(&self.svc.deadlines, self.state, now);
+    }
+
+    fn arm(&mut self) -> bool {
+        match self.timer.as_mut() {
+            Some(timer) => {
+                let want = arm_value(&self.svc.deadlines, self.state);
+                timer.arm_at(want);
+                timer.armed_ns() == want
+            }
+            None => true,
+        }
+    }
+
+    fn wait_and_serve(&mut self) {
+        let member = match self.waitset.wait() {
+            Ok(member) => member as usize,
+            Err(err) => {
+                self.svc.on_error(err, "wait");
+                return;
+            }
+        };
+        if member == 0 {
+            self.svc.serve_requests(self.server, self.state, self.recv_frame);
+        } else if member <= N {
+            self.svc.drain_notify(member - 1, self.state, self.recv_frame);
+        } else if let (true, Some(timer)) = (member == N + 1, self.timer.as_mut()) {
+            self.svc.fire(timer, self.state);
+        } else {
+            // A member nobody declared: the waitset is not the one built above.
+            self.svc.on_error(IpcError::Unsupported, "member");
+        }
+    }
+
+    fn error(&mut self) {
+        self.svc.on_error(IpcError::Unsupported, "arm");
     }
 }
 

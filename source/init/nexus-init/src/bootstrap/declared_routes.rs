@@ -188,7 +188,7 @@ pub(crate) fn pin_declared_waits(pid: u32, svc: ServiceId) {
     }
     // (RECV, SEND, what, queue depth). A push channel (TASK-0253B: xhcid's HID class pushes a
     // frame per drain) is deeper than a timer's one pending fire.
-    const PAIRS: [(NamedSlot, NamedSlot, &[u8], usize); 7] = [
+    const PAIRS: [(NamedSlot, NamedSlot, &[u8], usize); 10] = [
         (NamedSlot::TimerNotifyRecv, NamedSlot::TimerNotifySend, b"timer-notify", 8),
         // RFC-0078/0083: the settings and session push channels a service subscribes with (its
         // SEND half moved to settingsd/sessiond, the RECV half a waitset member) — minted here
@@ -209,6 +209,13 @@ pub(crate) fn pin_declared_waits(pid: u32, svc: ServiceId) {
         // TASK-0333 6e (ADR-0085): one frame per pressure level change, with hysteresis in the
         // kernel — a queue of eight holds a whole storm.
         (NamedSlot::MemPressureRecv, NamedSlot::MemPressureSend, b"mem-pressure", 8),
+        // RFC-0105 §1–§2 (TASK-0375): the network's notify channels, each held by its receiver,
+        // which moves the SEND half to its peer. A notify is sent only on RFC-0125's
+        // empty→non-empty edge and a full queue means a wake is already pending, so eight is
+        // ample; the event endpoint also carries the `OPEN` answer (one frame per session).
+        (NamedSlot::NetDeviceNotifyRecv, NamedSlot::NetDeviceNotifySend, b"net-device-notify", 8),
+        (NamedSlot::NetRingNotifyRecv, NamedSlot::NetRingNotifySend, b"net-ring-notify", 8),
+        (NamedSlot::NetEventsRecv, NamedSlot::NetEventsSend, b"net-events", 8),
     ];
     for (recv_name, send_name, what, depth) in PAIRS {
         if extra_slot(svc, recv_name).is_none() {

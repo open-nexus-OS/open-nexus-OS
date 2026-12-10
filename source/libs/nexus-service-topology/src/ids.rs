@@ -95,15 +95,18 @@ pub enum ServiceId {
     /// The one memory authority (RFC-0100 §3 / ADR-0086 / TASK-0333 6e-2): hears the kernel's
     /// pressure sink, learns the bands from the lifecycle authority, orders a kill through it.
     Memd = 35,
+    /// The network device's driver process (RFC-0105 §1, ADR-0106 / TASK-0375): the ONE holder
+    /// of a NIC's window and line; it speaks the device ring to the stack, never a socket.
+    Virtionetd = 36,
 }
 
 impl ServiceId {
     /// Number of entries needed to index a per-service array by `id as usize`
-    /// (discriminants are `1..=35`, so the array spans `0..=35`; index 0 is unused).
-    pub const COUNT: usize = 36;
+    /// (discriminants are `1..=36`, so the array spans `0..=36`; index 0 is unused).
+    pub const COUNT: usize = 37;
 
     /// Every service identifier, for iterating a per-service routing array.
-    pub const ALL: [ServiceId; 35] = [
+    pub const ALL: [ServiceId; 36] = [
         Self::Vfsd,
         Self::Packagefsd,
         Self::Policyd,
@@ -139,6 +142,7 @@ impl ServiceId {
         Self::Clipboardd,
         Self::Screencapd,
         Self::Memd,
+        Self::Virtionetd,
     ];
 
     /// Look up a service by its canonical name. Returns None for unknown names.
@@ -179,6 +183,7 @@ impl ServiceId {
             b"clipboardd" => Self::Clipboardd,
             b"screencapd" => Self::Screencapd,
             b"memd" => Self::Memd,
+            b"virtionetd" => Self::Virtionetd,
             _ => return None,
         })
     }
@@ -221,6 +226,7 @@ impl ServiceId {
             Self::Clipboardd => "clipboardd",
             Self::Screencapd => "screencapd",
             Self::Memd => "memd",
+            Self::Virtionetd => "virtionetd",
         }
     }
 }

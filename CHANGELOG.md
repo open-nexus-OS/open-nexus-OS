@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-10 (network without polling — TASK-0375 P0–P3, TASK-0370 P1)
+
+- **The network driver is a process** (`virtionetd`, RFC-0105 §1, ADR-0106): it owns the
+  virtio-net device's MMIO, interrupt and DMA, holds a time right of its own, and hands the stack
+  a device ring over one shared memory object (the new shared ring, RFC-0125, in the driver kit);
+  the stack never holds a device capability. smoltcp reads and writes the device buffers in place.
+- **Sockets are shared objects** (socket contract v2, RFC-0105 §2): control through `exchange`,
+  readiness as one event ring per client session, TCP bytes read and written in place where
+  smoltcp keeps them (an in-place RX window and a TX lease — one copy per direction, the library's;
+  property-tested over 10 000 steps), UDP as record rings, loopback as a second interface.
+  netstackd runs one service loop on frames, requests and smoltcp's own deadline — no 5 ms timer,
+  no yield, no DHCP fallback by deadline (a declared address table for the 2-VM nodes).
+  `nexus_net::client` is the one client library; ingressd, the selftest probes and dsoftbusd wait
+  on socket events (dsoftbusd re-announces on a declared deadline while unconnected).
+- **Measured** (QEMU): idle wakeups of netstackd ≈ 400/s → 0 and of ingressd ≈ 730/s → 0;
+  client-visible TCP throughput 17.6 → 22.3 Mbit/s in 480-byte blocks and 84 Mbit/s with the
+  window (headless). A new kernel line `KINIT: wake top` names the most-woken tasks per window.
+- **Policy**: ping is `net.connect` to the port token `"echo"`; a port-0 UDP bind is a client
+  socket that hears only admitted remotes; netstackd's seam refuses subjects without a profile
+  (they had network authority); `ingressd` and `dsoftbusd` are the NIC-facing subjects (ADR-0061
+  amendment), dsoftbusd has a full profile.
+- **Fixed** on the way: a timer re-armed after a late-drained fire was refused on SMP
+  (`NotifyTimer::arm_at` now always cancels first); the device ring's attach checks the ring
+  layout so no ring can alias lent buffers.
+
 ### Changed - 2026-12-09 (every service waits on events: one service loop, no yield — TASK-0370 P0)
 
 - **One service loop** (`nexus_ipc::service_loop`): a service declares its request endpoint,

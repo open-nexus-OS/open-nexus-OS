@@ -103,6 +103,9 @@ pub const SUPERVISION: &[(ServiceId, Criticality, RestartPolicy)] = &[
     (ServiceId::Timed, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Imed, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Netstackd, Criticality::Standard, RestartPolicy::OnFailure),
+    // RFC-0105 §1 (TASK-0375): the NIC's driver — a restart ATTACHes again and the stack
+    // replaces the device (lent buffers forgotten, sockets live on).
+    (ServiceId::Virtionetd, Criticality::Standard, RestartPolicy::OnFailure),
     // RFC-0092 / TASK-0052: the inbound gateway follows the stack it fronts.
     (ServiceId::Ingressd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Dsoftbusd, Criticality::Standard, RestartPolicy::OnFailure),

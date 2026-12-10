@@ -1,5 +1,5 @@
 # expect: ok
-# The gateway subject is the ONE subject allowed to bind any address.
+# The ingress gateway is a NIC-facing front (NIC_FACING_SUBJECTS): it may bind any address.
 [abi_profile."ingressd"]
 epoch = 1
 

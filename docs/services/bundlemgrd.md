@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services/bundlemgrd, source/libs/nexus-wire/src/bundlemgrd.rs, scripts/system-volume-services.txt]
 contracts: [ADR-0060, RFC-0089, ADR-0080, ADR-0084, RFC-0012, ADR-0044]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

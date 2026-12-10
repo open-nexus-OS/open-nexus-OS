@@ -18,6 +18,8 @@ settingsd
 timed
 abilitymgr
 sessiond
+# RFC-0105 §1 (TASK-0375): the NIC's driver ships beside its stack.
+virtionetd
 netstackd
 ingressd
 dsoftbusd

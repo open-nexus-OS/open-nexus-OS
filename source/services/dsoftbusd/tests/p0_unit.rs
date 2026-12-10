@@ -1,18 +1,19 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: P0 (priority-zero) unit tests for dsoftbusd core modules — FSM, discovery state, handshake, typed IDs, entry helpers, and QUIC frames.
+//! CONTEXT: P0 (priority-zero) unit tests for dsoftbusd core modules — FSM, discovery state, handshake, entry helpers, and QUIC frames.
+//! (The v1 netstack handle newtypes and the RPC nonce counter left with the v1 wire,
+//! TASK-0370 P1; the socket waits that replaced them are tested in `reject_transport_validation.rs`.)
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Stable
-//! TEST_COVERAGE: 15 tests
+//! TEST_COVERAGE: 13 tests
 //!
 //! TEST_SCOPE:
 //!   - Session FSM reconnect, phase transitions, epoch tracking
 //!   - Discovery peer-IP insert/update/lookup and const defaults
-//!   - Typed netstack ID roundtrip (UdpSocketId, ListenerId, SessionId)
 //!   - Deterministic test secret derivation (cross-module)
-//!   - Cross-VM IP detection and nonce generation
+//!   - Cross-VM IP detection
 //!   - Peer-IP LRU-ordered rebuild
 //!   - QUIC frame encode/decode roundtrip and rejection (bad magic, truncated, oversized)
 //!   - QUIC opcode contract values
@@ -22,10 +23,8 @@
 //!   - test_set_phase_progression_smoke(): All SessionFsm phase setters work correctly
 //!   - test_set_peer_ip_insert_then_update(): Discovery set_peer_ip inserts and updates
 //!   - test_get_peer_ip_missing_returns_none(): Missing peer lookup returns None; consts are correct
-//!   - test_typed_id_roundtrip_raw(): UdpSocketId/ListenerId/SessionId raw roundtrip
 //!   - test_derive_test_secret_deterministic_and_distinct(): Secret derivation is deterministic and distinct per input
 //!   - test_entry_pure_is_cross_vm_ip(): Cross-VM IP detection is correct
-//!   - test_entry_pure_next_nonce_wraps(): Nonce counter wraps correctly
 //!   - test_entry_pure_rebuild_peer_ips_preserves_lru_order(): Peer IP rebuild preserves LRU order and drops stale entries
 //!   - test_entry_pure_set_get_and_derive_helpers(): Set/get peer IP and cross-module derive helpers
 //!   - test_quic_frame_roundtrip(): QUIC frame encode/decode roundtrip
@@ -39,7 +38,6 @@
 //!   - ../src/os/entry_pure.rs (via #[path])
 //!   - ../src/os/session/fsm.rs (via #[path])
 //!   - ../src/os/session/handshake.rs (via #[path])
-//!   - ../src/os/netstack/ids.rs (via #[path])
 //!   - ../src/os/session/quic_frame.rs (via #[path])
 //!   - nexus_peer_lru
 //!
@@ -54,8 +52,6 @@ mod entry_pure;
 mod fsm;
 #[path = "../src/os/session/handshake.rs"]
 mod handshake;
-#[path = "../src/os/netstack/ids.rs"]
-mod ids;
 #[path = "../src/os/session/quic_frame.rs"]
 mod quic_frame;
 
@@ -113,16 +109,6 @@ fn test_get_peer_ip_missing_returns_none() {
 }
 
 #[test]
-fn test_typed_id_roundtrip_raw() {
-    let udp = ids::UdpSocketId::from_raw(7);
-    let lid = ids::ListenerId::from_raw(8);
-    let sid = ids::SessionId::from_raw(9);
-    assert_eq!(udp.as_raw(), 7);
-    assert_eq!(lid.as_raw(), 8);
-    assert_eq!(sid.as_raw(), 9);
-}
-
-#[test]
 fn test_derive_test_secret_deterministic_and_distinct() {
     let a = handshake::derive_test_secret(0xA0, 34_567);
     let b = handshake::derive_test_secret(0xA0, 34_567);
@@ -138,15 +124,6 @@ fn test_entry_pure_is_cross_vm_ip() {
     assert!(entry_pure::is_cross_vm_ip(entry_pure::OS2VM_NODE_A_IP));
     assert!(!entry_pure::is_cross_vm_ip([10, 42, 1, 10]));
     assert!(!entry_pure::is_cross_vm_ip(entry_pure::QEMU_USERNET_FALLBACK_IP));
-}
-
-#[test]
-fn test_entry_pure_next_nonce_wraps() {
-    let mut n = u64::MAX;
-    let a = entry_pure::next_nonce(&mut n);
-    let b = entry_pure::next_nonce(&mut n);
-    assert_eq!(a, u64::MAX);
-    assert_eq!(b, 0);
 }
 
 #[test]

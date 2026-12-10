@@ -5,7 +5,7 @@ role: guide
 subsystem: security
 sources: [userspace/identity, source/services/keystored, source/services/rngd, source/services/identityd, userspace/dsoftbus/src/lib.rs, source/services/dsoftbusd/src/os/entry_pure.rs]
 contracts: [ADR-0006, RFC-0016, RFC-0008]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

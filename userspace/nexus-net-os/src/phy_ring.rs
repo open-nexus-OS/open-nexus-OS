@@ -1,0 +1,313 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! CONTEXT: the stack library's device over the device ring (RFC-0105 §1), IN PLACE: an RX token
+//! hands the library the received frame where the driver put it, a TX token hands it the
+//! transmit buffer to build the frame in — no copy of ours on the NIC path, so TCP stays at the
+//! library's one copy per direction (frame ↔ socket buffer).
+//! OWNERS: @runtime
+//! STATUS: Experimental
+//! API_STABILITY: Unstable
+//! TEST_COVERAGE: `tests/through.rs` (a mock driver over the same object, TCP/UDP/ICMP/DHCP)
+//!
+//! INVARIANTS:
+//! - A slice of a device buffer exists only inside a token's `consume`: RX between `rx_peek`
+//!   and `rx_release`, TX between `tx_reserve` and `tx_submit`/`tx_unreserve`. The slices come
+//!   from `store::DeviceObject`, which refuses any overlap on its own.
+//! - The ring is borrowed (`try_borrow_mut`) only between calls, never across the library's
+//!   closure: smoltcp consumes the paired TX token inside the RX token's closure. A conflict, a
+//!   refused lend, no free buffer or an oversized frame drops that frame (counted); a ring fault
+//!   (`PeerIndex`) marks the device broken — the caller closes it. Nothing here panics.
+//! - Bounded: at most [`RX_PER_ROUND`] frames per poll round ([`PhyRing::begin_round`]).
+
+use alloc::rc::Rc;
+use alloc::vec;
+use core::cell::{Cell, RefCell};
+
+use nexus_driverkit::netring::inplace::{InPlace, RxFrame};
+use nexus_driverkit::netring::{StackSide, BUF_BYTES, LINK_UP, MIN_FRAME};
+use nexus_driverkit::shared_ring::RingError;
+use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
+use smoltcp::time::Instant;
+
+use crate::store::DeviceObject;
+
+/// The device object as the ring code holds it.
+pub type DeviceMem = Rc<DeviceObject>;
+
+/// Frames the device yields to the library in one poll round.
+pub const RX_PER_ROUND: u32 = 32;
+
+/// What the device did, since attach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhyCounters {
+    /// Frames received and handed to the library in place.
+    pub rx_frames: u64,
+    /// Frames the library wrote in place and that went to the driver.
+    pub tx_frames: u64,
+    /// Bytes of those frames.
+    pub rx_bytes: u64,
+    /// See `rx_bytes`.
+    pub tx_bytes: u64,
+    /// Frames dropped: no free transmit buffer, too long, or a lend refused.
+    pub tx_dropped: u32,
+    /// Frames the library got empty: a lend refused (never with an honest stack).
+    pub rx_dropped: u32,
+    /// The ring was busy when a token needed it (a re-entrancy the library never does).
+    pub conflicts: u32,
+}
+
+/// The library's device over one attached device object.
+pub struct PhyRing {
+    dev: DeviceMem,
+    ring: RefCell<InPlace<DeviceMem>>,
+    counters: Cell<PhyCounters>,
+    rx_left: Cell<u32>,
+    notify: Cell<bool>,
+    broken: Cell<bool>,
+    mtu: usize,
+    rx_target: u32,
+}
+
+impl PhyRing {
+    /// Attaches the device object: header read once and checked, in-place layout checked,
+    /// buffers above the rings made lendable. `BadHeader` = not a device ring.
+    pub fn attach(dev: DeviceObject) -> Result<Self, RingError> {
+        let dev = Rc::new(dev);
+        let ring = InPlace::new(StackSide::attach(dev.clone())?)?;
+        if !dev.set_lend_floor(ring.buffers_at()) {
+            return Err(RingError::BadHeader);
+        }
+        let geo = *ring.side().geometry();
+        let room = BUF_BYTES - usize::from(geo.head_room) - usize::from(geo.tail_room);
+        let mtu = (usize::from(MIN_FRAME) + usize::from(geo.mtu)).min(room);
+        Ok(Self {
+            dev,
+            ring: RefCell::new(ring),
+            counters: Cell::new(PhyCounters::default()),
+            rx_left: Cell::new(RX_PER_ROUND),
+            notify: Cell::new(false),
+            broken: Cell::new(false),
+            mtu,
+            rx_target: u32::from(geo.buf_count / 2),
+        })
+    }
+
+    /// The device's MAC address, as declared at attach.
+    pub fn mac(&self) -> [u8; 6] {
+        self.ring.try_borrow().map_or([0; 6], |r| r.side().geometry().mac)
+    }
+
+    /// Whether the driver says the link is up (one load).
+    pub fn link_up(&self) -> bool {
+        self.ring.try_borrow().is_ok_and(|r| r.side().link() & LINK_UP != 0)
+    }
+
+    /// Publishes the stack's state word (`STATE_ATTACHED` or refused); then notify the driver.
+    pub fn set_state(&self, state: u32) {
+        if let Ok(r) = self.ring.try_borrow() {
+            r.side().set_state(state);
+        }
+    }
+
+    /// A ring fault was seen: the driver broke the ring, close the device.
+    pub fn broken(&self) -> bool {
+        self.broken.get()
+    }
+
+    /// What the device did since attach.
+    pub fn counters(&self) -> PhyCounters {
+        self.counters.get()
+    }
+
+    /// Descriptors from the driver dropped, buffers it returned with an error, refused own
+    /// calls and refused lends (the last two must stay 0).
+    pub fn faults(&self) -> (u32, u32, u32, u32) {
+        let lends = self.dev.lends_refused();
+        self.ring
+            .try_borrow()
+            .map_or((0, 0, 0, lends), |r| (r.side().bad(), r.side().errors(), r.refused(), lends))
+    }
+
+    /// Before a turn and after it: sent buffers back, receive buffers lent up to half the pool.
+    pub fn service(&self) {
+        let target = self.rx_target;
+        let notify = self.with_ring(|r| {
+            r.side_mut().tx_reap()?;
+            r.side_mut().rx_fill(target)
+        });
+        self.or_notify(notify == Some(true));
+    }
+
+    /// A new poll round: the RX budget refills.
+    pub fn begin_round(&self) {
+        self.rx_left.set(RX_PER_ROUND);
+    }
+
+    /// Whether the driver must be notified (frames or buffers were queued); clears it.
+    pub fn take_notify(&self) -> bool {
+        self.notify.replace(false)
+    }
+
+    /// Before parking: `true` = nothing waits on the done rings. Disarm on every wake.
+    pub fn sleep_arm(&self) -> bool {
+        self.with_ring(|r| r.side_mut().sleep_arm()).unwrap_or(false)
+    }
+
+    /// Awake again.
+    pub fn sleep_disarm(&self) {
+        if let Ok(mut r) = self.ring.try_borrow_mut() {
+            r.side_mut().sleep_disarm();
+        }
+    }
+
+    fn or_notify(&self, notify: bool) {
+        self.notify.set(self.notify.get() | notify);
+    }
+
+    fn count(&self, f: impl FnOnce(&mut PhyCounters)) {
+        let mut c = self.counters.get();
+        f(&mut c);
+        self.counters.set(c);
+    }
+
+    /// `f` with the ring borrowed for this call only. A conflict is counted here, a refused own
+    /// call by `InPlace`; a ring fault (`PeerIndex`) marks the device broken.
+    fn with_ring<R>(
+        &self,
+        f: impl FnOnce(&mut InPlace<DeviceMem>) -> Result<R, RingError>,
+    ) -> Option<R> {
+        let Ok(mut ring) = self.ring.try_borrow_mut() else {
+            self.count(|c| c.conflicts = c.conflicts.saturating_add(1));
+            return None;
+        };
+        match f(&mut ring) {
+            Ok(r) => Some(r),
+            Err(RingError::PeerIndex) => {
+                self.broken.set(true);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+impl Device for PhyRing {
+    type RxToken<'a> = Rx<'a>;
+    type TxToken<'a> = Tx<'a>;
+
+    fn receive(&mut self, _: Instant) -> Option<(Rx<'_>, Tx<'_>)> {
+        if self.rx_left.get() == 0 || self.broken.get() {
+            return None;
+        }
+        let frame = self.with_ring(|r| r.rx_peek()).flatten()?;
+        self.rx_left.set(self.rx_left.get() - 1);
+        Some((Rx { phy: self, frame: Some(frame) }, Tx { phy: self }))
+    }
+
+    fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
+        let free = self.ring.try_borrow().is_ok_and(|r| r.side().free_buffers() > 0);
+        (free && !self.broken.get()).then_some(Tx { phy: self })
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut caps = DeviceCapabilities::default();
+        caps.medium = Medium::Ethernet;
+        caps.max_transmission_unit = self.mtu;
+        caps
+    }
+}
+
+/// A received frame the stack holds; released when consumed (or dropped unconsumed).
+pub struct Rx<'a> {
+    phy: &'a PhyRing,
+    frame: Option<RxFrame>,
+}
+
+impl Rx<'_> {
+    fn release(&mut self) {
+        if let Some(frame) = self.frame.take() {
+            self.phy.with_ring(|r| r.rx_release(frame.buffer));
+        }
+    }
+}
+
+impl Drop for Rx<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl phy::RxToken for Rx<'_> {
+    fn consume<R, F: FnOnce(&[u8]) -> R>(mut self, f: F) -> R {
+        let Some(frame) = self.frame else { return f(&[]) };
+        let r = match self.phy.dev.lend(frame.at, frame.len, f) {
+            Ok(r) => {
+                self.phy.count(|c| {
+                    (c.rx_frames, c.rx_bytes) = (c.rx_frames + 1, c.rx_bytes + frame.len as u64)
+                });
+                r
+            }
+            Err(f) => {
+                self.phy.count(|c| c.rx_dropped = c.rx_dropped.saturating_add(1));
+                f(&[])
+            }
+        };
+        self.release();
+        r
+    }
+}
+
+/// The right to send one frame; the buffer is taken when the library writes.
+pub struct Tx<'a> {
+    phy: &'a PhyRing,
+}
+
+impl Tx<'_> {
+    fn drop_frame<R, F: FnOnce(&mut [u8]) -> R>(&self, len: usize, f: F) -> R {
+        self.phy.count(|c| c.tx_dropped = c.tx_dropped.saturating_add(1));
+        f(&mut vec![0u8; len])
+    }
+}
+
+impl phy::TxToken for Tx<'_> {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+        let phy = self.phy;
+        let slot = match phy.ring.try_borrow_mut() {
+            Ok(mut ring) => ring.tx_reserve(),
+            Err(_) => {
+                phy.count(|c| c.conflicts = c.conflicts.saturating_add(1));
+                None
+            }
+        };
+        let Some(slot) = slot.filter(|s| len <= s.room) else {
+            if let Some(slot) = slot {
+                phy.with_ring(|r| r.tx_unreserve(slot.buffer));
+            }
+            return self.drop_frame(len, f);
+        };
+        match phy.dev.lend_mut(slot.at, len, f) {
+            Ok(r) => {
+                // A refused submit (our bug, counted by `InPlace`) gives the buffer back.
+                let submitted = phy.with_ring(|ring| match ring.tx_submit(slot.buffer, len) {
+                    Err(RingError::Range) => ring.tx_unreserve(slot.buffer).map(|()| None),
+                    other => other.map(Some),
+                });
+                match submitted.flatten() {
+                    Some(notify) => {
+                        phy.or_notify(notify);
+                        phy.count(|c| {
+                            (c.tx_frames, c.tx_bytes) = (c.tx_frames + 1, c.tx_bytes + len as u64)
+                        });
+                    }
+                    None => phy.count(|c| c.tx_dropped = c.tx_dropped.saturating_add(1)),
+                }
+                r
+            }
+            Err(f) => {
+                phy.with_ring(|r| r.tx_unreserve(slot.buffer));
+                self.drop_frame(len, f)
+            }
+        }
+    }
+}

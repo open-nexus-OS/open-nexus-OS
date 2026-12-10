@@ -22,11 +22,6 @@
 os_lite/mod.rs
 
 [size_500]
-# `smoltcp_probe.rs` is bounded smoltcp-over-virtio bring-up debug code,
-# cfg-gated by feature `smoltcp-probe` (off by default per Cargo.toml).
-# Kept under selftest-client for bisect convenience; tracked for Phase 4
-# cleanup if it survives the manifest migration.
-os_lite/net/smoltcp_probe.rs
 # `display_bootstrap.rs` owns the single visible-bootstrap coordinator for
 # ramfb scanout setup, proof-lane rendering, and the interactive live observer
 # loop. RFC-0054 extends that same coordinator with inputd-backed live redraws;

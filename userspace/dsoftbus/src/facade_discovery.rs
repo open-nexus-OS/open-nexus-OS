@@ -1,7 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Discovery backend over the nexus-net sockets facade (host-first, deterministic)
+//! CONTEXT: Discovery backend over the `nexus-net` client trait (host-first, deterministic). A
+//! watch yields every announce the UDP socket holds and ends when it holds none (`WouldBlock`:
+//! the socket's `READABLE` says when the next one is there) — no tick budget, no retry.
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
@@ -11,6 +13,7 @@
 //!   - `userspace/dsoftbus/tests/facade_discovery.rs`: announce + watch yields deterministic announcement
 //!   - `userspace/dsoftbus/tests/facade_discovery.rs`: watch seeds cache deterministically
 //!   - `userspace/dsoftbus/tests/facade_discovery.rs`: multi-announce yields multiple peers deterministically
+//!   - `userspace/dsoftbus/tests/facade_discovery.rs`: a watch over an empty socket ends at once
 //!
 //! ADR: docs/adr/0005-dsoftbus-architecture.md
 
@@ -19,13 +22,12 @@
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use identity::DeviceId;
-use nexus_net::{NetError, NetInstant, NetSocketAddrV4, NetStack, UdpSocket};
+use nexus_net::{Net, NetError, NetSocketAddrV4, UdpSocket};
 
 use crate::discovery_packet::{decode_announce_v1, encode_announce_v1, AnnounceV1};
 use crate::{Announcement, Discovery, DiscoveryError};
@@ -41,19 +43,17 @@ fn to_v4(addr: SocketAddr) -> Result<NetSocketAddrV4, DiscoveryError> {
 /// backend (e.g. `FakeNet` in host tests).
 pub struct FacadeDiscovery<N>
 where
-    N: NetStack + Send + Sync + 'static,
+    N: Net + Send + Sync + 'static,
     N::Udp: Send + Sync + 'static,
 {
-    net: Arc<Mutex<N>>,
     socket: Arc<Mutex<N::Udp>>,
     bus: NetSocketAddrV4,
-    tick: Arc<AtomicU64>,
     cache: Arc<Mutex<HashMap<String, Announcement>>>,
 }
 
 impl<N> FacadeDiscovery<N>
 where
-    N: NetStack + Send + Sync + 'static,
+    N: Net + Send + Sync + 'static,
     N::Udp: Send + Sync + 'static,
 {
     pub fn new(net: N, bind: SocketAddr, bus: SocketAddr) -> Result<Self, DiscoveryError> {
@@ -62,34 +62,25 @@ where
         let socket =
             net.udp_bind(local).map_err(|e| DiscoveryError::Registry(format!("udp_bind: {e}")))?;
         Ok(Self {
-            net: Arc::new(Mutex::new(net)),
             socket: Arc::new(Mutex::new(socket)),
             bus: to_v4(bus)?,
-            tick: Arc::new(AtomicU64::new(0)),
             cache: Arc::new(Mutex::new(HashMap::new())),
         })
-    }
-
-    fn poll_tick(&self) -> NetInstant {
-        let now = self.tick.fetch_add(1, Ordering::SeqCst).saturating_add(1);
-        self.net.lock().poll(now);
-        now
     }
 }
 
 pub struct FacadeAnnouncementStream<N>
 where
-    N: NetStack + Send + Sync + 'static,
+    N: Net + Send + Sync + 'static,
     N::Udp: Send + Sync + 'static,
 {
     discovery: FacadeDiscovery<N>,
-    remaining_ticks: u64,
     seeded: VecDeque<Announcement>,
 }
 
 impl<N> Iterator for FacadeAnnouncementStream<N>
 where
-    N: NetStack + Send + Sync + 'static,
+    N: Net + Send + Sync + 'static,
     N::Udp: Send + Sync + 'static,
 {
     type Item = Announcement;
@@ -99,58 +90,42 @@ where
             return Some(ann);
         }
         let mut buf = vec![0u8; nexus_net::MAX_UDP_DATAGRAM_BYTES];
-        while self.remaining_ticks > 0 {
-            self.remaining_ticks -= 1;
-            self.discovery.poll_tick();
-
-            match self.discovery.socket.lock().recv_from(&mut buf) {
-                Ok((n, _from)) => {
-                    let bytes = &buf[..n];
-                    let pkt = match decode_announce_v1(bytes) {
-                        Ok(p) => p,
-                        Err(_) => continue, // malformed packets are ignored deterministically
-                    };
-
-                    let device_id = match DeviceId::from_hex_sha256(&pkt.device_id) {
-                        Ok(id) => id,
-                        Err(_) => continue,
-                    };
-
-                    let ann =
-                        Announcement::new(device_id, pkt.services, pkt.port, pkt.noise_static);
-                    // Reject replay/duplicate announces deterministically: if the cache already has
-                    // an identical announcement for this device id, ignore it (no new yield).
-                    if let Some(prev) =
-                        self.discovery.cache.lock().get(ann.device_id().as_str()).cloned()
-                    {
-                        if prev.services() == ann.services()
-                            && prev.port() == ann.port()
-                            && prev.noise_static() == ann.noise_static()
-                        {
-                            continue;
-                        }
-                    }
-                    self.discovery
-                        .cache
-                        .lock()
-                        .insert(ann.device_id().as_str().to_string(), ann.clone());
-                    return Some(ann);
-                }
-                Err(NetError::WouldBlock) => {
-                    std::thread::yield_now();
+        loop {
+            // Each pass takes one datagram the socket holds; an empty socket ends the watch.
+            let received = self.discovery.socket.lock().recv_from(&mut buf);
+            let n = match received {
+                Ok((n, _from)) => n,
+                Err(NetError::WouldBlock) => return None,
+                Err(_) => return None,
+            };
+            let pkt = match decode_announce_v1(&buf[..n]) {
+                Ok(p) => p,
+                Err(_) => continue, // malformed packets are ignored deterministically
+            };
+            let device_id = match DeviceId::from_hex_sha256(&pkt.device_id) {
+                Ok(id) => id,
+                Err(_) => continue,
+            };
+            let ann = Announcement::new(device_id, pkt.services, pkt.port, pkt.noise_static);
+            // Reject replay/duplicate announces deterministically: if the cache already has
+            // an identical announcement for this device id, ignore it (no new yield).
+            if let Some(prev) = self.discovery.cache.lock().get(ann.device_id().as_str()).cloned() {
+                if prev.services() == ann.services()
+                    && prev.port() == ann.port()
+                    && prev.noise_static() == ann.noise_static()
+                {
                     continue;
                 }
-                Err(NetError::TimedOut) => return None,
-                Err(_) => return None,
             }
+            self.discovery.cache.lock().insert(ann.device_id().as_str().to_string(), ann.clone());
+            return Some(ann);
         }
-        None
     }
 }
 
 impl<N> Discovery for FacadeDiscovery<N>
 where
-    N: NetStack + Send + Sync + 'static,
+    N: Net + Send + Sync + 'static,
     N::Udp: Send + Sync + 'static,
 {
     type Error = DiscoveryError;
@@ -165,7 +140,6 @@ where
         };
         let bytes =
             encode_announce_v1(&pkt).map_err(|e| DiscoveryError::Registry(e.to_string()))?;
-        self.poll_tick();
         self.socket
             .lock()
             .send_to(&bytes, self.bus)
@@ -184,13 +158,10 @@ where
 
         Ok(FacadeAnnouncementStream {
             discovery: FacadeDiscovery {
-                net: Arc::clone(&self.net),
                 socket: Arc::clone(&self.socket),
                 bus: self.bus,
-                tick: Arc::clone(&self.tick),
                 cache: Arc::clone(&self.cache),
             },
-            remaining_ticks: 500,
             seeded: VecDeque::from(seed),
         })
     }

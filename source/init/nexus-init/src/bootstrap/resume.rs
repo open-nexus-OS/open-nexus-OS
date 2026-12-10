@@ -87,7 +87,13 @@ pub(crate) fn apply_qos(chan_name: &str, pid: u32) {
 ///   already its reservation's. A respawned service is handed the same right again (its old
 ///   reservation ended with it);
 /// - the apps' right (`apps_time_ppm`, in grains of `APPS_GRAIN_PPM`), handed to the app
-///   spawner, which hands each app a part of it.
+///   spawner, which hands each app a part of it;
+/// - the devices' right (TASK-0375, RFC-0105 "Time"), and from it one right per device driver
+///   (`service_topology::DEVICES`) — handed and bound exactly like a chain service's.
+///
+/// Each of the four is derived from the root, never from another: chain + supervision + devices
+/// + apps never exceed what the root holds (`apps_time_ppm` subtracts the other three), so the
+/// order the resumes take decides nothing.
 ///
 /// init keeps the capability of every right it handed down: a revoke takes it back in one
 /// step. A refusal is a per-item line and the service runs fair at its class's weight. Slots
@@ -98,6 +104,9 @@ static APPS_RIGHT: AtomicU32 = AtomicU32::new(0);
 static SUPERVISION_RIGHT: AtomicU32 = AtomicU32::new(0);
 static SERVICE_RIGHTS: [AtomicU32; crate::service_topology::CHAIN.len()] =
     [const { AtomicU32::new(0) }; crate::service_topology::CHAIN.len()];
+static DEVICES_RIGHT: AtomicU32 = AtomicU32::new(0);
+static DEVICE_RIGHTS: [AtomicU32; crate::service_topology::DEVICES.len()] =
+    [const { AtomicU32::new(0) }; crate::service_topology::DEVICES.len()];
 static TIME_HANDED: AtomicUsize = AtomicUsize::new(0);
 static TIME_BOUND: AtomicUsize = AtomicUsize::new(0);
 static TIME_FAILED: AtomicUsize = AtomicUsize::new(0);
@@ -153,15 +162,32 @@ fn time_right_failed(chan_name: &str, share_ppm: u32, handed: bool) {
     debug_write_str(if handed { " handed=1\n" } else { " handed=0\n" });
 }
 
+/// The time right of `chan_name`, from whichever table holds it: the app spawner's apps' right,
+/// a chain service's right below the chain's, a device driver's below the devices'.
 pub(crate) fn apply_time_right(chan_name: &str, pid: u32) {
+    use crate::service_topology::{device_reservation_for, devices_time_ppm, display_time_ppm};
     if chan_name == crate::service_topology::APP_SPAWNER {
         return hand_apps_right(chan_name, pid);
     }
-    let Some((row, r)) = crate::service_topology::reservation_for(chan_name) else {
-        return;
-    };
-    let chain = derived(&CHAIN_RIGHT, root_right(), crate::service_topology::display_time_ppm(), 0);
-    let right = derived(&SERVICE_RIGHTS[row], chain, r.share_ppm, 0);
+    if let Some((row, r)) = crate::service_topology::reservation_for(chan_name) {
+        let chain = derived(&CHAIN_RIGHT, root_right(), display_time_ppm(), 0);
+        let right = derived(&SERVICE_RIGHTS[row], chain, r.share_ppm, 0);
+        return bind_own_right(chan_name, pid, right, r);
+    }
+    if let Some((row, r)) = device_reservation_for(chan_name) {
+        let devices = derived(&DEVICES_RIGHT, root_right(), devices_time_ppm(), 0);
+        let right = derived(&DEVICE_RIGHTS[row], devices, r.share_ppm, 0);
+        bind_own_right(chan_name, pid, right, r);
+    }
+}
+
+/// Hands a service its own `right` and binds it as the reservation `r`, before its wake.
+fn bind_own_right(
+    chan_name: &str,
+    pid: u32,
+    right: Option<nexus_abi::Cap>,
+    r: crate::service_topology::Reservation,
+) {
     let handed = right.is_some_and(|right| hand_down(right, pid));
     let bound = handed
         && right.is_some_and(|right| {
@@ -201,16 +227,21 @@ fn hand_apps_right(chan_name: &str, pid: u32) {
 }
 
 /// The time rights as the kernel holds them now, in ppm of one CPU: what the root was given
-/// and what init delegated from it (the chain's right and the apps'), what of the chain
-/// services' rights is bound, and how many rights were handed down and bound.
+/// and what init delegated from it (the chain's, the supervision path's, the devices' and the
+/// apps' rights), what of the chain services' and the drivers' rights is bound, and how many
+/// rights were handed down and bound.
 fn time_right_summary() {
     let held = |cell: &AtomicU32| {
         held_right(cell).and_then(|slot| nexus_abi::time_right::held(slot).ok()).unwrap_or((0, 0))
     };
     let (root, root_own) = held(&ROOT_RIGHT);
     let (apps, _) = held(&APPS_RIGHT);
-    let bound: u32 =
-        SERVICE_RIGHTS.iter().map(|cell| held(cell)).map(|(total, own)| total - own).sum();
+    let bound: u32 = SERVICE_RIGHTS
+        .iter()
+        .chain(DEVICE_RIGHTS.iter())
+        .map(|cell| held(cell))
+        .map(|(total, own)| total - own)
+        .sum();
     debug_write_str("init: time rights (root_ppm=0x");
     debug_write_hex(root as usize);
     debug_write_str(" delegated_ppm=0x");

@@ -3,9 +3,9 @@ schema: 1
 title: "Network ingress and egress policy"
 role: reference
 subsystem: security
-sources: [source/services/ingressd, source/services/netstackd/src/os/facade/authz.rs, userspace/policy/src/expose.rs, userspace/policy/src/learn_gen.rs, tests/security_v2_host, tests/ingress_host]
-contracts: [RFC-0091, RFC-0092, ADR-0061]
-verified: 2026-11-03
+sources: [source/services/ingressd, source/services/netstackd/src/os/authz.rs, userspace/nexus-net-os/src/udp.rs, userspace/policy/src/expose.rs, userspace/policy/src/learn_gen.rs, tests/security_v2_host, tests/ingress_host]
+contracts: [RFC-0091, RFC-0092, RFC-0105, ADR-0061, ADR-0106]
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -14,31 +14,31 @@ verified: 2026-11-03
 # Network ingress and egress policy
 
 > **Purpose** — who may connect out, who may listen on the NIC, where each decision is made and enforced, and how refusals show up.
-> **Owns** — `source/services/ingressd/`, `source/services/netstackd/src/os/facade/authz.rs`, `userspace/policy/src/expose.rs`
+> **Owns** — `source/services/ingressd/`, `source/services/netstackd/src/os/authz.rs`, `userspace/policy/src/expose.rs`
 > **Contracts** — [RFC-0091](../rfcs/RFC-0091-policy-profile-v2-schema-wire-argument-matchers.md) (`net.connect` / `net.bind` profiles), [RFC-0092](../rfcs/RFC-0092-service-exposure-contract-ingress-policy-ingressd.md) (exposure contract, ingressd), [ADR-0061](../adr/0061-exposure-intent-instead-of-free-binds.md) (exposure is an intent, not a free bind)
-> **Invariants** — default deny both ways. policyd decides, netstackd's facade enforces, the subject is the kernel sender. An unattributed sender or an unreachable policyd is refused. Holding `device.mmio.net` bypasses the facade, so the grant itself is the boundary.
+> **Invariants** — default deny both ways. policyd decides, netstackd enforces at its control plane (socket contract v2, RFC-0105), the subject is the kernel sender. An unattributed sender, an unprofiled subject or an unreachable policyd is refused. Only the network driver (`virtionetd`) holds `device.mmio.net`; the stack never does (ADR-0106).
 > **Read next** — [abi-filters.md](abi-filters.md), [policyd.md](policyd.md), [sandboxing.md](sandboxing.md), [../network/authority.md](../network/authority.md)
 
 ## Model
 
 | Direction | Rule source | Decided | Enforced | Refusal |
 |---|---|---|---|---|
-| Egress (`connect`) | `[[abi_profile."<svc>".net.connect]]` — IPv4 CIDR + port ranges | policyd `OP_ABI_EVAL` | netstackd facade, before any dial | wire `STATUS_DENY`, `!cap-deny: enforcer=netstackd class=net.connect dst=<ip>:<port> subject=0x<sid>` |
-| Bind / listen | `[[abi_profile."<svc>".net.bind]]` — ports, `address = "loopback"` (default) or `"any"` | policyd `OP_ABI_EVAL` | netstackd facade | `!cap-deny: enforcer=netstackd class=net.bind port=<p> addr=<a> …`, audit `reason=ingress-denied` |
+| Egress (`connect`) | `[[abi_profile."<svc>".net.connect]]` — IPv4 CIDR + port ranges | policyd `OP_ABI_EVAL` | netstackd control plane, before any dial (`TCP_CONNECT`, `PING` as `net.connect` to `"echo"`, a UDP record's first use of a destination) | wire `STATUS_DENY`, `!cap-deny: enforcer=netstackd class=net.connect dst=<ip>:<port> subject=0x<sid>` |
+| Bind / listen | `[[abi_profile."<svc>".net.bind]]` — ports, `address = "loopback"` (default) or `"any"` | policyd `OP_ABI_EVAL` | netstackd control plane (`TCP_LISTEN`, a fixed-port `UDP_BIND`; a port-0 `UDP_BIND` is a client socket and asks no `net.bind`) | `!cap-deny: enforcer=netstackd class=net.bind port=<p> addr=<a> …`, audit `reason=ingress-denied` |
 | Inbound exposure | `[[expose."<svc>"]]` in `policies/*.toml` + `net.expose` capability | ingressd (intent) + policyd (`net.expose`) | ingressd: CIDR filter, token bucket, relay to the loopback backend | `ingressd: deny (reason=…)`, counter `ingress_denies_total{subject}` |
 
 - **Precedence**: longest CIDR, then narrowest port range; deny beats allow on ties ([abi-filters.md](abi-filters.md)).
-- **Governed = authored**: a subject without an `[abi_profile]` is not argument-filtered; only its capabilities apply.
+- **Network ops need a profile**: netstackd's seam admits only `STATUS_ALLOW` — a subject without an `[abi_profile]` gets no network authority (2026-12-10, closing the hole where `UNSUPPORTED` passed). Other seams keep "governed = authored".
 - **Caching**: netstackd caches admitted tuples per boot in a bounded ring and never caches refusals.
 - **Wiring**: netstackd reaches policyd over init-pinned fixed slots, never routed from the hot loop. Once armed it prints `net-egress: enforced (netstackd policy seam on)`.
 
 ## Ingress: one gateway
 
-- **Only `ingressd` may bind `address = "any"`.** The shared grammar refuses it for every other subject (`SchemaError::AnyBindNeedsGateway`). Everyone else's `net.bind` is loopback-only.
+- **Only the NIC-facing subjects may bind `address = "any"`** — `NIC_FACING_SUBJECTS = ["ingressd", "dsoftbusd"]` (ADR-0061 amendment 2026-12-10; dsoftbusd for discovery and its session/QUIC ports). The shared grammar refuses it for every other subject (`SchemaError::AnyBindNeedsGateway`). Everyone else's `net.bind` is loopback-only; an outbound UDP socket binds port 0 and receives only from remotes it was admitted to reach.
 - **Exposure is an intent**: `[[expose."<subject>"]] {port, proto, cidr_allow, rate_per_s, burst, tls, backend}`. The declared subject registers it with ingressd at runtime. The kernel sender must be that subject, and policyd must confirm it holds `net.expose`; an unreachable policyd means refused.
 - **Bounds** (`userspace/policy/src/expose.rs`): ≤ 8 exposures per subject, ≤ 8 CIDRs per exposure, ≤ 64 in total; `rate_per_s` ≤ 10000; `burst` ≤ 1000; `(port, proto)` unique across subjects.
 - **TLS / mTLS** is a named slot that the grammar refuses (`tls != "none"`) until termination exists. No stub reports `ok`.
-- **Facade support** the gateway relies on: in-facade loopback (`127/8` never touches the NIC), hairpin connects to the interface's own address, end-of-stream on peer close, and `OP_PEER_ADDR` for accept-side identity.
+- **Stack support** the gateway relies on: the `lo` interface (`127/8` never touches the NIC), hairpin connects to the interface's own address, `CLOSED` events on peer close, and the peer address in the `TCP_ACCEPT` reply for accept-side identity (RFC-0105 §2).
 - **Data plane**: per exposure ≤ 16 stream links, 4 KiB windows and a per-turn byte budget; UDP has a peer table.
 - **Grants**: ingressd holds `ipc.core` + `policy.delegate`. Its RFC-0091 profile is the one `any` bind plus `net.connect` to `127.0.0.0/8`.
 
@@ -56,7 +56,7 @@ verified: 2026-11-03
 
 ## The raw-NIC boundary
 
-netstackd holds `device.mmio.net` and drives the NIC; every policy check above sits in its facade. Any other holder of `device.mmio.net` bypasses all of it. Today that is `selftest-client`, for its own smoltcp probes. Never grant `device.mmio.net` to an app subject.
+`virtionetd` holds `device.mmio.net` and drives the NIC; it hands the stack a device ring, never a device capability (ADR-0106). Every policy check above sits in netstackd's control plane. No other subject holds `device.mmio.net` (the selftest's grant and its raw-NIC probe are gone). Never grant it to an app subject.
 
 ## Proof
 

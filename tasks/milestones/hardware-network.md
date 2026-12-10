@@ -191,7 +191,8 @@ steps:
   - key: B3.8
     section: B3
     story: "the network data path: the driver leaves the stack, packets and socket data move by reference over shared rings"
-    state: planned
+    state: done
+    done: 2026-12-10
     tasks: [TASK-0375]
     gate: "copies rx 1 / tx 1; netstackd idle wakeups 0/s; the QEMU net ladder green"
   - key: B3.9

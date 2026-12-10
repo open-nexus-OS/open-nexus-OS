@@ -99,7 +99,8 @@ pub fn note_long_call(t0: u64, nr: usize) {
 pub fn reset(now: u64) {
     crate::lock_share::reset(now);
     crate::ready_stats::reset(now);
-    crate::yield_stats::reset();
+    crate::task_tally::YIELDS.reset();
+    crate::task_tally::WAKES.reset();
     SWEEP_MAX_TICKS.store(0, Ordering::Relaxed);
     SWEEP_MAX_TASKS.store(0, Ordering::Relaxed);
     SWEEP_CALLS.store(0, Ordering::Relaxed);

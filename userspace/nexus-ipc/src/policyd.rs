@@ -33,7 +33,6 @@ const OP_CHECK_CAP_DELEGATED: u8 = 5;
 const RESPONSE_BIT: u8 = 0x80;
 const STATUS_ALLOW: u8 = 0;
 const STATUS_DENY: u8 = 1;
-const STATUS_UNSUPPORTED: u8 = 3;
 
 /// Maximum capability-name length accepted on the wire.
 pub const MAX_CAP_LEN: usize = 48;
@@ -217,19 +216,21 @@ fn exchange_status_on(
     .ok()
 }
 
-/// RFC-0091 §7 seam decision over a policyd `OP_ABI_EVAL` outcome: the
-/// request must be kernel-attributed (`sender_service_id != 0` — an
-/// unattributed request is never admitted, `test_reject_unattributed_connect`)
-/// and policyd must have answered `STATUS_ALLOW`, or `STATUS_UNSUPPORTED`
-/// (the subject has no authored profile — not governed yet, capability-only
-/// per the governed = authored rule). `None` (unreachable) and every other
-/// status refuse: a seam fails closed.
+/// The network seam's decision (RFC-0091 §7 amendment 2026-12-10, RFC-0105 §2;
+/// netstackd is its caller) over a policyd `OP_ABI_EVAL` outcome: the request
+/// must be kernel-attributed (`sender_service_id != 0` — an unattributed
+/// request is never admitted, `test_reject_unattributed_connect`) and policyd
+/// must have answered `STATUS_ALLOW`. The network seam governs every client:
+/// `STATUS_UNSUPPORTED` (the subject has no authored profile) is refused like
+/// a deny (`test_reject_unprofiled_subject_at_the_network_seam`) — unlike
+/// statefsd's capability-only rule for un-profiled writers. `None`
+/// (unreachable) and every other status refuse: a seam fails closed.
 #[must_use]
 pub fn seam_admits(sender_service_id: u64, eval_status: Option<u8>) -> bool {
     if sender_service_id == 0 {
         return false;
     }
-    matches!(eval_status, Some(STATUS_ALLOW) | Some(STATUS_UNSUPPORTED))
+    matches!(eval_status, Some(STATUS_ALLOW))
 }
 
 /// Policyd request slot + the caller's `@reply` inbox, resolved once through
@@ -336,18 +337,27 @@ fn emit_cap_error(enforcer: &str, cap: crate::capabilities::Capability, subject_
 mod tests {
     use super::*;
 
+    /// policyd's "subject has no authored profile" status (`OP_ABI_EVAL`).
+    const STATUS_UNSUPPORTED: u8 = 3;
+
     #[test]
     fn test_reject_unattributed_connect() {
         // No kernel identity ⇒ never admitted, whatever policyd said.
         assert!(!seam_admits(0, Some(STATUS_ALLOW)));
         assert!(!seam_admits(0, Some(STATUS_UNSUPPORTED)));
-        // Attributed: allow and "not governed" admit; deny/unreachable/other refuse.
+        // Attributed: only allow admits; deny/unreachable/other refuse.
         assert!(seam_admits(7, Some(STATUS_ALLOW)));
-        assert!(seam_admits(7, Some(STATUS_UNSUPPORTED)));
         assert!(!seam_admits(7, Some(STATUS_DENY)));
         assert!(!seam_admits(7, None));
         assert!(!seam_admits(7, Some(2)));
         assert!(!seam_admits(7, Some(4)));
+    }
+
+    #[test]
+    fn test_reject_unprofiled_subject_at_the_network_seam() {
+        // No authored profile (`STATUS_UNSUPPORTED`) is not "ungoverned" at the network seam:
+        // every client of netstackd is governed, an un-profiled one is refused like a deny.
+        assert!(!seam_admits(7, Some(STATUS_UNSUPPORTED)));
     }
 
     #[test]

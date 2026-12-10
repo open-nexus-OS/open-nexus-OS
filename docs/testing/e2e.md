@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tests/e2e, tests/e2e_policy, tests/logd_e2e, tests/remote_e2e, tests/vfs_e2e]
 contracts: [RFC-0014, RFC-0010, RFC-0011, RFC-0031]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -35,7 +35,7 @@ verified: 2026-12-09
 | `vfs-e2e` (`tests/vfs_e2e/`) | `packagefsd`, `vfsd`, `bundlemgrd` | publish a bundle and read it through `vfsd`, readdir, `test_reject_readdir_error_codes` |
 | `remote_e2e` (`tests/remote_e2e/`) | two nodes, each with `samgrd`, `bundlemgrd` and DSoftBus | discovery announce, Noise-authenticated session, remote resolve/install, remote packagefs stat/open/read/close, negative statuses, path and read-bound rejects |
 
-`remote_e2e` runs both nodes over `FakeNet`, the `userspace/nexus-net` sockets facade; identity
+`remote_e2e` runs both nodes over `FakeNet`, the `userspace/nexus-net` sockets API; identity
 keys come from `userspace/identity`. Large payloads (bundle bytes) are staged in the bundle
 manager's artifact store first, standing in for the VMO hand-off on the OS. The daemon's own seams
 are covered in `source/services/dsoftbusd/tests/` (`p0_unit.rs`, `session_steps.rs`,

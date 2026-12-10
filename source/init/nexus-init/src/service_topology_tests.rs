@@ -108,8 +108,89 @@ fn the_supervision_right_is_admitted_beside_the_chain_on_one_cpu() {
         }
         let supervision = rights.derive(root, s.share_ppm, 0).expect("the supervision right");
         assert!(rights.bind(supervision, s.share_ppm, s.period_ns, 0, 0).is_ok(), "{cpus} cpus");
+        // TASK-0375: the devices' right, the fourth from the root, its drivers bound on the
+        // chain's CPU too — the worst case of one CPU.
+        let devices = rights.derive(root, super::devices_time_ppm(), 0).expect("the devices");
+        for &(name, r) in super::DEVICES {
+            let own = rights.derive(devices, r.share_ppm, 0).expect(name);
+            assert!(rights.bind(own, r.share_ppm, r.period_ns, 0, 0).is_ok(), "{name}");
+        }
         let apps = super::apps_time_ppm(CAPACITY_PPM * cpus as u32);
-        assert!(rights.derive(root, apps, super::APPS_GRAIN_PPM).is_ok(), "{cpus} cpus: apps");
+        // init derives no apps' right below one grain (`hand_apps_right`): one CPU since TASK-0375.
+        if apps > 0 {
+            assert!(rights.derive(root, apps, super::APPS_GRAIN_PPM).is_ok(), "{cpus} cpus: apps");
+        }
+        // Every ppm of the root is held exactly once: by one of the four rights or by the root.
+        let (total, delegated) = (CAPACITY_PPM * cpus as u32, super::reserved_time_ppm() + apps);
+        assert_eq!(rights.held(root), Some((total, total - delegated)), "{cpus} cpus");
+        assert!(rights.audit(0));
+    }
+}
+
+/// TASK-0375 (RFC-0105 "Time"): the devices' table is its own — a row is a driver outside the
+/// display chain, named once, its reservation within the contract's bounds, and the devices'
+/// right is the sum of its rows.
+#[test]
+fn the_devices_table_is_one_table_for_the_drivers_right() {
+    use nexus_sched::time_right::{BUDGET_MIN_NS, PERIOD_MAX_NS, PERIOD_MIN_NS, SHARE_MIN_PPM};
+    for (row, &(name, r)) in super::DEVICES.iter().enumerate() {
+        assert_eq!(super::device_reservation_for(name), Some((row, r)), "{name}");
+        assert_eq!(super::DEVICES.iter().filter(|(n, _)| *n == name).count(), 1, "{name} once");
+        assert!(!super::soft_realtime(name), "{name} is not of the display chain");
+        assert_eq!(super::reservation_for(name), None, "{name} holds no chain right");
+        assert!(super::ServiceId::from_name(name.as_bytes()).is_some(), "{name} is a service");
+        assert!(r.share_ppm >= SHARE_MIN_PPM, "{name}");
+        assert!((PERIOD_MIN_NS..=PERIOD_MAX_NS).contains(&r.period_ns), "{name}");
+        assert!(u64::from(r.share_ppm) * r.period_ns / 1_000_000 >= BUDGET_MIN_NS, "{name}");
+    }
+    let sum: u32 = super::DEVICES.iter().map(|(_, r)| r.share_ppm).sum();
+    assert_eq!(sum, super::devices_time_ppm());
+    let spoken = super::display_time_ppm() + super::SUPERVISION.share_ppm + sum;
+    assert_eq!(super::reserved_time_ppm(), spoken);
+}
+
+/// D5 (TASK-0375): the four rights from the root, derived in every order the resumes can take
+/// them (apps at the spawner's wave-1 resume, devices at the driver's wave-2 resume, chain at the
+/// display drivers', supervision whenever the watch first asks), on machines of every size of a
+/// pseudo-random walk: each derivation is admitted, the apps' right is never negative and never
+/// derived from another right, and what the root still owns plus the four is exactly the root.
+#[test]
+fn every_share_of_the_root_is_held_exactly_once_in_any_derivation_order() {
+    use nexus_sched::time_right::TimeRights;
+    const CAPACITY_PPM: u32 = 800_000;
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |bound: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % bound
+    };
+    for _ in 0..2_000 {
+        let cpus = 1 + next(64) as usize;
+        let total = CAPACITY_PPM * cpus as u32;
+        let apps = super::apps_time_ppm(total);
+        assert!(apps <= total.saturating_sub(super::reserved_time_ppm()), "{cpus} cpus");
+        let mut rights = TimeRights::<16, 8, 64>::EMPTY;
+        rights.reset(cpus, CAPACITY_PPM);
+        let root = rights.root();
+        let shares = [
+            (super::display_time_ppm(), 0),
+            (super::SUPERVISION.share_ppm, 0),
+            (super::devices_time_ppm(), 0),
+            (apps, super::APPS_GRAIN_PPM),
+        ];
+        let mut order = [0usize, 1, 2, 3];
+        for i in (1..order.len()).rev() {
+            order.swap(i, next(i as u64 + 1) as usize);
+        }
+        let mut delegated = 0;
+        for k in order {
+            let (share, grain) = shares[k];
+            if share == 0 {
+                continue; // the apps' right below one grain: init derives none
+            }
+            assert!(rights.derive(root, share, grain).is_ok(), "{cpus} cpus, right {k}");
+            delegated += share;
+        }
+        assert_eq!(rights.held(root), Some((total, total - delegated)), "{cpus} cpus");
         assert!(rights.audit(0));
     }
 }
@@ -125,11 +206,18 @@ fn the_apps_right_scales_with_the_machine_and_fills_a_bounded_number_of_slots() 
         let root = CAPACITY_PPM * cpus as u32;
         let apps = super::apps_time_ppm(root);
         assert_eq!(apps % super::APPS_GRAIN_PPM, 0, "{cpus} cpus: whole grains");
-        assert!(apps + super::display_time_ppm() <= root, "{cpus} cpus");
-        assert!(apps >= super::APPS_GRAIN_PPM, "{cpus} cpus: at least one app holds time");
+        assert!(apps + super::reserved_time_ppm() <= root, "{cpus} cpus");
+        // TASK-0375: with the devices' right, one CPU leaves less than a grain after the chain,
+        // the supervision path and the devices — its apps run in the fair class (documented
+        // degradation); from two CPUs on at least one app holds time.
+        if cpus == 1 {
+            assert_eq!(apps, 0, "one cpu: the apps run fair");
+        } else {
+            assert!(apps >= super::APPS_GRAIN_PPM, "{cpus} cpus: at least one app holds time");
+        }
     }
     assert_eq!(super::apps_time_ppm(0), 0, "no root: no apps' right");
-    let spoken_for = super::display_time_ppm() + super::SUPERVISION.share_ppm;
+    let spoken_for = super::reserved_time_ppm();
     assert_eq!(super::apps_time_ppm(spoken_for + 100_000), 0, "less than a grain");
     // Eight CPUs, as init divides them: an app takes crumbs until the right is spent.
     let mut rights = TimeRights::<64, 64, 8>::new(CAPACITY_PPM);
@@ -149,6 +237,10 @@ fn the_apps_right_scales_with_the_machine_and_fills_a_bounded_number_of_slots() 
 fn test_reject_a_reservation_for_a_service_outside_the_display_chain() {
     for s in ["logd", "policyd", "execd", "app-host", "launcher", "nexus-init", "hidrawd"] {
         assert_eq!(super::reservation_for(s), None, "{s}");
+    }
+    // RFC-0105 "Time": the stack holds no device right — its calls run on the caller's loan.
+    for s in ["netstackd", "ingressd", "dsoftbusd", "gpud", "inputd", "execd"] {
+        assert_eq!(super::device_reservation_for(s), None, "{s}");
     }
 }
 

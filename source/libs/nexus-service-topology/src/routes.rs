@@ -155,6 +155,9 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Ingressd, ServiceId::Policyd),
     (ServiceId::Ingressd, ServiceId::Netstackd),
     (ServiceId::SelftestClient, ServiceId::Ingressd),
+    // RFC-0105 §1 (TASK-0375): the network driver attaches its device ring to the stack and
+    // moves its ring-notify SEND half after it; the stack's answer moves its device-notify one.
+    (ServiceId::Virtionetd, ServiceId::Netstackd),
 ];
 
 /// How a service receives the target's replies on a declared route (RFC-0069).

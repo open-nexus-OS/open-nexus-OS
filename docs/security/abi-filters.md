@@ -3,9 +3,9 @@ schema: 1
 title: "ABI argument filters (RFC-0091 profiles)"
 role: reference
 subsystem: security
-sources: [userspace/policy/src/schema.rs, source/libs/nexus-abi/src/abi_filter, source/services/policyd/src/abi_eval.rs, source/services/policyd/src/abi_learn.rs, source/services/statefsd/src/abi_seam_os.rs, source/services/netstackd/src/os/facade/authz.rs]
+sources: [userspace/policy/src/schema.rs, source/libs/nexus-abi/src/abi_filter, source/services/policyd/src/abi_eval.rs, source/services/policyd/src/abi_learn.rs, source/services/statefsd/src/abi_seam_os.rs, source/services/netstackd/src/os/authz.rs]
 contracts: [RFC-0091]
-verified: 2026-12-09
+verified: 2026-12-10
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -59,8 +59,15 @@ address = "loopback"           # loopback (default) | any
 [[abi_profile."selftest-client".net.connect]]
 action = "allow"
 cidr = "10.0.2.0/24"           # IPv4, canonical network bits
-ports = ["53", "80", "443"]
+ports = ["53", "80", "443"]    # in net.connect also "echo": PING's ICMP echo (port 0)
 ```
+
+- `"echo"` (amendment 2026-12-10) is accepted only in `net.connect` and
+  compiles to port 0; numeric `"0"` and every range stay `BadPort`, so no
+  numeric rule admits a ping (`ok_connect_echo`, `reject_echo_in_bind`,
+  `reject_port_zero`). learn-gen writes a learned ping as `ports = ["echo"]`.
+- `address = "any"` is accepted only for the NIC-facing fronts
+  (`NIC_FACING_SUBJECTS`: `ingressd`, `dsoftbusd`; ADR-0061 as amended).
 
 - Legacy v1 keys (`statefs_put_allow_prefix`, `net_bind_min_port`) still
   parse and transcode to `statefs allow` + loopback-only `net.bind allow`
@@ -147,25 +154,30 @@ the empty deny-all profile.
   yet, capability-only); unreachable/malformed ⇒ refused (fail closed). A
   seam holds `policy.delegate`, which is what lets it name the subject it
   serves.
-- **Governed = authored.** Only subjects with an `[abi_profile]` are
+- **Governed = authored** — except at the network seam, where every client
+  is governed. Only subjects with an `[abi_profile]` are
   argument-filtered; an un-profiled subject is capability-only. A
   governed subject's profile must name EVERY prefix it legitimately writes
   (the selftest's lists its own trees plus `/state/boot/`, `/state/crash/`,
   `/state/statefsd/`, `/state/shared/selftest/`).
-- **netstackd** connect / listen / udp bind
-  (`source/services/netstackd/src/os/facade/authz.rs`, TASK-0043 P2): the
-  kernel-attributed sender travels on `FacadeContext`; `net.connect` with
-  (addr, port), `net.bind` with the address class (`loopback` = 127/8 or the
-  facade's loopback emulation — the QEMU user-net fallback IP / 0.0.0.0 on
-  the loopback port set; `any` otherwise). policyd is reached over init-wired
-  fixed slots (7 request, 8/9 reply), never routed from the hot loop
-  (`net-egress: enforced (netstackd policy seam on)`); the facade parks on a
-  timed recv at the Normal class (a self-demoted Idle facade never ran on the
-  strict-priority scheduler); admitted tuples
-  are cached per boot (bounded ring; refusals never); refusal ⇒ wire
-  `STATUS_DENY` + `!cap-deny: enforcer=netstackd …`; unattributed
-  (`sid == 0`) or policyd unreachable ⇒ refused
-  (`nexus_ipc::policyd::seam_admits`, `test_reject_unattributed_connect`).
+- **netstackd** at the control plane (`source/services/netstackd/src/os/authz.rs`,
+  RFC-0105 §2) for the kernel-attributed sender: `net.connect` at
+  `TCP_CONNECT` (addr, port) and at `PING` (addr, `echo` = port 0 — no
+  transport op may name port 0: `TCP_CONNECT` to it is `MALFORMED` before
+  policy, a record to it is dropped); `net.bind` at `TCP_LISTEN` and at a
+  `UDP_BIND` to a fixed port, with the address class (`loopback` = 127/8,
+  `any` otherwise). A `UDP_BIND` to port 0 is a **client socket**: the stack
+  picks an ephemeral port (`49152..=65535`), asks no `net.bind`, and delivers
+  only datagrams from remotes the socket was admitted to reach (others are
+  dropped and counted, `unsolicited=` in `netstackd: stats`). Every UDP
+  record's destination meets `net.connect` at its first use (each socket
+  remembers its last 8 admitted remotes, the oldest replaced). Admitted
+  tuples are cached per boot (bounded ring; refusals never); refusal ⇒ wire
+  `STATUS_DENY` + `!cap-deny: enforcer=netstackd …` (`dst=<ip>:0` = the
+  echo); unattributed (`sid == 0`), un-profiled (`STATUS_UNSUPPORTED`) or
+  policyd unreachable ⇒ refused (`nexus_ipc::policyd::seam_admits`,
+  `test_reject_unattributed_connect`,
+  `test_reject_unprofiled_subject_at_the_network_seam`).
 - **policyd audit** (the ONE deny taxonomy, `nexus_ipc::audit::DenyReason`):
   refusals carry `reason=abi-rule:statefs` / `ingress-denied` (`net.bind`) /
   `egress-denied` (`net.connect`); allowed evaluations (the hot path) are not
@@ -215,15 +227,16 @@ the empty deny-all profile.
 - `init: netstackd route->policyd ok` / `net-egress: enforced (netstackd
   policy seam on)` — init pinned policyd's request endpoint + netstackd's
   `@reply` inbox into the slots `nexus-service-topology` declares for them
-  (TASK-0324 P4f-4) and the facade armed the connect/listen/bind seam
+  (TASK-0324 P4f-4) and netstackd armed the connect/listen/bind seam
   (TASK-0043 P2); `!cap-deny: enforcer=netstackd class=net.connect dst=<ip>:<port>
   subject=0x<sid>` (or `class=net.bind port=… addr=…`) marks a refusal.
 - `SELFTEST: egress deny ok` / `egress allow ok` / `egress learn collected ok`
-  — connects through the facade against the subject's `net.connect` profile:
+  — connects through the socket contract against the subject's `net.connect` profile:
   CIDR/port refusals, an admitted target, a refusal collected under Learn
   (TASK-0043 P3; host twins in `tests/security_v2_host/`).
 - `SELFTEST: ingress deny ok` — a bind to the NIC-facing address by a
-  non-gateway subject refused at the seam (RFC-0092 Layer A, TASK-0052 P1;
+  subject outside the NIC-facing fronts (`NIC_FACING_SUBJECTS`: `ingressd`,
+  `dsoftbusd`) refused at the seam (RFC-0092 Layer A, TASK-0052 P1;
   grammar rule `AnyBindNeedsGateway`, host twin
   `test_reject_nonloopback_bind_without_intent`).
 
@@ -259,6 +272,17 @@ cargo test -p policyd                              # served profile = authored s
   `test_reject_stale_mode_switch_epoch`, `authenticated_switch_applies_and_reverts`,
   `ungoverned_subject_is_unsupported_not_denied` (policyd),
   `decode_status_v2_binds_op_and_nonce` (nexus-ipc).
+- network seam (TASK-0375 P3, amendment 2026-12-10):
+  `test_reject_unprofiled_subject_at_the_network_seam` (nexus-ipc and
+  netstackd), `test_reject_connect_to_port_zero_never_asks_policy`,
+  `test_reject_client_udp_socket_hears_only_admitted_remotes`,
+  `test_reject_udp_record_to_unadmitted_destination` (netstackd),
+  `test_reject_unsolicited_datagram_on_a_client_socket`,
+  `a_ninth_remote_replaces_the_oldest` (nexus-net-os),
+  `test_reject_echo_needs_an_explicit_rule`,
+  `test_reject_dsoftbusd_outside_its_ports_and_ranges`,
+  `test_reject_nonloopback_bind_without_intent` (security_v2_host, every
+  shipped profile), corpus `reject_echo_in_bind` / `reject_port_zero`.
 
 ## Anti-fake-green note
 

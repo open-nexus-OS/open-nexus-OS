@@ -127,6 +127,8 @@ cidr = "10.0.2.0/24"           # IPv4 CIDR; "0.0.0.0/0" = everywhere
 ports = ["80", "443", "1024-2048"]
 ```
 
+- `ports`: `"n"` or `"a-b"` (1..=65535); in `net.connect` also `"echo"` — the ICMP echo of `PING`, carried as port 0; no numeric range includes it (amendment 2026-12-10).
+
 - v1 keys (`statefs_put_allow_prefix`, `net_bind_min_port`) remain accepted by BOTH parsers and are transcoded to v2 rules (`statefs allow prefix`, `net.bind allow ports = ["min-65535"] address = "loopback"`) with `epoch = 0`. A profile that mixes v1 keys and v2 sections is a parse error (no half-migrated profiles).
 - Both parsers (`userspace/policy` host, `policyd/build.rs` OS build) MUST accept the identical grammar; TASK-0028 P1 adds a shared test corpus under `policies/tests/` that both run.
 - Class vocabulary v2: `statefs` (`statefs.put`), `net.bind` (bind/listen/udp-bind), `net.connect`. Unknown sections are a parse error (fail closed), not ignored.
@@ -188,6 +190,7 @@ prefix bytes:   prefix_len bytes (statefs)
 ### 7. Enforcement seams (contract-level)
 
 - Governed subjects (amendment 2026-09-07, TASK-0028 P3): a subject is governed by the argument filters when a profile is authored for it; `OP_ABI_EVAL` for an un-profiled subject answers `STATUS_UNSUPPORTED` and the seam applies capability checks only. Authoring a profile for every statefs writer and then flipping un-profiled to deny is the tracked follow-up (TASK-0028 ledger) — flipping first would brick boot on the first unauthored prefix. Consumers of `OP_ABI_PROFILE_GET` still receive the explicit deny-all profile for un-profiled subjects.
+- *Network seam (amendment 2026-12-10):* netstackd governs every client — an un-profiled subject is refused, not capability-only; a new network client starts from an authored (empty, deny-all) profile and Learn mode.
 - The seam holds `policy.delegate` (statefsd, netstackd — the same trust as the delegated capability check): it may name the subject it serves in `OP_ABI_EVAL`; any other sender may only evaluate itself.
 - Evaluation lives in policyd (amendment 2026-09-05, TASK-0028 P2): a seam sends `OP_ABI_EVAL = 8` (`{nonce:u32le, subject_id:u64le, class:u8, addr_class:u8, port:u16le, addr_be:u32le, payload_len:u32le, deadline_ms:u32le, path:bytes8(≤128)}`, reply `STATUS_ALLOW|DENY|MALFORMED|UNSUPPORTED`) and policyd — which already holds the profile table, the mode table and the learn collector — decides, checks `limits` and emits the learn record in one place. A privileged proxy (an init-wired seam) names the subject it serves; any other sender may only evaluate itself. `OP_ABI_PROFILE_GET` stays for consumers that hold a profile (the selftest's assertions, epoch caching).
 - statefsd `put`: after the capability check, evaluate `statefs` for (subject, path, payload_len) and `limits` via `OP_ABI_EVAL`; deny ⇒ `STATUS_DENIED` to the caller + `AuditReason::AbiRuleDenied{class: statefs}`.

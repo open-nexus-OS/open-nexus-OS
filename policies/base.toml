@@ -45,8 +45,12 @@ imed = ["ipc.core", "statefs.read", "statefs.write"]
 # grant only surfaced as `!route-deny: inputd -> imed`.
 inputd = ["ipc.core"]
 # `policy.delegate`: netstackd is an RFC-0091 enforcement seam (TASK-0043 P2) —
-# it names the kernel-attributed subject it serves in OP_ABI_EVAL.
-netstackd = ["device.mmio.net", "ipc.core", "policy.delegate"]
+# it names the kernel-attributed subject it serves in OP_ABI_EVAL. RFC-0105 §3 rule 2
+# (TASK-0375): no device capability — the NIC's driver attaches its ring instead.
+netstackd = ["ipc.core", "policy.delegate"]
+# RFC-0105 §1 (TASK-0375): the NIC's driver process, the ONE holder of `device.mmio.net`
+# (the window carries the device's line); `ipc.core` for its one leg, `ATTACH` to netstackd.
+virtionetd = ["device.mmio.net", "ipc.core"]
 # RFC-0092 / TASK-0052: the ONE inbound gateway. `policy.delegate` because it
 # asks policyd whether the DECLARED subject of an exposure holds `net.expose`
 # (the sender is already kernel-attributed). Its RFC-0091 profile below is the
@@ -108,7 +112,7 @@ pinched = ["ipc.core"]
 # `statefs.crash` (TASK-0051B): the demo.minidump child's PUT maps to this
 # subject (canonical_policy_subject_for_statefs) and the artifact probe GETs
 # `/state/crash/` — the prefix now has its own capability.
-"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.net", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read"]
+"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read"]
 "demo.testsvc" = []
 
 # RFC-0091 profile v2 (schema SSOT: userspace/policy/src/schema.rs; both
@@ -116,7 +120,7 @@ pinched = ["ipc.core"]
 # deny beats allow, no rule = deny. `epoch` is monotone per subject —
 # bump it with every behavioural change (mode switches are epoch-guarded).
 [abi_profile."selftest-client"]
-epoch = 2
+epoch = 4
 
 [abi_profile."selftest-client".limits]
 deadline_ms = 2000
@@ -160,10 +164,20 @@ action = "allow"
 ports = ["1024-65535"]
 address = "loopback"
 
+# QEMU user-net's hosts on the web and name ports — and the DNS probe's query
+# to the name server IF_INFO names (from a client socket, RFC-0105 §2).
 [[abi_profile."selftest-client".net.connect]]
 action = "allow"
 cidr = "10.0.2.0/24"
 ports = ["53", "80", "443"]
+
+# RFC-0105 §2 (TASK-0375 P3): the ICMP echo of `PING` to QEMU user-net's
+# gateway — the one host `SELFTEST: net ping ok` reaches. `echo` is the one
+# destination that is not a port.
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "10.0.2.2/32"
+ports = ["echo"]
 
 # RFC-0092 (TASK-0052 P3): the selftest reaches its own exposures through the
 # gateway over the interface address (the facade hairpins onto ingressd's
@@ -173,9 +187,23 @@ action = "allow"
 cidr = "10.0.2.0/24"
 ports = ["8080-8082"]
 
-# RFC-0092 / ADR-0061: the inbound gateway. The ONLY subject allowed to bind
-# a non-loopback address (`AnyBindNeedsGateway` refuses everyone else); it
-# connects to loopback backends only.
+# TASK-0375 P0 (M3): the selftest's bulk TCP bench reaches its own loopback
+# listener — that one port only (the data path's throughput, before and after).
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "127.0.0.1/32"
+ports = ["19090"]
+
+# TASK-0370 P1: the QUIC transport probe reaches dsoftbusd's session endpoint on the interface
+# address (the hairpin onto `lo`) — that one port only.
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "10.0.2.15/32"
+ports = ["34567"]
+
+# RFC-0092 / ADR-0061: the inbound gateway, a NIC-facing front (the grammar's
+# `NIC_FACING_SUBJECTS`; `AnyBindNeedsGateway` refuses everyone else an
+# any-address bind); it connects to loopback backends only.
 [abi_profile."ingressd"]
 epoch = 1
 
@@ -188,6 +216,43 @@ address = "any"
 action = "allow"
 cidr = "127.0.0.0/8"
 ports = ["1024-65535"]
+
+# ADR-0061 amendment 2026-12-10 (TASK-0370 P1): DSoftBus is the second NIC-facing front —
+# discovery (UDP 37020, multicast 239.42.0.1) and sessions (TCP/QUIC 34567-34568) bind the NIC
+# on exactly these ports; peers on private ranges only, on the DSoftBus ports and on the
+# ephemeral range a client socket answers from (RFC-0105 §2). Its remote statefs proxy writes
+# `/state/shared/` only (TASK-0017). Accepted risk until RFC-0008 phase 2: bring-up keys.
+[abi_profile."dsoftbusd"]
+epoch = 1
+
+[[abi_profile."dsoftbusd".statefs]]
+action = "allow"
+prefix = "/state/shared/"
+
+[[abi_profile."dsoftbusd".net.bind]]
+action = "allow"
+address = "any"
+ports = ["34567-34568", "37020"]
+
+[[abi_profile."dsoftbusd".net.connect]]
+action = "allow"
+cidr = "10.0.0.0/8"
+ports = ["34567-34568", "37020", "49152-65535"]
+
+[[abi_profile."dsoftbusd".net.connect]]
+action = "allow"
+cidr = "172.16.0.0/12"
+ports = ["34567-34568", "37020", "49152-65535"]
+
+[[abi_profile."dsoftbusd".net.connect]]
+action = "allow"
+cidr = "192.168.0.0/16"
+ports = ["34567-34568", "37020", "49152-65535"]
+
+[[abi_profile."dsoftbusd".net.connect]]
+action = "allow"
+cidr = "239.42.0.1/32"
+ports = ["37020"]
 
 # RFC-0092 §1 exposure intents (TASK-0052 P3). The selftest registers each
 # with ingressd by kernel identity and proves, over the real facade:

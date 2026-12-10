@@ -7,8 +7,9 @@ license = "Apache-2.0"
 # RFC-0092 Layer B — the ONE inbound gateway. The pure core (exposure table,
 # identity-bound intent registry, CIDR accept filter, deterministic token
 # bucket, bounded relays) is host-testable (`tests/ingress_host/`); the
-# OS-lite entry (`src/os_lite/`) drives it over the fixed init-wired slots:
-# server 3/4, CAP_MOVE reply inbox 5/6, policyd 7, netstackd 8.
+# OS-lite entry (`src/os_lite/`) drives it over the declared slots
+# (`nexus_service_topology::slots::ingressd`): server, reply inbox, policyd, netstackd and the
+# socket event endpoint `NET_EVENTS` (RFC-0105 §2).
 
 [features]
 default = ["std"]
@@ -21,6 +22,7 @@ os-lite = [
     "nexus-ipc/kernel-ipc",
     "dep:nexus-metrics",
     "nexus-metrics/os-lite",
+    "dep:nexus-net",
 ]
 
 [lib]
@@ -46,6 +48,8 @@ nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-fe
 # `ingress_denies_total{subject}` (TASK-0043 P4 shape): the gateway counts its
 # own refusals where they happen (policyd only sees the intent-level ones).
 nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }
+# RFC-0105 §2: the data plane is a socket contract v2 session — THE client library.
+nexus-net = { path = "../../../userspace/nexus-net", optional = true }
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
