@@ -13,10 +13,10 @@ system — runs as userspace services under deny-by-default capability policy.
 [![Sponsor open-nexus-OS](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/open-nexus-OS)
 
 <p align="center">
-  <img src="docs/assets/desktop.png" alt="Open Nexus OS, a Rust RISC-V microkernel operating system, running its graphical desktop: launcher dock, settings, calendar and calculator windows composited by windowd" width="900">
+  <img src="docs/assets/desktop-2026-12-11.png" alt="Open Nexus OS, a Rust RISC-V microkernel operating system, running its graphical desktop: settings window, the app launcher with calculator, chat, images, settings and the Stash file manager, a calculator window and the dock, composited by windowd" width="900">
 </p>
 <p align="center">
-  <sub>The desktop on RISC‑V — <code>windowd</code> compositor, <code>gpud</code> GPU backend, and DSL apps (settings, calendar, calculator) on the app-host.</sub>
+  <sub>The desktop on RISC‑V (December 2026, in QEMU) — <code>windowd</code> compositor, <code>gpud</code> GPU backend, and DSL apps (settings, launcher, calculator) on the app-host; the same image runs on the board.</sub>
 </p>
 
 ## Why Open Nexus
