@@ -3,9 +3,9 @@ schema: 1
 title: "Network address matrix"
 role: reference
 subsystem: networking
-sources: [source/services/netstackd/src/os/address.rs, source/services/dsoftbusd/src/os/entry_pure.rs, source/services/dsoftbusd/src/os/session/cross_vm.rs, tools/os2vm.sh]
+sources: [source/services/netstackd/src/os/address.rs, source/services/dsoftbusd/src/os/net_io.rs, tools/os2vm.sh]
 contracts: [ADR-0026, ADR-0025, RFC-0105]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -14,7 +14,7 @@ verified: 2026-12-10
 # Network address matrix
 
 > **Purpose** — the one normative table of subnets, addresses, gateways and DNS targets used by runtime proofs.
-> **Owns** — the address table in `source/services/netstackd/src/os/address.rs` and the role constants in `source/services/dsoftbusd/src/os/entry_pure.rs`
+> **Owns** — the address table in `source/services/netstackd/src/os/address.rs` (no service derives a role from an address: the bus's roles come from the device ids, RFC-0128 §2)
 > **Contracts** — [ADR-0026](../adr/0026-network-address-profiles-and-validation.md) (address profiles and validation), [ADR-0025](../adr/0025-qemu-smoke-proof-gating.md) (smoke proof gating)
 > **Invariants** — no address outside this table. A change updates the ADR, this table and the harness gates together. DNS proofs are protocol-semantic, never source-IP-pinned.
 > **Read next** — [authority.md](authority.md), [dsoftbus.md](dsoftbus.md)
@@ -25,7 +25,6 @@ verified: 2026-12-10
 | --- | --- | --- | --- | --- | --- | --- |
 | `qemu-smoke-dhcp` | 1-VM QEMU smoke (every MAC not in the static table) | slirp DHCP lease | lease-provided (commonly `10.0.2.15/24`) | lease-provided (commonly `10.0.2.2`) | the server `IF_INFO` names | the selftest's net phase (v2 clients) |
 | `os2vm-static` | 2-VM socket/mcast harness | DECLARED table MAC → address in netstackd (`net: static address <ip>/<prefix> (profile os2vm)`) | `10.42.0.<lsb-or-1>/24` | none | n/a | `netstackd` (os2vm path) |
-| `os2vm-node-roles` | 2-VM role mapping for session bootstrap | fixed role assignment | node-a `10.42.0.10`, node-b `10.42.0.11` | none | n/a | `dsoftbusd` cross-VM session orchestration |
 
 ## Validation Rules
 
@@ -48,8 +47,9 @@ verified: 2026-12-10
     fallback by deadline (RFC-0105 §2 "Timers"); the address markers and the `ADDR` event
 - `source/apps/selftest-client/src/os_lite/net/` — the DNS and ping proofs (v2 clients; they left
   the stack with RFC-0105)
-- `source/services/dsoftbusd/src/os/session/cross_vm.rs`
-  - node-a/node-b cross-VM role mapping
+- `source/services/dsoftbusd/src/os/net_io.rs`
+  - the bus's sockets on any address (`0.0.0.0:37020` + group `239.42.0.1`, `0.0.0.0:34567`);
+    the dial target is the source address of an admitted announce, never a table entry
 
 ## Test and Harness Anchors
 

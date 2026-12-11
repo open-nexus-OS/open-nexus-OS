@@ -32,33 +32,37 @@ fn accept_on_disk_catalog() {
     let m = nexus_proof_manifest::parse_path(std::path::Path::new(path))
         .unwrap_or_else(|e| panic!("on-disk manifest must parse: {e}"));
 
-    for required in ["full", "smp", "smp1", "dhcp", "os2vm", "quic-required"] {
+    for required in ["full", "smp", "smp1", "dhcp", "os2vm"] {
         assert!(m.profiles.contains_key(required), "manifest must declare profile `{required}`");
     }
+    // TASK-0331 P0: `quic-required` is folded into `os2vm` (one bus transport, a QUIC lane
+    // without a peer proves nothing) — it must not come back.
+    assert!(!m.profiles.contains_key("quic-required"), "quic-required was folded into os2vm");
 
-    // `quic-required` extends `full` and adds REQUIRE_DSOFTBUS=1.
-    let env = m.resolve_env_chain("quic-required").expect("quic-required env resolution");
-    assert_eq!(env.get("REQUIRE_DSOFTBUS").map(String::as_str), Some("1"));
-
-    // `os2vm` extends `full` and inherits the dsoftbus remote env trio.
+    // `os2vm` is lossy by default (TASK-0331 P0 S9): the relay drops every 13th bus-session
+    // frame per direction; the runner owns the ladder, so no REQUIRE_DSOFTBUS* flag remains.
     let os2vm_env = m.resolve_env_chain("os2vm").expect("os2vm env resolution");
-    for k in
-        ["REQUIRE_DSOFTBUS", "REQUIRE_DSOFTBUS_REMOTE_PKGFS", "REQUIRE_DSOFTBUS_REMOTE_STATEFS"]
-    {
-        assert_eq!(os2vm_env.get(k).map(String::as_str), Some("1"), "os2vm env must carry {k}=1");
-    }
+    assert_eq!(
+        os2vm_env.get("OS2VM_DROP_SESSION_EVERY").map(String::as_str),
+        Some("13"),
+        "os2vm env must carry OS2VM_DROP_SESSION_EVERY=13"
+    );
+    assert!(
+        !os2vm_env.keys().any(|k| k.starts_with("REQUIRE_DSOFTBUS")),
+        "os2vm env must not carry a REQUIRE_DSOFTBUS* flag"
+    );
 
-    // `full` profile expected ladder excludes `forbidden_when=quic-required`
-    // markers (they only become forbidden under that profile).
+    // The 2-VM lane forbids the TCP-fallback markers (`forbidden_when = os2vm`, quic-required
+    // folded in); a forbidden marker never appears in the same profile's expected list.
     let quic_expected: Vec<&str> =
-        m.expected_markers("quic-required").map(|m| m.literal.as_str()).collect();
+        m.expected_markers("os2vm").map(|m| m.literal.as_str()).collect();
     let quic_forbidden: Vec<&str> =
-        m.forbidden_markers("quic-required").map(|m| m.literal.as_str()).collect();
-    assert!(!quic_forbidden.is_empty(), "quic-required must declare forbidden markers");
+        m.forbidden_markers("os2vm").map(|m| m.literal.as_str()).collect();
+    assert!(!quic_forbidden.is_empty(), "os2vm must declare forbidden markers");
     for forb in &quic_forbidden {
         assert!(
             !quic_expected.contains(forb),
-            "marker `{forb}` is forbidden under quic-required, must not appear in expected list"
+            "marker `{forb}` is forbidden under os2vm, must not appear in expected list"
         );
     }
 }

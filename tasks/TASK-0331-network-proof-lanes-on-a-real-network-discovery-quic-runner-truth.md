@@ -2,13 +2,22 @@
 schema: 1
 id: TASK-0331
 title: "Network proof lanes on a real network: cross-device discovery (W1), a peer for `quic-required` (W2), runner truth (W3h) — board ↔ QEMU/host"
-status: draft
+status: in_progress
 status_note: "seeded 2026-09-21 by the hardware fast track — `tasks/IMPLEMENTATION-ORDER.md`; rewritten to end state at its block's P0"
 owner: ["@runtime"]
 created: 2026-09-21
-updated: 2026-12-09
+updated: 2026-12-11
 subsystem: networking
+kind: protocol
+novelty: variant
 estimate: 4
+started: 2026-12-10
+dates_source: recorded
+goal:
+  metric: "nodes of the 2-VM lane that find each other and hold a QUIC bus session"
+  baseline: "0 of 2 (the lane panics at boot: its payload lacks the hand-off files since 989b1474; quic-required red since 2026-08)"
+  target: "2 of 2: discovery, a QUIC-only session and the bus ladder on both nodes"
+  instrument: "just ci-os-os2vm verdict + both nodes' UART markers"
 consumer: TASK-0024
 depends_on: [TASK-0248, TASK-0249, TASK-0193]
 implements: [RFC-0014]
@@ -28,8 +37,12 @@ links:
 phases:
   - id: P0
     story: "two QEMU machines find each other and the QUIC lane has its peer: discovery across the 2-VM harness, a peer for quic-required, the runner's truth"
-    state: planned
-    gate: "just ci-os-os2vm and just ci-os-quic green; the REQUIRE_DSOFTBUS markers present on both nodes"
+    state: done
+    gate: "just ci-os-os2vm green — it runs the declared runner; QUIC markers required, TCP fallback forbidden; quic-required folded into os2vm, ci-os-quic deleted; the rewritten bus ladder on both nodes"
+    started: 2026-12-10
+    done: 2026-12-11
+    evidence: build/logs/os2vm--2026-12-11T10-36-09
+    note: "2026-12-11: package B3.9 — os2vm green at 7.7 % loss (every phase, evidence, chain markers A 32/32 B 15/15); headless/dhcp/smp/many-apps, check, test-host, dep-gate green; board cycle board--2026-12-11T11-33-51 regression-clean (FAIL set = board--2026-12-09T14-48-42)."
   - id: P1
     story: "the board and a host find each other on the real link and the distributed ladders run across it"
     state: planned

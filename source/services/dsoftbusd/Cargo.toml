@@ -9,8 +9,10 @@ default = ["std"]
 std = []
 os-lite = []
 
+# 16 pages (64 KiB): the loop builds QUIC-v2 sessions (~9 KiB each, then boxed), 1200-byte
+# datagram buffers and mux frames on its one stack.
 [package.metadata.nexus-service]
-stack_pages = 0
+stack_pages = 16
 
 [dependencies]
 
@@ -24,21 +26,17 @@ nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, f
 nexus-log = { path = "../../libs/nexus-log", default-features = false, features = ["sink-logd"] }
 nexus-metrics = { path = "../../../userspace/nexus-metrics", default-features = false, features = ["os-lite"] }
 nexus-noise-xk = { path = "../../libs/nexus-noise-xk" }
-nexus-discovery-packet = { path = "../../libs/nexus-discovery-packet" }
-nexus-peer-lru = { path = "../../libs/nexus-peer-lru" }
 statefs = { path = "../../../userspace/statefs", default-features = false }
+# RFC-0128: transport, discovery, mux, trace context and obs codecs — the no_std bus core.
+dsoftbus-core = { path = "../../../userspace/dsoftbus/core" }
+# The per-handshake ephemeral seed (the same crate/generation dsoftbus-core uses).
+blake2 = { version = "0.11", default-features = false }
 # TASK-0324 P4f-4: capability slots have one home.
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # TASK-0370 P1: THE socket client library (socket contract v2, RFC-0105 §2).
 nexus-net = { path = "../../../userspace/nexus-net" }
 
 [dev-dependencies]
-nexus-abi = { path = "../../libs/nexus-abi" }
-nexus-ipc = { path = "../../../userspace/nexus-ipc", default-features = false, features = ["std", "os-lite", "kernel-ipc"] }
 nexus-net = { path = "../../../userspace/nexus-net" }
-nexus-log = { path = "../../libs/nexus-log", default-features = false, features = ["sink-logd"] }
-nexus-metrics = { path = "../../../userspace/nexus-metrics", default-features = false, features = ["os-lite"] }
-nexus-noise-xk = { path = "../../libs/nexus-noise-xk" }
-nexus-discovery-packet = { path = "../../libs/nexus-discovery-packet" }
-nexus-peer-lru = { path = "../../libs/nexus-peer-lru" }
 statefs = { path = "../../../userspace/statefs", default-features = false }
+dsoftbus-core = { path = "../../../userspace/dsoftbus/core" }

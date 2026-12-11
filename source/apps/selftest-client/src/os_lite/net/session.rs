@@ -36,9 +36,22 @@ pub(crate) struct Net {
 
 impl Net {
     /// Opens the session (the answer arrives on `NET_EVENTS`) and binds the witness.
+    ///
+    /// `OPEN` moves the event endpoint's SEND right to netstackd. The selftest opens a session
+    /// more than once per boot (the net phase, then node B's intruder burst in the 2-VM lane),
+    /// so it moves a CLONE and keeps the declared slot for the next open; a failed open closes
+    /// the clone again.
     pub(crate) fn open() -> Option<Self> {
         let net_send = cached_netstackd_client().ok()?.slots().0;
-        let session = Session::open(net_send, REPLY, NET_EVENTS, SESSION_NUMBER).ok()?;
+        let send = nexus_abi::cap_clone(NET_EVENTS.send).ok()?;
+        let events = nexus_service_topology::SlotPair::new(send, NET_EVENTS.recv);
+        let session = match Session::open(net_send, REPLY, events, SESSION_NUMBER) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = nexus_abi::cap_close(send);
+                return None;
+            }
+        };
         let timer = probe_timer().ok()?;
         let waiter = session.waiter(&[timer.recv_slot()]).ok()?;
         Some(Self { session, timer, waiter })

@@ -2,12 +2,24 @@
 schema: 1
 id: TASK-0040
 title: "Remote observability v1: scrape logs/metrics over DSoftBus (host-first, OS-gated; VMO backfill deferred) (rebased 2026-08-14 onto shipped logd/metricsd/dsoftbus)"
-status: draft
+status: in_progress
 owner: ["@runtime"]
 created: 2025-12-22
-updated: 2026-12-09
+updated: 2026-12-11
 subsystem: distributed
+kind: service
+novelty: first
 estimate: 3
+started: 2026-12-11
+active_days: 2
+dates_source: recorded
+variance_note: "built as one package with TASK-0024 (see its variance note): 2 active days for the family"
+goal:
+  metric: "remote log and metric reads under ACL"
+  baseline: "0: no remote observability"
+  target: "node A reads node B's record and a metric series; node B is refused (acl) and A's 12 requests hit the rate limit"
+  instrument: "just ci-os-os2vm: obs lines on both nodes; obs_codec suite"
+  result: "node A reads node B's log record and the dsoftbusd.session.ok series under ACL; node B is refused (acl); 12 requests against burst 8 rate-limited"
 consumer: hardware-network/N5
 depends_on: [TASK-0003, TASK-0006, TASK-0014, TASK-0020, TASK-0030, TASK-0031]
 links:
@@ -20,8 +32,12 @@ links:
 phases:
   - id: P1
     story: "a node reads another node's logs and metrics over the bus, under its ACL, as a bounded stream"
-    state: planned
-    gate: "host: collector bounds and test_reject_* suites; QEMU 2-VM: node A reads node B's log and metric under ACL"
+    state: done
+    gate: "host: obs codec and cursor bounds and test_reject_* suites; QEMU 2-VM: node A reads node B's log and metric under ACL"
+    started: 2026-12-11
+    done: 2026-12-11
+    evidence: build/logs/os2vm--2026-12-11T10-36-09
+    note: "2026-12-11: package B3.9 — os2vm green at 7.7 % loss (every phase, evidence, chain markers A 32/32 B 15/15); headless/dhcp/smp/many-apps, check, test-host, dep-gate green; board cycle board--2026-12-11T11-33-51 regression-clean (FAIL set = board--2026-12-09T14-48-42)."
 ---
 
 ## Short description
@@ -229,7 +245,7 @@ Once the proof lanes are green, extend `scripts/qemu-test.sh` with:
 - `source/services/metricsd/` (shipped; expose obs.metrics endpoint)
 - `source/services/obsscraped/` (new collector service; greenfield, host-first)
 - `tests/`
-- `docs/observability/remote.md`
+- `docs/network/dsoftbus.md` (the obs services) and `docs/reliability/observability.md`
 - `scripts/qemu-test.sh` (gated)
 
 ## Plan (small PRs)

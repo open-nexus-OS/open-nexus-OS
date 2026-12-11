@@ -58,6 +58,8 @@ pub const OP_PING: u8 = 9;
 pub const OP_IF_INFO: u8 = 10;
 /// Name resolution — reserved, `UNSUPPORTED` until milestone step N2.
 pub const OP_RESOLVE: u8 = 11;
+/// Multicast membership of a fixed-port UDP socket (amendment 2026-12-10, RFC-0128 discovery).
+pub const OP_UDP_JOIN: u8 = 12;
 /// "Look at my session's sockets": fire-and-forget, no capability, no reply.
 pub const OP_KICK: u8 = 15;
 
@@ -232,6 +234,21 @@ pub const PING_BODY_LEN: usize = 12;
 /// Bytes of a body that names one socket (`TCP_ACCEPT`'s listener, `SHUTDOWN`, `CLOSE`).
 pub const SOCK_BODY_LEN: usize = 4;
 
+/// `UDP_JOIN` body: the UDP socket, the v4 group (224.0.0.0/4 only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JoinBody {
+    pub sock: u32,
+    pub group: [u8; 4],
+}
+
+/// Bytes of a [`JoinBody`].
+pub const JOIN_BODY_LEN: usize = 8;
+
+/// `true` for a v4 multicast address (224.0.0.0/4).
+pub fn is_multicast_v4(ip: [u8; 4]) -> bool {
+    ip[0] & 0xF0 == 0xE0
+}
+
 /// A socket size exponent inside the contract's range (0 = the default).
 fn log2_ok(v: u8) -> Option<u8> {
     match v {
@@ -345,6 +362,25 @@ impl PingBody {
     }
 }
 
+impl JoinBody {
+    pub fn encode(&self) -> [u8; JOIN_BODY_LEN] {
+        let mut out = [0u8; JOIN_BODY_LEN];
+        out[0..4].copy_from_slice(&self.sock.to_le_bytes());
+        out[4..8].copy_from_slice(&self.group);
+        out
+    }
+
+    /// Decodes exactly [`JOIN_BODY_LEN`] bytes; a group outside 224.0.0.0/4 is `MALFORMED`.
+    pub fn decode(body: &[u8]) -> Result<Self, u8> {
+        let b: &[u8; JOIN_BODY_LEN] = body.try_into().map_err(|_| status::MALFORMED)?;
+        let group = [b[4], b[5], b[6], b[7]];
+        if !is_multicast_v4(group) {
+            return Err(status::MALFORMED);
+        }
+        Ok(Self { sock: u32::from_le_bytes([b[0], b[1], b[2], b[3]]), group })
+    }
+}
+
 /// A body that names one socket handle.
 pub fn decode_sock(body: &[u8]) -> Result<u32, u8> {
     let b: &[u8; SOCK_BODY_LEN] = body.try_into().map_err(|_| status::MALFORMED)?;
@@ -427,6 +463,8 @@ mod tests {
         assert_eq!(BindBody::decode(&b.encode()), Ok(b));
         let p = PingBody { ip: [10, 0, 2, 2], seq: 3, give_up_ms: 1000 };
         assert_eq!(PingBody::decode(&p.encode()), Ok(p));
+        let j = JoinBody { sock: 0x0102_0304, group: [239, 42, 0, 1] };
+        assert_eq!(JoinBody::decode(&j.encode()), Ok(j));
         let o = OpenAnswer { session: 7, status: status::OK, slots: 256, max_sockets: 64 };
         assert_eq!(OpenAnswer::decode(&o.encode()), Some(o));
         let mut reply = [0u8; REPLY_HEADER_LEN];
@@ -477,6 +515,20 @@ mod tests {
         let l = ListenBody { addr: A, backlog: 9, rx_log2: 16, tx_log2: 16, flags: 0 }.encode();
         assert_eq!(ListenBody::decode(&l), Err(status::MALFORMED));
         assert_eq!(decode_sock(&[1, 2, 3]), Err(status::MALFORMED));
+    }
+
+    #[test]
+    fn test_reject_join_body_of_the_wrong_length_or_a_unicast_group() {
+        let j = JoinBody { sock: 1, group: [224, 0, 0, 251] }.encode();
+        assert_eq!(JoinBody::decode(&j[..JOIN_BODY_LEN - 1]), Err(status::MALFORMED));
+        let mut long = j.to_vec();
+        long.push(0);
+        assert_eq!(JoinBody::decode(&long), Err(status::MALFORMED));
+        for unicast in [[10, 0, 2, 15], [223, 255, 255, 255], [240, 0, 0, 1], [255; 4]] {
+            let body = JoinBody { sock: 1, group: unicast }.encode();
+            assert_eq!(JoinBody::decode(&body), Err(status::MALFORMED));
+        }
+        assert!(is_multicast_v4([239, 255, 255, 255]) && !is_multicast_v4([0; 4]));
     }
 
     #[test]

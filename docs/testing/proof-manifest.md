@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest, source/libs/nexus-proof-manifest, source/apps/selftest-client/build.rs, source/apps/selftest-client/src/os_lite/profile.rs, tools/qmp_scenario.py]
 contracts: [RFC-0038, RFC-0014, ADR-0027, ADR-0089]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -135,6 +135,7 @@ action acknowledged, every bound bounded).
 |---|---|
 | `list-markers --profile=<p>` | the expected ladder of a profile |
 | `list-forbidden --profile=<p>` | markers the profile forbids |
+| `runner --profile=<p>` | the declared runner, inherited along `extends`; `just test-os <profile>` dispatches on it and `scripts/qemu-test.sh` refuses a foreign one |
 | `list-env --profile=<p>` | the resolved env (what the harness exports) |
 | `list-phases` | phases in order |
 | `verify` | parse only |

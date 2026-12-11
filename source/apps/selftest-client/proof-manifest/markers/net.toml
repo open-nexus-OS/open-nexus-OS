@@ -8,11 +8,11 @@
 # verbatim.
 #
 # NOTE on `emit_when`: the OS-side ladder is single-path — every QEMU
-# profile (full|smp|dhcp|quic-required|os2vm) runs the same selftest
+# profile (full|smp|dhcp|os2vm) runs the same selftest
 # sequence and emits the same dsoftbus markers. The differentiator
 # between profiles lives in (a) `forbidden_when` clauses on fallback
 # markers (e.g. `dsoftbusd: transport selected tcp` is forbidden under
-# `quic-required`) and (b) script-side `REQUIRE_*` env gates that
+# `os2vm`; `quic-required` was folded into it, TASK-0331 P0) and (b) script-side `REQUIRE_*` env gates that
 # enforce "this marker MUST appear" for the active profile. The
 # dsoftbus readiness/auth/quic markers below are therefore declared
 # **profile-unconditional**: they belong in every profile's expected
@@ -74,146 +74,52 @@ phase = "net"
 [marker."dsoftbusd: entry"]
 phase = "net"
 
-[marker."dsoftbusd: waiting for local ip"]
-phase = "net"
-
-# Bounded error-path marker (fires once, at retry 30, when the local-addr RPC
-# against netstackd keeps failing). Latent before the ABI errno fail-closed
-# fix: -ETIMEDOUT decoded as Ok, so the failure path was unreachable.
-[marker."dsoftbusd: local ip rpc fail"]
-phase = "net"
-
-# Same family (os/entry.rs local-ip bring-up): retry/fallback status lines
-# that only surface under real MTTCG timing + honest errno decoding.
-[marker."dsoftbusd: local ip wait"]
-phase = "net"
-
-[marker."dsoftbusd: local ip fallback"]
-phase = "net"
-
-[marker."dsoftbusd: local ip ok"]
-phase = "net"
-
-[marker."dsoftbusd: ip phase done"]
-phase = "net"
-
-[marker."dsoftbusd: udp bind begin"]
-phase = "net"
-
-[marker."dsoftbusd: udp bind ok"]
-phase = "net"
-
-[marker."dsoftbusd: connect portB ok"]
-phase = "net"
-
-[marker."dsoftbusd: connect ip loopback ok"]
-phase = "net"
-
-[marker."dsoftbusd: discovery up (udp loopback)"]
-phase = "net"
-
-[marker."dsoftbusd: discovery announce sent"]
-phase = "net"
-
-[marker."dsoftbusd: discovery peer found device=local"]
-phase = "net"
-
-[marker."dsoftbusd: os transport up (udp+tcp)"]
-phase = "net"
-
 [marker."dsoftbusd: transport selected quic"]
 phase = "net"
 
-[marker."dsoftbusd: session connect peer=node-b"]
+# RFC-0128 D2.1c (TASK-0331 P0): the bus's discovery socket stands — UDP 0.0.0.0:37020 joined to
+# the group (UDP_JOIN) — on every profile that has an address; the one session path, no mode.
+[marker."dsoftbusd: discovery up (group 239.42.0.1:37020)"]
 phase = "net"
+proves = "dsoftbusd bound its discovery socket, joined 239.42.0.1 through the socket contract (UDP_JOIN, admitted by the profile's net.connect) and bound the one session socket 0.0.0.0:34567"
 
-[marker."dsoftbusd: identity bound peer=node-b"]
+[marker."dsoftbusd: local ip "]
 phase = "net"
-
-# TASK-0324 P7: dsoftbusd used to sit in a 10 000-yield slot probe at Idle QoS for the whole
-# smp1 run and printed nothing after init's wiring. With the probe gone it runs its single-VM
-# session path, which has no real peer (network family HOLD, tasks/milestones/hardware-network.md
-# "Netz-Gruppe"): this is that path's known red, tolerated via config/fail-marker-allow.txt
-# like the two SELFTEST dsoftbus FAILs — tracked, never hidden.
-[marker."dsoftbusd: single-vm session held (proof boot, network family HOLD)"]
-phase = "net"
-proves = "in a proof boot dsoftbusd holds (kernel wait, no death, no spin) before its dev-only single-VM session bring-up — the declared state of the network family's hold, replacing the accidental silence of the old slot-probe wedge"
-
-[marker."dsoftbusd: single-vm bring-up rejected (held)"]
-phase = "net"
-proves = "the single-VM dual-node bring-up returned an error and the daemon HOLDS (kernel wait, no death, no spin) instead of exiting — the declared state of the network family's hold"
-
-[marker."dsoftbusd: dual-node connect FAIL"]
-phase = "net"
-proves = "the single-VM dual-node session could not connect its two loopback legs (known red of the network family, tolerated by the FAIL allow list until the joint replanning)"
-
-[marker."dsoftbusd: dual-node session ok"]
-phase = "net"
+proves = "dsoftbusd read its interface address from netstackd (IF_INFO) before it bound its sockets (a prefix: the address follows)"
 
 [marker."dsoftbusd: ready"]
 phase = "net"
 
-# RFC-0093 §2 (TASK-0324 P2): init's observation of dsoftbusd's own `@ready` — it can only
-# appear where `dsoftbusd: ready` does (the single-VM session path), never at spawn.
+# RFC-0093 §2 (TASK-0324 P2): init's observation of dsoftbusd's own `@ready` (printed on every
+# profile since the one-loop rewrite, RFC-0128), never at spawn.
 [marker."init: up dsoftbusd"]
 phase = "net"
 
 [marker."dsoftbusd: auth ok"]
 phase = "net"
 
-[marker."dsoftbusd: os session ok"]
-phase = "net"
-
-[marker."SELFTEST: quic session ok"]
-phase = "net"
-
+# RFC-0128: once, at the first established session (a session needs a peer: os2vm).
 [marker."dsoftbus:mux session up"]
 phase = "net"
 
+# RFC-0128: once, at the first call answered OK or the first served answer queued (os2vm).
 [marker."dsoftbus:mux data ok"]
-phase = "net"
-
-[marker."SELFTEST: mux pri control ok"]
-phase = "net"
-
-[marker."SELFTEST: mux bulk ok"]
-phase = "net"
-
-[marker."SELFTEST: mux backpressure ok"]
-phase = "net"
-
-[marker."SELFTEST: dsoftbus os connect ok"]
-phase = "net"
-
-[marker."SELFTEST: dsoftbus ping ok"]
 phase = "net"
 
 [marker."dsoftbusd: transport selected tcp"]
 phase = "net"
-proves = "QUIC path actually used (TCP fallback banned under quic-required)"
-forbidden_when = { profile = "quic-required" }
+proves = "QUIC path actually used (TCP fallback banned on the 2-VM lane)"
+forbidden_when = { profile = "os2vm" }
 
 [marker."dsoftbus: quic os disabled (fallback tcp)"]
 phase = "net"
-forbidden_when = { profile = "quic-required" }
+forbidden_when = { profile = "os2vm" }
 
 [marker."SELFTEST: quic fallback ok"]
 phase = "net"
-forbidden_when = { profile = "quic-required" }
-
-[marker."dsoftbusd: quic msg1 timeout"]
-phase = "net"
-# Informational: the single-VM quic handshake probe gave up waiting for msg1
-# (no peer in single-VM profiles; surfaces on slow boots, e.g. virgl bringup).
-forbidden_when = { profile = "quic-required" }
+forbidden_when = { profile = "os2vm" }
 
 [marker."dbg: phase net skipped"]
-phase = "net"
-
-[marker."SELFTEST: dsoftbus os connect FAIL"]
-phase = "net"
-
-[marker."SELFTEST: dsoftbus ping FAIL"]
 phase = "net"
 
 [marker."SELFTEST: icmp ping FAIL"]

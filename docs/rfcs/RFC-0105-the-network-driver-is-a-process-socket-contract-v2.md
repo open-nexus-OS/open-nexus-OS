@@ -104,6 +104,7 @@ Status: 0 OK, 1 NOT_FOUND, 2 MALFORMED, 4 IO, 5 TIMED_OUT (the protocol gave up;
 | 9 `PING` | v4 addr, seq, give_up_ms → status; result = event | |
 | 10 `IF_INFO` | — → link, mac, addr/prefix, gateway, dns[2] | |
 | 11 `RESOLVE` | name → `UNSUPPORTED` until milestone step N2 (frame reserved) | |
+| 12 `UDP_JOIN` | sock, v4 group → status (amendment 2026-12-10, RFC-0128) | |
 | 15 `KICK` | — (fire-and-forget, no capability, no reply) | |
 
 - **Session** = (kernel `sender_service_id`, the number the process chose at `OPEN`) — the RFC-0122
@@ -114,6 +115,18 @@ Status: 0 OK, 1 NOT_FOUND, 2 MALFORMED, 4 IO, 5 TIMED_OUT (the protocol gave up;
   `test_reject_socket_handle_of_another_session`, `test_reject_kick_for_a_socket_of_another_session`
   (a kick or op naming a session the sender does not hold changes nothing and is counted),
   `test_reject_open_without_event_endpoint`.
+- **Multicast membership** (`UDP_JOIN`, amendment 2026-12-10 for RFC-0128 discovery): admitted
+  only on a fixed-port socket of the sender's session — never a port-0 client socket — and only if
+  the kernel-attributed subject's profile admits `net.connect` to (group, the socket's port); the
+  matcher and grammar are unchanged. Membership is refcounted per group and left with the last member
+  socket or session. ≤ 4 groups per stack (const = the engine's group table); a join above it is
+  `NO_BUFS` and counted — the documented exception to "degrade, don't refuse", because the group table
+  is configuration, not load. Status: a group outside 224/4 is `MALFORMED` before policy, a handle
+  outside the session `NOT_FOUND`, a non-UDP handle `UNSUPPORTED`, a client socket `DENY` without
+  asking policy (counted `join_refused`), a policy refusal `DENY`. The body is a raw v4 group (v6
+  needs a new body). `test_reject_join_without_profile_grant`, `test_reject_join_on_client_socket`,
+  `test_reject_join_non_multicast_address`, `test_reject_join_socket_of_another_session`,
+  `test_reject_join_above_the_group_table`, `test_group_left_when_last_member_closes`.
 - **Policy** at the control plane, one seam (`authz.rs`, RFC-0091 §7): `net.connect` at `TCP_CONNECT`
   (addr, port) and at `PING` (addr, `echo` — port 0 in the matcher, which no transport op may name:
   `TCP_CONNECT` to port 0 is `MALFORMED` before policy, a record to port 0 is dropped and counted);

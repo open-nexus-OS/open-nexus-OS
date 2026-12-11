@@ -1,0 +1,4 @@
+# expect: RemoteDuplicateRight
+# ADR-0107: a right is listed once.
+[remote."00112233445566778899aabbccddeeff"]
+allow = ["bus.peer", "obs.logs.read", "bus.peer"]

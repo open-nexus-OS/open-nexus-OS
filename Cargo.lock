@@ -1020,20 +1020,25 @@ dependencies = [
 [[package]]
 name = "dsoftbus-core"
 version = "0.1.0"
+dependencies = [
+ "blake2",
+ "nexus-discovery-packet",
+ "nexus-noise-xk",
+]
 
 [[package]]
 name = "dsoftbusd"
 version = "0.1.0"
 dependencies = [
+ "blake2",
  "dsoftbus",
+ "dsoftbus-core",
  "nexus-abi",
- "nexus-discovery-packet",
  "nexus-ipc",
  "nexus-log",
  "nexus-metrics",
  "nexus-net",
  "nexus-noise-xk",
- "nexus-peer-lru",
  "nexus-service-entry",
  "nexus-service-topology",
  "statefs",
@@ -2535,10 +2540,6 @@ dependencies = [
  "nexus-fdt",
  "nexus-hal",
 ]
-
-[[package]]
-name = "nexus-peer-lru"
-version = "0.1.0"
 
 [[package]]
 name = "nexus-proof-manifest"
@@ -4369,6 +4370,7 @@ dependencies = [
  "anyhow",
  "bundlemgrd",
  "crash",
+ "dsoftbus-core",
  "ed25519-dalek",
  "exec-payloads",
  "execd",
@@ -4380,6 +4382,7 @@ dependencies = [
  "keymaps",
  "keystored",
  "nexus-abi",
+ "nexus-discovery-packet",
  "nexus-driverkit",
  "nexus-fdt",
  "nexus-hal",
@@ -4389,7 +4392,6 @@ dependencies = [
  "nexus-log",
  "nexus-metrics",
  "nexus-net",
- "nexus-noise-xk",
  "nexus-paint-kernels",
  "nexus-proof-manifest",
  "nexus-service-entry",

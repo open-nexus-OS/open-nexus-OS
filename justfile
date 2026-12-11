@@ -288,12 +288,32 @@ preset-list:
 # The profile owns the lane's topology (harts, icount, REQUIRE_* gates) — do
 # NOT hand it `SMP=`/`QEMU_NO_ICOUNT=` env; a contradicting value is a hard
 # error, and a matching one is a second copy that can drift.
-# Migration target: invoke `just test-os <headless|smp1|smp|dhcp|quic-required|os2vm>`
+# Migration target: invoke `just test-os <headless|smp1|smp|dhcp|os2vm>`
 # (positional arg; just 1.47 parses `PROFILE=foo` after the recipe name as
 # another recipe name, not a parameter override) everywhere.
 test-os profile='headless': inputs
-    scripts/qemu-test.sh --profile={{profile}}
-    @echo "[hint] Kernel triage: illegal-instruction dumps sepc/scause/stval+bytes; enable trap_symbols for name+offset; post-SATP marker validates return path."
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # TASK-0331 P0 (runner truth): a profile runs under the runner it declares (harness.toml).
+    env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo build -q -p nexus-proof-manifest --bin nexus-proof-manifest
+    runner=$(target/debug/nexus-proof-manifest runner --profile={{profile}})
+    case "$runner" in
+      scripts/qemu-test.sh)
+        scripts/qemu-test.sh --profile={{profile}}
+        echo "[hint] Kernel triage: illegal-instruction dumps sepc/scause/stval+bytes; enable trap_symbols for name+offset; post-SATP marker validates return path."
+        ;;
+      tools/os2vm.sh)
+        RUN_OS2VM=1 RUN_TIMEOUT=${RUN_TIMEOUT:-300s} tools/os2vm.sh
+        latest=$(ls -dt build/logs/os2vm--* 2>/dev/null | head -1)
+        [[ -n "$latest" ]] || { echo "[error] no build/logs/os2vm--* run dir found" >&2; exit 1; }
+        bash scripts/check-chain-markers.sh --log "$latest/uart-A.txt" --groups os2vm --node A
+        bash scripts/check-chain-markers.sh --log "$latest/uart-B.txt" --groups os2vm --node B
+        ;;
+      *)
+        echo "[error] profile {{profile}} declares runner '$runner', which test-os does not know" >&2
+        exit 1
+        ;;
+    esac
 
 # Deterministic SMP ladder retired in TASK-0023B P4-10:
 # `test-smp`/`test-os-dhcp`/`test-os-dhcp-strict` were soft-deprecated in
@@ -302,7 +322,6 @@ test-os profile='headless': inputs
 #   - DHCP soft        : `just ci-os-dhcp`        (PROFILE=dhcp)
 #   - DHCP strict      : `just ci-os-dhcp-strict` (PROFILE=dhcp-strict)
 #   - 2-VM DSoftBus    : `just ci-os-os2vm`       (PROFILE=os2vm)
-#   - QUIC required    : `just ci-os-quic`        (PROFILE=quic-required)
 #   - Aggregate matrix : `just ci-network`        (replaces legacy test-network)
 # All `REQUIRE_*` env knobs are sourced from `proof-manifest.toml` via
 # `nexus-proof-manifest list-env --profile=<name>`; arch-gate Rule 6 prevents
@@ -511,23 +530,15 @@ ci-os-dhcp:
 ci-os-dhcp-strict:
     RUN_TIMEOUT=${RUN_TIMEOUT:-190s} just test-os dhcp-strict
 
-ci-os-quic:
-    RUN_TIMEOUT=${RUN_TIMEOUT:-190s} just test-os quic-required
-
-# 2-VM DSoftBus lane. Delegates to `test-os2vm` instead of `just test-os os2vm`,
-# because the profile declares `runner = "tools/os2vm.sh"` (harness.toml) and
-# `test-os` invokes scripts/qemu-test.sh — a SINGLE-VM harness that does not
-# reference RUN_OS2VM anywhere. Routing the profile through it booted ONE VM and
-# then demanded cross-VM markers that cannot exist there, so the lane failed for
-# a fabricated reason and masked the real one (cross-VM discovery times out:
-# `OS2VM_E_DISCOVERY_TIMEOUT`, A=0 B=0). `test-os2vm` runs the declared 2-VM
-# harness and checks the os2vm marker group against node A's log.
-ci-os-os2vm: test-os2vm
+# 2-VM DSoftBus lane: `test-os` runs the profile's declared runner (tools/os2vm.sh) and checks
+# the os2vm marker group. The single-VM `quic-required` lane is folded in here (TASK-0331 P0):
+# the bus has one transport, and a QUIC lane without a peer proves nothing.
+ci-os-os2vm:
+    just test-os os2vm
 
 # Aggregate: profile-driven network matrix (replacement for `test-network`).
 ci-network:
     just ci-os-dhcp
-    just ci-os-quic
     just ci-os-os2vm
 
 # -----------------------------------------------------------------------------
@@ -557,16 +568,6 @@ ci-os-runtime-none:
 
 os2vm:
     @RUN_OS2VM=1 RUN_TIMEOUT=${RUN_TIMEOUT:-180s} tools/os2vm.sh
-
-# 2-VM harness as a gating test: runs the harness (exit code = harness result)
-# and reconciles the os2vm marker group against the node-A uart log.
-test-os2vm:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    RUN_OS2VM=1 RUN_TIMEOUT=${RUN_TIMEOUT:-180s} tools/os2vm.sh
-    latest=$(ls -dt build/logs/os2vm--* 2>/dev/null | head -1)
-    [[ -n "$latest" ]] || { echo "[error] no build/logs/os2vm--* run dir found" >&2; exit 1; }
-    bash scripts/check-chain-markers.sh --log "$latest/uart-A.txt" --groups os2vm
 
 # Reconcile the chain-marker contract against a uart log (default: latest run).
 check-markers log="build/logs/latest/uart.log":
@@ -600,7 +601,7 @@ test-dsoftbus-host:
     @scripts/hypothesis-log.sh H2 "justfile:test-dsoftbus-host:end" "target completed"
 
 # `test-network` removed in TASK-0023B P4-10; use `just ci-network` for the
-# PROFILE-driven aggregate matrix (dhcp + quic-required + os2vm).
+# PROFILE-driven aggregate matrix (dhcp + os2vm).
 
 # -----------------------------------------------------------------------------
 # Host test suites
@@ -910,6 +911,7 @@ test-all:
     just ci-os-ota-bundle-resume
     just ci-os-ota-bundle-delta
     just ci-os-ota-backstops
+    just ci-network
     just board-lane
     @scripts/hypothesis-log.sh H5 "justfile:test-all:end" "aggregate gate completed"
 

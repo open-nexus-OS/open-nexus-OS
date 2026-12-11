@@ -176,6 +176,63 @@ pub fn abi_eval_on(
     )
 }
 
+/// Longest `OP_REMOTE_EVAL` request (ADR-0107).
+pub const REMOTE_EVAL_FRAME_BYTES: usize = 4
+    + 4
+    + 1
+    + nexus_abi::policyd::REMOTE_PEER_ID_BYTES
+    + 4
+    + 1
+    + nexus_abi::policyd::MAX_REMOTE_RIGHT_BYTES;
+
+/// ADR-0107: encodes the bus seam's question "may remote principal `peer` (its device id, 32 lowercase
+/// hex characters) use `right` (one name of the closed remote vocabulary) from `source`?" into `out`.
+/// Returns the frame length, `None` if `right` is empty or longer than the wire bound.
+pub fn encode_remote_eval(
+    nonce: u32,
+    peer: &[u8; nexus_abi::policyd::REMOTE_PEER_ID_BYTES],
+    right: &[u8],
+    source: [u8; 4],
+    out: &mut [u8; REMOTE_EVAL_FRAME_BYTES],
+) -> Option<usize> {
+    let source_be = u32::from_be_bytes(source);
+    nexus_abi::policyd::encode_remote_eval_v2(nonce, peer, source_be, right, out)
+}
+
+/// The bus seam's decision over a policyd `OP_REMOTE_EVAL` outcome. Only `STATUS_ALLOW` admits.
+/// DENY, MALFORMED, any other status and `None` (unreachable) refuse: the seam fails closed. A remote
+/// principal is never let in on a policyd that is still coming up.
+#[must_use]
+pub fn remote_admits(eval_status: Option<u8>) -> bool {
+    matches!(eval_status, Some(STATUS_ALLOW))
+}
+
+/// ADR-0107: asks policyd for one remote principal's right over explicit slots (`OP_REMOTE_EVAL`).
+/// Only dsoftbusd holding `policy.delegate` is answered; any other caller gets `STATUS_DENY`. Returns
+/// the policyd status byte, or `None` when policyd could not be reached. Judge it with
+/// [`remote_admits`].
+#[cfg(all(nexus_env = "os", feature = "os-lite"))]
+pub fn remote_eval_on(
+    send_slot: u32,
+    reply_send_slot: u32,
+    reply_recv_slot: u32,
+    peer: &[u8; nexus_abi::policyd::REMOTE_PEER_ID_BYTES],
+    right: &[u8],
+    source: [u8; 4],
+) -> Option<u8> {
+    let nonce = next_nonce();
+    let mut frame = [0u8; REMOTE_EVAL_FRAME_BYTES];
+    let n = encode_remote_eval(nonce, peer, right, source, &mut frame)?;
+    exchange_status_on(
+        send_slot,
+        reply_send_slot,
+        reply_recv_slot,
+        &frame[..n],
+        nexus_abi::policyd::OP_REMOTE_EVAL,
+        nonce,
+    )
+}
+
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 fn next_nonce() -> u32 {
     static NONCE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);

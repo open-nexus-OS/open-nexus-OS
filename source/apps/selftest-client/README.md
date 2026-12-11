@@ -95,7 +95,7 @@ The full rationale, rejected alternatives, and consequences are in [ADR-0027](..
 just test-os                # profile defaults to `full`
 just test-os smp            # SMP profile (used by `just test-all`)
 just test-os dhcp           # network profile, DHCP-only handshake
-just test-os quic-required  # network profile, fail if QUIC fallback to TCP
+just test-os os2vm         # 2-VM bus (QUIC only, lossy relay), both nodes' ladders
 just test-os os2vm          # network profile, single-VM `os2vm` envelope
 ```
 
@@ -121,7 +121,7 @@ Useful knobs:
 just ci-network
 ```
 
-Runs `dhcp`, `quic-required`, and `os2vm` profiles back-to-back. Each profile's UART is verified against the manifest projection for that profile, and a separate evidence bundle is assembled per profile.
+Runs the `dhcp` and `os2vm` profiles back-to-back (`quic-required` was folded into `os2vm`, TASK-0331 P0). Each profile's UART is verified against the manifest projection for that profile, and a separate evidence bundle is assembled per profile.
 
 ### Cross-VM proofs (TASK-0005, opt-in)
 
@@ -165,12 +165,12 @@ proof-manifest/
 ├── phases.toml            ← phase ordering + display names
 ├── markers/<phase>.toml   ← one file per phase: literal, prefix, owner, emit_when, forbidden_when
 └── profiles/
-    ├── harness.toml       ← profile envelopes the QEMU runner consumes (full / smp / dhcp / quic-required / os2vm)
+    ├── harness.toml       ← profile envelopes the QEMU runner consumes (full / smp / dhcp / os2vm …)
     └── runtime.toml       ← runtime-only profiles (subsets of phases for in-OS selftest)
 ```
 
 * **`emit_when = { profile = "X" }`** — marker is *expected* only when profile `X` is active. Markers that the OS prints unconditionally must NOT carry `emit_when` (otherwise other profiles will see them as "unexpected").
-* **`forbidden_when = { profile = "X" }`** — marker must *not* appear when profile `X` is active (e.g. `dsoftbusd: transport selected tcp` is forbidden under `quic-required`).
+* **`forbidden_when = { profile = "X" }`** — marker must *not* appear when profile `X` is active (e.g. `dsoftbusd: transport selected tcp` is forbidden under `os2vm`).
 * **Splitting & adding markers** — the parser ([`nexus-proof-manifest/src/lib.rs::parse_path`](../../libs/nexus-proof-manifest/src/lib.rs)) resolves `[include]` globs lexicographically against the manifest directory and rejects duplicates across files. Adding a new phase = new file under `markers/`; no edit to `manifest.toml` needed unless the glob changes.
 
 A handy diagnostic to mirror what CI sees:

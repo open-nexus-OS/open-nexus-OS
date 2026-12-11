@@ -11,7 +11,7 @@
 //! | `TCP_LISTEN` | `listener:u32` | — |
 //! | `TCP_ACCEPT` | `sock:u32`, peer address (20 bytes) | the socket object |
 //! | `IF_INFO` | `link:u32` (bit0 up), `mac[6]`, `prefix:u8`, `flags:u8` (1 configured, 2 leased, 4 gateway), `addr[4]`, `gateway[4]`, `dns0[4]`, `dns1[4]` | — |
-//! | every other op, every failure | — | — |
+//! | `UDP_JOIN`, every other op, every failure | — | — |
 //!
 //! Decoders take exactly their length (a longer or shorter body is `None`).
 //! OWNERS: @runtime

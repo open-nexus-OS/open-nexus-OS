@@ -2,7 +2,10 @@
 samgrd = ["ipc.core", "time.read"]
 # RFC-0111 §6 (ADR-0084): `app.grants.publish` — the bundle manager publishes the verified
 # volume's per-app manifest grants to policyd, the one permission authority.
-bundlemgrd = ["fs.read", "fs.verify", "ipc.core", "app.grants.publish"]
+# `policy.delegate`: bundlemgrd enforces `bundle.query` for callers outside its static allowlist
+# (os_lite.rs `is_allowed_sender` → OP_CHECK_CAP_DELEGATED); without it every such check is
+# denied whatever the caller holds (seen 2026-12-11: dsoftbusd's remote bundle list, B3.9).
+bundlemgrd = ["fs.read", "fs.verify", "ipc.core", "app.grants.publish", "policy.delegate"]
 keystored = ["crypto.sign", "crypto.verify", "ipc.core", "rng.entropy", "device.keygen", "policy.delegate", "statefs.keystore"]
 statefsd = ["ipc.core", "policy.delegate"]
 # TASK-0051B: `crash.attach.stack` = conservative default attachment level
@@ -26,7 +29,9 @@ updated = ["crypto.verify", "ipc.core", "statefs.boot", "policy.delegate"]
 # TASK-0050 (ADR-0055): the single boot-state authority — /state/boot/* is
 # gated on statefs.boot for BOTH reads and writes (prefix rule).
 bootctld = ["ipc.core", "statefs.boot", "policy.delegate"]
-dsoftbusd = ["ipc.core", "statefs.read", "statefs.write"]
+# ADR-0107: `policy.delegate` makes dsoftbusd the bus seam, the one subject that may ask policyd
+# for a remote principal's evaluation (`[remote."<id>"]` below).
+dsoftbusd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate", "bundle.query"]
 # TASK-0049C: logd persists evidence-class records under /state/logd/
 # (statefs.write covers PUT/TXN/SYNC; statefs.read the boot-time ring load).
 logd = ["ipc.core", "statefs.read", "statefs.write"]
@@ -120,7 +125,7 @@ pinched = ["ipc.core"]
 # deny beats allow, no rule = deny. `epoch` is monotone per subject —
 # bump it with every behavioural change (mode switches are epoch-guarded).
 [abi_profile."selftest-client"]
-epoch = 4
+epoch = 5
 
 [abi_profile."selftest-client".limits]
 deadline_ms = 2000
@@ -194,11 +199,18 @@ action = "allow"
 cidr = "127.0.0.1/32"
 ports = ["19090"]
 
-# TASK-0370 P1: the QUIC transport probe reaches dsoftbusd's session endpoint on the interface
-# address (the hairpin onto `lo`) — that one port only.
+# RFC-0128 (TASK-0030 P1, TASK-0331 P0 S9): on the os2vm lane node B's selftest plays the
+# unlisted device — announces of an unpinned id to the discovery group, and MSG1-shaped
+# datagrams to a node's session port, both from one client socket. These are the only two
+# destinations; node A refuses all of it (the proof).
 [[abi_profile."selftest-client".net.connect]]
 action = "allow"
-cidr = "10.0.2.15/32"
+cidr = "239.42.0.1/32"
+ports = ["37020"]
+
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "10.42.0.0/24"
 ports = ["34567"]
 
 # RFC-0092 / ADR-0061: the inbound gateway, a NIC-facing front (the grammar's
@@ -292,3 +304,22 @@ backend = 18082
 prefixes = ["/state/app/selftest/quota/"]
 soft_bytes = 256
 hard_bytes = 512
+
+# ADR-0107: remote principals. A row names the PEER being evaluated by its self-certifying id
+# (RFC-0128 §2); rights come from the closed remote vocabulary; an id without a row is refused.
+# Bring-up pins of the 2-VM lane (tools/os2vm.sh): the ids of the MAC-derived TEST keys
+# (`dsoftbus_core::discovery::identity::bringup_secret_from_mac`, kept equal by
+# `bringup_pins_match_the_shipped_policy`). Asymmetric for the deny proof: node A may read node B's
+# obs, node B may read none of node A's. EXPOSURE (ADR-0061 amendment 2026-12-10): test identities in
+# the shipped policy, reachable on any link using 10.42.0.0/24 once the board has a network (N2);
+# they move to a test-only overlay or keystored identities before N2.
+
+# node A (MAC 52:54:00:12:34:0a)
+[remote."09ee9c8422b722a17561fdfdc083233e"]
+allow = ["bus.peer", "remote.samgr.resolve", "remote.bundle.list", "remote.pkgfs.read", "remote.statefs.shared", "remote.bus.diag", "obs.logs.read", "obs.metrics.read"]
+cidr = "10.42.0.0/24"
+
+# node B (MAC 52:54:00:12:34:0b)
+[remote."a553711bcdb14e7e9dbfbcddc358a54d"]
+allow = ["bus.peer", "remote.samgr.resolve", "remote.bundle.list", "remote.pkgfs.read", "remote.statefs.shared", "remote.bus.diag"]
+cidr = "10.42.0.0/24"

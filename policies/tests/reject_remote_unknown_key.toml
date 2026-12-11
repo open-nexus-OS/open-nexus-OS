@@ -1,0 +1,5 @@
+# expect: parse
+# ADR-0107: the remote grammar is closed; an unknown key (here a deny list) is a parse error.
+[remote."00112233445566778899aabbccddeeff"]
+allow = ["bus.peer"]
+deny = ["obs.logs.read"]

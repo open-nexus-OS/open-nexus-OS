@@ -19,6 +19,7 @@
 //!   list-env       --profile=<name>                  [--format=shell|json]
 //!   list-forbidden --profile=<name>                  [--format=lines|json]
 //!   list-phases    --profile=<name>                  [--format=lines|json]
+//!   runner         --profile=<name>                  (the declared runner, along `extends`)
 //!   verify         --manifest=<path>
 //!   verify-uart    --profile=<name> --uart=<path>    [--format=lines|json]
 //!   scenario       --scenario=<name>|all             (TASK-0333 6f-3: the validated scenario
@@ -104,8 +105,31 @@ fn run(argv: &[String]) -> Result<(), CliError> {
         "verify" => Ok(()),
         "verify-uart" => cmd_verify_uart(&manifest, &opts),
         "scenario" => cmd_scenario(&manifest, &opts),
+        "runner" => cmd_runner(&manifest, &opts),
         other => Err(CliError::Usage(format!("unknown subcommand `{other}`"))),
     }
+}
+
+/// TASK-0331 P0 (runner truth): the profile's declared runner, inherited along `extends`.
+/// `just test-os <profile>` runs what this prints; a profile without one is an error.
+fn cmd_runner(m: &Manifest, opts: &Opts) -> Result<(), CliError> {
+    let mut name = require_profile(opts)?;
+    // `extends` chains are acyclic (rejected at parse); the profile count bounds the walk.
+    for _ in 0..=m.profiles.len() {
+        let p = m
+            .profiles
+            .get(name)
+            .ok_or_else(|| CliError::Manifest(format!("profile `{name}` not declared")))?;
+        if let Some(runner) = &p.runner {
+            println!("{runner}");
+            return Ok(());
+        }
+        match &p.extends {
+            Some(parent) => name = parent,
+            None => break,
+        }
+    }
+    Err(CliError::Manifest(format!("profile `{name}` declares no runner")))
 }
 
 #[derive(Debug, Default)]

@@ -48,10 +48,15 @@ pub struct PolicyDoc {
     /// RFC-0092 `[[expose."<subject>"]]` declarations (grammar SSOT: `expose.rs`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     expose: BTreeMap<String, Vec<expose::Expose>>,
+    /// ADR-0107 `[remote."<id>"]` principals (grammar SSOT: `schema_remote.rs`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    remote: BTreeMap<String, remote::RemotePrincipal>,
 }
 
 /// RFC-0091 compiled subject profile (schema SSOT: `schema.rs`).
 pub use schema::Profile as AbiProfile;
+/// ADR-0107: the remote-principal decision every policy reader shares, and its grammar.
+pub use schema::{remote, remote_rights};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyVersion(String);
@@ -342,35 +347,32 @@ impl PolicyDoc {
             self.allow.insert(service_key, set);
         }
         for (service, raw_profile) in raw.abi_profile {
-            let profile = schema::compile_for(&service, &raw_profile).map_err(|source| {
-                Error::Schema { path: path.to_path_buf(), subject: service.clone(), source }
-            })?;
+            let profile = schema::compile_for(&service, &raw_profile)
+                .map_err(schema_error(path, &service))?;
             self.abi_profile.insert(canonical(&service), profile);
         }
         for (service, raw_quota) in raw.quota {
-            let quota = schema::compile_quota(&raw_quota).map_err(|source| Error::Schema {
-                path: path.to_path_buf(),
-                subject: service.clone(),
-                source,
-            })?;
+            let quota = schema::compile_quota(&raw_quota).map_err(schema_error(path, &service))?;
             self.quota.insert(canonical(&service), quota);
         }
-        schema::check_quotas_disjoint(self.quota.iter().map(|(k, v)| (k.as_str(), v))).map_err(
-            |source| Error::Schema { path: path.to_path_buf(), subject: "quota".into(), source },
-        )?;
+        schema::check_quotas_disjoint(self.quota.iter().map(|(k, v)| (k.as_str(), v)))
+            .map_err(schema_error(path, "quota"))?;
         for (service, raw_exposes) in raw.expose {
-            let exposes = expose::compile_exposes(&service, &raw_exposes).map_err(|source| {
-                Error::Schema { path: path.to_path_buf(), subject: service.clone(), source }
-            })?;
+            let exposes = expose::compile_exposes(&service, &raw_exposes)
+                .map_err(schema_error(path, &service))?;
             self.expose.insert(canonical(&service), exposes);
         }
         expose::check_exposes_unique(self.expose.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
-            .map_err(|source| Error::Schema {
-            path: path.to_path_buf(),
-            subject: "expose".into(),
-            source,
-        })?;
+            .map_err(schema_error(path, "expose"))?;
+        // ADR-0107: ids are kept as written (an uppercase id is malformed, never folded).
+        remote::merge_remotes(&mut self.remote, raw.remote)
+            .map_err(|(id, source)| schema_error(path, &id)(source))?;
         Ok(())
+    }
+
+    /// ADR-0107: every remote principal as the runtime row policyd compiles (id order).
+    pub fn remote_entries(&self) -> Vec<remote_rights::RemoteEntry> {
+        self.remote.iter().filter_map(|(id, p)| p.entry(id)).collect()
     }
 
     /// The compiled `[[expose]]` declarations of `subject` (empty when none).
@@ -512,6 +514,8 @@ struct RawPolicy {
     quota: BTreeMap<String, schema::RawQuota>,
     #[serde(default)]
     expose: BTreeMap<String, Vec<expose::RawExpose>>,
+    #[serde(default)]
+    remote: BTreeMap<String, remote::RawRemote>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -524,6 +528,11 @@ struct RawPolicyRoot {
 
 fn canonical(input: &str) -> String {
     input.trim().to_ascii_lowercase()
+}
+
+fn schema_error(path: &Path, subject: &str) -> impl FnOnce(schema::SchemaError) -> Error {
+    let (path, subject) = (path.to_path_buf(), subject.to_string());
+    move |source| Error::Schema { path, subject, source }
 }
 
 fn read_bounded(path: &Path) -> Result<String, Error> {
@@ -552,7 +561,7 @@ fn reject_unknown_policy_sections(path: &Path, data: &str) -> Result<(), Error> 
     let value = data
         .parse::<toml::Value>()
         .map_err(|source| Error::Parse { path: path.to_path_buf(), source })?;
-    let allowed = ["allow", "abi_profile", "quota", "expose"];
+    let allowed = ["allow", "abi_profile", "quota", "expose", "remote"];
     if let Some(table) = value.as_table() {
         for key in table.keys() {
             if !allowed.contains(&key.as_str()) {

@@ -22,8 +22,6 @@ use core::fmt;
 use nexus_abi::debug_putc;
 use nexus_sel::Policy;
 
-use crate::audit_os::{emit_audit, AuditDecision, AuditReason};
-
 /// Result alias used by the lite policyd backend.
 pub type LiteResult<T> = Result<T, ServerError>;
 
@@ -82,7 +80,6 @@ pub(crate) const OP_CHECK_CAP: u8 = 4;
 pub(crate) const OP_CHECK_CAP_DELEGATED: u8 = 5;
 
 const STATUS_ALLOW: u8 = 0;
-const STATUS_DENY: u8 = 1;
 const STATUS_MALFORMED: u8 = 2;
 const STATUS_UNSUPPORTED: u8 = 3;
 const OP_LOG_PROBE: u8 = 0x7f;
@@ -246,6 +243,12 @@ fn handle_frame(
         out.len = len;
         return out;
     }
+    // ADR-0107: a remote principal's evaluation — answered only for the bus seam; every deny audited.
+    if ver == nexus_abi::policyd::VERSION_V2 && op == nexus_abi::policyd::OP_REMOTE_EVAL {
+        let out = crate::remote_eval::handle_remote_eval(&POLICY, frame, sender_service_id);
+        crate::audit_os::audit_remote_eval(frame, &out, sender_service_id);
+        return FrameOut { buf: out.buf, len: out.len };
+    }
     // Delegate the policy decision to the side-effect-free, host-testable handler.
     let out = crate::lite_protocol::handle_frame_with(
         &POLICY,
@@ -255,47 +258,7 @@ fn handle_frame(
         &mut crate::abi_host_os::OsEvalHost,
     );
     // Best-effort audit emission (never blocks). Only for allow/deny statuses.
-    // v2 frames carry the status after the nonce (offset 8), v1 at offset 4.
-    let status_at = if ver == nexus_abi::policyd::VERSION_V2 { 8 } else { 4 };
-    let reason = match (ver, op) {
-        (nexus_abi::policyd::VERSION_V2, nexus_abi::policyd::OP_ABI_EVAL) => {
-            AuditReason::AbiRule(frame.get(16).copied().unwrap_or(0))
-        }
-        (nexus_abi::policyd::VERSION_V2, nexus_abi::policyd::OP_SET_ABI_MODE) => {
-            AuditReason::AbiMode
-        }
-        _ => AuditReason::Policy,
-    };
-    let observability_only =
-        ver == nexus_abi::policyd::VERSION_V2 && op == nexus_abi::policyd::OP_ABI_LEARN_STATS;
-    // Hot-path allows (delegated cap checks, per-put argument evaluation) are not audited: they
-    // would exhaust `AUDIT_EMIT_LIMIT` before the interesting phases (TASK-0043 P0). Every DENY is.
-    let hot_path_allow = ver == nexus_abi::policyd::VERSION_V2
-        && matches!(op, OP_CHECK_CAP_DELEGATED | nexus_abi::policyd::OP_ABI_EVAL);
-    if out.len > status_at && !observability_only {
-        match out.buf[status_at] {
-            STATUS_ALLOW => {
-                if matches!(reason, AuditReason::AbiMode) {
-                    crate::abi_host_os::emit_abi_mode_marker(frame);
-                    emit_audit(op, AuditDecision::Allow, sender_service_id, None, reason);
-                } else if !hot_path_allow {
-                    emit_audit(op, AuditDecision::Allow, sender_service_id, None, reason);
-                }
-            }
-            STATUS_DENY => {
-                if let AuditReason::AbiRule(class) = reason {
-                    // The evaluated subject (offset 4..12 of the v2 eval frame).
-                    let subject = frame
-                        .get(4..12)
-                        .and_then(|b| b.try_into().ok())
-                        .map_or(0, u64::from_le_bytes);
-                    counters.note_abi_deny(class, subject);
-                }
-                emit_audit(op, AuditDecision::Deny, sender_service_id, None, reason)
-            }
-            _ => {}
-        }
-    }
+    crate::audit_os::audit_decision(frame, &out, sender_service_id, counters);
     // #region agent log
     if frame.len() >= 13
         && frame[0] == MAGIC0

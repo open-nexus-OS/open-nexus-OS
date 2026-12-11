@@ -205,6 +205,18 @@ pub(crate) const DSOFTBUSD: ServiceSpec = ServiceSpec {
             slots: slots::dsoftbusd::STATEFSD,
         },
         Route { to: ServiceId::Logd, kind: RouteKind::ReplyInbox, slots: slots::dsoftbusd::LOGD },
+        // ADR-0107: the bus is the one seam that asks for a remote principal's rights.
+        Route {
+            to: ServiceId::Policyd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::dsoftbusd::POLICYD,
+        },
+        // RFC-0128 D2.21/D2.22: server-side spans and the obs/metrics deputy.
+        Route {
+            to: ServiceId::Metricsd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::dsoftbusd::METRICSD,
+        },
     ],
     announce: true,
     server_slots: slots::dsoftbusd::SERVER,
@@ -219,8 +231,7 @@ pub(crate) const DSOFTBUSD: ServiceSpec = ServiceSpec {
             name: NamedSlot::NetEventsSend,
             slot: slots::dsoftbusd::NET_EVENTS.send,
         },
-        // TASK-0370 P1: the one-shot its declared deadlines (announce interval, handshake
-        // give-up) are spent on — `nexus_ipc::service_loop::Deadlines`.
+        // RFC-0128 §4: the one-shot of its service loop's three declared deadline sources.
         NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::dsoftbusd::TIMER.recv },
         NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::dsoftbusd::TIMER.send },
     ],

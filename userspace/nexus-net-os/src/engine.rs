@@ -23,6 +23,8 @@
 //!   `next_deadline_ns` = the library's `poll_at` over both interfaces and the pings' give-ups.
 //! - No TCP socket leaves `tcp::Sockets` (by value or `&mut`); no client value reaches the
 //!   library unclamped (`tcp`/`window` clamp, `records::pop` validates).
+//! - The NIC interface's multicast groups are exactly the UDP table's groups (`udp_join` joins a
+//!   new one, `udp_close` leaves an emptied one, a first `ATTACH` joins every held one).
 
 use alloc::vec::Vec;
 
@@ -44,7 +46,7 @@ use crate::phy_loop::PhyLoop;
 use crate::phy_ring::{PhyCounters, PhyRing};
 use crate::store::{DeviceObject, SharedObject, TcpObject};
 use crate::tcp::{OpenError, Published, Sockets, TcpCounters, TcpId, TcpOptions};
-use crate::udp::{UdpEdges, UdpError, UdpId, UdpKind, UdpTable};
+use crate::udp::{JoinError, UdpEdges, UdpError, UdpId, UdpKind, UdpTable};
 
 /// Poll rounds of one turn at most.
 pub const MAX_ROUNDS: u32 = 8;
@@ -201,7 +203,12 @@ impl Engine {
             None => {
                 let mut cfg = Config::new(hw);
                 cfg.random_seed = self.seed;
-                Interface::new(cfg, &mut phy, instant(now_ns))
+                let mut iface = Interface::new(cfg, &mut phy, instant(now_ns));
+                // Groups joined before the first device: the table fits the library's.
+                for (group, _) in self.udp.groups() {
+                    let _ = iface.join_multicast_group(ip(group));
+                }
+                iface
             }
         };
         phy.set_state(STATE_ATTACHED);
@@ -360,9 +367,37 @@ impl Engine {
         self.udp.object(sock)
     }
 
-    /// `CLOSE` of a UDP socket.
+    /// `CLOSE` of a UDP socket; a group it was the last member of is left on the NIC.
     pub fn udp_close(&mut self, sock: UdpId) -> bool {
-        self.udp.close(&mut self.sets, sock)
+        let Self { udp, sets, nic, .. } = self;
+        udp.close(sets, sock, &mut |group| {
+            if let Some(nic) = nic.as_mut() {
+                let _ = nic.iface.leave_multicast_group(ip(group));
+            }
+        })
+    }
+
+    /// `UDP_JOIN` of `group` for bound socket `sock` (the caller asked policy). A group new to
+    /// the table is joined on the NIC now (its report leaves with the next turn), or at `ATTACH`.
+    pub fn udp_join(&mut self, sock: UdpId, group: [u8; 4], now_ns: u64) -> Result<(), JoinError> {
+        if !self.udp.join(sock, group)? {
+            return Ok(());
+        }
+        if let Some(nic) = &mut self.nic {
+            // The table is the library's group table (const-asserted in `udp`): a refusal here
+            // is not expected; it is undone and answered as a full table.
+            if nic.iface.join_multicast_group(ip(group)).is_err() {
+                self.udp.unjoin(sock, group);
+                return Err(JoinError::Full);
+            }
+            self.next_ns = Some(now_ns);
+        }
+        Ok(())
+    }
+
+    /// The multicast groups held and their member counts.
+    pub fn udp_groups(&self) -> impl Iterator<Item = ([u8; 4], u16)> + '_ {
+        self.udp.groups()
     }
 
     /// `PING` of `to`; the result is a [`EngineEvent::Ping`] carrying `tag`.

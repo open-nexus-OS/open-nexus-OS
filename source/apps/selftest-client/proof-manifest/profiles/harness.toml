@@ -338,15 +338,14 @@ runner = "scripts/qemu-test.sh"
 extends = "dhcp"
 env = { REQUIRE_QEMU_DHCP_STRICT = "1" }
 
+# RFC-0128 (TASK-0331 P0, TASK-0024 P1): the runner owns the 2-VM ladder (tools/os2vm.sh waits on
+# both nodes); the profile only sets the link. The default lane is LOSSY: the relay drops every
+# 13th bus-session frame per direction (~7.7 %), so recovery is proven on every run. A value set
+# in the caller's environment wins (`OS2VM_DROP_SESSION_EVERY=0 just test-os os2vm` = lossless).
 [profile.os2vm]
 runner = "tools/os2vm.sh"
 extends = "headless"
-env = { REQUIRE_DSOFTBUS = "1", REQUIRE_DSOFTBUS_REMOTE_PKGFS = "1", REQUIRE_DSOFTBUS_REMOTE_STATEFS = "1" }
-
-[profile.quic-required]
-runner = "scripts/qemu-test.sh"
-extends = "headless"
-env = { REQUIRE_DSOFTBUS = "1" }
+env = { OS2VM_DROP_SESSION_EVERY = "13" }
 
 [profile.supply-chain]
 runner = "scripts/qemu-test.sh"

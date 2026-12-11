@@ -111,7 +111,7 @@ fn on_disk_manifest_declares_all_five_runtime_profiles() {
     }
 
     // Sanity: harness profiles must NOT carry `phases`.
-    for name in ["full", "smp", "dhcp", "os2vm", "quic-required"] {
+    for name in ["full", "smp", "dhcp", "os2vm"] {
         let p = m.profiles.get(name).expect("harness profile present");
         assert!(p.phases.is_empty(), "{name}: harness profile must not carry `phases`");
         assert!(!p.runtime_only, "{name}: harness profile must not be runtime_only");

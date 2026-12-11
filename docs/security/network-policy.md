@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [source/services/ingressd, source/services/netstackd/src/os/authz.rs, userspace/nexus-net-os/src/udp.rs, userspace/policy/src/expose.rs, userspace/policy/src/learn_gen.rs, tests/security_v2_host, tests/ingress_host]
 contracts: [RFC-0091, RFC-0092, RFC-0105, ADR-0061, ADR-0106]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

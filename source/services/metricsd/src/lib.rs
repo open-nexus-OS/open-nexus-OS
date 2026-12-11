@@ -715,5 +715,10 @@ pub const fn snapshot_due(before: u64, after: u64) -> bool {
     after > before && (before == 0 || before.ilog2() != after.ilog2())
 }
 
+// RFC-0128 D2.22: the read op (`OP_SNAPSHOT`), a child module so it reads the registry's fields.
+mod snapshot;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_snapshot;

@@ -1,0 +1,5 @@
+# expect: RemoteRight
+# ADR-0107: a remote entry grants only the closed remote vocabulary; a local capability is a
+# parse error, never a grant to a remote device.
+[remote."00112233445566778899aabbccddeeff"]
+allow = ["bus.peer", "ipc.core"]

@@ -1,0 +1,9 @@
+# expect: ok
+# ADR-0107: a remote device is a principal named by its self-certifying id (32 lowercase hex).
+# Rights come from the closed remote vocabulary; the cidr is optional and canonical.
+[remote."00112233445566778899aabbccddeeff"]
+allow = ["bus.peer", "remote.samgr.resolve", "remote.bundle.list", "remote.pkgfs.read", "remote.statefs.shared", "remote.bus.diag", "obs.logs.read", "obs.metrics.read"]
+cidr = "10.42.0.0/24"
+
+[remote."ffeeddccbbaa99887766554433221100"]
+allow = ["bus.peer"]

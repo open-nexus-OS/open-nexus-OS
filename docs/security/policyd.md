@@ -5,7 +5,7 @@ role: guide
 subsystem: security
 sources: [source/services/policyd, userspace/policy, policies, tools/nx/src/commands/policy.rs, source/init/nexus-init/src/bootstrap/policyd.rs]
 contracts: [ADR-0014, RFC-0015, RFC-0045, RFC-0091, ADR-0084, RFC-0111]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -51,6 +51,10 @@ The build script and the host crate parse the same grammar: `userspace/policy/sr
 ## App grants (ADR-0084)
 
 policyd is the one permission authority for apps. bundlemgrd reads each app's `caps` and `background` from the verified volume's `meta/app.properties` sidecar and publishes them once per boot (`source/services/bundlemgrd/src/grants_publish.rs`, needs `app.grants.publish`). abilitymgr asks at every launch, execd at every spawn (`app.grants.read`); no answer means no launch and no routes. A publish naming an unknown permission rejects the whole app (`policyd: app grants reject (app= cap=)`). A non-empty `background = [...]` becomes `nexus.permission.BACKGROUND`; `restorable = true` becomes `nexus.permission.STATE`.
+
+## Remote principals (ADR-0107)
+
+A remote device is a principal of policyd, named by its self-certifying device id (32 lowercase hex, RFC-0128 §2). `[remote."<id>"] allow = [...]` grants only the closed remote vocabulary — `bus.peer`, `remote.samgr.resolve`, `remote.bundle.list`, `remote.pkgfs.read`, `remote.statefs.shared`, `remote.bus.diag`, `obs.logs.read`, `obs.metrics.read` — with an optional canonical `cidr`; an unknown key, right, local capability, malformed id or bad cidr rejects the policy, ≤ 32 principals. The rows compile into their own table (`REMOTE_ENTRIES`; `userspace/policy/src/remote_rights.rs` holds the vocabulary and the decision for the host loader, `build.rs` and the runtime). `OP_REMOTE_EVAL` (12, v2; `nexus_wire::policyd`) answers `(peer id, right, source v4)` with ALLOW only for the bus seam — the sender's kernel id is dsoftbusd's AND holds `policy.delegate`, checked before the peer or right is read — and DENY for an unknown id, a right not granted, or a source outside the cidr. Every refusal writes `audit v1 op=remote_eval decision=deny subject= peer= right=` (a malformed id or right as `?`). The client helper is `nexus_ipc::policyd::remote_eval_on` (`remote_admits` fails closed). The 2-VM lane's two test identities are pinned in `policies/base.toml` (ADR-0061 amendment: an exposure once the board has a network).
 
 ## The policy tree (`policies/`)
 

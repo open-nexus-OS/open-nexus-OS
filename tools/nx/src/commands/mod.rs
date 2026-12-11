@@ -86,5 +86,6 @@ pub(crate) fn execute(cli: Cli, cfg: &RuntimeConfig) -> ExecResult {
         Commands::App(args) => app::handle_app(args),
         Commands::Ledger(args) => ledger::handle_ledger(args),
         Commands::Hops(args) => crate::hops::handle_hops(args),
+        Commands::Lab(args) => crate::lab_link::handle_lab(args),
     }
 }

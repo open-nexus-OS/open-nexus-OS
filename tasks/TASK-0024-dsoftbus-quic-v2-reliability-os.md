@@ -2,13 +2,26 @@
 schema: 1
 id: TASK-0024
 title: "DSoftBus QUIC-v2 OS follow-up: reliability + bounded recovery + transport hardening (rebased 2026-08-14 onto verified repo reality)"
-status: draft
+status: done
 status_note: "due here: curve25519-dalek >= 5.1 (dsoftbus, bootfmt); drop the RUSTSEC-2026-0620 ignore in config/deny.toml then (operator 2026-11-30)"
 owner: ["@runtime"]
 created: 2025-12-22
-updated: 2026-12-09
+updated: 2026-12-11
 subsystem: distributed
+kind: protocol
+novelty: first
 estimate: 3
+started: 2026-12-11
+done: 2026-12-11
+active_days: 2
+dates_source: recorded
+variance_note: "one package with 0030/0038/0040 and 0331 P0 (2 active days for the family vs 13 planned separately): architect decided everything up front, 6 opus writers in sequence; the 2-VM lane then found 5 integration bugs (delegate cap, mux OPEN-ACK after FIN, selftest net reopen, obs scan end rule, intruder pacing) fixed the same day"
+goal:
+  metric: "a bus transfer across two nodes under injected loss"
+  baseline: "none: the OS session was TCP; QUIC frames existed only on the single-VM self-talk path"
+  target: "256 KiB completes at 7.7 % session-frame loss, retransmits > 0, no datagram > 1200 B"
+  instrument: "just ci-os-os2vm: node A transfer/recovery lines + link-summary.json; dsoftbus-core quic_v2 suites"
+  result: "256 KiB across two nodes at 7.7 % session-frame loss: 19–21 retransmits, backpressure seen, 1.1–3.3 Mbit/s on icount QEMU; no datagram > 1200 B; 12 test_reject_* incl. forged handshake messages"
 consumer: TASK-0030
 depends_on: [TASK-0003, TASK-0020, TASK-0022]
 links:
@@ -29,8 +42,12 @@ links:
 phases:
   - id: P1
     story: "a bus transfer survives loss, reordering and duplication: retransmit, probe timeout and pacing are declared protocol deadlines on the bus's service loop, malformed DATA and ACK frames are refused"
-    state: planned
+    state: done
     gate: "host: loss/reorder/duplication suites, test_reject_* for malformed DATA/ACK; QEMU 2-VM: a transfer survives injected loss, the marker ladder; board: regression"
+    started: 2026-12-11
+    done: 2026-12-11
+    evidence: build/logs/os2vm--2026-12-11T10-36-09
+    note: "2026-12-11: package B3.9 — os2vm green at 7.7 % loss (every phase, evidence, chain markers A 32/32 B 15/15); headless/dhcp/smp/many-apps, check, test-host, dep-gate green; board cycle board--2026-12-11T11-33-51 regression-clean (FAIL set = board--2026-12-09T14-48-42)."
 ---
 
 ## Short description
@@ -311,7 +328,7 @@ Required floor:
 
 ## Docs
 
-Update `docs/distributed/dsoftbus-transport.md`:
+Update `docs/network/dsoftbus.md` (the transport section; the contract is RFC-0128):
 
 - define concrete QUIC-v2 OS follow-up feature set (DATA/ACK/recovery/congestion bounds),
 - PMTU/timeout/budget defaults,

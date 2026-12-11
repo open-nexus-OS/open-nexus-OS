@@ -166,9 +166,12 @@ pub mod dsoftbusd {
     pub const LOGD: SlotPair = SlotPair::new(0x0F, REPLY.recv);
     /// Socket event endpoint (RFC-0105 §2): RECV a waitset member, SEND moved with `OPEN`.
     pub const NET_EVENTS: SlotPair = SlotPair::new(0x11, 0x10);
-    /// The one-shot of its declared deadlines (TASK-0370 P1): announce interval, handshake
-    /// give-up — `nexus_ipc::service_loop::Deadlines`.
+    /// The one-shot of its loop's three declared deadline sources (RFC-0128 §4).
     pub const TIMER: SlotPair = SlotPair::new(0x13, 0x12);
+    /// `OP_REMOTE_EVAL` for remote principals: admission and every stream's right (ADR-0107).
+    pub const POLICYD: SlotPair = SlotPair::new(0x14, REPLY.recv);
+    /// Server-side spans and the obs/metrics deputy's `OP_SNAPSHOT` (RFC-0128 D2.21/D2.22).
+    pub const METRICSD: SlotPair = SlotPair::new(0x15, REPLY.recv);
 }
 
 /// execd (TASK-0324 P4e-2; its table is `slots/execd.rs`).

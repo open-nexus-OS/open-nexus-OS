@@ -185,7 +185,8 @@ steps:
   - key: B3.7
     section: B3
     story: "every service waits on events: one service loop, declared deadlines, no yield and no clock-bound wait"
-    state: active
+    state: done
+    done: 2026-12-10
     tasks: [TASK-0370]
     gate: "wait-not-poll rules 5-8 PASS: 0 yield sites outside the selftest ratchet, 0 IpcError::Timeout, 0 periodic timers"
   - key: B3.8
@@ -198,7 +199,7 @@ steps:
   - key: B3.9
     section: B3
     story: "the distributed family below 0080 closes on two QEMU machines: discovery, QUIC reliability, discovery hardening, cross-node tracing, remote observability"
-    state: planned
+    state: active
     tasks: [TASK-0331, TASK-0024, TASK-0030, TASK-0038, TASK-0040]
     gate: "the four ledgers done on the 2-VM lane; just ci-os-os2vm, ci-os-quic and ci-network green on QEMU"
   - key: L0
@@ -382,9 +383,9 @@ steps:
     gate: "board sets real time and time zone"
   - key: N5
     section: NET
-    story: "the proof lanes on a real network: board and host find each other, the Sub-80 ladders re-run on the real link"
+    story: "the proof lanes on a real network: board and host find each other, the Sub-80 ladders re-run on the real link (TASK-0331 P1 — listed here again when N5 starts; a step cannot name one phase of a task whose P0 is B3.9's)"
     state: planned
-    tasks: [TASK-0331]
+    tasks: []
     gate: "just ci-network green, a two-device proof"
   - key: N1
     section: NET

@@ -88,7 +88,7 @@ fn test_core_boundary_types_are_send_sync() {
 fn test_perf_backpressure_budget_is_deterministic() {
     let stream_id = StreamId::new(1).expect("stream id");
     let priority = PriorityClass::new(0).expect("priority");
-    let mut session = dsoftbus::MuxSessionState::new_authenticated(0);
+    let mut session = dsoftbus::MuxSessionState::new_authenticated();
     session.open_stream(stream_id, priority, WindowCredit::new(4)).expect("open stream");
 
     let first = session.send_data(stream_id, 8).expect("deterministic backpressure outcome");

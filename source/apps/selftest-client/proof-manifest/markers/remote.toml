@@ -11,85 +11,241 @@
 # STATUS: Functional
 # API_STABILITY: Stable; literals are the contract surface (referenced as
 #                `M_<KEY>` constants from `markers_generated.rs`)
+#
+# The os2vm ladder (RFC-0128; TASK-0331 P0, TASK-0024/0030/0038/0040 P1). Both nodes run one
+# image; which node prints a line is the contract of `tools/nx/chains/markers.txt` (group
+# `os2vm`, `[A]`/`[B]` tags) and of the waits in `tools/os2vm.sh`. Literals ending in `=` or `(`
+# are prefixes: the line goes on with ids/counts (substring match).
 
-[marker."dsoftbusd: cross-vm session ok"]
+# ---- dsoftbusd, both nodes ------------------------------------------------------------------
+
+[marker."dsoftbusd: peer admitted device="]
 phase = "remote"
+proves = "an announce passed the bounded parse, the global bucket, self-certification and policyd's admission (bus.peer) and entered the peer table"
+emit_when = { profile = "os2vm" }
+
+[marker."dsoftbusd: identity bound peer="]
+phase = "remote"
+proves = "a QUIC-v2 handshake authenticated the admitted peer's static key and bound it to the peer (on_handshake_authenticated)"
+emit_when = { profile = "os2vm" }
+
+[marker."dsoftbusd: session up peer="]
+phase = "remote"
+proves = "the session is established and bound; its mux endpoint exists from here on (transport=quic)"
+emit_when = { profile = "os2vm" }
+
+[marker."dsoftbusd: bus stats (sessions="]
+phase = "remote"
+proves = "a session's transport counters (retransmits, lost, pto, send_full, rejected) at its close or on request"
+emit_when = { profile = "os2vm" }
+
+# ---- dsoftbusd, node A (the refusals of node B's intruder) ----------------------------------
+
+[marker."dsoftbusd: peer refused (acl) device="]
+phase = "remote"
+proves = "a self-certified announce of an id policyd does not admit was refused at stage=announce and left no peer state"
+emit_when = { profile = "os2vm" }
+
+[marker."dsoftbusd: rate-limit active (discovery)"]
+phase = "remote"
+proves = "the global discovery bucket (10/s, burst 20) dropped announces of a flood"
+emit_when = { profile = "os2vm" }
+
+[marker."dsoftbusd: msg1 refused (unadmitted)"]
+phase = "remote"
+proves = "a MSG1 from an endpoint that is no live admitted peer's session endpoint was refused before any session slot was touched"
+emit_when = { profile = "os2vm" }
+
+[marker."obs: scrape rejected (acl)"]
+phase = "remote"
+proves = "an obs stream of a principal without obs.*.read was refused at policyd before any byte, with RST{acl}"
+emit_when = { profile = "os2vm" }
+
+# ---- dsoftbusd, node B (serving node A's ladder) --------------------------------------------
+
+[marker."dsoftbusd: remote statefs served"]
+phase = "remote"
+proves = "node B's statefs bus stream forwarded a remote statefs frame to statefsd and answered it"
 emit_when = { profile = "os2vm" }
 
 [marker."dsoftbusd: remote packagefs served"]
 phase = "remote"
+proves = "node B's pkgfs bus stream served a read-only packagefs frame"
 emit_when = { profile = "os2vm" }
 
-[marker."SELFTEST: remote pkgfs stat ok"]
+[marker."dsoftbusd: trace context propagated root="]
 phase = "remote"
+proves = "a served stream carried a sampled trace context on its OPEN and got a server-side span (metricsd) and a logd record"
 emit_when = { profile = "os2vm" }
 
-[marker."SELFTEST: remote pkgfs open ok"]
+[marker."obs: scrape rejected (rate_limit)"]
 phase = "remote"
+proves = "an obs stream over the principal's bucket (4/s, burst 8) was refused with RST{rate_limit}"
 emit_when = { profile = "os2vm" }
 
-[marker."SELFTEST: remote pkgfs read step ok"]
+# ---- selftest, node A -----------------------------------------------------------------------
+
+[marker."SELFTEST: remote resolve ok"]
 phase = "remote"
+proves = "a RESOLVE through the local API reached node B's samgrd over the bus and bundlemgrd is registered there"
 emit_when = { profile = "os2vm" }
 
-[marker."SELFTEST: remote pkgfs close ok"]
+[marker."SELFTEST: remote query ok"]
 phase = "remote"
-emit_when = { profile = "os2vm" }
-
-[marker."SELFTEST: remote pkgfs read ok"]
-phase = "remote"
-emit_when = { profile = "os2vm" }
-
-[marker."dsoftbusd: remote statefs served"]
-phase = "remote"
+proves = "a BUNDLE_LIST through the local API was answered by node B's bundlemgrd with status OK"
 emit_when = { profile = "os2vm" }
 
 [marker."SELFTEST: remote statefs rw ok"]
 phase = "remote"
+proves = "PUT, GET (same bytes), DELETE and GET (absent) of one /state/shared/ key on node B through the STATEFS op"
 emit_when = { profile = "os2vm" }
 
-[marker."dsoftbus:mux crossvm session up"]
+[marker."SELFTEST: remote pkgfs stat ok"]
 phase = "remote"
-proves = "Cross-VM dsoftbus mux session established (sender + receiver agreed on session id)."
+proves = "a PK STAT of pkg:/system/build.prop on node B answered OK for a regular file"
 emit_when = { profile = "os2vm" }
 
-[marker."dsoftbus:mux crossvm data ok"]
+[marker."SELFTEST: remote pkgfs open ok"]
 phase = "remote"
-proves = "Cross-VM mux carried application data end-to-end (echo round-trip succeeded)."
+proves = "a PK OPEN on node B returned a handle"
 emit_when = { profile = "os2vm" }
 
-[marker."SELFTEST: mux crossvm pri control ok"]
+[marker."SELFTEST: remote pkgfs read step ok"]
 phase = "remote"
-proves = "Priority control plane traffic preempted bulk traffic over cross-VM mux."
+proves = "a PK READ of that handle returned at least one byte"
 emit_when = { profile = "os2vm" }
 
-[marker."SELFTEST: mux crossvm bulk ok"]
+[marker."SELFTEST: remote pkgfs close ok"]
 phase = "remote"
-proves = "Cross-VM mux sustained bulk transfer to completion."
+proves = "a PK CLOSE of that handle answered OK"
 emit_when = { profile = "os2vm" }
 
-[marker."SELFTEST: mux crossvm backpressure ok"]
+[marker."SELFTEST: remote pkgfs read ok"]
 phase = "remote"
-proves = "Cross-VM mux applied backpressure when receiver fell behind (no unbounded queueing)."
+proves = "the packagefs ladder stat → open → read → close completed on node B"
 emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: quic transfer stats (retransmits="]
+phase = "remote"
+proves = "diagnostic: the diag transfer's session counter deltas (retransmits, lost, pto, send_full), as dsoftbusd answered them"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: quic data transfer ok (bytes="]
+phase = "remote"
+proves = "a 262144-byte diag stream reached node B, which counted every byte and checked its pattern; kbps from the transfer's own elapsed time"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: quic recovery ok (retransmits="]
+phase = "remote"
+proves = "the same transfer completed while its session retransmitted (count > 0 from that transfer's deltas); printed only on a lossy link (the os2vm default, OS2VM_DROP_SESSION_EVERY=13)"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: quic backpressure ok"]
+phase = "remote"
+proves = "the same transfer found its send stream full at least once (send_full > 0 from its deltas) and still completed"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: mux bulk ok"]
+phase = "remote"
+proves = "the diag transfer ran to completion on a bulk-class mux stream"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: bus ping ok (rtt_us="]
+phase = "remote"
+proves = "the PING op answered with the session's smoothed RTT (> 0 µs)"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: trace cross-node ok (trace="]
+phase = "remote"
+proves = "a forced trace context crossed to node B and node B's span record with that trace and parent was read back through obs/logs"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: obs logs read ok"]
+phase = "remote"
+proves = "node A read through obs/logs the record node B's selftest appended to its logd (scope selftest.obs)"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: obs metrics read ok"]
+phase = "remote"
+proves = "node A read through obs/metrics node B's dsoftbusd.session.ok counter at 1 or more"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: acl deny ok"]
+phase = "remote"
+proves = "after node B's intruder burst node A's PEERS counts an acl refusal and holds no entry of the intruder's id"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: acl allow ok"]
+phase = "remote"
+proves = "node A's PEERS holds the pinned node B"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: obs logs rate ok"]
+phase = "remote"
+proves = "of 12 back-to-back obs/logs reads against node B's bucket (burst 8) at least one was refused with the rate_limit reason"
+emit_when = { profile = "os2vm" }
+
+# ---- selftest, node B -----------------------------------------------------------------------
+
+[marker."SELFTEST: obs scrape denied ok"]
+phase = "remote"
+proves = "node B's obs/logs read of node A was answered REFUSED with the acl reason (node B holds no obs right on A)"
+emit_when = { profile = "os2vm" }
+
+[marker."SELFTEST: intruder sent"]
+phase = "remote"
+proves = "node B's selftest queued 40 announces of an unpinned self-certified id to the group and 2 MSG1 datagrams to node A's session port from one client socket (node A's refusal lines are the proof)"
+emit_when = { profile = "os2vm" }
+
+# ---- failures and skips ---------------------------------------------------------------------
 
 [marker."dbg: phase remote skipped"]
 phase = "remote"
 
-[marker."SELFTEST: remote pkgfs read FAIL"]
-phase = "remote"
-
-[marker."SELFTEST: remote query FAIL"]
-phase = "remote"
-
-[marker."SELFTEST: remote query ok"]
+[marker."SELFTEST: bus peer FAIL"]
 phase = "remote"
 
 [marker."SELFTEST: remote resolve FAIL"]
 phase = "remote"
 
-[marker."SELFTEST: remote resolve ok"]
+[marker."SELFTEST: remote query FAIL"]
 phase = "remote"
 
 [marker."SELFTEST: remote statefs rw FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: remote pkgfs read FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: quic data transfer FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: bus ping FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: trace cross-node FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: obs logs read FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: obs metrics read FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: acl deny FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: acl allow FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: obs logs rate FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: obs logs record FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: obs scrape denied FAIL"]
+phase = "remote"
+
+[marker."SELFTEST: intruder FAIL"]
 phase = "remote"

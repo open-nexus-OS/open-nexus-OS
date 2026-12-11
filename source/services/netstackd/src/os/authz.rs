@@ -3,6 +3,7 @@
 
 //! CONTEXT: the RFC-0091 §7 network seam at the control plane (RFC-0105 §2 "Policy"): every
 //! `TCP_CONNECT` and `PING` (`net.connect`; `PING` asks for (addr, echo = port 0)), every
+//! `UDP_JOIN` (`net.connect` to (group, the bound socket's port)), every
 //! `TCP_LISTEN` and `UDP_BIND` to a fixed port (`net.bind`), and every UDP record's destination
 //! at its first use on a socket (`net.connect` — a destination is a connect's argument) is
 //! decided by policyd (`OP_ABI_EVAL`) for the kernel-attributed sender. netstackd holds no
@@ -137,6 +138,18 @@ pub(crate) fn admit_connect<K: Sys>(
         addr: to.ip,
     };
     evaluate(sys, cache, counters, key)
+}
+
+/// `net.connect` gate of `UDP_JOIN`: membership of `group.ip` for a bound socket on
+/// `group.port` is a connect to (group, port). The matcher and grammar are the connect's.
+pub(crate) fn admit_join<K: Sys>(
+    sys: &mut K,
+    cache: &mut AdmitCache,
+    counters: &mut Counters,
+    sender: u64,
+    group: WireAddr,
+) -> bool {
+    admit_connect(sys, cache, counters, sender, group)
 }
 
 /// `net.bind` gate (`TCP_LISTEN`, `UDP_BIND`).

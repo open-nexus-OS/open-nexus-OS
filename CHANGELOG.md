@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-11 (the device bus on two machines — TASK-0331 P0, TASK-0024/0030/0038/0040 P1)
+
+- **One session path** (RFC-0128): dsoftbusd waits in one service loop (server, socket events, one
+  timer for three declared deadline sources); QUIC-v2 over UDP is the bus's only OS transport — the
+  TCP session path, the single-VM self-talk path, the proof-boot HOLD and the IP-based roles are
+  deleted. The sans-IO transport core in `dsoftbus-core`: Noise XK with explicit packet nonces
+  (`nexus_noise_xk::PacketCipher`; the handshake steps are transactional, so a forged MSG2/MSG3 is
+  dropped instead of aborting), RFC 9002 recovery, NewReno, pacing, 10 s handshake give-up, 30 s idle,
+  no keepalive.
+- **Discovery that refuses before it trusts**: multicast through the new socket op `UDP_JOIN`
+  (RFC-0105 §2); self-certifying device ids; announce schedule, peer TTL and connect backoff as
+  deadlines; token buckets refilled on arrival; admission by policyd before any session state —
+  remote devices are policyd principals (`[remote."<id>"]`, `OP_REMOTE_EVAL`, ADR-0107).
+- **Across two nodes**: the mux carries bytes and an OPEN trace context (one trace id on both
+  nodes); `obs/logs` and `obs/metrics` (metricsd `OP_SNAPSHOT`) are paged bus services under the
+  principal's rights and a per-principal bucket; `bus/diag` measures transfers.
+- **The 2-VM lane runs the one image** (`scripts/build.sh` + `scripts/qemu-launcher.sh` per node)
+  over the host relay `nx lab link`, lossy by default (every 13th bus-session frame dropped per
+  direction); `just test-os <profile>` runs the profile's declared runner; `quic-required` and
+  `ci-os-quic` are folded into `os2vm`; `ci-network` (dhcp + os2vm) joins `test-all`. Green with
+  every phase: 256 KiB at 7.7 % loss (19–21 retransmits), the remote ladder, a cross-node trace,
+  logs and metrics read under ACL and refused the other way, an intruder refused (acl, rate, msg1).
+- **Fixed on the way**: bundlemgrd's delegated `bundle.query` checks were always denied (it lacked
+  `policy.delegate`); a mux OPEN-ACK after the opener's FIN was refused (every request/answer stream
+  reset); a mux credit leak (64 calls); the selftest could open a net session only once per boot.
+
 ### Changed - 2026-12-10 (network without polling — TASK-0375 P0–P3, TASK-0370 P1)
 
 - **The network driver is a process** (`virtionetd`, RFC-0105 §1, ADR-0106): it owns the

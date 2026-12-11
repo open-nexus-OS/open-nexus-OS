@@ -96,13 +96,19 @@ pm_apply_profile_env() {
   while IFS='=' read -r k v; do
     [[ -z "$k" ]] && continue
     if [[ "$v" == \'*\' ]]; then v="${v#\'}"; v="${v%\'}"; fi
+    # The caller's environment wins (`OS2VM_DROP_SESSION_EVERY=0 just test-os os2vm` runs the
+    # lossless lane); the profile supplies every value the caller left unset.
+    if [[ -n "${!k+x}" ]]; then
+      echo "[info] proof-manifest($profile): $k=${!k} (caller; profile says $v)" >&2
+      continue
+    fi
     export "$k=$v"
     echo "[info] proof-manifest($profile): $k=$v" >&2
   done <<< "$env_lines"
 }
 
 # Apply profile-resolved env BEFORE the rest of the script reads its
-# environment defaults (e.g. REQUIRE_DSOFTBUS_REMOTE_PKGFS).
+# environment defaults (e.g. OS2VM_DROP_SESSION_EVERY, the relay's loss).
 if pm_apply_profile_env "$PM_PROFILE"; then
   :
 else
@@ -144,7 +150,8 @@ fi
 # ADR-0099: userspace is hard float, the kernel and the loader are integer-only.
 TARGET=${TARGET:-riscv64gc-unknown-none-elf}
 KERNEL_TARGET=${KERNEL_TARGET:-riscv64imac-unknown-none-elf}
-BUILD_TARGET_DIR=${OS2VM_TARGET_DIR:-"$ROOT/target-os2vm"}
+# The workspace target: scripts/build.sh builds there (NEXUS_FORCE_WORKSPACE_TARGET).
+BUILD_TARGET_DIR="$ROOT/target"
 RUN_TIMEOUT=${RUN_TIMEOUT:-180s}
 AGENT_RUN_ID=${AGENT_RUN_ID:-os2vm--$(date +%Y-%m-%dT%H-%M-%S)}
 DEBUG_SESSION_ID=${DEBUG_SESSION_ID:-17b977}
@@ -217,12 +224,31 @@ OS2VM_SANDBOX_CACHE_MIN_AGE_SECS=${OS2VM_SANDBOX_CACHE_MIN_AGE_SECS:-1800}
 A_MAC=${A_MAC:-52:54:00:12:34:0a}
 B_MAC=${B_MAC:-52:54:00:12:34:0b}
 
-# QEMU socket backend:
-# - Default: deterministic multicast hub on localhost (more robust under fast relaunches).
-# - Optional: point-to-point listen/connect by overriding NETDEV_A / NETDEV_B.
-DEFAULT_MCAST_NETDEV="-netdev socket,id=n0,mcast=230.0.0.1:37021,localaddr=127.0.0.1"
-NETDEV_A=${NETDEV_A:-$DEFAULT_MCAST_NETDEV}
-NETDEV_B=${NETDEV_B:-$DEFAULT_MCAST_NETDEV}
+# The link (TASK-0331 P0): each node speaks `-netdev dgram` to `nx lab link`, the host relay
+# that forwards Ethernet frames A<->B and drops every Nth bus-session frame per direction when
+# OS2VM_DROP_SESSION_EVERY > 0 (QEMU has no loss filter; loss inside a guest would be a knob the
+# proof turns itself). Four localhost ports from OS2VM_LINK_PORT: A's local, the relay's side
+# for A, B's local, the relay's side for B. Its counters land in link-summary.json.
+OS2VM_LINK_PORT=${OS2VM_LINK_PORT:-37100}
+OS2VM_DROP_SESSION_EVERY=${OS2VM_DROP_SESSION_EVERY:-0}
+LINK_A_LOCAL=$OS2VM_LINK_PORT
+LINK_A_RELAY=$((OS2VM_LINK_PORT + 1))
+LINK_B_LOCAL=$((OS2VM_LINK_PORT + 2))
+LINK_B_RELAY=$((OS2VM_LINK_PORT + 3))
+NETDEV_A=${NETDEV_A:-"-netdev dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port=${LINK_A_LOCAL},remote.type=inet,remote.host=127.0.0.1,remote.port=${LINK_A_RELAY}"}
+NETDEV_B=${NETDEV_B:-"-netdev dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port=${LINK_B_LOCAL},remote.type=inet,remote.host=127.0.0.1,remote.port=${LINK_B_RELAY}"}
+LINK_SUMMARY_JSON="$LOG_DIR/link-summary.json"
+PID_LINK=""
+
+start_link() {
+  (cd "$ROOT" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo build -q --release -p nx)
+  "$ROOT/target/release/nx" lab link \
+    --listen-a "127.0.0.1:${LINK_A_RELAY}" --to-a "127.0.0.1:${LINK_A_LOCAL}" \
+    --listen-b "127.0.0.1:${LINK_B_RELAY}" --to-b "127.0.0.1:${LINK_B_LOCAL}" \
+    --drop-session-every "$OS2VM_DROP_SESSION_EVERY" --summary "$LINK_SUMMARY_JSON" \
+    >"$LOG_DIR/link.txt" 2>&1 &
+  PID_LINK=$!
+}
 
 UART_A="$LOG_DIR/uart-A.txt"
 UART_B="$LOG_DIR/uart-B.txt"
@@ -590,7 +616,10 @@ OS2VM_BUDGET_ENABLE=${OS2VM_BUDGET_ENABLE:-1}
 OS2VM_BUDGET_DISCOVERY_MS=${OS2VM_BUDGET_DISCOVERY_MS:-15000}
 OS2VM_BUDGET_SESSION_MS=${OS2VM_BUDGET_SESSION_MS:-5000}
 OS2VM_BUDGET_MUX_MS=${OS2VM_BUDGET_MUX_MS:-5000}
-OS2VM_BUDGET_REMOTE_MS=${OS2VM_BUDGET_REMOTE_MS:-60000}
+# Remote: from the mux session to the last remote line — node A's selftest ladder up to its
+# remote phase (~50 s) plus the bus ladder itself (~10 s); measured 62.5 s on 2026-12-11
+# (build/logs/os2vm--2026-12-11T10-30-21), budget with margin.
+OS2VM_BUDGET_REMOTE_MS=${OS2VM_BUDGET_REMOTE_MS:-90000}
 OS2VM_BUDGET_TOTAL_MS=${OS2VM_BUDGET_TOTAL_MS:-120000}
 # Phase-E style bounded soak stability gate (opt-out via OS2VM_SOAK_ENABLE=0).
 OS2VM_SOAK_ENABLE=${OS2VM_SOAK_ENABLE:-1}
@@ -870,12 +899,6 @@ apply_error_matrix() {
       ERROR_CONFIDENCE="0.90"
       ERROR_TYPED_EXIT=48
       ;;
-    OS2VM_E_MUX_NEGATIVE_MARKER)
-      ERROR_SUBSYSTEM="dsoftbusd/mux-crossvm"
-      ERROR_HINT="mux fail marker was observed despite success ladder; treat as fake-green contradiction"
-      ERROR_CONFIDENCE="0.96"
-      ERROR_TYPED_EXIT=49
-      ;;
     OS2VM_E_PERF_BUDGET_DISCOVERY)
       ERROR_SUBSYSTEM="dsoftbusd/perf-discovery"
       ERROR_HINT="discovery phase exceeded deterministic budget; inspect discovery churn and retries"
@@ -990,6 +1013,42 @@ apply_error_matrix() {
       ERROR_CONFIDENCE="0.96"
       ERROR_TYPED_EXIT=66
       ;;
+    OS2VM_E_REMOTE_TRANSFER_MISSING)
+      ERROR_SUBSYSTEM="dsoftbusd/diag-transfer"
+      ERROR_HINT="node A's diag transfer, its recovery/backpressure deltas or ping missing; read 'SELFTEST: quic transfer stats' on A and 'bus stats' on both"
+      ERROR_CONFIDENCE="0.84"
+      ERROR_TYPED_EXIT=59
+      ;;
+    OS2VM_E_REMOTE_ACL_MISSING)
+      ERROR_SUBSYSTEM="dsoftbusd/admission"
+      ERROR_HINT="the intruder burst (node B) or its refusal on node A missing; check 'SELFTEST: intruder' on B and '!cap-deny' for 239.42.0.1:37020 / :34567"
+      ERROR_CONFIDENCE="0.84"
+      ERROR_TYPED_EXIT=63
+      ;;
+    OS2VM_E_REMOTE_TRACE_MISSING)
+      ERROR_SUBSYSTEM="dsoftbusd/trace"
+      ERROR_HINT="the cross-node trace missing; node B's 'trace context propagated' and its dsoftbusd.trace logd record"
+      ERROR_CONFIDENCE="0.82"
+      ERROR_TYPED_EXIT=64
+      ;;
+    OS2VM_E_REMOTE_OBS_MISSING)
+      ERROR_SUBSYSTEM="dsoftbusd/obs"
+      ERROR_HINT="an obs read, its acl/rate refusal or node B's record missing; check 'obs: scrape rejected' on both nodes"
+      ERROR_CONFIDENCE="0.82"
+      ERROR_TYPED_EXIT=67
+      ;;
+    OS2VM_E_LINK_NO_LOSS)
+      ERROR_SUBSYSTEM="host/link"
+      ERROR_HINT="the lossy lane dropped no session frame in a direction; inspect link-summary.json and link.txt"
+      ERROR_CONFIDENCE="0.95"
+      ERROR_TYPED_EXIT=69
+      ;;
+    OS2VM_E_CHAIN_CONTRACT)
+      ERROR_SUBSYSTEM="contract/markers"
+      ERROR_HINT="a line of tools/nx/chains/markers.txt (group os2vm) is missing in a node's UART; see chain-contract-A.txt / -B.txt in the run dir"
+      ERROR_CONFIDENCE="0.95"
+      ERROR_TYPED_EXIT=73
+      ;;
     OS2VM_E_BUILD_ARTIFACT_MISSING)
       ERROR_SUBSYSTEM="build/artifacts"
       ERROR_HINT="required build artifacts missing; run build phase or verify target dir"
@@ -1001,6 +1060,12 @@ apply_error_matrix() {
       ERROR_HINT="insufficient free disk space for build/log/tmp paths"
       ERROR_CONFIDENCE="0.99"
       ERROR_TYPED_EXIT=62
+      ;;
+    OS2VM_E_LAUNCH_LINK_FAILED)
+      ERROR_SUBSYSTEM="host/link"
+      ERROR_HINT="the nx lab link relay did not start; inspect link.txt (a port of OS2VM_LINK_PORT..+3 in use?)"
+      ERROR_CONFIDENCE="0.95"
+      ERROR_TYPED_EXIT=70
       ;;
     OS2VM_E_LAUNCH_NODE_A_FAILED)
       ERROR_SUBSYSTEM="qemu/launch"
@@ -1058,65 +1123,26 @@ set_env_var() {
   export "$name"
 }
 
+# ADR-0081 / TASK-0331 P0: the lane boots the ONE image — the payload and system volume
+# `scripts/build.sh` builds for `just test-os` and the board (init's hand-off files, the
+# services spawned from the verified volume). A lane never assembles a system of its own: the
+# private builder this script had proved a different system and broke when the image grew.
 build_os_once() {
-  # OS-target flags: .cargo/config.toml only (RUSTFLAGS would replace them).
-  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-  export CARGO_TARGET_DIR="$BUILD_TARGET_DIR"
-
-  # Keep this aligned with init-lite expectations (os_payload): include updated + logd + metricsd + statefsd
-  # so policy-gated MMIO grants and persistence bring-up don't fatal during cross-VM runs.
-  # RFC-0105 §1 (TASK-0375): the NIC's driver process (`virtionetd`) attaches its device ring
-  # to netstackd — without it a node has no network.
-  local services="logd,metricsd,updated,timed,keystored,rngd,policyd,samgrd,bundlemgrd,packagefsd,vfsd,execd,statefsd,netstackd,virtionetd,dsoftbusd,selftest-client"
-  export INIT_LITE_SERVICE_LIST="$services"
-
-  # ADR-0081: the bootfs manifest — init first, then the services in boot order. The
-  # packer (`nx image payload`) turns it and the kernel ELF into the one slot image.
-  local manifest="$BUILD_TARGET_DIR/bootfs-manifest.json"
-  mkdir -p "$BUILD_TARGET_DIR"
-  printf '{"files":[{"name":"init-lite","path":"%s","stack_pages":16}' \
-    "$BUILD_TARGET_DIR/$TARGET/release/init-lite" >"$manifest"
-  IFS=',' read -r -a svcs <<<"$services"
-  for raw in "${svcs[@]}"; do
-    local svc=${raw//[[:space:]]/}
-    [[ -z "$svc" ]] && continue
-
-    (cd "$ROOT" && cargo build -p "$svc" --target "$TARGET" --release --no-default-features --features os-lite)
-
-    local stack_pages
-    case "$svc" in
-      hidrawd|touchd|inputd) stack_pages=1 ;;
-      *) stack_pages=8 ;;
-    esac
-    printf ',{"name":"%s","path":"%s","stack_pages":%s}' \
-      "$svc" "$BUILD_TARGET_DIR/$TARGET/release/$svc" "$stack_pages" >>"$manifest"
-  done
-  printf ']}\n' >>"$manifest"
-
-  (cd "$ROOT" && cargo build -p init-lite --target "$TARGET" --release)
-  (cd "$ROOT" && cargo build -p neuron-boot --target "$KERNEL_TARGET" --release)
-  # The loader: the only way into the kernel (it places the bootfs and tells the kernel where).
-  (cd "$ROOT" && cargo build -p nxboot --target "$KERNEL_TARGET" --release)
-
-  local KERNEL_ELF="$BUILD_TARGET_DIR/$KERNEL_TARGET/release/neuron-boot"
-  local NXBOOT_ELF="$BUILD_TARGET_DIR/$KERNEL_TARGET/release/nxboot"
-  local NXBOOT_BIN="$BUILD_TARGET_DIR/$KERNEL_TARGET/release/nxboot.bin"
-  if [[ ! -f "$NXBOOT_BIN" || "$NXBOOT_BIN" -ot "$NXBOOT_ELF" ]]; then
-    local OBJCOPY
-    OBJCOPY=$(find ~/.rustup/toolchains -name llvm-objcopy -type f 2>/dev/null | head -1)
-    if [[ -z "$OBJCOPY" ]]; then
-      echo "[error] llvm-objcopy not found. Install llvm-tools: rustup component add llvm-tools-preview" >&2
-      exit 1
-    fi
-    "$OBJCOPY" -O binary "$NXBOOT_ELF" "$NXBOOT_BIN"
-  fi
-
-  # The HOST nx packs the payload and builds each node's disk (RUSTFLAGS already unset above).
-  (cd "$ROOT" && cargo build --release -p nx >/dev/null)
-  "$BUILD_TARGET_DIR/release/nx" image payload --kernel-elf "$KERNEL_ELF" \
-    --manifest "$manifest" --out "$BUILD_TARGET_DIR/$KERNEL_TARGET/release/boot-payload.bin" >&2
+  (
+    cd "$ROOT"
+    export QEMU_SESSION_MODE="${QEMU_SESSION_MODE:-proof}"
+    export LOG_DIR HYPOTHESIS_LOG="${HYPOTHESIS_LOG:-$LOG_DIR/hypothesis.json}"
+    export RUN_ID="${RUN_ID:-os2vm-$(date +%s)-$$}"
+    # shellcheck source=/dev/null
+    source "$ROOT/scripts/build.sh"
+    build_all
+  )
 }
 
+# Each node is the single-VM launcher with its own disk, data seed, logs and machine name;
+# only the link differs (`NETDEV_A`/`NETDEV_B`) and the MAC that picks the node's declared
+# static address (netstackd `os/address.rs`). The launcher builds the node's disk under the
+# shared disk lock, so the two nodes' image builds never interleave.
 launch_qemu() {
   local name=$1
   local mac=$2
@@ -1124,67 +1150,34 @@ launch_qemu() {
   local hostlog=$4
   local qemu_name
   qemu_name=$(qemu_name_for_node "$name")
-
-  # ADR-0081: each node boots the loader, which verifies the signed slot image (the boot
-  # payload: kernel + bootfs) on its own GPT disk — as the single-VM launcher boots.
-  local NXBOOT_BIN="$BUILD_TARGET_DIR/$KERNEL_TARGET/release/nxboot.bin"
-  local payload="$BUILD_TARGET_DIR/$KERNEL_TARGET/release/boot-payload.bin"
-  local blk_img="$LOG_DIR/blk-${name}.img"
-  # Always recreate to avoid stale lock contention between runs.
-  rm -f "$blk_img"
-  "$BUILD_TARGET_DIR/release/nx" image build --kernel "$payload" --out "$blk_img" \
-    --sign "$ROOT/keys/dev-os-image.ed25519.seed" \
-    --build-id "dev-$(sha256sum "$payload" | cut -c1-8)" --rollback-index 1 >/dev/null
-
-  local netdev
-  if [[ "$name" == "A" ]]; then
-    netdev="$NETDEV_A"
-  else
+  local netdev="$NETDEV_A" pcap="$PCAP_A"
+  if [[ "$name" == "B" ]]; then
     netdev="$NETDEV_B"
+    pcap="$PCAP_B"
   fi
-  local -a args=(
-    -name "$qemu_name"
-    -machine virt,aclint=on
-    -cpu max
-    -m 265M
-    -smp "${SMP:-1}"
-    -nographic
-    -serial mon:stdio
-    -icount 1,sleep=on
-    -global virtio-mmio.force-legacy=off
-    -bios default
-    -kernel "$NXBOOT_BIN"
-    -drive "file=${blk_img},if=none,format=raw,id=drv0"
-    -device "virtio-blk-device,drive=drv0"
-    -device virtio-rng-device
-    ${netdev}
-    -device "virtio-net-device,netdev=n0,mac=$mac"
-  )
-
+  local device="-device virtio-net-device,netdev=n0,mac=$mac"
   if (( ENABLE_PCAP_CAPTURE == 1 )); then
-    local pcap
-    local filter_id
-    local run_tag="$RUN_TAG"
-    if [[ -z "$run_tag" ]]; then
-      run_tag="run"
-    fi
-    if [[ "$name" == "A" ]]; then
-      pcap="$PCAP_A"
-      filter_id="pcapA${run_tag}"
-    else
-      pcap="$PCAP_B"
-      filter_id="pcapB${run_tag}"
-    fi
-    # Capture raw packets on netdev=n0 into a PCAP file (Wireshark-readable).
-    # Mode "auto" keeps captures only for failed runs.
-    args+=(-object "filter-dump,id=${filter_id},netdev=n0,file=${pcap}")
+    device+=" -object filter-dump,id=pcap${name}${RUN_TAG:-run},netdev=n0,file=${pcap}"
   fi
-
-  # QEMU runtime is bounded; build is done already.
-  timeout --foreground "${QEMU_TIMEOUT_SECS}s" stdbuf -oL qemu-system-riscv64 "${args[@]}" \
-    | tee "$uart" \
-    >"$hostlog" 2>&1 &
-
+  NEXUS_SKIP_BUILD=1 \
+  QEMU_NAME="$qemu_name" \
+  LOG_DIR="$LOG_DIR" \
+  UART_LOG="$uart" \
+  QEMU_LOG="$LOG_DIR/qemu-${name}.stderr" \
+  HYPOTHESIS_LOG="$LOG_DIR/hypothesis-${name}.json" \
+  QEMU_BLK_IMG="$LOG_DIR/blk-${name}.img" \
+  QEMU_BLK_LOCK_FILE="$LOG_DIR/.blk-${name}.lock" \
+  QEMU_DATA_SEED="$LOG_DIR/data-seed-${name}.img" \
+  INTERACTIVE_READY_SENTINEL="$LOG_DIR/.ready-${name}" \
+  QEMU_NETDEV="$netdev" \
+  QEMU_NETDEV_DEVICE="$device" \
+  QEMU_DISPLAY_BACKEND=none \
+  NEXUS_DISPLAY_BOOTSTRAP=0 \
+  SMP="${SMP:-1}" \
+  RUN_TIMEOUT="${QEMU_TIMEOUT_SECS}s" \
+  RUN_UNTIL_MARKER=0 \
+  QEMU_SESSION_MODE="${QEMU_SESSION_MODE:-proof}" \
+    "$ROOT/scripts/qemu-launcher.sh" >"$hostlog" 2>&1 &
   echo $!
 }
 
@@ -1196,9 +1189,7 @@ verify_required_artifacts() {
     "$BUILD_TARGET_DIR/$TARGET/release/selftest-client"
     "$BUILD_TARGET_DIR/$TARGET/release/init-lite"
     "$BUILD_TARGET_DIR/$KERNEL_TARGET/release/neuron-boot"
-    "$BUILD_TARGET_DIR/$KERNEL_TARGET/release/nxboot.bin"
     "$BUILD_TARGET_DIR/$KERNEL_TARGET/release/boot-payload.bin"
-    "$BUILD_TARGET_DIR/release/nx"
   )
   local missing=0
   for path in "${required[@]}"; do
@@ -1260,7 +1251,7 @@ phase_build() {
 
   local netstackd_elf="$BUILD_TARGET_DIR/$TARGET/release/netstackd"
   local dsoftbusd_elf="$BUILD_TARGET_DIR/$TARGET/release/dsoftbusd"
-  local crossvm_src="$ROOT/source/services/dsoftbusd/src/os/session/cross_vm.rs"
+  local crossvm_src="$ROOT/source/services/dsoftbusd/src/os/sessions.rs"
   local skip_build=false
   local build_executed=false
   local netstackd_exists=false
@@ -1288,8 +1279,20 @@ phase_launch() {
   cleanup_stale_pid_records
   terminate_named_qemu "$(qemu_name_for_node A)"
   terminate_named_qemu "$(qemu_name_for_node B)"
+  start_link
+  if ! is_pid_alive "$PID_LINK"; then
+    set_failure "OS2VM_E_LAUNCH_LINK_FAILED" "launch" "host" "the relay link did not start (see link.txt)"
+    return 1
+  fi
   echo "[info] Launching Node A..."
   PID_A=$(launch_qemu A "$A_MAC" "$UART_A" "$HOST_A")
+  # Node B starts once node A's launcher has written its disk: both share the loader's flat
+  # binary, which the first launcher refreshes, and B must not read it half-written. Bounded.
+  local waited=0
+  while [[ ! -s "$LOG_DIR/blk-A.img" ]] && is_pid_alive "$PID_A" && (( waited < 120 )); do
+    sleep 1
+    waited=$((waited + 1))
+  done
   echo "[info] Launching Node B..."
   PID_B=$(launch_qemu B "$B_MAC" "$UART_B" "$HOST_B")
   persist_pid_snapshot
@@ -1308,55 +1311,72 @@ phase_launch() {
   agent_session_log "F" "tools/os2vm.sh:launch" "verify modern virtio-mmio launch setting" "{\"qemuArg\":\"-global virtio-mmio.force-legacy=off\",\"enabled\":true}"
 }
 
+# RFC-0128 (TASK-0331 P0 S9): the one session path's ladder literals. Both nodes print the
+# dsoftbusd lines; the SELFTEST lines are per role (node A 10.42.0.10, node B 10.42.0.11). The
+# chain contract (tools/nx/chains/markers.txt, group os2vm) lists the same lines and is checked
+# on both logs once the waits pass.
+OS2VM_M_DISCOVERY="dsoftbusd: discovery up (group 239.42.0.1:37020)"
+OS2VM_M_ADMITTED="dsoftbusd: peer admitted device="
+OS2VM_M_SESSION="dsoftbusd: session up peer="
+OS2VM_M_TCP="dsoftbusd: transport selected tcp"
+OS2VM_M_MUX_SESSION="dsoftbus:mux session up"
+OS2VM_M_MUX_DATA="dsoftbus:mux data ok"
+
 phase_discovery() {
-  local marker="dsoftbusd: discovery cross-vm up"
+  local marker=""
   local rc=0
-  echo "[info] Waiting for cross-VM discovery markers..."
-  wait_dual_markers "$UART_A" "$marker" "$UART_B" "$marker" "" "$MARKER_TIMEOUT_DISCOVERY_SECS" "$PID_A" "$PID_B" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_discovery"]=$(count_marker "$UART_A" "dsoftbusd: discovery cross-vm up")
-    EVIDENCE["b_discovery"]=$(count_marker "$UART_B" "dsoftbusd: discovery cross-vm up")
-    # RFC-0105 §2: an os2vm node takes its declared static profile; a DHCP lease there means
-    # the node's MAC is missing from the profile table.
-    EVIDENCE["a_static_profile"]=$(count_marker "$UART_A" "net: static address 10.42.")
-    EVIDENCE["b_static_profile"]=$(count_marker "$UART_B" "net: static address 10.42.")
-    EVIDENCE["a_dhcp_bound"]=$(count_marker "$UART_A" "net: dhcp bound")
-    EVIDENCE["b_dhcp_bound"]=$(count_marker "$UART_B" "net: dhcp bound")
-    MISSING_MARKER="$marker (both nodes)"
-    if [[ $rc -eq 2 ]]; then
-      set_failure "OS2VM_E_DISCOVERY_NODE_A_ENDED" "discovery" "A" "node A ended before discovery marker"
-      return 1
-    elif [[ $rc -eq 3 ]]; then
-      set_failure "OS2VM_E_DISCOVERY_NODE_B_ENDED" "discovery" "B" "node B ended before discovery marker"
+  echo "[info] Waiting for discovery and admission on both nodes..."
+  for marker in "$OS2VM_M_DISCOVERY" "$OS2VM_M_ADMITTED"; do
+    rc=0
+    wait_dual_markers "$UART_A" "$marker" "$UART_B" "$marker" "" "$MARKER_TIMEOUT_DISCOVERY_SECS" "$PID_A" "$PID_B" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+      EVIDENCE["a_discovery"]=$(count_marker "$UART_A" "$OS2VM_M_DISCOVERY")
+      EVIDENCE["b_discovery"]=$(count_marker "$UART_B" "$OS2VM_M_DISCOVERY")
+      EVIDENCE["a_admitted"]=$(count_marker "$UART_A" "$OS2VM_M_ADMITTED")
+      EVIDENCE["b_admitted"]=$(count_marker "$UART_B" "$OS2VM_M_ADMITTED")
+      # A pinned peer refused at admission means policyd's os2vm pins and the nodes' keys differ.
+      EVIDENCE["a_acl_refused"]=$(count_marker "$UART_A" "dsoftbusd: peer refused (acl)")
+      EVIDENCE["b_acl_refused"]=$(count_marker "$UART_B" "dsoftbusd: peer refused (acl)")
+      # RFC-0105 §2: an os2vm node takes its declared static profile; a DHCP lease there means
+      # the node's MAC is missing from the profile table.
+      EVIDENCE["a_static_profile"]=$(count_marker "$UART_A" "net: static address 10.42.")
+      EVIDENCE["b_static_profile"]=$(count_marker "$UART_B" "net: static address 10.42.")
+      EVIDENCE["a_dhcp_bound"]=$(count_marker "$UART_A" "net: dhcp bound")
+      EVIDENCE["b_dhcp_bound"]=$(count_marker "$UART_B" "net: dhcp bound")
+      MISSING_MARKER="$marker (both nodes)"
+      if [[ $rc -eq 2 ]]; then
+        set_failure "OS2VM_E_DISCOVERY_NODE_A_ENDED" "discovery" "A" "node A ended before: $marker"
+        return 1
+      elif [[ $rc -eq 3 ]]; then
+        set_failure "OS2VM_E_DISCOVERY_NODE_B_ENDED" "discovery" "B" "node B ended before: $marker"
+        return 1
+      fi
+      set_failure "OS2VM_E_DISCOVERY_TIMEOUT" "discovery" "both" "timeout waiting for: $marker"
       return 1
     fi
-    set_failure "OS2VM_E_DISCOVERY_TIMEOUT" "discovery" "both" "discovery marker timeout"
-    return 1
-  fi
-  MARKER_LINES["A_discovery"]=$LAST_WAIT_A_LINE
-  MARKER_LINES["B_discovery"]=$LAST_WAIT_B_LINE
+    if [[ "$marker" == "$OS2VM_M_DISCOVERY" ]]; then
+      MARKER_LINES["A_discovery"]=$LAST_WAIT_A_LINE
+      MARKER_LINES["B_discovery"]=$LAST_WAIT_B_LINE
+    else
+      MARKER_LINES["A_admitted"]=$LAST_WAIT_A_LINE
+      MARKER_LINES["B_admitted"]=$LAST_WAIT_B_LINE
+    fi
+  done
   return 0
 }
 
 phase_session() {
-  local marker="dsoftbusd: cross-vm session ok"
   local rc=0
-  echo "[info] Waiting for cross-VM session markers..."
-  wait_dual_markers "$UART_A" "$marker" "$UART_B" "$marker" "" "$MARKER_TIMEOUT_SESSION_SECS" "$PID_A" "$PID_B" || rc=$?
+  echo "[info] Waiting for the QUIC session on both nodes..."
+  wait_dual_markers "$UART_A" "$OS2VM_M_SESSION" "$UART_B" "$OS2VM_M_SESSION" "" "$MARKER_TIMEOUT_SESSION_SECS" "$PID_A" "$PID_B" || rc=$?
   if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_dial_would_block"]=$(count_marker "$UART_A" "dbg:dsoftbusd: dial status would_block")
-    EVIDENCE["a_dial_io"]=$(count_marker "$UART_A" "dbg:dsoftbusd: dial status io")
-    EVIDENCE["a_dial_other"]=$(count_marker "$UART_A" "dbg:dsoftbusd: dial status other")
-    EVIDENCE["a_dial_not_found"]=$(count_marker "$UART_A" "dbg:dsoftbusd: dial status not_found")
-    EVIDENCE["a_dial_malformed"]=$(count_marker "$UART_A" "dbg:dsoftbusd: dial status malformed")
-    EVIDENCE["a_dial_timed_out"]=$(count_marker "$UART_A" "dbg:dsoftbusd: dial status timed_out")
-    EVIDENCE["b_accept_pending"]=$(count_marker "$UART_B" "dbg:dsoftbusd: accept pending")
+    EVIDENCE["a_identity_bound"]=$(count_marker "$UART_A" "dsoftbusd: identity bound peer=")
+    EVIDENCE["b_identity_bound"]=$(count_marker "$UART_B" "dsoftbusd: identity bound peer=")
+    EVIDENCE["a_msg1_refused"]=$(count_marker "$UART_A" "dsoftbusd: msg1 refused")
+    EVIDENCE["b_msg1_refused"]=$(count_marker "$UART_B" "dsoftbusd: msg1 refused")
     EVIDENCE["a_selftest_end"]=$(count_marker "$UART_A" "SELFTEST: end")
     EVIDENCE["b_selftest_end"]=$(count_marker "$UART_B" "SELFTEST: end")
-    # #region agent log
-    agent_session_log "J" "tools/os2vm.sh:session_wait" "session marker wait diagnostics" "{\"waitReturnCode\":$rc,\"nodeA\":{\"dialWouldBlock\":${EVIDENCE["a_dial_would_block"]},\"dialIo\":${EVIDENCE["a_dial_io"]},\"dialOther\":${EVIDENCE["a_dial_other"]},\"dialNotFound\":${EVIDENCE["a_dial_not_found"]},\"dialMalformed\":${EVIDENCE["a_dial_malformed"]},\"dialTimedOut\":${EVIDENCE["a_dial_timed_out"]},\"selftestEnd\":${EVIDENCE["a_selftest_end"]}},\"nodeB\":{\"acceptPending\":${EVIDENCE["b_accept_pending"]},\"selftestEnd\":${EVIDENCE["b_selftest_end"]}}}"
-    # #endregion
-    MISSING_MARKER="$marker (both nodes)"
+    MISSING_MARKER="$OS2VM_M_SESSION (both nodes)"
     if [[ $rc -eq 2 ]]; then
       set_failure "OS2VM_E_SESSION_NODE_A_ENDED" "session" "A" "node A ended before session marker"
       return 1
@@ -1369,34 +1389,44 @@ phase_session() {
   fi
   MARKER_LINES["A_session"]=$LAST_WAIT_A_LINE
   MARKER_LINES["B_session"]=$LAST_WAIT_B_LINE
+  # The one session path is QUIC: the session line names it on both nodes, TCP never appears.
+  local node file
+  for node in A B; do
+    file=$UART_A
+    [[ "$node" == "B" ]] && file=$UART_B
+    if ! grep -a "$OS2VM_M_SESSION" "$file" 2>/dev/null | grep -q "transport=quic"; then
+      MISSING_MARKER="$OS2VM_M_SESSION… transport=quic (node $node)"
+      set_failure "OS2VM_E_SESSION_TIMEOUT" "session" "$node" "session line without transport=quic"
+      return 1
+    fi
+    if grep -aqF "$OS2VM_M_TCP" "$file" 2>/dev/null; then
+      MISSING_MARKER="$OS2VM_M_TCP absent (node $node)"
+      set_failure "OS2VM_E_SESSION_TIMEOUT" "session" "$node" "forbidden: $OS2VM_M_TCP"
+      return 1
+    fi
+  done
   return 0
 }
 
 phase_mux() {
-  local -a mux_markers=(
-    "dsoftbus:mux crossvm session up"
-    "dsoftbus:mux crossvm data ok"
-    "SELFTEST: mux crossvm pri control ok"
-    "SELFTEST: mux crossvm bulk ok"
-    "SELFTEST: mux crossvm backpressure ok"
-  )
+  # The mux phase proves the mux SESSION on both nodes. `dsoftbus:mux data ok` comes with the
+  # first answered call — when node A's selftest reaches its remote phase, tens of seconds of
+  # boot ladder later — so it is waited for in the remote phase, where it belongs; here it would
+  # time the selftest's progress, not the mux (perf budget, 2026-12-11).
+  local -a mux_markers=("$OS2VM_M_MUX_SESSION")
   # TASK-0023B P4-07: mirror-check ensures these markers still exist in
   # the manifest's `os2vm` projection. Drift = hard fail (don't burn QEMU
   # walltime on a contract that's already broken at SSOT level).
   pm_mirror_subset_check "$PM_PROFILE" "phase_mux" "${mux_markers[@]}" || return 1
   local marker=""
   local rc=0
-  local a_mux_fail_total=0
-  local b_mux_fail_total=0
-  echo "[info] Waiting for cross-VM mux ladder markers..."
+  echo "[info] Waiting for the mux on both nodes..."
   for marker in "${mux_markers[@]}"; do
     rc=0
     wait_dual_markers "$UART_A" "$marker" "$UART_B" "$marker" "" "$MARKER_TIMEOUT_MUX_SECS" "$PID_A" "$PID_B" || rc=$?
     if [[ $rc -ne 0 ]]; then
       EVIDENCE["a_mux_marker_hits"]=$(count_marker "$UART_A" "$marker")
       EVIDENCE["b_mux_marker_hits"]=$(count_marker "$UART_B" "$marker")
-      EVIDENCE["a_mux_fail"]=$(count_marker "$UART_A" "dsoftbus:mux crossvm fail")
-      EVIDENCE["b_mux_fail"]=$(count_marker "$UART_B" "dsoftbus:mux crossvm fail")
       MISSING_MARKER="$marker (both nodes)"
       if [[ $rc -eq 2 ]]; then
         set_failure "OS2VM_E_MUX_NODE_A_ENDED" "mux" "A" "node A ended before mux marker"
@@ -1408,177 +1438,144 @@ phase_mux() {
       set_failure "OS2VM_E_MUX_TIMEOUT" "mux" "both" "mux marker timeout"
       return 1
     fi
-    case "$marker" in
-      "dsoftbus:mux crossvm session up")
-        MARKER_LINES["A_mux_session"]=$LAST_WAIT_A_LINE
-        MARKER_LINES["B_mux_session"]=$LAST_WAIT_B_LINE
-        ;;
-      "dsoftbus:mux crossvm data ok")
-        MARKER_LINES["A_mux_data"]=$LAST_WAIT_A_LINE
-        MARKER_LINES["B_mux_data"]=$LAST_WAIT_B_LINE
-        ;;
-      "SELFTEST: mux crossvm pri control ok")
-        MARKER_LINES["A_mux_pri"]=$LAST_WAIT_A_LINE
-        MARKER_LINES["B_mux_pri"]=$LAST_WAIT_B_LINE
-        ;;
-      "SELFTEST: mux crossvm bulk ok")
-        MARKER_LINES["A_mux_bulk"]=$LAST_WAIT_A_LINE
-        MARKER_LINES["B_mux_bulk"]=$LAST_WAIT_B_LINE
-        ;;
-      "SELFTEST: mux crossvm backpressure ok")
-        MARKER_LINES["A_mux_backpressure"]=$LAST_WAIT_A_LINE
-        MARKER_LINES["B_mux_backpressure"]=$LAST_WAIT_B_LINE
-        ;;
-    esac
+    if [[ "$marker" == "$OS2VM_M_MUX_SESSION" ]]; then
+      MARKER_LINES["A_mux_session"]=$LAST_WAIT_A_LINE
+      MARKER_LINES["B_mux_session"]=$LAST_WAIT_B_LINE
+    else
+      MARKER_LINES["A_mux_data"]=$LAST_WAIT_A_LINE
+      MARKER_LINES["B_mux_data"]=$LAST_WAIT_B_LINE
+    fi
   done
-
-  # Fake-green guard: any explicit mux fail marker makes the run fail even if success markers exist.
-  a_mux_fail_total=$(count_marker "$UART_A" "dsoftbus:mux crossvm fail")
-  b_mux_fail_total=$(count_marker "$UART_B" "dsoftbus:mux crossvm fail")
-  EVIDENCE["a_mux_fail_total"]=$a_mux_fail_total
-  EVIDENCE["b_mux_fail_total"]=$b_mux_fail_total
-  if (( a_mux_fail_total > 0 || b_mux_fail_total > 0 )); then
-    MISSING_MARKER="mux-fail-marker-absent"
-    set_failure "OS2VM_E_MUX_NEGATIVE_MARKER" "mux" "both" "mux fail marker observed in successful marker ladder"
-    return 1
-  fi
-
   return 0
 }
 
+# The remote ladder, in the order each node's selftest and dsoftbusd print it. One row:
+# "node|MARKER_LINES key|error code|own|marker". `own=1`: the node's own selftest prints it, so
+# that node's `SELFTEST: end` without it ends the wait at once; `own=0`: the OTHER node's action
+# makes this node print it (a refusal, a served stream), which may come after this node's
+# selftest ended — only the timeout ends that wait.
+OS2VM_REMOTE_LADDER=(
+  "A|A_mux_data|OS2VM_E_MUX_TIMEOUT|0|dsoftbus:mux data ok"
+  "B|B_mux_data|OS2VM_E_MUX_TIMEOUT|0|dsoftbus:mux data ok"
+  "A|A_remote_resolve|OS2VM_E_REMOTE_RESOLVE_MISSING|1|SELFTEST: remote resolve ok"
+  "A|A_remote_query|OS2VM_E_REMOTE_QUERY_MISSING|1|SELFTEST: remote query ok"
+  "A|A_remote_statefs_flow|OS2VM_E_REMOTE_STATEFS_FLOW_MISSING|1|SELFTEST: remote statefs rw ok"
+  "A|A_remote_pkgfs_stat|OS2VM_E_REMOTE_PKGFS_STAT_MISSING|1|SELFTEST: remote pkgfs stat ok"
+  "A|A_remote_pkgfs_open|OS2VM_E_REMOTE_PKGFS_OPEN_MISSING|1|SELFTEST: remote pkgfs open ok"
+  "A|A_remote_pkgfs_read|OS2VM_E_REMOTE_PKGFS_READ_MISSING|1|SELFTEST: remote pkgfs read step ok"
+  "A|A_remote_pkgfs_close|OS2VM_E_REMOTE_PKGFS_CLOSE_MISSING|1|SELFTEST: remote pkgfs close ok"
+  "A|A_remote_pkgfs_flow|OS2VM_E_REMOTE_PKGFS_FLOW_MISSING|1|SELFTEST: remote pkgfs read ok"
+  "A|A_transfer|OS2VM_E_REMOTE_TRANSFER_MISSING|1|SELFTEST: quic data transfer ok (bytes=262144"
+  "A|A_recovery|OS2VM_E_REMOTE_TRANSFER_MISSING|1|SELFTEST: quic recovery ok (retransmits="
+  "A|A_mux_backpressure|OS2VM_E_REMOTE_TRANSFER_MISSING|1|SELFTEST: quic backpressure ok"
+  "A|A_mux_bulk|OS2VM_E_REMOTE_TRANSFER_MISSING|1|SELFTEST: mux bulk ok"
+  "A|A_ping|OS2VM_E_REMOTE_TRANSFER_MISSING|1|SELFTEST: bus ping ok (rtt_us="
+  "A|A_trace|OS2VM_E_REMOTE_TRACE_MISSING|1|SELFTEST: trace cross-node ok (trace="
+  "A|A_obs_logs|OS2VM_E_REMOTE_OBS_MISSING|1|SELFTEST: obs logs read ok"
+  "A|A_obs_metrics|OS2VM_E_REMOTE_OBS_MISSING|1|SELFTEST: obs metrics read ok"
+  "A|A_acl_deny|OS2VM_E_REMOTE_ACL_MISSING|1|SELFTEST: acl deny ok"
+  "A|A_acl_allow|OS2VM_E_REMOTE_ACL_MISSING|1|SELFTEST: acl allow ok"
+  "A|A_obs_rate|OS2VM_E_REMOTE_OBS_MISSING|1|SELFTEST: obs logs rate ok"
+  "A|A_peer_refused|OS2VM_E_REMOTE_ACL_MISSING|0|dsoftbusd: peer refused (acl) device="
+  "A|A_rate_limit|OS2VM_E_REMOTE_ACL_MISSING|0|dsoftbusd: rate-limit active (discovery)"
+  "A|A_msg1_refused|OS2VM_E_REMOTE_ACL_MISSING|0|dsoftbusd: msg1 refused (unadmitted)"
+  "A|A_scrape_acl|OS2VM_E_REMOTE_OBS_MISSING|0|dsoftbusd: obs: scrape rejected (acl)"
+  "B|B_remote_statefs_served|OS2VM_E_REMOTE_STATEFS_SERVED_MISSING|0|dsoftbusd: remote statefs served"
+  "B|B_remote_served|OS2VM_E_REMOTE_SERVED_MISSING|0|dsoftbusd: remote packagefs served"
+  "B|B_trace_propagated|OS2VM_E_REMOTE_TRACE_MISSING|0|dsoftbusd: trace context propagated root="
+  "B|B_obs_denied|OS2VM_E_REMOTE_OBS_MISSING|1|SELFTEST: obs scrape denied ok"
+  "B|B_intruder|OS2VM_E_REMOTE_ACL_MISSING|1|SELFTEST: intruder sent"
+  "B|B_scrape_rate|OS2VM_E_REMOTE_OBS_MISSING|0|dsoftbusd: obs: scrape rejected (rate_limit)"
+)
+
+# Every FAIL line of the os2vm phase (either node): one is a contradiction of the ladder.
+OS2VM_REMOTE_FAILS=(
+  "SELFTEST: bus peer FAIL"
+  "SELFTEST: remote resolve FAIL"
+  "SELFTEST: remote query FAIL"
+  "SELFTEST: remote statefs rw FAIL"
+  "SELFTEST: remote pkgfs read FAIL"
+  "SELFTEST: quic data transfer FAIL"
+  "SELFTEST: bus ping FAIL"
+  "SELFTEST: trace cross-node FAIL"
+  "SELFTEST: obs logs read FAIL"
+  "SELFTEST: obs metrics read FAIL"
+  "SELFTEST: obs logs rate FAIL"
+  "SELFTEST: obs logs record FAIL"
+  "SELFTEST: obs scrape denied FAIL"
+  "SELFTEST: acl deny FAIL"
+  "SELFTEST: acl allow FAIL"
+  "SELFTEST: intruder FAIL"
+)
+
+# link-summary.json's `dropped` count of one direction (a_to_b | b_to_a); empty when absent.
+link_dropped() {
+  grep -o "\"$1\":{[^}]*}" "$LINK_SUMMARY_JSON" 2>/dev/null | grep -o '"dropped":[0-9]*' | cut -d: -f2
+}
+
 phase_remote() {
-  local rc=0
-  echo "[info] Waiting for remote proxy markers on Node A..."
+  local row node key code own marker file terminal rc
+  echo "[info] Waiting for the remote ladder (node A) and its far side (node B)..."
+  for row in "${OS2VM_REMOTE_LADDER[@]}"; do
+    IFS='|' read -r node key code own marker <<< "$row"
+    # Recovery needs a lossy link: required only when the relay drops session frames.
+    if [[ "$key" == "A_recovery" ]] && (( OS2VM_DROP_SESSION_EVERY <= 0 )); then
+      continue
+    fi
+    file=$UART_A
+    [[ "$node" == "B" ]] && file=$UART_B
+    terminal=""
+    [[ "$own" == "1" ]] && terminal="SELFTEST: end"
+    rc=0
+    wait_marker "$file" "$marker" "$terminal" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+      local f
+      for f in "${OS2VM_REMOTE_FAILS[@]}"; do
+        if grep -aqF "$f" "$file" 2>/dev/null; then
+          EVIDENCE["${node,,}_first_remote_fail"]="$f"
+          break
+        fi
+      done
+      EVIDENCE["${node,,}_selftest_end"]=$(count_marker "$file" "SELFTEST: end")
+      MISSING_MARKER="$marker (node $node)"
+      set_failure "$code" "remote" "$node" "node $node missing: $marker"
+      return 1
+    fi
+    MARKER_LINES["$key"]=$LAST_WAIT_LINE
+  done
 
-  wait_marker "$UART_A" "SELFTEST: remote resolve ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_resolve_fail"]=$(count_marker "$UART_A" "SELFTEST: remote resolve FAIL")
-    EVIDENCE["a_remote_rpc_fail_resolve"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail resolve")
-    EVIDENCE["b_remote_proxy_up"]=$(count_marker "$UART_B" "dsoftbusd: remote proxy up")
-    EVIDENCE["b_remote_proxy_rx"]=$(count_marker "$UART_B" "dsoftbusd: remote proxy rx")
-    MISSING_MARKER="SELFTEST: remote resolve ok"
-    set_failure "OS2VM_E_REMOTE_RESOLVE_MISSING" "remote" "A" "remote resolve marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_resolve"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_A" "SELFTEST: remote query ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_query_fail"]=$(count_marker "$UART_A" "SELFTEST: remote query FAIL")
-    EVIDENCE["a_remote_rpc_fail_bundle_list"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail bundle-list")
-    MISSING_MARKER="SELFTEST: remote query ok"
-    set_failure "OS2VM_E_REMOTE_QUERY_MISSING" "remote" "A" "remote query marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_query"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_A" "SELFTEST: remote statefs rw ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_statefs_fail"]=$(count_marker "$UART_A" "SELFTEST: remote statefs rw FAIL")
-    EVIDENCE["a_remote_rpc_fail_statefs"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail statefs")
-    EVIDENCE["b_remote_statefs_served"]=$(count_marker "$UART_B" "dsoftbusd: remote statefs served")
-    MISSING_MARKER="SELFTEST: remote statefs rw ok"
-    set_failure "OS2VM_E_REMOTE_STATEFS_FLOW_MISSING" "remote" "A" "remote statefs final marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_statefs_flow"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_B" "dsoftbusd: remote statefs served" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["b_remote_statefs_served"]=$(count_marker "$UART_B" "dsoftbusd: remote statefs served")
-    MISSING_MARKER="dsoftbusd: remote statefs served"
-    set_failure "OS2VM_E_REMOTE_STATEFS_SERVED_MISSING" "remote" "B" "node B missing remote statefs served marker"
-    return 1
-  fi
-  MARKER_LINES["B_remote_statefs_served"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_A" "SELFTEST: remote pkgfs stat ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_pkgfs_fail"]=$(count_marker "$UART_A" "SELFTEST: remote pkgfs read FAIL")
-    EVIDENCE["a_rpc_fail_pkgfs_stat_open"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail pkgfs-stat-open")
-    EVIDENCE["a_rpc_fail_pkgfs_read"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail pkgfs-read")
-    EVIDENCE["a_rpc_fail_pkgfs_close"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail pkgfs-close")
-    MISSING_MARKER="SELFTEST: remote pkgfs stat ok"
-    set_failure "OS2VM_E_REMOTE_PKGFS_STAT_MISSING" "remote" "A" "remote packagefs stat marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_pkgfs_stat"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_A" "SELFTEST: remote pkgfs open ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_pkgfs_fail"]=$(count_marker "$UART_A" "SELFTEST: remote pkgfs read FAIL")
-    EVIDENCE["a_rpc_fail_pkgfs_stat_open"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail pkgfs-stat-open")
-    MISSING_MARKER="SELFTEST: remote pkgfs open ok"
-    set_failure "OS2VM_E_REMOTE_PKGFS_OPEN_MISSING" "remote" "A" "remote packagefs open marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_pkgfs_open"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_A" "SELFTEST: remote pkgfs read step ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_pkgfs_fail"]=$(count_marker "$UART_A" "SELFTEST: remote pkgfs read FAIL")
-    EVIDENCE["a_rpc_fail_pkgfs_read"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail pkgfs-read")
-    MISSING_MARKER="SELFTEST: remote pkgfs read step ok"
-    set_failure "OS2VM_E_REMOTE_PKGFS_READ_MISSING" "remote" "A" "remote packagefs read-step marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_pkgfs_read"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_A" "SELFTEST: remote pkgfs close ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_pkgfs_fail"]=$(count_marker "$UART_A" "SELFTEST: remote pkgfs read FAIL")
-    EVIDENCE["a_rpc_fail_pkgfs_close"]=$(count_marker "$UART_A" "dbg:dsoftbusd: remote rpc fail pkgfs-close")
-    MISSING_MARKER="SELFTEST: remote pkgfs close ok"
-    set_failure "OS2VM_E_REMOTE_PKGFS_CLOSE_MISSING" "remote" "A" "remote packagefs close marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_pkgfs_close"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_A" "SELFTEST: remote pkgfs read ok" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["a_remote_pkgfs_fail"]=$(count_marker "$UART_A" "SELFTEST: remote pkgfs read FAIL")
-    MISSING_MARKER="SELFTEST: remote pkgfs read ok"
-    set_failure "OS2VM_E_REMOTE_PKGFS_FLOW_MISSING" "remote" "A" "remote packagefs final marker missing"
-    return 1
-  fi
-  MARKER_LINES["A_remote_pkgfs_flow"]=$LAST_WAIT_LINE
-
-  rc=0
-  wait_marker "$UART_B" "dsoftbusd: remote packagefs served" "SELFTEST: end" "$MARKER_TIMEOUT_REMOTE_SECS" || rc=$?
-  if [[ $rc -ne 0 ]]; then
-    EVIDENCE["b_remote_pkgfs_served"]=$(count_marker "$UART_B" "dsoftbusd: remote packagefs served")
-    MISSING_MARKER="dsoftbusd: remote packagefs served"
-    set_failure "OS2VM_E_REMOTE_SERVED_MISSING" "remote" "B" "node B missing remote packagefs served marker"
-    return 1
-  fi
-  MARKER_LINES["B_remote_served"]=$LAST_WAIT_LINE
-  # Fake-green guard: if any explicit remote FAIL marker appeared, classify run as failure
-  # even when later success markers are present.
-  local remote_resolve_fail
-  local remote_query_fail
-  local remote_statefs_fail
-  local remote_pkgfs_fail
-  remote_resolve_fail=$(count_marker "$UART_A" "SELFTEST: remote resolve FAIL")
-  remote_query_fail=$(count_marker "$UART_A" "SELFTEST: remote query FAIL")
-  remote_statefs_fail=$(count_marker "$UART_A" "SELFTEST: remote statefs rw FAIL")
-  remote_pkgfs_fail=$(count_marker "$UART_A" "SELFTEST: remote pkgfs read FAIL")
-  # #region agent log
-  agent_session_log "REMOTE_GUARD" "tools/os2vm.sh:phase_remote" "remote fail-marker guard snapshot" "{\"resolveFail\":$remote_resolve_fail,\"queryFail\":$remote_query_fail,\"statefsFail\":$remote_statefs_fail,\"pkgfsFail\":$remote_pkgfs_fail}"
-  # #endregion
-  if (( remote_resolve_fail > 0 || remote_query_fail > 0 || remote_statefs_fail > 0 || remote_pkgfs_fail > 0 )); then
+  # Fake-green guard: a FAIL line of the phase on either node fails the run even when every
+  # success line is there.
+  local f hits=0
+  for f in "${OS2VM_REMOTE_FAILS[@]}"; do
+    for file in "$UART_A" "$UART_B"; do
+      if grep -aqF "$f" "$file" 2>/dev/null; then
+        hits=$(( hits + 1 ))
+        EVIDENCE["remote_fail_line"]="$f"
+      fi
+    done
+  done
+  EVIDENCE["remote_fail_lines"]=$hits
+  if (( hits > 0 )); then
     MISSING_MARKER="remote-fail-marker-absent"
-    set_failure "OS2VM_E_REMOTE_NEGATIVE_MARKER" "remote" "A" "remote FAIL marker observed in successful marker ladder"
+    set_failure "OS2VM_E_REMOTE_NEGATIVE_MARKER" "remote" "both" "remote FAIL marker observed in successful marker ladder"
     return 1
   fi
-  agent_debug_log "H4" "tools/os2vm.sh:remote_markers_done" "remote proxy markers reached on node A" "{\"status\":\"ok\"}"
+
+  # A lossy lane must really have lost frames, in BOTH directions (TASK-0024 P1).
+  if (( OS2VM_DROP_SESSION_EVERY > 0 )); then
+    local ab ba
+    ab=$(link_dropped a_to_b)
+    ba=$(link_dropped b_to_a)
+    EVIDENCE["link_dropped_a_to_b"]=${ab:-0}
+    EVIDENCE["link_dropped_b_to_a"]=${ba:-0}
+    if (( ${ab:-0} < 1 || ${ba:-0} < 1 )); then
+      MISSING_MARKER="link-summary dropped >= 1 per direction"
+      set_failure "OS2VM_E_LINK_NO_LOSS" "remote" "host" "OS2VM_DROP_SESSION_EVERY=$OS2VM_DROP_SESSION_EVERY but dropped a_to_b=${ab:-0} b_to_a=${ba:-0}"
+      return 1
+    fi
+  fi
+  agent_debug_log "H4" "tools/os2vm.sh:remote_markers_done" "remote ladder reached on both nodes" "{\"status\":\"ok\"}"
   return 0
 }
 
@@ -1596,7 +1593,8 @@ phase_perf() {
   local build_start_ms
   local total_ms
   now_ms_value=$(now_ms)
-  build_start_ms=${PHASE_START_MS["build"]:-$now_ms_value}
+  # From the machines' launch: the build's compile time is the host's, not the system's.
+  build_start_ms=${PHASE_START_MS["launch"]:-$now_ms_value}
   total_ms=$(( now_ms_value - build_start_ms ))
 
   EVIDENCE["perf_discovery_ms"]=$discovery_ms
@@ -1669,8 +1667,8 @@ phase_soak() {
         return 1
       fi
 
-      a_mux_fail_hits=$(count_marker "$UART_A" "dsoftbus:mux crossvm fail")
-      b_mux_fail_hits=$(count_marker "$UART_B" "dsoftbus:mux crossvm fail")
+      a_mux_fail_hits=$(count_marker "$UART_A" "SELFTEST: quic data transfer FAIL")
+      b_mux_fail_hits=$(count_marker "$UART_B" "SELFTEST: quic data transfer FAIL")
       a_remote_fail_hits=$(count_marker "$UART_A" "SELFTEST: remote .* FAIL")
       b_remote_fail_hits=$(count_marker "$UART_B" "SELFTEST: remote .* FAIL")
       a_panic_hits=$(count_marker "$UART_A" "panic")
@@ -1717,7 +1715,20 @@ phase_soak() {
 }
 
 phase_end() {
-  echo "[info] All required markers observed."
+  # The chain contract (tools/nx/chains/markers.txt, group os2vm) on BOTH logs: the plain lines
+  # on each node, the `[A]`/`[B]` lines on theirs.
+  local node file
+  for node in A B; do
+    file=$UART_A
+    [[ "$node" == "B" ]] && file=$UART_B
+    if ! bash "$ROOT/scripts/check-chain-markers.sh" --log "$file" --groups os2vm --node "$node" \
+      >"$LOG_DIR/chain-contract-$node.txt" 2>&1; then
+      MISSING_MARKER="$(grep -m1 '^\[MISS\]' "$LOG_DIR/chain-contract-$node.txt" | cut -c8-) (node $node)"
+      set_failure "OS2VM_E_CHAIN_CONTRACT" "end" "$node" "chain-marker contract incomplete on node $node"
+      return 1
+    fi
+  done
+  echo "[info] All required markers observed (chain contract complete on both nodes)."
 }
 
 run_phase() {
@@ -1767,6 +1778,8 @@ cleanup_qemu() {
   terminate_pid "$PID_B" 5
   terminate_named_qemu "$(qemu_name_for_node A)"
   terminate_named_qemu "$(qemu_name_for_node B)"
+  # The relay ends after both machines; its summary was written while the counters moved.
+  terminate_pid "$PID_LINK" 2
   QEMU_EXIT_A=$(collect_qemu_exit "$PID_A")
   QEMU_EXIT_B=$(collect_qemu_exit "$PID_B")
 }
@@ -1934,30 +1947,43 @@ refine_failure_by_packets() {
 }
 
 collect_marker_lines() {
-  MARKER_LINES["A_discovery"]=${MARKER_LINES["A_discovery"]:-$(marker_line "$UART_A" "dsoftbusd: discovery cross-vm up")}
-  MARKER_LINES["B_discovery"]=${MARKER_LINES["B_discovery"]:-$(marker_line "$UART_B" "dsoftbusd: discovery cross-vm up")}
-  MARKER_LINES["A_session"]=${MARKER_LINES["A_session"]:-$(marker_line "$UART_A" "dsoftbusd: cross-vm session ok")}
-  MARKER_LINES["B_session"]=${MARKER_LINES["B_session"]:-$(marker_line "$UART_B" "dsoftbusd: cross-vm session ok")}
-  MARKER_LINES["A_mux_session"]=${MARKER_LINES["A_mux_session"]:-$(marker_line "$UART_A" "dsoftbus:mux crossvm session up")}
-  MARKER_LINES["B_mux_session"]=${MARKER_LINES["B_mux_session"]:-$(marker_line "$UART_B" "dsoftbus:mux crossvm session up")}
-  MARKER_LINES["A_mux_data"]=${MARKER_LINES["A_mux_data"]:-$(marker_line "$UART_A" "dsoftbus:mux crossvm data ok")}
-  MARKER_LINES["B_mux_data"]=${MARKER_LINES["B_mux_data"]:-$(marker_line "$UART_B" "dsoftbus:mux crossvm data ok")}
-  MARKER_LINES["A_mux_pri"]=${MARKER_LINES["A_mux_pri"]:-$(marker_line "$UART_A" "SELFTEST: mux crossvm pri control ok")}
-  MARKER_LINES["B_mux_pri"]=${MARKER_LINES["B_mux_pri"]:-$(marker_line "$UART_B" "SELFTEST: mux crossvm pri control ok")}
-  MARKER_LINES["A_mux_bulk"]=${MARKER_LINES["A_mux_bulk"]:-$(marker_line "$UART_A" "SELFTEST: mux crossvm bulk ok")}
-  MARKER_LINES["B_mux_bulk"]=${MARKER_LINES["B_mux_bulk"]:-$(marker_line "$UART_B" "SELFTEST: mux crossvm bulk ok")}
-  MARKER_LINES["A_mux_backpressure"]=${MARKER_LINES["A_mux_backpressure"]:-$(marker_line "$UART_A" "SELFTEST: mux crossvm backpressure ok")}
-  MARKER_LINES["B_mux_backpressure"]=${MARKER_LINES["B_mux_backpressure"]:-$(marker_line "$UART_B" "SELFTEST: mux crossvm backpressure ok")}
-  MARKER_LINES["A_remote_resolve"]=${MARKER_LINES["A_remote_resolve"]:-$(marker_line "$UART_A" "SELFTEST: remote resolve ok")}
-  MARKER_LINES["A_remote_query"]=${MARKER_LINES["A_remote_query"]:-$(marker_line "$UART_A" "SELFTEST: remote query ok")}
-  MARKER_LINES["A_remote_statefs_flow"]=${MARKER_LINES["A_remote_statefs_flow"]:-$(marker_line "$UART_A" "SELFTEST: remote statefs rw ok")}
-  MARKER_LINES["A_remote_pkgfs_stat"]=${MARKER_LINES["A_remote_pkgfs_stat"]:-$(marker_line "$UART_A" "SELFTEST: remote pkgfs stat ok")}
-  MARKER_LINES["A_remote_pkgfs_open"]=${MARKER_LINES["A_remote_pkgfs_open"]:-$(marker_line "$UART_A" "SELFTEST: remote pkgfs open ok")}
-  MARKER_LINES["A_remote_pkgfs_read"]=${MARKER_LINES["A_remote_pkgfs_read"]:-$(marker_line "$UART_A" "SELFTEST: remote pkgfs read step ok")}
-  MARKER_LINES["A_remote_pkgfs_close"]=${MARKER_LINES["A_remote_pkgfs_close"]:-$(marker_line "$UART_A" "SELFTEST: remote pkgfs close ok")}
-  MARKER_LINES["A_remote_pkgfs_flow"]=${MARKER_LINES["A_remote_pkgfs_flow"]:-$(marker_line "$UART_A" "SELFTEST: remote pkgfs read ok")}
-  MARKER_LINES["B_remote_statefs_served"]=${MARKER_LINES["B_remote_statefs_served"]:-$(marker_line "$UART_B" "dsoftbusd: remote statefs served")}
-  MARKER_LINES["B_remote_served"]=${MARKER_LINES["B_remote_served"]:-$(marker_line "$UART_B" "dsoftbusd: remote packagefs served")}
+  MARKER_LINES["A_discovery"]=${MARKER_LINES["A_discovery"]:-$(marker_line "$UART_A" "$OS2VM_M_DISCOVERY")}
+  MARKER_LINES["B_discovery"]=${MARKER_LINES["B_discovery"]:-$(marker_line "$UART_B" "$OS2VM_M_DISCOVERY")}
+  MARKER_LINES["A_admitted"]=${MARKER_LINES["A_admitted"]:-$(marker_line "$UART_A" "$OS2VM_M_ADMITTED")}
+  MARKER_LINES["B_admitted"]=${MARKER_LINES["B_admitted"]:-$(marker_line "$UART_B" "$OS2VM_M_ADMITTED")}
+  MARKER_LINES["A_session"]=${MARKER_LINES["A_session"]:-$(marker_line "$UART_A" "$OS2VM_M_SESSION")}
+  MARKER_LINES["B_session"]=${MARKER_LINES["B_session"]:-$(marker_line "$UART_B" "$OS2VM_M_SESSION")}
+  MARKER_LINES["A_mux_session"]=${MARKER_LINES["A_mux_session"]:-$(marker_line "$UART_A" "$OS2VM_M_MUX_SESSION")}
+  MARKER_LINES["B_mux_session"]=${MARKER_LINES["B_mux_session"]:-$(marker_line "$UART_B" "$OS2VM_M_MUX_SESSION")}
+  MARKER_LINES["A_mux_data"]=${MARKER_LINES["A_mux_data"]:-$(marker_line "$UART_A" "$OS2VM_M_MUX_DATA")}
+  MARKER_LINES["B_mux_data"]=${MARKER_LINES["B_mux_data"]:-$(marker_line "$UART_B" "$OS2VM_M_MUX_DATA")}
+  local row node key code own marker file
+  for row in "${OS2VM_REMOTE_LADDER[@]}"; do
+    IFS='|' read -r node key code own marker <<< "$row"
+    file=$UART_A
+    [[ "$node" == "B" ]] && file=$UART_B
+    MARKER_LINES["$key"]=${MARKER_LINES["$key"]:-$(marker_line "$file" "$marker")}
+  done
+}
+
+# `"key": line,` per ladder line (the first UART line number, 0 = absent), the last without comma.
+marker_lines_json() {
+  local -a keys=(A_discovery B_discovery A_admitted B_admitted A_session B_session
+    A_mux_session B_mux_session A_mux_data B_mux_data)
+  local row node key rest
+  for row in "${OS2VM_REMOTE_LADDER[@]}"; do
+    IFS='|' read -r node key rest <<< "$row"
+    keys+=("$key")
+  done
+  local i last=$(( ${#keys[@]} - 1 ))
+  for i in "${!keys[@]}"; do
+    key=${keys[$i]}
+    if (( i < last )); then
+      echo "    \"$key\": ${MARKER_LINES["$key"]:-0},"
+    else
+      echo "    \"$key\": ${MARKER_LINES["$key"]:-0}"
+    fi
+  done
 }
 
 write_summary_json() {
@@ -2043,30 +2069,7 @@ write_summary_json() {
     "end": ${PHASE_DURATION_MS["end"]:-0}
   },
   "markerLines": {
-    "A_discovery": ${MARKER_LINES["A_discovery"]:-0},
-    "B_discovery": ${MARKER_LINES["B_discovery"]:-0},
-    "A_session": ${MARKER_LINES["A_session"]:-0},
-    "B_session": ${MARKER_LINES["B_session"]:-0},
-    "A_mux_session": ${MARKER_LINES["A_mux_session"]:-0},
-    "B_mux_session": ${MARKER_LINES["B_mux_session"]:-0},
-    "A_mux_data": ${MARKER_LINES["A_mux_data"]:-0},
-    "B_mux_data": ${MARKER_LINES["B_mux_data"]:-0},
-    "A_mux_pri": ${MARKER_LINES["A_mux_pri"]:-0},
-    "B_mux_pri": ${MARKER_LINES["B_mux_pri"]:-0},
-    "A_mux_bulk": ${MARKER_LINES["A_mux_bulk"]:-0},
-    "B_mux_bulk": ${MARKER_LINES["B_mux_bulk"]:-0},
-    "A_mux_backpressure": ${MARKER_LINES["A_mux_backpressure"]:-0},
-    "B_mux_backpressure": ${MARKER_LINES["B_mux_backpressure"]:-0},
-    "A_remote_resolve": ${MARKER_LINES["A_remote_resolve"]:-0},
-    "A_remote_query": ${MARKER_LINES["A_remote_query"]:-0},
-    "A_remote_statefs_flow": ${MARKER_LINES["A_remote_statefs_flow"]:-0},
-    "A_remote_pkgfs_stat": ${MARKER_LINES["A_remote_pkgfs_stat"]:-0},
-    "A_remote_pkgfs_open": ${MARKER_LINES["A_remote_pkgfs_open"]:-0},
-    "A_remote_pkgfs_read": ${MARKER_LINES["A_remote_pkgfs_read"]:-0},
-    "A_remote_pkgfs_close": ${MARKER_LINES["A_remote_pkgfs_close"]:-0},
-    "A_remote_pkgfs_flow": ${MARKER_LINES["A_remote_pkgfs_flow"]:-0},
-    "B_remote_statefs_served": ${MARKER_LINES["B_remote_statefs_served"]:-0},
-    "B_remote_served": ${MARKER_LINES["B_remote_served"]:-0}
+$(marker_lines_json)
   },
   "qemu": {
     "pidA": "$(json_escape "$PID_A")",
@@ -2156,14 +2159,19 @@ write_release_bundle_json() {
   "result": "$(json_escape "$RESULT")",
   "commands": {
     "distributed": "RUN_OS2VM=1 RUN_TIMEOUT=180s tools/os2vm.sh",
-    "singleVm": "REQUIRE_DSOFTBUS=1 RUN_UNTIL_MARKER=1 RUN_TIMEOUT=190s ./scripts/qemu-test.sh",
+    "singleVm": "just test-os headless",
     "regression": "just test-e2e && just test-os-dhcp"
   },
   "gates": {
     "muxLadder": {
-      "passed": $( [[ "${MARKER_LINES["A_mux_backpressure"]:-0}" -gt 0 && "${MARKER_LINES["B_mux_backpressure"]:-0}" -gt 0 ]] && echo "true" || echo "false" ),
-      "aBackpressureLine": ${MARKER_LINES["A_mux_backpressure"]:-0},
-      "bBackpressureLine": ${MARKER_LINES["B_mux_backpressure"]:-0}
+      "passed": $( [[ "${MARKER_LINES["A_mux_bulk"]:-0}" -gt 0 && "${MARKER_LINES["A_mux_backpressure"]:-0}" -gt 0 ]] && echo "true" || echo "false" ),
+      "aBulkLine": ${MARKER_LINES["A_mux_bulk"]:-0},
+      "aBackpressureLine": ${MARKER_LINES["A_mux_backpressure"]:-0}
+    },
+    "link": {
+      "dropSessionEvery": $OS2VM_DROP_SESSION_EVERY,
+      "droppedAtoB": ${EVIDENCE["link_dropped_a_to_b"]:-0},
+      "droppedBtoA": ${EVIDENCE["link_dropped_b_to_a"]:-0}
     },
     "perf": {
       "enabled": $OS2VM_BUDGET_ENABLE,
@@ -2416,227 +2424,3 @@ fi
 
 FINAL_EXIT_CODE=$(resolve_exit_code)
 exit "$FINAL_EXIT_CODE"
-
-: <<'OS2VM_LEGACY_DISABLED'
-echo "[info] Building OS artifacts once..."
-build_os_once
-#region agent log
-netstackd_elf="$BUILD_TARGET_DIR/$TARGET/release/netstackd"
-netstackd_exists=false
-if [[ -f "$netstackd_elf" ]]; then
-  netstackd_exists=true
-fi
-agent_session_log "A" "tools/os2vm.sh:build_artifacts" "verify os2vm build artifact paths" "{\"buildTargetDir\":\"$BUILD_TARGET_DIR\",\"target\":\"$TARGET\",\"netstackdElf\":\"$netstackd_elf\",\"netstackdExists\":$netstackd_exists}"
-#endregion
-
-# Best-effort cleanup: avoid stale socket backend contention between runs.
-# (If a previous run crashed, QEMU may still hold the listen port.)
-pkill -f "qemu-system-riscv64.*37021" 2>/dev/null || true
-
-echo "[info] Launching Node A..."
-PID_A=$(launch_qemu A "$A_MAC" "$UART_A" "$HOST_A")
-echo "[info] Launching Node B..."
-PID_B=$(launch_qemu B "$B_MAC" "$UART_B" "$HOST_B")
-#region agent log
-agent_debug_log "H2" "tools/os2vm.sh:launch" "qemu nodes launched" "{\"runTimeout\":\"$RUN_TIMEOUT\",\"markerTimeout\":$MARKER_TIMEOUT,\"pidA\":$PID_A,\"pidB\":$PID_B}"
-#endregion
-#region agent log
-agent_session_log "D" "tools/os2vm.sh:launch" "verify socket backend launch parameters" "{\"netdevA\":\"$NETDEV_A\",\"netdevB\":\"$NETDEV_B\",\"pidA\":$PID_A,\"pidB\":$PID_B}"
-#endregion
-#region agent log
-agent_session_log "F" "tools/os2vm.sh:launch" "verify modern virtio-mmio launch setting" "{\"qemuArg\":\"-global virtio-mmio.force-legacy=off\",\"enabled\":true}"
-#endregion
-
-cleanup() {
-  kill "$PID_A" "$PID_B" 2>/dev/null || true
-}
-trap cleanup EXIT
-
-echo "[info] Waiting for cross-VM discovery markers..."
-rc=0
-wait_dual_markers "$UART_A" "dsoftbusd: discovery cross-vm up" "$UART_B" "dsoftbusd: discovery cross-vm up" "SELFTEST: end" || rc=$?
-if [[ $rc -ne 0 ]]; then
-  #region agent log
-  # RFC-0105 §2: the declared static profile (10.42.0.x) or, wrongly for an os2vm node, DHCP.
-  a_fallback_100215=$(grep -c "net: dhcp bound" "$UART_A" || true)
-  b_fallback_100215=$(grep -c "net: dhcp bound" "$UART_B" || true)
-  a_fallback_1042=$(grep -c "net: static address 10.42." "$UART_A" || true)
-  b_fallback_1042=$(grep -c "net: static address 10.42." "$UART_B" || true)
-  a_listen_loopback=$(grep -c "dbg:netstackd: listen mode loopback" "$UART_A" || true)
-  b_listen_loopback=$(grep -c "dbg:netstackd: listen mode loopback" "$UART_B" || true)
-  a_listen_tcp=$(grep -c "dbg:netstackd: listen mode tcp" "$UART_A" || true)
-  b_listen_tcp=$(grep -c "dbg:netstackd: listen mode tcp" "$UART_B" || true)
-  agent_session_log "B" "tools/os2vm.sh:discovery_wait" "check whether qemu-smoke fallback path is active" "{\"nodeA\":{\"fallback100215\":$a_fallback_100215,\"fallback1042\":$a_fallback_1042,\"listenLoopback\":$a_listen_loopback,\"listenTcp\":$a_listen_tcp},\"nodeB\":{\"fallback100215\":$b_fallback_100215,\"fallback1042\":$b_fallback_1042,\"listenLoopback\":$b_listen_loopback,\"listenTcp\":$b_listen_tcp}}"
-  #endregion
-  #region agent log
-  a_cross_vm_up=$(grep -c "dsoftbusd: discovery cross-vm up" "$UART_A" || true)
-  b_cross_vm_up=$(grep -c "dsoftbusd: discovery cross-vm up" "$UART_B" || true)
-  a_loopback_up=$(grep -c "dsoftbusd: discovery up (udp loopback)" "$UART_A" || true)
-  b_loopback_up=$(grep -c "dsoftbusd: discovery up (udp loopback)" "$UART_B" || true)
-  a_local_ip_ok=$(grep -c "dsoftbusd: local ip ok" "$UART_A" || true)
-  b_local_ip_ok=$(grep -c "dsoftbusd: local ip ok" "$UART_B" || true)
-  agent_session_log "C" "tools/os2vm.sh:discovery_wait" "check local-ip branch selection before discovery mode" "{\"nodeA\":{\"crossVmUp\":$a_cross_vm_up,\"loopbackUp\":$a_loopback_up,\"localIpOk\":$a_local_ip_ok},\"nodeB\":{\"crossVmUp\":$b_cross_vm_up,\"loopbackUp\":$b_loopback_up,\"localIpOk\":$b_local_ip_ok}}"
-  #endregion
-  #region agent log
-  a_selftest_end=$(grep -c "SELFTEST: end" "$UART_A" || true)
-  b_selftest_end=$(grep -c "SELFTEST: end" "$UART_B" || true)
-  agent_session_log "E" "tools/os2vm.sh:discovery_wait" "check early selftest termination relative to discovery expectation" "{\"waitReturnCode\":$rc,\"nodeA\":{\"selftestEnd\":$a_selftest_end},\"nodeB\":{\"selftestEnd\":$b_selftest_end}}"
-  #endregion
-  if [[ $rc -eq 2 ]]; then
-    #region agent log
-    agent_debug_log "H3" "tools/os2vm.sh:discovery_wait_A" "node A reached SELFTEST end before discovery marker" "{\"reason\":\"selftest_end_before_discovery\"}"
-    #endregion
-    echo "[error] Node A ended before discovery marker"
-  elif [[ $rc -eq 3 ]]; then
-    #region agent log
-    agent_debug_log "H3" "tools/os2vm.sh:discovery_wait_B" "node B reached SELFTEST end before discovery marker" "{\"reason\":\"selftest_end_before_discovery\"}"
-    #endregion
-    echo "[error] Node B ended before discovery marker"
-  else
-    echo "[error] Missing discovery marker (timeout)"
-  fi
-  exit 1
-fi
-
-echo "[info] Waiting for cross-VM session markers..."
-rc=0
-wait_dual_markers "$UART_A" "dsoftbusd: cross-vm session ok" "$UART_B" "dsoftbusd: cross-vm session ok" || rc=$?
-if [[ $rc -ne 0 ]]; then
-  a_cross=$(grep -c "cross-vm" "$UART_A" || true)
-  a_discovery=$(grep -c "discovery cross-vm up" "$UART_A" || true)
-  a_accept=$(grep -c "cross-vm accept wait" "$UART_A" || true)
-  a_session=$(grep -c "cross-vm session ok" "$UART_A" || true)
-  a_dbg_ip_mismatch=$(grep -c "dbg:dsoftbusd: dial peer ip mismatch" "$UART_A" || true)
-  a_dbg_ip_expected=$(grep -c "dbg:dsoftbusd: dial peer ip expected" "$UART_A" || true)
-  a_dbg_would_block=$(grep -c "dbg:dsoftbusd: dial status would-block" "$UART_A" || true)
-  a_dbg_io=$(grep -c "dbg:dsoftbusd: dial status io" "$UART_A" || true)
-  a_dbg_other=$(grep -c "dbg:dsoftbusd: dial status other" "$UART_A" || true)
-  a_dbg_dial_rpc_timeout=$(grep -c "dbg:dsoftbusd: dial rpc timeout" "$UART_A" || true)
-  a_dbg_connect_slow=$(grep -c "dbg:dsoftbusd: connect rpc slow" "$UART_A" || true)
-  a_dbg_connect_timeout=$(grep -c "dbg:dsoftbusd: connect rpc timeout" "$UART_A" || true)
-  a_dbg_write_rpc_slow=$(grep -c "dbg:dsoftbusd: write rpc slow" "$UART_A" || true)
-  a_dbg_write_rpc_timeout=$(grep -c "dbg:dsoftbusd: write rpc timeout" "$UART_A" || true)
-  a_dbg_read_rpc_slow=$(grep -c "dbg:dsoftbusd: read rpc slow" "$UART_A" || true)
-  a_dbg_read_rpc_timeout=$(grep -c "dbg:dsoftbusd: read rpc timeout" "$UART_A" || true)
-  a_dbg_dial_attempt1_call=$(grep -c "dbg:dsoftbusd: dial attempt1 call" "$UART_A" || true)
-  a_dbg_dial_attempt1_ret_ok=$(grep -c "dbg:dsoftbusd: dial attempt1 ret ok" "$UART_A" || true)
-  a_dbg_dial_attempt1_ret_err=$(grep -c "dbg:dsoftbusd: dial attempt1 ret err" "$UART_A" || true)
-  a_dbg_accept_attempt1_call=$(grep -c "dbg:dsoftbusd: accept attempt1 call" "$UART_A" || true)
-  a_dbg_accept_attempt1_ret_ok=$(grep -c "dbg:dsoftbusd: accept attempt1 ret ok" "$UART_A" || true)
-  a_dbg_accept_attempt1_ret_err=$(grep -c "dbg:dsoftbusd: accept attempt1 ret err" "$UART_A" || true)
-  a_dbg_dial_fallback=$(grep -c "dbg:dsoftbusd: dial fallback no-discovery" "$UART_A" || true)
-  a_dbg_identity_fallback=$(grep -c "dbg:dsoftbusd: identity fallback deterministic" "$UART_A" || true)
-  a_dbg_dial_pending=$(grep -c "dbg:dsoftbusd: dial still pending" "$UART_A" || true)
-  a_dbg_accept_pending=$(grep -c "dbg:dsoftbusd: accept still waiting" "$UART_A" || true)
-  a_dbg_hs_sid_close=$(grep -c "dbg:dsoftbusd: hs sid close" "$UART_A" || true)
-  a_dbg_local_ip_10=$(grep -c "dbg:dsoftbusd: local ip .10" "$UART_A" || true)
-  a_dbg_local_ip_11=$(grep -c "dbg:dsoftbusd: local ip .11" "$UART_A" || true)
-  a_dbg_local_ip_other=$(grep -c "dbg:dsoftbusd: local ip other" "$UART_A" || true)
-  a_dbg_listen_mode_loopback=$(grep -c "dbg:netstackd: listen mode loopback" "$UART_A" || true)
-  a_dbg_listen_mode_tcp=$(grep -c "dbg:netstackd: listen mode tcp" "$UART_A" || true)
-  b_cross=$(grep -c "cross-vm" "$UART_B" || true)
-  b_discovery=$(grep -c "discovery cross-vm up" "$UART_B" || true)
-  b_accept=$(grep -c "cross-vm accept wait" "$UART_B" || true)
-  b_session=$(grep -c "cross-vm session ok" "$UART_B" || true)
-  b_dbg_ip_mismatch=$(grep -c "dbg:dsoftbusd: dial peer ip mismatch" "$UART_B" || true)
-  b_dbg_ip_expected=$(grep -c "dbg:dsoftbusd: dial peer ip expected" "$UART_B" || true)
-  b_dbg_would_block=$(grep -c "dbg:dsoftbusd: dial status would-block" "$UART_B" || true)
-  b_dbg_io=$(grep -c "dbg:dsoftbusd: dial status io" "$UART_B" || true)
-  b_dbg_other=$(grep -c "dbg:dsoftbusd: dial status other" "$UART_B" || true)
-  b_dbg_dial_rpc_timeout=$(grep -c "dbg:dsoftbusd: dial rpc timeout" "$UART_B" || true)
-  b_dbg_connect_slow=$(grep -c "dbg:dsoftbusd: connect rpc slow" "$UART_B" || true)
-  b_dbg_connect_timeout=$(grep -c "dbg:dsoftbusd: connect rpc timeout" "$UART_B" || true)
-  b_dbg_write_rpc_slow=$(grep -c "dbg:dsoftbusd: write rpc slow" "$UART_B" || true)
-  b_dbg_write_rpc_timeout=$(grep -c "dbg:dsoftbusd: write rpc timeout" "$UART_B" || true)
-  b_dbg_read_rpc_slow=$(grep -c "dbg:dsoftbusd: read rpc slow" "$UART_B" || true)
-  b_dbg_read_rpc_timeout=$(grep -c "dbg:dsoftbusd: read rpc timeout" "$UART_B" || true)
-  b_dbg_dial_attempt1_call=$(grep -c "dbg:dsoftbusd: dial attempt1 call" "$UART_B" || true)
-  b_dbg_dial_attempt1_ret_ok=$(grep -c "dbg:dsoftbusd: dial attempt1 ret ok" "$UART_B" || true)
-  b_dbg_dial_attempt1_ret_err=$(grep -c "dbg:dsoftbusd: dial attempt1 ret err" "$UART_B" || true)
-  b_dbg_accept_attempt1_call=$(grep -c "dbg:dsoftbusd: accept attempt1 call" "$UART_B" || true)
-  b_dbg_accept_attempt1_ret_ok=$(grep -c "dbg:dsoftbusd: accept attempt1 ret ok" "$UART_B" || true)
-  b_dbg_accept_attempt1_ret_err=$(grep -c "dbg:dsoftbusd: accept attempt1 ret err" "$UART_B" || true)
-  b_dbg_dial_fallback=$(grep -c "dbg:dsoftbusd: dial fallback no-discovery" "$UART_B" || true)
-  b_dbg_identity_fallback=$(grep -c "dbg:dsoftbusd: identity fallback deterministic" "$UART_B" || true)
-  b_dbg_dial_pending=$(grep -c "dbg:dsoftbusd: dial still pending" "$UART_B" || true)
-  b_dbg_accept_pending=$(grep -c "dbg:dsoftbusd: accept still waiting" "$UART_B" || true)
-  b_dbg_hs_sid_close=$(grep -c "dbg:dsoftbusd: hs sid close" "$UART_B" || true)
-  b_dbg_local_ip_10=$(grep -c "dbg:dsoftbusd: local ip .10" "$UART_B" || true)
-  b_dbg_local_ip_11=$(grep -c "dbg:dsoftbusd: local ip .11" "$UART_B" || true)
-  b_dbg_local_ip_other=$(grep -c "dbg:dsoftbusd: local ip other" "$UART_B" || true)
-  b_dbg_listen_mode_loopback=$(grep -c "dbg:netstackd: listen mode loopback" "$UART_B" || true)
-  b_dbg_listen_mode_tcp=$(grep -c "dbg:netstackd: listen mode tcp" "$UART_B" || true)
-  #region agent log
-  if [[ $rc -eq 2 ]]; then
-    agent_debug_log "H3" "tools/os2vm.sh:session_wait_A" "node A reached SELFTEST end before cross-vm session marker" "{\"nodeA\":{\"crossCount\":$a_cross,\"discoveryCount\":$a_discovery,\"acceptWaitCount\":$a_accept,\"sessionCount\":$a_session,\"dbgLocalIp10\":$a_dbg_local_ip_10,\"dbgLocalIp11\":$a_dbg_local_ip_11,\"dbgLocalIpOther\":$a_dbg_local_ip_other,\"dbgListenModeLoopback\":$a_dbg_listen_mode_loopback,\"dbgListenModeTcp\":$a_dbg_listen_mode_tcp,\"dbgIpExpected\":$a_dbg_ip_expected,\"dbgIpMismatch\":$a_dbg_ip_mismatch,\"dbgDialWouldBlock\":$a_dbg_would_block,\"dbgDialIo\":$a_dbg_io,\"dbgDialOther\":$a_dbg_other,\"dbgDialRpcTimeout\":$a_dbg_dial_rpc_timeout,\"dbgConnectSlow\":$a_dbg_connect_slow,\"dbgConnectTimeout\":$a_dbg_connect_timeout,\"dbgWriteRpcSlow\":$a_dbg_write_rpc_slow,\"dbgWriteRpcTimeout\":$a_dbg_write_rpc_timeout,\"dbgReadRpcSlow\":$a_dbg_read_rpc_slow,\"dbgReadRpcTimeout\":$a_dbg_read_rpc_timeout,\"dbgDialAttempt1Call\":$a_dbg_dial_attempt1_call,\"dbgDialAttempt1RetOk\":$a_dbg_dial_attempt1_ret_ok,\"dbgDialAttempt1RetErr\":$a_dbg_dial_attempt1_ret_err,\"dbgAcceptAttempt1Call\":$a_dbg_accept_attempt1_call,\"dbgAcceptAttempt1RetOk\":$a_dbg_accept_attempt1_ret_ok,\"dbgAcceptAttempt1RetErr\":$a_dbg_accept_attempt1_ret_err,\"dbgDialFallback\":$a_dbg_dial_fallback,\"dbgIdentityFallback\":$a_dbg_identity_fallback,\"dbgDialPending\":$a_dbg_dial_pending,\"dbgAcceptPending\":$a_dbg_accept_pending,\"dbgHsSidClose\":$a_dbg_hs_sid_close},\"nodeB\":{\"crossCount\":$b_cross,\"discoveryCount\":$b_discovery,\"acceptWaitCount\":$b_accept,\"sessionCount\":$b_session,\"dbgLocalIp10\":$b_dbg_local_ip_10,\"dbgLocalIp11\":$b_dbg_local_ip_11,\"dbgLocalIpOther\":$b_dbg_local_ip_other,\"dbgListenModeLoopback\":$b_dbg_listen_mode_loopback,\"dbgListenModeTcp\":$b_dbg_listen_mode_tcp,\"dbgIpExpected\":$b_dbg_ip_expected,\"dbgIpMismatch\":$b_dbg_ip_mismatch,\"dbgDialWouldBlock\":$b_dbg_would_block,\"dbgDialIo\":$b_dbg_io,\"dbgDialOther\":$b_dbg_other,\"dbgDialRpcTimeout\":$b_dbg_dial_rpc_timeout,\"dbgConnectSlow\":$b_dbg_connect_slow,\"dbgConnectTimeout\":$b_dbg_connect_timeout,\"dbgWriteRpcSlow\":$b_dbg_write_rpc_slow,\"dbgWriteRpcTimeout\":$b_dbg_write_rpc_timeout,\"dbgReadRpcSlow\":$b_dbg_read_rpc_slow,\"dbgReadRpcTimeout\":$b_dbg_read_rpc_timeout,\"dbgDialAttempt1Call\":$b_dbg_dial_attempt1_call,\"dbgDialAttempt1RetOk\":$b_dbg_dial_attempt1_ret_ok,\"dbgDialAttempt1RetErr\":$b_dbg_dial_attempt1_ret_err,\"dbgAcceptAttempt1Call\":$b_dbg_accept_attempt1_call,\"dbgAcceptAttempt1RetOk\":$b_dbg_accept_attempt1_ret_ok,\"dbgAcceptAttempt1RetErr\":$b_dbg_accept_attempt1_ret_err,\"dbgDialFallback\":$b_dbg_dial_fallback,\"dbgIdentityFallback\":$b_dbg_identity_fallback,\"dbgDialPending\":$b_dbg_dial_pending,\"dbgAcceptPending\":$b_dbg_accept_pending,\"dbgHsSidClose\":$b_dbg_hs_sid_close},\"reason\":\"selftest_end_before_session\"}"
-  elif [[ $rc -eq 3 ]]; then
-    agent_debug_log "H3" "tools/os2vm.sh:session_wait_B" "node B reached SELFTEST end before cross-vm session marker" "{\"nodeA\":{\"crossCount\":$a_cross,\"discoveryCount\":$a_discovery,\"acceptWaitCount\":$a_accept,\"sessionCount\":$a_session,\"dbgLocalIp10\":$a_dbg_local_ip_10,\"dbgLocalIp11\":$a_dbg_local_ip_11,\"dbgLocalIpOther\":$a_dbg_local_ip_other,\"dbgListenModeLoopback\":$a_dbg_listen_mode_loopback,\"dbgListenModeTcp\":$a_dbg_listen_mode_tcp,\"dbgIpExpected\":$a_dbg_ip_expected,\"dbgIpMismatch\":$a_dbg_ip_mismatch,\"dbgDialWouldBlock\":$a_dbg_would_block,\"dbgDialIo\":$a_dbg_io,\"dbgDialOther\":$a_dbg_other,\"dbgDialRpcTimeout\":$a_dbg_dial_rpc_timeout,\"dbgConnectSlow\":$a_dbg_connect_slow,\"dbgConnectTimeout\":$a_dbg_connect_timeout,\"dbgWriteRpcSlow\":$a_dbg_write_rpc_slow,\"dbgWriteRpcTimeout\":$a_dbg_write_rpc_timeout,\"dbgReadRpcSlow\":$a_dbg_read_rpc_slow,\"dbgReadRpcTimeout\":$a_dbg_read_rpc_timeout,\"dbgDialAttempt1Call\":$a_dbg_dial_attempt1_call,\"dbgDialAttempt1RetOk\":$a_dbg_dial_attempt1_ret_ok,\"dbgDialAttempt1RetErr\":$a_dbg_dial_attempt1_ret_err,\"dbgAcceptAttempt1Call\":$a_dbg_accept_attempt1_call,\"dbgAcceptAttempt1RetOk\":$a_dbg_accept_attempt1_ret_ok,\"dbgAcceptAttempt1RetErr\":$a_dbg_accept_attempt1_ret_err,\"dbgDialFallback\":$a_dbg_dial_fallback,\"dbgIdentityFallback\":$a_dbg_identity_fallback,\"dbgDialPending\":$a_dbg_dial_pending,\"dbgAcceptPending\":$a_dbg_accept_pending,\"dbgHsSidClose\":$a_dbg_hs_sid_close},\"nodeB\":{\"crossCount\":$b_cross,\"discoveryCount\":$b_discovery,\"acceptWaitCount\":$b_accept,\"sessionCount\":$b_session,\"dbgLocalIp10\":$b_dbg_local_ip_10,\"dbgLocalIp11\":$b_dbg_local_ip_11,\"dbgLocalIpOther\":$b_dbg_local_ip_other,\"dbgListenModeLoopback\":$b_dbg_listen_mode_loopback,\"dbgListenModeTcp\":$b_dbg_listen_mode_tcp,\"dbgIpExpected\":$b_dbg_ip_expected,\"dbgIpMismatch\":$b_dbg_ip_mismatch,\"dbgDialWouldBlock\":$b_dbg_would_block,\"dbgDialIo\":$b_dbg_io,\"dbgDialOther\":$b_dbg_other,\"dbgDialRpcTimeout\":$b_dbg_dial_rpc_timeout,\"dbgConnectSlow\":$b_dbg_connect_slow,\"dbgConnectTimeout\":$b_dbg_connect_timeout,\"dbgWriteRpcSlow\":$b_dbg_write_rpc_slow,\"dbgWriteRpcTimeout\":$b_dbg_write_rpc_timeout,\"dbgReadRpcSlow\":$b_dbg_read_rpc_slow,\"dbgReadRpcTimeout\":$b_dbg_read_rpc_timeout,\"dbgDialAttempt1Call\":$b_dbg_dial_attempt1_call,\"dbgDialAttempt1RetOk\":$b_dbg_dial_attempt1_ret_ok,\"dbgDialAttempt1RetErr\":$b_dbg_dial_attempt1_ret_err,\"dbgAcceptAttempt1Call\":$b_dbg_accept_attempt1_call,\"dbgAcceptAttempt1RetOk\":$b_dbg_accept_attempt1_ret_ok,\"dbgAcceptAttempt1RetErr\":$b_dbg_accept_attempt1_ret_err,\"dbgDialFallback\":$b_dbg_dial_fallback,\"dbgIdentityFallback\":$b_dbg_identity_fallback,\"dbgDialPending\":$b_dbg_dial_pending,\"dbgAcceptPending\":$b_dbg_accept_pending,\"dbgHsSidClose\":$b_dbg_hs_sid_close},\"reason\":\"selftest_end_before_session\"}"
-  else
-    agent_debug_log "H1" "tools/os2vm.sh:session_wait_timeout" "cross-vm session marker wait timed out" "{\"nodeA\":{\"crossCount\":$a_cross,\"discoveryCount\":$a_discovery,\"acceptWaitCount\":$a_accept,\"sessionCount\":$a_session,\"dbgLocalIp10\":$a_dbg_local_ip_10,\"dbgLocalIp11\":$a_dbg_local_ip_11,\"dbgLocalIpOther\":$a_dbg_local_ip_other,\"dbgListenModeLoopback\":$a_dbg_listen_mode_loopback,\"dbgListenModeTcp\":$a_dbg_listen_mode_tcp,\"dbgIpExpected\":$a_dbg_ip_expected,\"dbgIpMismatch\":$a_dbg_ip_mismatch,\"dbgDialWouldBlock\":$a_dbg_would_block,\"dbgDialIo\":$a_dbg_io,\"dbgDialOther\":$a_dbg_other,\"dbgDialRpcTimeout\":$a_dbg_dial_rpc_timeout,\"dbgConnectSlow\":$a_dbg_connect_slow,\"dbgConnectTimeout\":$a_dbg_connect_timeout,\"dbgWriteRpcSlow\":$a_dbg_write_rpc_slow,\"dbgWriteRpcTimeout\":$a_dbg_write_rpc_timeout,\"dbgReadRpcSlow\":$a_dbg_read_rpc_slow,\"dbgReadRpcTimeout\":$a_dbg_read_rpc_timeout,\"dbgDialAttempt1Call\":$a_dbg_dial_attempt1_call,\"dbgDialAttempt1RetOk\":$a_dbg_dial_attempt1_ret_ok,\"dbgDialAttempt1RetErr\":$a_dbg_dial_attempt1_ret_err,\"dbgAcceptAttempt1Call\":$a_dbg_accept_attempt1_call,\"dbgAcceptAttempt1RetOk\":$a_dbg_accept_attempt1_ret_ok,\"dbgAcceptAttempt1RetErr\":$a_dbg_accept_attempt1_ret_err,\"dbgDialFallback\":$a_dbg_dial_fallback,\"dbgIdentityFallback\":$a_dbg_identity_fallback,\"dbgDialPending\":$a_dbg_dial_pending,\"dbgAcceptPending\":$a_dbg_accept_pending,\"dbgHsSidClose\":$a_dbg_hs_sid_close},\"nodeB\":{\"crossCount\":$b_cross,\"discoveryCount\":$b_discovery,\"acceptWaitCount\":$b_accept,\"sessionCount\":$b_session,\"dbgLocalIp10\":$b_dbg_local_ip_10,\"dbgLocalIp11\":$b_dbg_local_ip_11,\"dbgLocalIpOther\":$b_dbg_local_ip_other,\"dbgListenModeLoopback\":$b_dbg_listen_mode_loopback,\"dbgListenModeTcp\":$b_dbg_listen_mode_tcp,\"dbgIpExpected\":$b_dbg_ip_expected,\"dbgIpMismatch\":$b_dbg_ip_mismatch,\"dbgDialWouldBlock\":$b_dbg_would_block,\"dbgDialIo\":$b_dbg_io,\"dbgDialOther\":$b_dbg_other,\"dbgDialRpcTimeout\":$b_dbg_dial_rpc_timeout,\"dbgConnectSlow\":$b_dbg_connect_slow,\"dbgConnectTimeout\":$b_dbg_connect_timeout,\"dbgWriteRpcSlow\":$b_dbg_write_rpc_slow,\"dbgWriteRpcTimeout\":$b_dbg_write_rpc_timeout,\"dbgReadRpcSlow\":$b_dbg_read_rpc_slow,\"dbgReadRpcTimeout\":$b_dbg_read_rpc_timeout,\"dbgDialAttempt1Call\":$b_dbg_dial_attempt1_call,\"dbgDialAttempt1RetOk\":$b_dbg_dial_attempt1_ret_ok,\"dbgDialAttempt1RetErr\":$b_dbg_dial_attempt1_ret_err,\"dbgAcceptAttempt1Call\":$b_dbg_accept_attempt1_call,\"dbgAcceptAttempt1RetOk\":$b_dbg_accept_attempt1_ret_ok,\"dbgAcceptAttempt1RetErr\":$b_dbg_accept_attempt1_ret_err,\"dbgDialFallback\":$b_dbg_dial_fallback,\"dbgIdentityFallback\":$b_dbg_identity_fallback,\"dbgDialPending\":$b_dbg_dial_pending,\"dbgAcceptPending\":$b_dbg_accept_pending,\"dbgHsSidClose\":$b_dbg_hs_sid_close},\"reason\":\"timeout\"}"
-  fi
-  #endregion
-  if [[ $rc -eq 2 ]]; then
-    echo "[error] Node A ended before session marker"
-  elif [[ $rc -eq 3 ]]; then
-    echo "[error] Node B ended before session marker"
-  else
-    echo "[error] Missing session marker (timeout)"
-  fi
-  exit 1
-fi
-#region agent log
-agent_debug_log "H4" "tools/os2vm.sh:session_wait_done" "cross-vm session markers reached on both nodes" "{\"status\":\"ok\"}"
-#endregion
-
-echo "[info] Waiting for remote proxy markers on Node A..."
-rc=0
-wait_marker "$UART_A" "SELFTEST: remote resolve ok" "SELFTEST: end" || rc=$?
-if [[ $rc -ne 0 ]]; then
-  #region agent log
-  a_remote_resolve_fail=$(grep -c "SELFTEST: remote resolve FAIL" "$UART_A" || true)
-  a_remote_query_fail=$(grep -c "SELFTEST: remote query FAIL" "$UART_A" || true)
-  a_remote_pkgfs_fail=$(grep -c "SELFTEST: remote pkgfs read FAIL" "$UART_A" || true)
-  a_remote_rpc_fail_resolve=$(grep -c "dbg:dsoftbusd: remote rpc fail resolve" "$UART_A" || true)
-  a_remote_rpc_fail_bundle_list=$(grep -c "dbg:dsoftbusd: remote rpc fail bundle-list" "$UART_A" || true)
-  b_dep_samgrd_ok=$(grep -c "dbg:dsoftbusd: remote proxy dep samgrd ok" "$UART_B" || true)
-  b_dep_samgrd_fail=$(grep -c "dbg:dsoftbusd: remote proxy dep samgrd fail" "$UART_B" || true)
-  b_dep_bundle_ok=$(grep -c "dbg:dsoftbusd: remote proxy dep bundlemgrd ok" "$UART_B" || true)
-  b_dep_bundle_fail=$(grep -c "dbg:dsoftbusd: remote proxy dep bundlemgrd fail" "$UART_B" || true)
-  b_dep_pkgfs_ok=$(grep -c "dbg:dsoftbusd: remote proxy dep packagefsd ok" "$UART_B" || true)
-  b_dep_pkgfs_fail=$(grep -c "dbg:dsoftbusd: remote proxy dep packagefsd fail" "$UART_B" || true)
-  b_remote_proxy_up=$(grep -c "dsoftbusd: remote proxy up" "$UART_B" || true)
-  b_remote_proxy_rx=$(grep -c "dsoftbusd: remote proxy rx" "$UART_B" || true)
-  agent_session_log "G" "tools/os2vm.sh:remote_wait" "remote resolve marker failure diagnostics" "{\"waitReturnCode\":$rc,\"nodeA\":{\"remoteResolveFail\":$a_remote_resolve_fail,\"remoteQueryFail\":$a_remote_query_fail,\"remotePkgfsFail\":$a_remote_pkgfs_fail,\"remoteRpcFailResolve\":$a_remote_rpc_fail_resolve,\"remoteRpcFailBundleList\":$a_remote_rpc_fail_bundle_list},\"nodeB\":{\"depSamgrdOk\":$b_dep_samgrd_ok,\"depSamgrdFail\":$b_dep_samgrd_fail,\"depBundleOk\":$b_dep_bundle_ok,\"depBundleFail\":$b_dep_bundle_fail,\"depPkgfsOk\":$b_dep_pkgfs_ok,\"depPkgfsFail\":$b_dep_pkgfs_fail,\"remoteProxyUp\":$b_remote_proxy_up,\"remoteProxyRx\":$b_remote_proxy_rx}}"
-  #endregion
-  echo "[error] Node A missing remote resolve marker"
-  exit 1
-fi
-wait_marker "$UART_A" "SELFTEST: remote query ok" "SELFTEST: end" || { echo "[error] Node A missing remote query marker"; exit 1; }
-rc=0
-wait_marker "$UART_A" "SELFTEST: remote pkgfs read ok" "SELFTEST: end" || rc=$?
-if [[ $rc -ne 0 ]]; then
-  #region agent log
-  a_pkgfs_fail=$(grep -c "SELFTEST: remote pkgfs read FAIL" "$UART_A" || true)
-  a_rpc_fail_pkgfs_stat_open=$(grep -c "dbg:dsoftbusd: remote rpc fail pkgfs-stat-open" "$UART_A" || true)
-  a_rpc_fail_pkgfs_read=$(grep -c "dbg:dsoftbusd: remote rpc fail pkgfs-read" "$UART_A" || true)
-  a_rpc_fail_pkgfs_close=$(grep -c "dbg:dsoftbusd: remote rpc fail pkgfs-close" "$UART_A" || true)
-  b_dep_pkgfs_ok=$(grep -c "dbg:dsoftbusd: remote proxy dep packagefsd ok" "$UART_B" || true)
-  b_dep_pkgfs_fail=$(grep -c "dbg:dsoftbusd: remote proxy dep packagefsd fail" "$UART_B" || true)
-  b_client_new_ok=$(grep -c "dbg:dsoftbusd: packagefsd client new_for ok" "$UART_B" || true)
-  b_client_new_fail=$(grep -c "dbg:dsoftbusd: packagefsd client new_for fail" "$UART_B" || true)
-  b_client_bounded_fail=$(grep -c "dbg:dsoftbusd: packagefsd client bounded fail" "$UART_B" || true)
-  b_remote_pkgfs_served=$(grep -c "dsoftbusd: remote packagefs served" "$UART_B" || true)
-  agent_session_log "H" "tools/os2vm.sh:remote_wait" "remote pkgfs marker failure diagnostics" "{\"waitReturnCode\":$rc,\"nodeA\":{\"pkgfsFail\":$a_pkgfs_fail,\"rpcFailPkgfsStatOpen\":$a_rpc_fail_pkgfs_stat_open,\"rpcFailPkgfsRead\":$a_rpc_fail_pkgfs_read,\"rpcFailPkgfsClose\":$a_rpc_fail_pkgfs_close},\"nodeB\":{\"depPkgfsOk\":$b_dep_pkgfs_ok,\"depPkgfsFail\":$b_dep_pkgfs_fail,\"clientNewForOk\":$b_client_new_ok,\"clientNewForFail\":$b_client_new_fail,\"clientBoundedFail\":$b_client_bounded_fail,\"remotePkgfsServed\":$b_remote_pkgfs_served}}"
-  #endregion
-  echo "[error] Node A missing remote pkgfs marker"
-  exit 1
-fi
-wait_marker "$UART_B" "dsoftbusd: remote packagefs served" "SELFTEST: end" || { echo "[error] Node B missing remote packagefs served marker"; exit 1; }
-#region agent log
-agent_debug_log "H4" "tools/os2vm.sh:remote_markers_done" "remote proxy markers reached on node A" "{\"status\":\"ok\"}"
-#endregion
-
-echo "[info] All required markers observed. Stopping VMs."
-cleanup
-exit 0
-OS2VM_LEGACY_DISABLED

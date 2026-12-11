@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/virtionetd, source/services/netstackd, source/services/dsoftbusd, source/services/ingressd, source/apps/selftest-client/proof-manifest/profiles/harness.toml, tools/os2vm.sh]
 contracts: [RFC-0006, RFC-0007, RFC-0092, ADR-0025, ADR-0026]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -48,6 +48,6 @@ The network services stand on the network plane (`nexus_service_topology::planes
 |---|---|---|---|
 | single-VM smoke | `just test-os headless` | `headless` | `net: smoltcp iface up …` is the default "interface configured" proof; the address comes from DHCP, or on the 2-VM nodes from the declared MAC-to-address table; there is no fallback by deadline |
 | DHCP | `just ci-os-dhcp` / `just ci-os-dhcp-strict` | `dhcp` / `dhcp-strict` | DHCP lease + dependent L3/L4 proofs; `REQUIRE_QEMU_DHCP_STRICT=1` enforces them; icount off (real host I/O) |
-| QUIC | `just ci-os-quic` | `quic-required` | DSoftBus markers required (`REQUIRE_DSOFTBUS=1`), TCP fallback markers forbidden |
+| 2-VM bus | `just ci-os-os2vm` | `os2vm` | both nodes' bus ladders over the lossy relay; QUIC only, TCP fallback markers forbidden (`quic-required` folded in, TASK-0331 P0) |
 | 2-VM | `just ci-os-os2vm` | `os2vm` (runner `tools/os2vm.sh`) | cross-VM discovery, sessions, remote packagefs + statefs; never depends on slirp DHCP |
 | all | `just ci-network` | — | dhcp + quic + os2vm |

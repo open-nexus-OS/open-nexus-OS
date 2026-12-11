@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -76,7 +76,7 @@ Generated from `policies/base.toml [allow]`.
 | `app.grants.read` | abilitymgr, execd, selftest-client |
 | `boot.reset` | init-lite, nexus-init, selftest-client |
 | `boot.target` | init-lite, nexus-init, selftest-client |
-| `bundle.query` | abilitymgr, windowd |
+| `bundle.query` | abilitymgr, dsoftbusd, windowd |
 | `crash.attach.stack` | execd |
 | `crypto.derive.statefs` | selftest-client |
 | `crypto.sign` | keystored |
@@ -99,7 +99,7 @@ Generated from `policies/base.toml [allow]`.
 | `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, execd, gpud, hidrawd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, timed, updated, vfsd, virtionetd, windowd, xhcid |
 | `net.expose` | selftest-client |
 | `policy.abi_mode` | selftest-client |
-| `policy.delegate` | bootctld, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, socd, statefsd, updated, xhcid |
+| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, socd, statefsd, updated, xhcid |
 | `proc.spawn` | abilitymgr, execd, init-lite, nexus-init, selftest-client |
 | `rng.entropy` | keystored, selftest-client |
 | `session.query` | abilitymgr, windowd |

@@ -150,6 +150,8 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Dsoftbusd, ServiceId::Packagefsd), // remote packagefs RO path (TASK-0016)
     (ServiceId::Dsoftbusd, ServiceId::Statefsd), // remote statefs proxy (TASK-0017)
     (ServiceId::Dsoftbusd, ServiceId::Logd),    // structured logs
+    (ServiceId::Dsoftbusd, ServiceId::Policyd), // remote principals, OP_REMOTE_EVAL (ADR-0107)
+    (ServiceId::Dsoftbusd, ServiceId::Metricsd), // obs/metrics snapshot + server spans (RFC-0128)
     (ServiceId::Metricsd, ServiceId::Statefsd), // retention writer
     (ServiceId::Metricsd, ServiceId::Logd),     // snapshot/span export
     (ServiceId::Ingressd, ServiceId::Policyd),

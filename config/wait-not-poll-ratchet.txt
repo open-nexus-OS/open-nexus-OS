@@ -14,7 +14,6 @@ yield 2 source/apps/selftest-client/src/os_lite/phases/exec.rs
 yield 4 source/apps/selftest-client/src/os_lite/phases/logd.rs
 yield 2 source/apps/selftest-client/src/os_lite/phases/ota.rs
 yield 1 source/apps/selftest-client/src/os_lite/phases/policy.rs
-yield 4 source/apps/selftest-client/src/os_lite/phases/remote.rs
 yield 2 source/apps/selftest-client/src/os_lite/probes/fault_scale.rs
 yield 1 source/apps/selftest-client/src/os_lite/probes/heap_threads.rs
 yield 2 source/apps/selftest-client/src/os_lite/probes/otafallback.rs

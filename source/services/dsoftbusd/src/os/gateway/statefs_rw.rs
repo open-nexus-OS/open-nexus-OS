@@ -1,7 +1,8 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Remote statefs read-write v1 protocol guards (TASK-0017).
+//! CONTEXT: Remote statefs read-write v1 protocol guards (TASK-0017) and, OS only, the
+//! `statefs` bus stream handler (`serve`, RFC-0128 §7: one frame per stream, forwarded as v2).
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
@@ -279,4 +280,127 @@ fn contains_prefix_escape(path: &str) -> bool {
         return true;
     }
     false
+}
+
+// ---------------------------------------------------------------------------
+// The `statefs` bus stream (`remote.statefs.shared`, RFC-0128 §7): one statefs v1 frame per
+// stream, guarded above (`/state/shared/` only), forwarded to statefsd as v2 with dsoftbusd's
+// own nonce on its declared leg; the answer keeps the opener's nonce. OS only (the host tests
+// include this file).
+// ---------------------------------------------------------------------------
+#[cfg(nexus_env = "os")]
+pub(crate) mod serve {
+    use super::{
+        audit_label_for_status, encode_reject_response, encode_status_response,
+        is_mutating_request, op_from_frame, parse_request, reject_label_for_request,
+        RS_MAX_RESPONSE_LEN,
+    };
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use statefs::protocol as sfp;
+
+    static NONCE: AtomicU64 = AtomicU64::new(1);
+
+    /// Serves one frame: `(answer, audit line)`; the caller records the audit line in logd.
+    pub(crate) fn serve(req: &[u8]) -> (Vec<u8>, Option<&'static str>) {
+        let op = op_from_frame(req).unwrap_or(sfp::OP_SYNC);
+        let parsed = match parse_request(req, true) {
+            Ok(v) => v,
+            Err(reason) => {
+                return (encode_reject_response(op, reason), reject_label_for_request(op, reason))
+            }
+        };
+        let op = parsed.op();
+        let opener_nonce = parsed.nonce();
+        let own_nonce = NONCE.fetch_add(1, Ordering::Relaxed);
+        let Ok(frame) = with_nonce(&parsed.request, own_nonce) else {
+            return (io_answer(op, opener_nonce), audit_label_for_status(op, sfp::STATUS_IO_ERROR));
+        };
+        // ONE exchange on the CAP_MOVE reply inbox: statefsd's frame carrying OUR op and nonce,
+        // or its death — no clock.
+        let mut buf = alloc::vec![0u8; 4096];
+        let leg = nexus_service_topology::slots::dsoftbusd::STATEFSD.send;
+        let reply = nexus_service_topology::slots::dsoftbusd::REPLY;
+        let answer = nexus_ipc::exchange::call_matching(leg, reply, &frame, &mut buf, |rsp| {
+            is_answer_to(op, own_nonce, rsp).then(|| rsp.to_vec())
+        });
+        let Ok(rsp) = answer else {
+            return (io_answer(op, opener_nonce), audit_label_for_status(op, sfp::STATUS_IO_ERROR));
+        };
+        let status = rsp.get(4).copied().unwrap_or(sfp::STATUS_IO_ERROR);
+        let out = match (op, status) {
+            (sfp::OP_GET, sfp::STATUS_OK) => match sfp::decode_get_response(&rsp) {
+                Ok(v) => sfp::encode_get_response_with_nonce(sfp::STATUS_OK, &v, opener_nonce),
+                Err(_) => io_answer(op, opener_nonce),
+            },
+            (sfp::OP_GET, s) => sfp::encode_get_response_with_nonce(s, &[], opener_nonce),
+            (sfp::OP_LIST, sfp::STATUS_OK) => match sfp::decode_list_response(&rsp) {
+                Ok(keys) => sfp::encode_list_response_with_nonce(
+                    sfp::STATUS_OK,
+                    &keys,
+                    RS_MAX_RESPONSE_LEN,
+                    opener_nonce,
+                ),
+                Err(_) => io_answer(op, opener_nonce),
+            },
+            (sfp::OP_LIST, s) => {
+                sfp::encode_list_response_with_nonce(s, &[], RS_MAX_RESPONSE_LEN, opener_nonce)
+            }
+            _ => encode_status_response(op, status, opener_nonce),
+        };
+        let audit = if is_mutating_request(&parsed.request) || status != sfp::STATUS_OK {
+            audit_label_for_status(op, status)
+        } else {
+            None
+        };
+        (out, audit)
+    }
+
+    fn io_answer(op: u8, nonce: Option<u64>) -> Vec<u8> {
+        match op {
+            sfp::OP_GET => sfp::encode_get_response_with_nonce(sfp::STATUS_IO_ERROR, &[], nonce),
+            sfp::OP_LIST => sfp::encode_list_response_with_nonce(
+                sfp::STATUS_IO_ERROR,
+                &[],
+                RS_MAX_RESPONSE_LEN,
+                nonce,
+            ),
+            _ => encode_status_response(op, sfp::STATUS_IO_ERROR, nonce),
+        }
+    }
+
+    /// The opener's request as a v2 frame carrying dsoftbusd's nonce.
+    fn with_nonce(req: &sfp::Request<'_>, nonce: u64) -> Result<Vec<u8>, ()> {
+        let mut frame = match req {
+            sfp::Request::Put { key, value } => {
+                sfp::encode_put_request(key, value).map_err(|_| ())?
+            }
+            sfp::Request::Get { key } => {
+                sfp::encode_key_only_request(sfp::OP_GET, key).map_err(|_| ())?
+            }
+            sfp::Request::Delete { key } => {
+                sfp::encode_key_only_request(sfp::OP_DEL, key).map_err(|_| ())?
+            }
+            sfp::Request::List { prefix, limit } => {
+                sfp::encode_list_request(prefix, *limit).map_err(|_| ())?
+            }
+            sfp::Request::Sync => sfp::encode_sync_request(),
+            sfp::Request::Reopen => sfp::encode_reopen_request(),
+        };
+        if frame.len() < 4 || frame[0] != sfp::MAGIC0 || frame[1] != sfp::MAGIC1 {
+            return Err(());
+        }
+        frame[2] = sfp::VERSION_V2;
+        frame.splice(4..4, nonce.to_le_bytes());
+        Ok(frame)
+    }
+
+    fn is_answer_to(op: u8, nonce: u64, frame: &[u8]) -> bool {
+        frame.len() >= 13
+            && frame[0] == sfp::MAGIC0
+            && frame[1] == sfp::MAGIC1
+            && frame[2] == sfp::VERSION_V2
+            && frame[3] == op | 0x80
+            && frame[5..13] == nonce.to_le_bytes()
+    }
 }

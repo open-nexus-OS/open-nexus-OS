@@ -4,23 +4,22 @@
 //! CONTEXT: Phase 10 of 12 — net: ONE socket contract v2 session (RFC-0105 §2,
 //! `nexus_net::client`) for every net probe — the interface's address (`IF_INFO`/`ADDR`, os2vm
 //! classification), the egress and ingress seams, the gateway, a loopback listen, the bulk
-//! bench, ICMP echo and a DNS round trip (single-VM only; 2-VM mode defers most network proofs
-//! to `phases::remote`) — then the DSoftBus OS transport probe (TASK-0003; still on the bus's
-//! own path until TASK-0370 P1).
+//! bench, ICMP echo and a DNS round trip (single-VM only; 2-VM mode defers the bus proofs to
+//! `phases::remote`). The bus has no single-VM probe: a session needs a peer (RFC-0128).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: QEMU marker ladder (just test-os) — net / DSoftBus slice;
-//!   `REQUIRE_DSOFTBUS=1` gates the QUIC subset, `REQUIRE_QEMU_DHCP=1` the ping/DNS proofs.
+//! TEST_COVERAGE: QEMU marker ladder (just test-os) — net slice; `REQUIRE_QEMU_DHCP=1` gates
+//!   the ping/DNS proofs.
 //!
-//! `ctx.local_ip` and `ctx.os2vm` are written here and read by the remote phase to gate the
-//! cross-VM proxy proof.
+//! `ctx.local_ip` and `ctx.os2vm` are written here and read by the remote phase, which takes
+//! its os2vm role (node A / node B) from the address.
 //!
 //! ADR: docs/adr/0027-selftest-client-two-axis-architecture.md
 
 use crate::markers::emit_line;
 use crate::os_lite::context::PhaseCtx;
-use crate::os_lite::{dsoftbus, net};
+use crate::os_lite::net;
 
 pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     let mut session = net::Net::open();
@@ -82,18 +81,6 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     }
     if let Some(n) = session {
         n.finish();
-    }
-
-    // TASK-0003: DSoftBus OS transport bring-up. Under os2vm mode, we rely on real cross-VM
-    // discovery+sessions instead (TASK-0005), so skip this local-only probe.
-    if !ctx.os2vm {
-        if dsoftbus::quic_os::dsoftbus_os_transport_probe().is_ok() {
-            emit_line(crate::markers::M_SELFTEST_DSOFTBUS_OS_CONNECT_OK);
-            emit_line(crate::markers::M_SELFTEST_DSOFTBUS_PING_OK);
-        } else {
-            emit_line(crate::markers::M_SELFTEST_DSOFTBUS_OS_CONNECT_FAIL);
-            emit_line(crate::markers::M_SELFTEST_DSOFTBUS_PING_FAIL);
-        }
     }
 
     Ok(())

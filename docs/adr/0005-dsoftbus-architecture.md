@@ -126,3 +126,9 @@ All `CAP_MOVE` operations explicitly close the reply capability on all exit path
 - `source/libs/nexus-discovery-packet/` (no_std discovery packet)
 - `source/libs/nexus-peer-lru/` (no_std peer LRU)
 - `tools/os2vm.sh` (2-VM harness)
+
+## Amendment 2026-12-10 — the OS has one transport (RFC-0128)
+
+In the OS the bus has exactly one session transport: QUIC-v2 over UDP (RFC-0128 §3–§4); the TCP
+session path and the single-VM self-talk path are deleted. The `auto|tcp|quic` selection remains a
+host-only concern of the `dsoftbus` host backends (their retirement is milestone step N5's).

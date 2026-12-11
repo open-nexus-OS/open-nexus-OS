@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [userspace/policy/src/schema.rs, source/libs/nexus-abi/src/abi_filter, source/services/policyd/src/abi_eval.rs, source/services/policyd/src/abi_learn.rs, source/services/statefsd/src/abi_seam_os.rs, source/services/netstackd/src/os/authz.rs]
 contracts: [RFC-0091]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

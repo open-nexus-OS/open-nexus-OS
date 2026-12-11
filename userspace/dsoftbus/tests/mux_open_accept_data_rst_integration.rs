@@ -51,8 +51,8 @@ fn exchange(a: &mut MuxHostEndpoint, b: &mut MuxHostEndpoint) {
 
 #[test]
 fn open_accept_and_control_bulk_multiplexing() {
-    let mut client = MuxHostEndpoint::new_authenticated(0);
-    let mut server = MuxHostEndpoint::new_authenticated(0);
+    let mut client = MuxHostEndpoint::new_authenticated();
+    let mut server = MuxHostEndpoint::new_authenticated();
 
     let control_id = stream_id(1);
     let bulk_id = stream_id(2);
@@ -71,20 +71,34 @@ fn open_accept_and_control_bulk_multiplexing() {
     assert!(accepted_names.iter().any(|n| n == "control"));
     assert!(accepted_names.iter().any(|n| n == "bulk"));
 
-    let control_send = client.send_data(control_id, priority(0), 32).expect("send control");
+    let control_bytes: Vec<u8> = (0..32u8).collect();
+    let bulk_bytes: Vec<u8> = (0..8 * 1024).map(|i| (i % 251) as u8).collect();
+    let control_send =
+        client.send_data(control_id, priority(0), &control_bytes).expect("send control");
     assert!(matches!(control_send, SendBudgetOutcome::Sent { .. }));
-    let bulk_send = client.send_data(bulk_id, priority(3), 8 * 1024).expect("send bulk");
+    let bulk_send = client.send_data(bulk_id, priority(3), &bulk_bytes).expect("send bulk");
     assert!(matches!(bulk_send, SendBudgetOutcome::Sent { .. }));
     exchange(&mut client, &mut server);
 
     assert_eq!(server.buffered_bytes(control_id), Some(32));
     assert_eq!(server.buffered_bytes(bulk_id), Some(8 * 1024));
+
+    // DATA carries the bytes; reading them returns the credit to the sender.
+    let pool_before = client.session_credit().as_u32();
+    let mut out = vec![0u8; 16 * 1024];
+    let n = server.read(bulk_id, &mut out).expect("read bulk");
+    assert_eq!(&out[..n], bulk_bytes.as_slice());
+    let n = server.read(control_id, &mut out).expect("read control");
+    assert_eq!(&out[..n], control_bytes.as_slice());
+    assert_eq!(server.buffered_bytes(bulk_id), Some(0));
+    exchange(&mut client, &mut server);
+    assert_eq!(client.session_credit().as_u32(), pool_before + 32 + 8 * 1024);
 }
 
 #[test]
 fn close_then_rst_propagates_fail_closed() {
-    let mut client = MuxHostEndpoint::new_authenticated(0);
-    let mut server = MuxHostEndpoint::new_authenticated(0);
+    let mut client = MuxHostEndpoint::new_authenticated();
+    let mut server = MuxHostEndpoint::new_authenticated();
     let sid = stream_id(7);
 
     client.open_stream(sid, priority(1), stream_name("rpc"), WindowCredit::new(64)).expect("open");
@@ -98,22 +112,25 @@ fn close_then_rst_propagates_fail_closed() {
     exchange(&mut client, &mut server);
     assert_eq!(server.stream_state(sid), Some(StreamState::Reset));
 
-    let err = server.send_data(sid, priority(1), 8).expect_err("reset stream must reject send");
+    let err =
+        server.send_data(sid, priority(1), &[0u8; 8]).expect_err("reset stream must reject send");
     assert_eq!(err.label(), REJECT_INVALID_STREAM_STATE_TRANSITION);
 }
 
 #[test]
 fn ingest_duplicate_stream_name_rejects() {
-    let mut server = MuxHostEndpoint::new_authenticated(0);
+    let mut server = MuxHostEndpoint::new_authenticated();
     let first = MuxWireEvent::Open {
         stream_id: stream_id(30),
         priority: priority(0),
         name: stream_name("dup"),
+        context: None,
     };
     let second = MuxWireEvent::Open {
         stream_id: stream_id(31),
         priority: priority(0),
         name: stream_name("dup"),
+        context: None,
     };
 
     let _ = server.ingest(first).expect("first open ingest");
@@ -123,7 +140,7 @@ fn ingest_duplicate_stream_name_rejects() {
 
 #[test]
 fn unauthenticated_endpoint_rejects_open_and_ingest() {
-    let mut endpoint = MuxHostEndpoint::new_unauthenticated(0);
+    let mut endpoint = MuxHostEndpoint::new_unauthenticated();
     let err = endpoint
         .open_stream(stream_id(40), priority(1), stream_name("rpc"), WindowCredit::new(64))
         .expect_err("open must reject when endpoint is unauthenticated");
@@ -134,6 +151,7 @@ fn unauthenticated_endpoint_rejects_open_and_ingest() {
             stream_id: stream_id(41),
             priority: priority(1),
             name: stream_name("rpc2"),
+            context: None,
         })
         .expect_err("ingest must reject when endpoint is unauthenticated");
     assert_eq!(ingest_err.label(), REJECT_UNAUTHENTICATED_SESSION);
@@ -141,7 +159,7 @@ fn unauthenticated_endpoint_rejects_open_and_ingest() {
 
 #[test]
 fn close_after_reset_rejects_on_integration_path() {
-    let mut endpoint = MuxHostEndpoint::new_authenticated(0);
+    let mut endpoint = MuxHostEndpoint::new_authenticated();
     let sid = stream_id(50);
     endpoint
         .open_stream(sid, priority(1), stream_name("rpc-close-reset"), WindowCredit::new(64))

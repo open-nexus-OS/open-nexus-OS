@@ -12,6 +12,8 @@
 //! - `sender_service_id` is the sole identity source for policy/bounds decisions
 //! - All reject classes emit deterministic markers once
 //! - Export to logd happens via nexus-log sink-logd (bounded, best-effort)
+//! - `OP_SNAPSHOT` (RFC-0128 D2.22) is read-only and answered only to the declared readers
+//!   (dsoftbusd, selftest-client); every other sender gets `STATUS_DENIED`
 
 extern crate alloc;
 
@@ -24,6 +26,10 @@ use nexus_abi::nsec;
 use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::service_loop::{self, Responder, ServiceLoop};
 use nexus_ipc::KernelServer;
+use nexus_metrics::snapshot::{
+    decode_snapshot_request, encode_snapshot_response, OP_SNAPSHOT,
+    STATUS_DENIED as SNAPSHOT_STATUS_DENIED,
+};
 use nexus_metrics::{
     decode_request, encode_status_response, DecodeError, Request, OP_COUNTER_INC, OP_GAUGE_SET,
     OP_HIST_OBSERVE, OP_PING, OP_SPAN_END, OP_SPAN_START, STATUS_INVALID_ARGS, STATUS_NOT_FOUND,
@@ -113,6 +119,12 @@ fn on_request(
     request: &service_loop::Request<'_>,
     responder: &mut Responder<'_>,
 ) {
+    // RFC-0128 D2.22: the one read op, answered before the mutating ops' budget applies.
+    if request.frame.get(3) == Some(&OP_SNAPSHOT) {
+        let rsp = snapshot_answer(&state.registry, request.sender_service_id, request.frame);
+        let _ = responder.reply(&rsp);
+        return;
+    }
     let now = match nsec() {
         Ok(v) => v,
         Err(_) => {
@@ -276,6 +288,27 @@ fn handle_frame(
         }
         Request::Ping { nonce } => (encode_status_response(OP_PING, nonce, STATUS_OK), None),
     }
+}
+
+/// `OP_SNAPSHOT`: a bounded read-only page for a declared reader (the bus's obs deputy and the
+/// selftest); every other sender is refused before the registry is read.
+fn snapshot_answer(registry: &Registry, sender_service_id: u64, frame: &[u8]) -> Vec<u8> {
+    let refuse = |nonce, status| {
+        encode_snapshot_response(nonce, status, 0, &[]).unwrap_or_else(|_| Vec::new())
+    };
+    let req = match decode_snapshot_request(frame) {
+        Ok(req) => req,
+        Err(DecodeError::OverLimit) => return refuse(0, STATUS_OVER_LIMIT),
+        Err(_) => return refuse(0, STATUS_INVALID_ARGS),
+    };
+    let reader = sender_service_id == nexus_abi::service_id_from_name(b"dsoftbusd")
+        || sender_service_id == nexus_abi::service_id_from_name(b"selftest-client");
+    if !reader {
+        return refuse(req.nonce, SNAPSHOT_STATUS_DENIED);
+    }
+    let (next, page) = registry.snapshot_page(req.cursor, req.max);
+    encode_snapshot_response(req.nonce, STATUS_OK, next, &page)
+        .unwrap_or_else(|_| refuse(req.nonce, STATUS_OVER_LIMIT))
 }
 
 fn req_op_nonce(req: Request<'_>) -> (u8, u32) {

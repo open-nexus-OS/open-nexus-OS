@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [userspace, source/services, source/kernel/neuron/src/lib.rs, tests, scripts/qemu-test.sh, tools/os2vm.sh]
 contracts: [RFC-0014, ADR-0025]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -31,7 +31,7 @@ verified: 2026-12-10
 | Host goldens | deterministic pixels/layout of UI and DSL apps | the GPU path | `cargo test -p <suite>` |
 | Static chain contract | the marker chain a service contract emits | the real boot | `cargo test -p nx` |
 | QEMU lane | the booted system, end to end | real hardware timing | `just test-os <profile>` |
-| QEMU 2-VM | discovery, sessions and remote proxy across two VMs | single-VM paths | `just ci-os-os2vm` |
+| QEMU 2-VM | discovery, sessions and remote proxy across two VMs | the one-VM lanes | `just ci-os-os2vm` |
 | Board | the real SoC and peripherals | — | `just board-test <profile>` |
 
 ## Userspace libraries (`userspace/`)
@@ -107,8 +107,7 @@ Example: group `input-route` — `inputd: chain I5 delivered to windowd` →
 
 ## QEMU 2-VM (`tools/os2vm.sh`)
 
-Two QEMU nodes on one virtual network: discovery, Noise session, mux, remote proxy, perf budgets
-and soak, with typed failure codes. Example: `just ci-os-os2vm` (runs `tools/os2vm.sh`, then the
+Two QEMU nodes running the one OS image, joined by the host relay `nx lab link`: discovery, QUIC session, mux, remote proxy, obs and the intruder refusals, perf budgets and soak, with typed failure codes; the relay drops every Nth session frame (`OS2VM_DROP_SESSION_EVERY`) and the bus must survive it. Example: `just ci-os-os2vm` (runs `tools/os2vm.sh`, then the
 `os2vm` chain group on node A's log). Operations: [network-distributed-debugging.md](network-distributed-debugging.md).
 
 ## Board (`scripts/board-test.sh`)

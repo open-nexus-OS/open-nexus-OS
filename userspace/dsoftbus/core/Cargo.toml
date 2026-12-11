@@ -8,3 +8,11 @@ authors = ["Open Nexus OS Contributors"]
 [lib]
 name = "dsoftbus_core"
 path = "src/lib.rs"
+
+[dependencies]
+nexus-noise-xk = { path = "../../../source/libs/nexus-noise-xk" }
+# RFC-0128 §2: the device id is the BLAKE2s-256 fingerprint of the static key (same crate/generation
+# nexus-noise-xk already pulls in).
+blake2 = { version = "0.11", default-features = false }
+# NXSB announce codec (no_std, no dependencies).
+nexus-discovery-packet = { path = "../../../source/libs/nexus-discovery-packet" }

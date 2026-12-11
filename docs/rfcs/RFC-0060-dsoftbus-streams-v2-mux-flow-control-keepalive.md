@@ -289,3 +289,14 @@ Progress note (2026-04-11):
 - host phase-1 proofs remain requirement-based and green.
 - phase-2 OS mux-marker closure is now proven with `REQUIRE_DSOFTBUS=1` ladder and marker checks in `scripts/qemu-test.sh`.
 - 2-VM distributed mux ladder is now proven via `tools/os2vm.sh` (`phase: mux`, both nodes).
+
+## Amendment 2026-12-10 — DATA carries bytes, a context on OPEN, no keepalive (RFC-0128)
+
+- **DATA carries the payload bytes** over the session's one ordered QUIC-v2 stream; credit accounting
+  is unchanged.
+- **OPEN may carry a trace context**: a 22 B TLV `{ver 1, flags, root_node:u32, trace:u64,
+  parent_span:u64}` (RFC-0128 §6); an unknown version is ignored, a bad length resets the stream
+  (`mux.reject.bad_context`).
+- **The keepalive is deleted**: liveness belongs to the transport (QUIC-v2 idle timeout 30 s, a
+  session reopens on demand). The "missing keepalive response → teardown" rule above is superseded.
+- Contract: `docs/rfcs/RFC-0128-the-device-bus-has-one-session-path-quic-v2-over-udp-discovery-that-refuses-before-it-trusts.md`.

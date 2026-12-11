@@ -11,7 +11,7 @@
 //! v1 keys (`statefs_put_allow_prefix`, `net_bind_min_port`) transcode to
 //! v2 rules with `epoch = 0`; mixing v1 keys with v2 sections is an error.
 //! Prefixes are bounded literals — any pattern syntax is rejected
-//! (`test_reject_regex_dos`).
+//! (`test_reject_regex_dos`). ADR-0107's `[remote."<id>"]` rows compile in `schema_remote.rs`.
 //! OWNERS: @runtime @security
 //! STATUS: Experimental
 //! API_STABILITY: Internal
@@ -27,6 +27,11 @@ use serde::{Deserialize, Serialize};
 mod net;
 pub use net::parse_cidr;
 use net::{parse_connect_ports, parse_ports};
+// ADR-0107 remote principals: the core-only decision and its grammar (both by `#[path]`, as above).
+#[path = "schema_remote.rs"]
+pub mod remote;
+#[path = "remote_rights.rs"]
+pub mod remote_rights;
 
 /// Rules per subject (mirrors `nexus_abi::abi_filter::MAX_RULES`).
 pub const MAX_RULES: usize = 24;
@@ -272,6 +277,25 @@ pub enum SchemaError {
         port: u16,
         proto: &'static str,
     },
+    // ADR-0107 `[remote."<id>"]` grammar (`schema_remote.rs`).
+    /// The id is not 32 lowercase hex characters.
+    RemoteBadId(String),
+    /// A right outside the closed remote vocabulary (a local capability is one).
+    RemoteRight {
+        id: String,
+        right: String,
+    },
+    RemoteDuplicateRight {
+        id: String,
+        right: String,
+    },
+    RemoteNoRights {
+        id: String,
+    },
+    TooManyRemotes {
+        count: usize,
+        max: usize,
+    },
 }
 
 impl fmt::Display for SchemaError {
@@ -339,6 +363,21 @@ impl fmt::Display for SchemaError {
             }
             Self::ExposeDuplicate { port, proto } => {
                 write!(f, "duplicate exposure of {proto}/{port}: a port has exactly one owner")
+            }
+            Self::RemoteBadId(id) => {
+                write!(f, "remote principal id {id:?} is not 32 lowercase hex characters")
+            }
+            Self::RemoteRight { id, right } => write!(
+                f,
+                "remote principal {id}: {right:?} is not in the closed remote vocabulary ({})",
+                remote_rights::REMOTE_RIGHTS.join(", ")
+            ),
+            Self::RemoteDuplicateRight { id, right } => {
+                write!(f, "remote principal {id}: right {right:?} listed twice")
+            }
+            Self::RemoteNoRights { id } => write!(f, "remote principal {id} grants no right"),
+            Self::TooManyRemotes { count, max } => {
+                write!(f, "too many remote principals: {count} > {max}")
             }
         }
     }

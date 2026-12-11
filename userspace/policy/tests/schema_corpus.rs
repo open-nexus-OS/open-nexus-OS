@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use nexus_policy::expose::{
     check_exposes_unique, compile_exposes, Expose, Proto, RawExpose, TlsSlot,
 };
+use nexus_policy::schema::remote::{check_remotes_bounded, compile_remote, RawRemote};
 use nexus_policy::schema::{
     check_quotas_disjoint, compile, compile_for, compile_quota, Action, AddressClass, PortRange,
     Profile, Quota, RawAbiProfile, RawQuota, Rule, SchemaError,
@@ -31,6 +32,8 @@ struct Fixture {
     quota: BTreeMap<String, RawQuota>,
     #[serde(default)]
     expose: BTreeMap<String, Vec<RawExpose>>,
+    #[serde(default)]
+    remote: BTreeMap<String, RawRemote>,
 }
 
 fn corpus_dir() -> PathBuf {
@@ -76,6 +79,11 @@ fn variant_name(err: &SchemaError) -> &'static str {
         SchemaError::ExposeTooMany { .. } => "ExposeTooMany",
         SchemaError::ExposeTooManyTotal { .. } => "ExposeTooManyTotal",
         SchemaError::ExposeDuplicate { .. } => "ExposeDuplicate",
+        SchemaError::RemoteBadId(_) => "RemoteBadId",
+        SchemaError::RemoteRight { .. } => "RemoteRight",
+        SchemaError::RemoteDuplicateRight { .. } => "RemoteDuplicateRight",
+        SchemaError::RemoteNoRights { .. } => "RemoteNoRights",
+        SchemaError::TooManyRemotes { .. } => "TooManyRemotes",
     }
 }
 
@@ -102,6 +110,10 @@ fn run(path: &Path) -> Result<BTreeMap<String, Profile>, String> {
     }
     check_exposes_unique(exposes.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
         .map_err(|e| variant_name(&e).to_string())?;
+    for (id, raw) in &fixture.remote {
+        compile_remote(id, raw).map_err(|e| variant_name(&e).to_string())?;
+    }
+    check_remotes_bounded(fixture.remote.len()).map_err(|e| variant_name(&e).to_string())?;
     Ok(out)
 }
 

@@ -83,3 +83,13 @@ Task: TASK-0370 P1 / TASK-0375 P3. Contract: RFC-0092 §2, RFC-0091 §1/§7, RFC
   QEMU (slirp NAT, no host forwarding) the exposure is nil. **Guard:** before the first board
   network lane (N1) ships, dsoftbusd's keys come from keystored or its `any` rule narrows to
   loopback.
+
+## Amendment 2026-12-10 — remote principals and the bring-up pins (ADR-0107)
+
+- dsoftbusd holds `policy.delegate`: it is the one seam that asks policyd for a remote principal's
+  evaluation (`docs/adr/0107-a-remote-device-is-a-principal-of-the-policy-authority-the-bus-is-its-only-seam.md`).
+- The 2-VM lane's two test identities are pinned in `policies/base.toml` with
+  `cidr = "10.42.0.0/24"`. **Exposure note:** these are test identities in the shipped policy; once
+  the board gets a network (milestone step N2) they are reachable on any link that uses that range.
+  The cidr limits the exposure, it does not remove it — they move to a test-only overlay or are
+  replaced by keystored identities before N2.

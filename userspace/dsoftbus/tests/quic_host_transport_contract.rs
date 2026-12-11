@@ -16,9 +16,9 @@ use std::thread;
 use std::time::Duration;
 
 use dsoftbus::{
-    build_server_config, probe_and_echo_once, select_transport_with_host_quic, HostQuicProbeError,
-    HostQuicProbeRequest, MuxHostEndpoint, MuxWireEvent, PriorityClass, StreamId, StreamName,
-    TransportKind, TransportMode, TransportSelectionError, WindowCredit,
+    build_server_config, probe_and_echo_once, select_transport_with_host_quic, wire,
+    HostQuicProbeError, HostQuicProbeRequest, MuxHostEndpoint, MuxWireEvent, PriorityClass,
+    StreamId, StreamName, TransportKind, TransportMode, TransportSelectionError, WindowCredit,
     DSOFTBUS_QUIC_DEFAULT_ALPN, MARKER_QUIC_OS_DISABLED_FALLBACK_TCP,
     MARKER_SELFTEST_QUIC_FALLBACK_OK, MARKER_TRANSPORT_SELECTED_QUIC,
     MARKER_TRANSPORT_SELECTED_TCP,
@@ -205,11 +205,12 @@ fn test_quic_carries_mux_contract_smoke_payload() {
     let priority = PriorityClass::new(2).expect("priority");
     let stream_name = StreamName::new("samgr.rpc").expect("stream name");
 
-    let mut sender_mux = MuxHostEndpoint::new_authenticated(0);
+    let mut sender_mux = MuxHostEndpoint::new_authenticated();
     sender_mux
         .open_stream(stream_id, priority, stream_name.clone(), WindowCredit::new(8 * 1024))
         .expect("open stream");
-    let send_outcome = sender_mux.send_data(stream_id, priority, 128).expect("send data event");
+    let send_outcome =
+        sender_mux.send_data(stream_id, priority, &[0x5a; 128]).expect("send data event");
     assert!(
         matches!(send_outcome, dsoftbus::SendBudgetOutcome::Sent { .. }),
         "mux data event must be accepted"
@@ -234,7 +235,7 @@ fn test_quic_carries_mux_contract_smoke_payload() {
     let echoed_events =
         decode_mux_wire_events(probe.echoed_payload()).expect("decode echoed mux wire events");
 
-    let mut receiver_mux = MuxHostEndpoint::new_authenticated(0);
+    let mut receiver_mux = MuxHostEndpoint::new_authenticated();
     for event in echoed_events {
         let _ = receiver_mux.ingest(event).expect("ingest mux wire event");
     }
@@ -305,136 +306,25 @@ fn reserve_then_release_udp_addr() -> SocketAddr {
     addr
 }
 
+/// The mux frames, encoded with the canonical codec (`dsoftbus::mux_v2::wire`).
 fn encode_mux_wire_events(events: &[MuxWireEvent]) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&(events.len() as u32).to_le_bytes());
     for event in events {
-        match event {
-            MuxWireEvent::Open { stream_id, priority, name } => {
-                out.push(1);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-                let name_bytes = name.as_str().as_bytes();
-                out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-                out.extend_from_slice(name_bytes);
-            }
-            MuxWireEvent::OpenAck { stream_id, priority } => {
-                out.push(2);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-            }
-            MuxWireEvent::Data { stream_id, priority, payload_len } => {
-                out.push(3);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-                out.extend_from_slice(&(*payload_len as u32).to_le_bytes());
-            }
-            MuxWireEvent::WindowUpdate { stream_id, priority, delta } => {
-                out.push(4);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-                out.extend_from_slice(&delta.to_le_bytes());
-            }
-            MuxWireEvent::Rst { stream_id, priority } => {
-                out.push(5);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-            }
-            MuxWireEvent::Close { stream_id, priority } => {
-                out.push(6);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-            }
-            MuxWireEvent::Ping { stream_id, priority } => {
-                out.push(7);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-            }
-            MuxWireEvent::Pong { stream_id, priority } => {
-                out.push(8);
-                out.extend_from_slice(&stream_id.get().to_le_bytes());
-                out.push(priority.get());
-            }
-        }
+        wire::encode_frame(event, &mut out).expect("encode mux frame");
     }
     out
 }
 
-fn decode_mux_wire_events(bytes: &[u8]) -> Result<Vec<MuxWireEvent>, String> {
-    let mut offset = 0usize;
-    let event_count = read_u32_le(bytes, &mut offset)? as usize;
-    let mut events = Vec::with_capacity(event_count);
-
-    for _ in 0..event_count {
-        let tag = read_u8(bytes, &mut offset)?;
-        let stream_id_raw = read_u32_le(bytes, &mut offset)?;
-        let priority_raw = read_u8(bytes, &mut offset)?;
-        let stream_id =
-            StreamId::new(stream_id_raw).ok_or_else(|| "invalid stream id".to_string())?;
-        let priority =
-            PriorityClass::new(priority_raw).ok_or_else(|| "invalid priority".to_string())?;
-        let event = match tag {
-            1 => {
-                let name_len = read_u16_le(bytes, &mut offset)? as usize;
-                let name = read_bytes(bytes, &mut offset, name_len)?;
-                let name_str =
-                    std::str::from_utf8(name).map_err(|err| format!("invalid utf8 name: {err}"))?;
-                let stream_name = StreamName::new(name_str)
-                    .map_err(|err| format!("invalid stream name: {err}"))?;
-                MuxWireEvent::Open { stream_id, priority, name: stream_name }
+fn decode_mux_wire_events(mut bytes: &[u8]) -> Result<Vec<MuxWireEvent>, String> {
+    let mut events = Vec::new();
+    while !bytes.is_empty() {
+        match wire::decode_frame(bytes).map_err(|err| format!("mux frame: {err}"))? {
+            wire::Decoded::Frame { event, consumed } => {
+                events.push(event);
+                bytes = &bytes[consumed..];
             }
-            2 => MuxWireEvent::OpenAck { stream_id, priority },
-            3 => {
-                let payload_len = read_u32_le(bytes, &mut offset)? as usize;
-                MuxWireEvent::Data { stream_id, priority, payload_len }
-            }
-            4 => {
-                let delta = read_i64_le(bytes, &mut offset)?;
-                MuxWireEvent::WindowUpdate { stream_id, priority, delta }
-            }
-            5 => MuxWireEvent::Rst { stream_id, priority },
-            6 => MuxWireEvent::Close { stream_id, priority },
-            7 => MuxWireEvent::Ping { stream_id, priority },
-            8 => MuxWireEvent::Pong { stream_id, priority },
-            _ => return Err(format!("unknown mux event tag: {tag}")),
-        };
-        events.push(event);
-    }
-
-    if offset != bytes.len() {
-        return Err("trailing bytes in mux payload".to_string());
+            other => return Err(format!("mux frame not whole or refused: {other:?}")),
+        }
     }
     Ok(events)
-}
-
-fn read_u8(bytes: &[u8], offset: &mut usize) -> Result<u8, String> {
-    let value = *bytes.get(*offset).ok_or_else(|| "unexpected eof while reading u8".to_string())?;
-    *offset += 1;
-    Ok(value)
-}
-
-fn read_u16_le(bytes: &[u8], offset: &mut usize) -> Result<u16, String> {
-    let chunk = read_bytes(bytes, offset, 2)?;
-    Ok(u16::from_le_bytes([chunk[0], chunk[1]]))
-}
-
-fn read_u32_le(bytes: &[u8], offset: &mut usize) -> Result<u32, String> {
-    let chunk = read_bytes(bytes, offset, 4)?;
-    Ok(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-}
-
-fn read_i64_le(bytes: &[u8], offset: &mut usize) -> Result<i64, String> {
-    let chunk = read_bytes(bytes, offset, 8)?;
-    Ok(i64::from_le_bytes([
-        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-    ]))
-}
-
-fn read_bytes<'a>(bytes: &'a [u8], offset: &mut usize, len: usize) -> Result<&'a [u8], String> {
-    let end =
-        offset.checked_add(len).ok_or_else(|| "offset overflow while reading bytes".to_string())?;
-    let chunk =
-        bytes.get(*offset..end).ok_or_else(|| "unexpected eof while reading bytes".to_string())?;
-    *offset = end;
-    Ok(chunk)
 }

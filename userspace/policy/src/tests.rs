@@ -24,6 +24,7 @@ fn check_allows_and_denies() {
             abi_profile: BTreeMap::new(),
             quota: BTreeMap::new(),
             expose: BTreeMap::new(),
+            remote: BTreeMap::new(),
         },
     )
     .unwrap();
@@ -142,6 +143,7 @@ fn evaluator_returns_bounded_explain_trace_and_stable_reason() {
             abi_profile: BTreeMap::new(),
             quota: BTreeMap::new(),
             expose: BTreeMap::new(),
+            remote: BTreeMap::new(),
         },
     )
     .unwrap();
@@ -206,6 +208,7 @@ fn evaluator_covers_abi_egress_and_signing_domain_shapes() {
             abi_profile: BTreeMap::new(),
             quota: BTreeMap::new(),
             expose: BTreeMap::new(),
+            remote: BTreeMap::new(),
         },
     )
     .unwrap();
@@ -286,6 +289,7 @@ fn adapter_parity_signing_capability_matches_legacy_check() {
             abi_profile: BTreeMap::new(),
             quota: BTreeMap::new(),
             expose: BTreeMap::new(),
+            remote: BTreeMap::new(),
         },
     )
     .unwrap();
@@ -315,6 +319,7 @@ fn adapter_parity_exec_capability_matches_legacy_check() {
             abi_profile: BTreeMap::new(),
             quota: BTreeMap::new(),
             expose: BTreeMap::new(),
+            remote: BTreeMap::new(),
         },
     )
     .unwrap();

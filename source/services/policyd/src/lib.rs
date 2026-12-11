@@ -55,6 +55,14 @@ mod learn_gen;
 pub mod learn_record;
 #[cfg(any(test, feature = "os-lite"))]
 pub mod lite_protocol;
+/// ADR-0107 `OP_REMOTE_EVAL`: answered only for the bus seam (dsoftbusd holding `policy.delegate`).
+#[cfg(any(test, feature = "os-lite"))]
+pub mod remote_eval;
+/// ADR-0107 remote-principal decision — the SAME file the host `policy` crate compiles
+/// (`userspace/policy/src/remote_rights.rs`), included by path so the OS and host decide alike.
+#[cfg(any(test, feature = "os-lite"))]
+#[path = "../../../../userspace/policy/src/remote_rights.rs"]
+pub mod remote_rights;
 /// Host-only test helpers: the shared schema + generator (by path) for the
 /// learn → generate → parse → evaluate roundtrip proof.
 #[cfg(test)]

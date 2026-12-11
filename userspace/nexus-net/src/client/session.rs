@@ -33,9 +33,9 @@ use crate::layout::{tcp_object_bytes, udp_object, Event, SESSION_BYTES};
 use crate::records::PushError;
 use crate::window::take_kick;
 use crate::wire::{
-    self, decode_sock_reply, status, AcceptReply, BindBody, ConnectBody, IfInfo, ListenBody,
-    OpenAnswer, PingBody, WireAddr, CONNECT_BODY_LEN, HEADER_LEN, LOG2_DEFAULT, OPEN_ANSWER_LEN,
-    REPLY_HEADER_LEN,
+    self, decode_sock_reply, status, AcceptReply, BindBody, ConnectBody, IfInfo, JoinBody,
+    ListenBody, OpenAnswer, PingBody, WireAddr, CONNECT_BODY_LEN, HEADER_LEN, LOG2_DEFAULT,
+    OPEN_ANSWER_LEN, REPLY_HEADER_LEN,
 };
 
 /// A TCP socket of a session on the OS.
@@ -318,6 +318,13 @@ impl Session {
             let _ = self.close(handle);
             CallError::Protocol
         })
+    }
+
+    /// `UDP_JOIN`: multicast membership of `group` (224.0.0.0/4) for a fixed-port UDP socket of
+    /// this session; it ends with the socket's close. `DENY` for a client socket or a group the
+    /// profile does not admit at the socket's port, `NO_BUFS` when the stack's table is full.
+    pub fn udp_join(&mut self, sock: u32, group: [u8; 4]) -> Result<(), CallError> {
+        self.plain(wire::OP_UDP_JOIN, &JoinBody { sock, group }.encode())
     }
 
     /// `SHUTDOWN`: FIN after what is committed.

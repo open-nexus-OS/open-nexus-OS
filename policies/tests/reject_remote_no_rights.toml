@@ -1,0 +1,4 @@
+# expect: RemoteNoRights
+# ADR-0107: a row that grants nothing is an authoring mistake (absence already denies).
+[remote."00112233445566778899aabbccddeeff"]
+allow = []

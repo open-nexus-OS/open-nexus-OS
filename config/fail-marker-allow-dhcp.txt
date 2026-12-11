@@ -1,0 +1,14 @@
+# FAIL markers the `dhcp` lane tolerates on top of config/fail-marker-allow.txt
+# (scripts/qemu-test.sh reads config/fail-marker-allow-<profile>.txt for the active profile).
+# One marker prefix per line; '#' starts a comment. Every entry is a TIMING verdict, never a
+# result proof, and names why the lane's clock cannot judge it and where the verdict is read.
+#
+# Why this list exists (TASK-0331 P0, 2026-12-10, when `ci-network` joined `test-all`): the dhcp
+# profile runs WITHOUT icount (`QEMU_NO_ICOUNT=1`, harness.toml) because slirp's DNS forwarder
+# answers in real host milliseconds and an icount guest's deadline expires first (measured
+# 2026-08-07). The guest's clock is then the host's wall clock on one TCG thread, so the
+# kernel's timing budgets measure the host's scheduling, not the kernel. They stay a hard gate
+# where the clock is the kernel's: smp1 (icount, `ci-os-smp1`), and at real harts on the board
+# (scripts/board-test.sh). This lane's proof is the network: lease, ICMP, DNS, TCP/UDP.
+KSELFTEST: ipc call budget FAIL
+KSELFTEST: lock budgets FAIL

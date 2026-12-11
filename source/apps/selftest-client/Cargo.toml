@@ -41,7 +41,8 @@ os-lite = [
     "updates/os-lite",
     "dep:ed25519-dalek",
     "dep:sha2",
-    "dep:nexus-noise-xk",
+    "dep:dsoftbus-core",
+    "dep:nexus-discovery-packet",
     "dep:statefs",
     "dep:crash",
     "dep:nexus-vmo",
@@ -82,7 +83,11 @@ exec-payloads = { path = "../../../userspace/exec-payloads", optional = true }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"], optional = true }
 # .nxra break-glass proof (RFC-0088, TASK-0053): mints proof tokens in-guest.
 sha2 = { version = "0.11", default-features = false, optional = true }
-nexus-noise-xk = { path = "../../libs/nexus-noise-xk", optional = true }
+# RFC-0128 (TASK-0331 P0 S9): the os2vm phase reads dsoftbusd's local API — the obs page and
+# trace context codecs, the device-id fingerprint and the session header (node B's intruder) —
+# and builds the intruder's NXSB announces.
+dsoftbus-core = { path = "../../../userspace/dsoftbus/core", optional = true }
+nexus-discovery-packet = { path = "../../libs/nexus-discovery-packet", optional = true }
 statefs = { path = "../../../userspace/statefs", default-features = false, optional = true }
 crash = { path = "../../../userspace/crash", default-features = false, optional = true }
 windowd = { path = "../../../source/services/windowd", optional = true }

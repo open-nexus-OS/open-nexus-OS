@@ -5,7 +5,7 @@ role: guide
 subsystem: devx
 sources: [scripts/qemu-test.sh, source/apps/selftest-client/proof-manifest, tests, ".github/workflows/ci.yml"]
 contracts: [RFC-0013, RFC-0014, RFC-0038, ADR-0025, ADR-0063]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -63,7 +63,7 @@ Each `ci-os-*` recipe wraps one profile with its timeout. Profiles live in
 | `just ci-os-lowmem`, `ci-os-many-windows`, `ci-os-many-apps` | `lowmem`, `many-windows`, `many-apps` | declared scenarios: real memory pressure, twelve windows and a compositor restart, forty launches |
 | `just ci-os-sdhci` | `sdhci` | system image on eMMC behind SDHCI, no virtio disk |
 | `just ci-os-reset`, `ci-os-ota*` | `reset`, `ota-*` | reboot, A/B flip, bundles, tamper/downgrade/fallback |
-| `just ci-os-dhcp`, `ci-os-dhcp-strict`, `ci-os-quic` | `dhcp*`, `quic-required` | network proofs (`just ci-network` aggregates them) |
+| `just ci-os-dhcp`, `ci-os-dhcp-strict`, `ci-os-os2vm` | `dhcp*`, `os2vm` | network proofs (`ci-network`, in `test-all`) |
 | `just input-flood` | `visible` | ~900 pointer moves/s for 45 s; asserts no `alloc-fail` |
 
 Triage helpers: `RUN_PHASE=<phase> just test-os` stops after a phase

@@ -1,88 +1,143 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Metrics/logd helper functions for dsoftbusd OS path.
+//! CONTEXT: dsoftbusd's lines and its legs to metricsd and logd, all on DECLARED slots
+//! (TASK-0324 P4; RFC-0128 D2.21/D2.22): counters, server-side spans (`OP_SPAN_START/END`), the
+//! `OP_SNAPSHOT` read for the obs/metrics deputy, logd APPEND (probe, trace record, audit) and
+//! logd QUERY v2 for the obs/logs deputy. Each is ONE nonce-matched exchange on the CAP_MOVE
+//! reply inbox: the service's answer or its death ends it, no clock.
+//! SECURITY: lines carry ids, counts, times and labels — never keys or payload bytes.
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: Covered transitively by dsoftbusd QEMU proofs.
-//!
-//! ADR: docs/adr/0005-dsoftbus-architecture.md
+//! TEST_COVERAGE: QEMU (`dsoftbusd: bus stats`, `SELFTEST: obs metrics read ok`, the logd probe)
+//! ADR: docs/rfcs/RFC-0128-the-device-bus-has-one-session-path-quic-v2-over-udp-discovery-that-refuses-before-it-trusts.md
 
-pub(crate) fn metrics_counter_inc_best_effort(name: &str) {
-    static LOGGED_COUNTER_NEW_FAIL: core::sync::atomic::AtomicBool =
-        core::sync::atomic::AtomicBool::new(false);
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-    let Ok(metrics) = nexus_metrics::client::MetricsClient::new() else {
-        if !LOGGED_COUNTER_NEW_FAIL.swap(true, core::sync::atomic::Ordering::Relaxed) {
-            // #region agent log
-            let _ = nexus_abi::debug_println("dbg:h6: metrics counter client new fail");
-            // #endregion
-        }
-        return;
-    };
-    let _ = metrics.counter_inc(name, b"svc=dsoftbusd\n", 1);
+use nexus_metrics::snapshot::{
+    decode_snapshot_response, encode_snapshot_request, SnapshotPage, OP_SNAPSHOT,
+};
+use nexus_metrics::{
+    decode_status_response, encode_counter_inc, encode_span_end, encode_span_start, BoundedFields,
+    MetricName, SpanId, SpanName, TraceId, OP_COUNTER_INC, OP_SPAN_END, OP_SPAN_START,
+};
+use nexus_service_topology::slots::dsoftbusd as topo;
+
+static METRICS_NONCE: AtomicU32 = AtomicU32::new(1);
+static LOGD_NONCE: AtomicU64 = AtomicU64::new(1);
+
+const LABELS: &[u8] = b"svc=dsoftbusd\n";
+
+/// A line that always reaches the UART (refusals, failures, the bus stats).
+pub(crate) fn line(text: &str) {
+    let _ = nexus_abi::debug_println(text);
 }
 
-pub(crate) fn metrics_hist_observe_best_effort(name: &str, value: u64) {
-    static LOGGED_HIST_NEW_FAIL: core::sync::atomic::AtomicBool =
-        core::sync::atomic::AtomicBool::new(false);
-
-    let Ok(metrics) = nexus_metrics::client::MetricsClient::new() else {
-        if !LOGGED_HIST_NEW_FAIL.swap(true, core::sync::atomic::Ordering::Relaxed) {
-            // #region agent log
-            let _ = nexus_abi::debug_println("dbg:h6: metrics hist client new fail");
-            // #endregion
-        }
-        return;
-    };
-    let _ = metrics.hist_observe(name, b"svc=dsoftbusd\n", value);
+/// A routine line (folds in an interactive boot, raw in a proof boot).
+pub(crate) fn trace(text: &str) {
+    let _ = nexus_abi::trace_line(text);
 }
 
-pub(crate) fn append_probe_to_logd(scope: &[u8], msg: &[u8]) -> bool {
-    const MAGIC0: u8 = b'L';
-    const MAGIC1: u8 = b'O';
-    const VERSION: u8 = 2;
-    const OP_APPEND: u8 = 1;
+fn metrics_call(op: u8, nonce: u32, frame: &[u8]) -> Option<u8> {
+    let mut buf = [0u8; 64];
+    nexus_ipc::exchange::call_matching(topo::METRICSD.send, topo::REPLY, frame, &mut buf, |rsp| {
+        decode_status_response(rsp, op, nonce).ok()
+    })
+    .ok()
+}
+
+/// `name += 1` (best effort: a refused counter changes nothing the bus decides).
+pub(crate) fn counter(name: &str) {
+    let nonce = METRICS_NONCE.fetch_add(1, Ordering::Relaxed);
+    let (Ok(n), Ok(l)) = (MetricName::new(name.as_bytes()), BoundedFields::labels(LABELS)) else {
+        return;
+    };
+    if let Ok(frame) = encode_counter_inc(nonce, n, l, 1) {
+        let _ = metrics_call(OP_COUNTER_INC, nonce, &frame);
+    }
+}
+
+/// A server-side span's start (D2.21); `false` = metricsd refused it (the span is skipped).
+pub(crate) fn span_start(span: u64, trace: u64, parent: u64, now_ns: u64, attrs: &[u8]) -> bool {
+    let nonce = METRICS_NONCE.fetch_add(1, Ordering::Relaxed);
+    let (Ok(name), Ok(attrs)) = (SpanName::new(b"dsoftbusd.serve"), BoundedFields::attrs(attrs))
+    else {
+        return false;
+    };
+    let Ok(frame) =
+        encode_span_start(nonce, SpanId(span), TraceId(trace), SpanId(parent), now_ns, name, attrs)
+    else {
+        return false;
+    };
+    metrics_call(OP_SPAN_START, nonce, &frame) == Some(nexus_metrics::STATUS_OK)
+}
+
+/// The span's end; metricsd exports it to logd.
+pub(crate) fn span_end(span: u64, now_ns: u64, status: u8) {
+    let nonce = METRICS_NONCE.fetch_add(1, Ordering::Relaxed);
+    let Ok(attrs) = BoundedFields::attrs(b"") else { return };
+    if let Ok(frame) = encode_span_end(nonce, SpanId(span), now_ns, status, attrs) {
+        let _ = metrics_call(OP_SPAN_END, nonce, &frame);
+    }
+}
+
+/// One `OP_SNAPSHOT` page (the obs/metrics deputy); `None` = metricsd did not answer.
+pub(crate) fn metrics_snapshot(cursor: u32, max: u8) -> Option<SnapshotPage> {
+    let nonce = METRICS_NONCE.fetch_add(1, Ordering::Relaxed);
+    let frame = encode_snapshot_request(nonce, cursor, max).ok()?;
+    let mut buf = alloc::vec![0u8; nexus_metrics::snapshot::SNAPSHOT_PAGE_MAX];
+    nexus_ipc::exchange::call_matching(topo::METRICSD.send, topo::REPLY, &frame, &mut buf, |rsp| {
+        (rsp.get(3) == Some(&(OP_SNAPSHOT | 0x80)))
+            .then(|| decode_snapshot_response(rsp, nonce).ok())
+            .flatten()
+    })
+    .ok()
+}
+
+/// logd APPEND v2 on the declared leg; `true` = logd stored it.
+pub(crate) fn logd_append(scope: &[u8], msg: &[u8]) -> bool {
     const LEVEL_INFO: u8 = 2;
-    const STATUS_OK: u8 = 0;
-    static NONCE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
-
+    use nexus_ipc::logd_wire::{MAGIC0, MAGIC1, OP_APPEND, STATUS_OK, VERSION_V2};
     if scope.is_empty() || scope.len() > 64 || msg.is_empty() || msg.len() > 256 {
         return false;
     }
-    // The declared legs (TASK-0324 P7-d): logd's request endpoint and our reply inbox; the
-    // append is ONE waited exchange — logd's ack (nonce-matched) or logd's death ends it.
-    let logd = nexus_service_topology::slots::dsoftbusd::LOGD;
-    let reply = nexus_service_topology::slots::dsoftbusd::REPLY;
-    let nonce = NONCE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    let mut frame = alloc::vec::Vec::with_capacity(12 + 1 + 1 + 2 + 2 + scope.len() + msg.len());
-    frame.extend_from_slice(&[MAGIC0, MAGIC1, VERSION, OP_APPEND]);
+    let nonce = LOGD_NONCE.fetch_add(1, Ordering::Relaxed);
+    let mut frame = Vec::with_capacity(18 + scope.len() + msg.len());
+    frame.extend_from_slice(&[MAGIC0, MAGIC1, VERSION_V2, OP_APPEND]);
     frame.extend_from_slice(&nonce.to_le_bytes());
     frame.push(LEVEL_INFO);
     frame.push(scope.len() as u8);
     frame.extend_from_slice(&(msg.len() as u16).to_le_bytes());
-    frame.extend_from_slice(&0u16.to_le_bytes()); // fields_len
+    frame.extend_from_slice(&0u16.to_le_bytes());
     frame.extend_from_slice(scope);
     frame.extend_from_slice(msg);
     let mut buf = [0u8; 64];
-    let accept = |rsp: &[u8]| -> Option<bool> {
-        if rsp.len() < 13 || rsp[0] != MAGIC0 || rsp[1] != MAGIC1 || rsp[2] != VERSION {
+    nexus_ipc::exchange::call_matching(topo::LOGD.send, topo::REPLY, &frame, &mut buf, |rsp| {
+        if rsp.get(3) != Some(&(OP_APPEND | 0x80)) {
             return None;
         }
-        if rsp[3] != (OP_APPEND | 0x80) {
-            return None;
-        }
-        let (status, got_nonce) =
-            nexus_ipc::logd_wire::parse_append_response_v2_prefix(rsp).ok()?;
-        (got_nonce == nonce).then_some(status == STATUS_OK)
-    };
-    nexus_ipc::exchange::call_matching(
-        logd.send,
-        nexus_service_topology::SlotPair::new(reply.send, reply.recv),
-        &frame,
-        &mut buf,
-        accept,
-    )
+        let (status, got) = nexus_ipc::logd_wire::parse_append_response_v2_prefix(rsp).ok()?;
+        (got == nonce).then_some(status == STATUS_OK)
+    })
     .unwrap_or(false)
+}
+
+/// logd QUERY v2 (RAM journal) from `since_nsec`, at most `max` records: the answer frame
+/// (≤ 512 B, logd's bounded page) or `None`.
+pub(crate) fn logd_query(since_nsec: u64, max: u16) -> Option<Vec<u8>> {
+    use nexus_ipc::logd_wire::{MAGIC0, MAGIC1, OP_QUERY, VERSION_V2};
+    let nonce = LOGD_NONCE.fetch_add(1, Ordering::Relaxed);
+    let mut frame = Vec::with_capacity(22);
+    frame.extend_from_slice(&[MAGIC0, MAGIC1, VERSION_V2, OP_QUERY]);
+    frame.extend_from_slice(&nonce.to_le_bytes());
+    frame.extend_from_slice(&since_nsec.to_le_bytes());
+    frame.extend_from_slice(&max.to_le_bytes());
+    let mut buf = [0u8; 600];
+    nexus_ipc::exchange::call_matching(topo::LOGD.send, topo::REPLY, &frame, &mut buf, |rsp| {
+        let got = nexus_ipc::logd_wire::extract_nonce_v2(rsp)?;
+        (got == nonce && rsp.get(3) == Some(&(OP_QUERY | 0x80))).then(|| rsp.to_vec())
+    })
+    .ok()
 }

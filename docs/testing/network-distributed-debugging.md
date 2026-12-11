@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tools/os2vm.sh, scripts/qemu-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/pcap_summary.py]
 contracts: [RFC-0007, RFC-0010, ADR-0025]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -25,11 +25,10 @@ verified: 2026-12-10
 |---|---|---|
 | Host unit | wire formats, Noise/session state machines, mux bounds, `test_reject_*` | `just test-dsoftbus-host`, `just test-dsoftbus-mux`, `just test-dsoftbus-quic`, `cargo test -p nexus-net-os` |
 | Host E2E | discovery → auth → remote proxy over `FakeNet` | `cargo test -p remote_e2e` |
-| QEMU 1-VM | smoltcp interface, DHCP, DSoftBus session in one VM | `just ci-os-dhcp`, `just ci-os-dhcp-strict`, `just ci-os-quic` |
-| QEMU 2-VM | cross-VM discovery (UDP), session (TCP), mux, remote packagefs/statefs, perf budgets, soak | `just ci-os-os2vm` |
+| QEMU 1-VM | smoltcp interface, DHCP; dsoftbusd's discovery socket (no session without a peer) | `just ci-os-dhcp`, `just ci-os-dhcp-strict` |
+| QEMU 2-VM | discovery and admission (UDP group), the QUIC session over a lossy link, mux, remote packagefs/statefs, diag transfer, acl, trace, obs, perf budgets, soak | `just ci-os-os2vm` |
 
-`just ci-network` runs `ci-os-dhcp`, `ci-os-quic` and `ci-os-os2vm`. It is not part of
-`just test-all` or CI.
+`just ci-network` runs `ci-os-dhcp` and `ci-os-os2vm`. It is not part of `just test-all` or CI.
 
 ## Single-VM gates (`scripts/qemu-test.sh`)
 
@@ -39,28 +38,51 @@ Every lane requires `net: smoltcp iface up`. Profiles add:
 |---|---|---|
 | `dhcp` | `REQUIRE_QEMU_DHCP=1` | a DHCP lease (no fallback by deadline, RFC-0105 §2) |
 | `dhcp-strict` | + `REQUIRE_QEMU_DHCP_STRICT=1` | DHCP bound, ping and DNS proof; DNS fail markers rejected |
-| `quic-required` | `REQUIRE_DSOFTBUS=1` | `dsoftbusd: transport selected quic`, `dsoftbusd: auth ok`, `SELFTEST: quic session ok`; `dsoftbusd: transport selected tcp` is forbidden |
-| `os2vm` | `REQUIRE_DSOFTBUS=1`, `REQUIRE_DSOFTBUS_REMOTE_PKGFS=1`, `REQUIRE_DSOFTBUS_REMOTE_STATEFS=1` | read by `tools/os2vm.sh` |
+| `os2vm` | `OS2VM_DROP_SESSION_EVERY=13` | runs under `tools/os2vm.sh` (below), not this script |
 
-The single-VM DSoftBus probes that need a peer (`SELFTEST: dsoftbus os connect FAIL`,
-`SELFTEST: dsoftbus ping FAIL`) are tolerated by `config/fail-marker-allow.txt` with their
-tracking reference.
+A bus session needs a peer (RFC-0128): a single VM prints `dsoftbusd: discovery up (group
+239.42.0.1:37020)` and `dsoftbusd: ready` and no session. There is no single-VM DSoftBus probe
+and no DSoftBus entry in `config/fail-marker-allow.txt` any more.
 
 ## 2-VM harness (`tools/os2vm.sh`)
 
-Recipes: `just ci-os-os2vm` (= `just test-os2vm`: runs the harness, then the `os2vm` chain group
-against node A's log), `just os2vm` (harness only), `just os2vm-pcap` /
+Recipes: `just ci-os-os2vm` (= `just test-os os2vm`: runs the harness — whose `end` phase checks
+the `os2vm` chain group on both nodes' logs — then the group's plain lines once more against node
+A's log), `just os2vm` (harness only), `just os2vm-pcap` /
 `just test-dsoftbus-2vm-pcap` (with packet capture). Direct:
 `RUN_OS2VM=1 RUN_TIMEOUT=180s OS2VM_PROFILE=ci tools/os2vm.sh`.
 
 Phases, in order: `build`, `launch`, `discovery`, `session`, `mux`, `remote`, `perf`, `soak`, `end`.
 `RUN_PHASE=<phase>` stops after that phase on success.
 
+The ladder (RFC-0128; TASK-0331 P0, TASK-0024/0030/0038/0040 P1). One image; the selftest takes
+its role from its address — node A 10.42.0.10 (id `09ee9c84…`, may read B's obs), node B
+10.42.0.11 (id `a553711b…`, may not read A's). dsoftbusd has no role.
+
+| Phase | Waits for | On |
+|---|---|---|
+| `discovery` | `dsoftbusd: discovery up (group 239.42.0.1:37020)`, then `dsoftbusd: peer admitted device=` | both |
+| `session` | `dsoftbusd: session up peer=` with `transport=quic`; `dsoftbusd: transport selected tcp` is forbidden | both |
+| `mux` | `dsoftbus:mux session up`, `dsoftbus:mux data ok` | both |
+| `remote` | `SELFTEST: remote resolve ok`, `remote query ok`, `remote statefs rw ok`, the five `remote pkgfs … ok`, `quic data transfer ok (bytes=262144 kbps=N)`, `quic recovery ok (retransmits=N)` (only when `OS2VM_DROP_SESSION_EVERY` > 0), `quic backpressure ok`, `mux bulk ok`, `bus ping ok (rtt_us=N)`, `trace cross-node ok (trace=T parent=S)`, `obs logs read ok`, `obs metrics read ok`, `acl deny ok`, `acl allow ok`, `obs logs rate ok`; dsoftbusd's `peer refused (acl) device=`, `rate-limit active (discovery)`, `msg1 refused (unadmitted)`, `obs: scrape rejected (acl)` | A |
+| `remote` | `dsoftbusd: remote statefs served`, `remote packagefs served`, `trace context propagated root=`, `SELFTEST: obs scrape denied ok`, `SELFTEST: intruder sent`, `dsoftbusd: obs: scrape rejected (rate_limit)` | B |
+| `remote` | no FAIL line of the phase on either node; `link-summary.json` `dropped` ≥ 1 in both directions when the link is lossy | both |
+| `end` | `scripts/check-chain-markers.sh --groups os2vm --node A` / `--node B` on each log (`tools/nx/chains/markers.txt`: plain lines on both nodes, `[A]`/`[B]` lines on one) | both |
+
+Node A's `recovery` and `backpressure` counts come from the diag transfer's own counter deltas
+(`SELFTEST: quic transfer stats (retransmits=… lost=… pto=… send_full=…)` prints them). Node B's
+selftest plays the unlisted device: 40 announces of an unpinned self-certified id to the group
+and two MSG1-shaped datagrams to 10.42.0.10:34567 from one client socket (two, so a deterministic
+every-Nth drop cannot lose both). `SELFTEST: mux pri control ok` is not part of the ladder: the
+local API is synchronous, so no control call is answered while the same caller's bulk transfer
+runs.
+
 ### Knobs
 
 | Knob | Values (default) | Effect |
 |---|---|---|
 | `OS2VM_PROFILE` | `debug` (default), `ci`, `fast-local` | `debug`: full run, PCAP on; `ci`: full run, PCAP auto; `fast-local`: through `session`, skip build, PCAP off. All use typed exits. |
+| `OS2VM_DROP_SESSION_EVERY` | N (`13` from the `os2vm` profile) | the `nx lab link` relay drops every Nth bus-session frame (UDP port 34567) per direction; `0` = lossless. A value in the caller's environment beats the profile's |
 | `OS2VM_SKIP_BUILD` | `0`/`1` | skip the build, check artifacts exist |
 | `RUN_TIMEOUT` | duration | global bound |
 | `OS2VM_MARKER_TIMEOUT_DISCOVERY` / `_SESSION` / `_MUX` / `_REMOTE` | duration | per-phase wait; falls back to `MARKER_TIMEOUT` / `RUN_TIMEOUT` |
@@ -85,7 +107,9 @@ A run writes `build/logs/os2vm--<ts>/`:
 | `host-A.txt`, `host-B.txt` | each node's QEMU host stream |
 | `<basename>-A.pcap`, `<basename>-B.pcap` | captures, when kept |
 | `summary.json`, `summary.txt` | phase durations and budgets, first failure (`errorCode`, `phase`, `node`, `subsystem`, hint), marker hits per node, packet counters |
-| `release-evidence.json` | gate snapshot for mux/perf/soak with artifact pointers |
+| `release-evidence.json` | gate snapshot for mux/link/perf/soak with artifact pointers |
+| `link-summary.json`, `link.txt` | the relay's counters per direction (`forwarded`, `session`, `dropped`) and its log |
+| `chain-contract-A.txt`, `chain-contract-B.txt` | the `end` phase's chain-contract check per node |
 | `hypothesis.json` | triage records ([run-logs.md](run-logs.md)) |
 | `result.txt`, `pids.env` | result and node PIDs |
 
@@ -103,12 +127,18 @@ Each node also assembles an evidence bundle ([evidence-bundle.md](evidence-bundl
 | `OS2VM_E_SESSION_NO_SYNACK` | 45 | netstackd/accept or network: SYN without SYN-ACK |
 | `OS2VM_E_MUX_TIMEOUT` | 46 | dsoftbusd/mux-crossvm |
 | `OS2VM_E_MUX_NODE_A_ENDED` / `_B_ENDED` | 47 / 48 | a node ended before mux |
-| `OS2VM_E_MUX_NEGATIVE_MARKER` | 49 | dsoftbusd/mux-crossvm |
 | `OS2VM_E_REMOTE_RESOLVE_MISSING`, `_QUERY_MISSING` | 51, 52 | remote proxy resolve, query |
 | `OS2VM_E_REMOTE_PKGFS_STAT/_OPEN/_READ/_CLOSE_MISSING` | 53–56 | remote packagefs steps |
 | `OS2VM_E_REMOTE_PKGFS_FLOW_MISSING` | 57 | final `remote pkgfs read ok` |
 | `OS2VM_E_REMOTE_SERVED_MISSING` | 58 | node B never served packagefs |
+| `OS2VM_E_REMOTE_TRANSFER_MISSING` | 59 | node A's diag transfer, recovery, backpressure, bulk or ping |
 | `OS2VM_E_REMOTE_STATEFS_FLOW_MISSING` | 60 | remote statefs flow |
+| `OS2VM_E_REMOTE_ACL_MISSING` | 63 | the intruder burst (B) or its refusals and acl verdicts (A) |
+| `OS2VM_E_REMOTE_TRACE_MISSING` | 64 | the cross-node trace (A) or its propagation (B) |
+| `OS2VM_E_REMOTE_OBS_MISSING` | 67 | an obs read, B's record, or an obs refusal (acl on A, rate on B) |
+| `OS2VM_E_LINK_NO_LOSS` | 69 | a lossy lane dropped nothing in a direction (`link-summary.json`) |
+| `OS2VM_E_LAUNCH_LINK_FAILED` | 70 | the relay did not start |
+| `OS2VM_E_CHAIN_CONTRACT` | 73 | a chain-contract line missing on a node (`end` phase) |
 | `OS2VM_E_BUILD_ARTIFACT_MISSING` | 61 | build/artifacts |
 | `OS2VM_E_HOST_ENOSPC` | 62 | host storage full |
 | `OS2VM_E_REMOTE_STATEFS_SERVED_MISSING` | 65 | node B never served statefs |

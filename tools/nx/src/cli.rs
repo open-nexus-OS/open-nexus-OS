@@ -119,7 +119,7 @@ impl Cli {
             Commands::App(args) => match &args.action {
                 AppAction::Compile(a) => a.json,
             },
-            Commands::Ledger(_) | Commands::Hops(_) => false,
+            Commands::Ledger(_) | Commands::Hops(_) | Commands::Lab(_) => false,
         }
     }
 }
@@ -148,6 +148,8 @@ pub(crate) enum Commands {
     Ledger(crate::cli_ledger::LedgerArgs),
     /// Decode a UART log's per-frame `hops one` lines into cross-process timelines.
     Hops(crate::hops::HopsArgs),
+    /// Lab tooling for the QEMU lanes: the 2-VM lane's relay link (TASK-0331 P0).
+    Lab(crate::lab_link::LabArgs),
 }
 
 /// `nx diagnose` — ONE deterministic diagnostic bundle from a statefs

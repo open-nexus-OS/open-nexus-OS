@@ -608,6 +608,7 @@ pub enum ClientError {
 }
 
 pub mod deny_tally;
+pub mod snapshot;
 
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 pub mod client {
@@ -937,8 +938,7 @@ macro_rules! metrics_span_guard_start {
     }};
 }
 
-#[cfg(test)]
-mod tests;
-
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 pub mod deny_counter;
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,4 @@
+# expect: RemoteBadId
+# ADR-0107: the id is exactly 32 lowercase hex characters; an uppercase id is malformed, not folded.
+[remote."00112233445566778899AABBCCDDEEFF"]
+allow = ["bus.peer"]

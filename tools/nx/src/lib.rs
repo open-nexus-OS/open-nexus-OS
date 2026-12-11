@@ -18,6 +18,7 @@ mod cli_update;
 mod commands;
 mod error;
 mod hops;
+mod lab_link;
 mod output;
 mod runtime;
 

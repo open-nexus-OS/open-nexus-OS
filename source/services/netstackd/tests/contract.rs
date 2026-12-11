@@ -9,12 +9,14 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: `contract/sessions.rs` (identity, sessions, bounds), `contract/policy.rs` (the
 //!   seam), `contract/attach.rs` (the driver's three frames, the address), `contract/sockets.rs`
-//!   (the data path over `lo`)
+//!   (the data path over `lo`), `contract/multicast.rs` (`UDP_JOIN`: admission, refcount, bound)
 
 #[path = "contract/attach.rs"]
 mod attach;
 #[path = "contract/common.rs"]
 mod common;
+#[path = "contract/multicast.rs"]
+mod multicast;
 #[path = "contract/policy.rs"]
 mod policy;
 #[path = "contract/sessions.rs"]

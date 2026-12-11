@@ -1,0 +1,5 @@
+# expect: BadCidr
+# ADR-0107: the optional cidr is canonical (host bits zero), the same grammar as net.connect.
+[remote."00112233445566778899aabbccddeeff"]
+allow = ["bus.peer"]
+cidr = "10.42.0.1/24"

@@ -2,12 +2,25 @@
 schema: 1
 id: TASK-0038
 title: "Tracing v2: cross-node correlation via DSoftBus (context propagation + sampling + traced collector) (rebased 2026-08-14 onto shipped tracing v1 + real OS mux)"
-status: draft
+status: done
 owner: ["@runtime"]
 created: 2025-12-22
-updated: 2026-12-09
+updated: 2026-12-11
 subsystem: distributed
+kind: protocol
+novelty: first
 estimate: 3
+started: 2026-12-11
+done: 2026-12-11
+active_days: 2
+dates_source: recorded
+variance_note: "built as one package with TASK-0024 (see its variance note): 2 active days for the family"
+goal:
+  metric: "one trace across two nodes"
+  baseline: "0: trace ids were per node (they collide), no context on the wire"
+  target: "the serving node's span carries the caller's (root, trace, parent) and the caller reads it back"
+  instrument: "just ci-os-os2vm: SELFTEST: trace cross-node ok; trace_ctx suite"
+  result: "one trace across two nodes: node B's span carries node A's (root, trace, parent) and node A reads it back through obs/logs"
 consumer: TASK-0040
 depends_on: [TASK-0003, TASK-0006, TASK-0009, TASK-0014, TASK-0020]
 links:
@@ -22,8 +35,12 @@ links:
 phases:
   - id: P1
     story: "one request is one trace across two nodes: the context rides the bus's mux frames, sampled once at the edge"
-    state: planned
+    state: done
     gate: "host: propagation and sampling suites; QEMU 2-VM: one trace id on both nodes"
+    started: 2026-12-11
+    done: 2026-12-11
+    evidence: build/logs/os2vm--2026-12-11T10-36-09
+    note: "2026-12-11: package B3.9 — os2vm green at 7.7 % loss (every phase, evidence, chain markers A 32/32 B 15/15); headless/dhcp/smp/many-apps, check, test-host, dep-gate green; board cycle board--2026-12-11T11-33-51 regression-clean (FAIL set = board--2026-12-09T14-48-42)."
 ---
 
 ## Context

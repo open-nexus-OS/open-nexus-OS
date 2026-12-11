@@ -29,6 +29,10 @@
 #   QEMU_BLK_DEVICE         – QEMU block device
 #   QEMU_BLK_IMG            – QEMU block image path
 #   QEMU_BLK_IMG_BYTES      – build the image for a disk of this size (sparse; the SDHCI lane)
+#   QEMU_DATA_SEED          – the factory data partition image the disk is built from (default
+#                              build/data-seed.img; the 2-VM lane gives each node its own)
+#   QEMU_NAME               – the machine's `-name`; when set, a stop (panic, ladder end) ends
+#                              ONLY this machine, not every QEMU on the host (the 2-VM lane runs two)
 #   QEMU_INPUT_AUTOINJECT   – when "1", enable QMP for visible input injection
 #   QEMU_QMP_SOCKET         – QMP unix socket path
 #   NEXUS_OTA_BACKSTOP      – tamper|downgrade: arm boot-b via nx image backstop (TASK-0289-B)
@@ -150,6 +154,18 @@ NEXUS_KEEP_BLK=${NEXUS_KEEP_BLK:-0}
 # cards only. TASK-0260 P1: `nx image build --disk-bytes` builds the image for
 # that disk — its GPT's backup at the disk's end. Empty = the layout's 448 MiB.
 QEMU_BLK_IMG_BYTES=${QEMU_BLK_IMG_BYTES:-}
+QEMU_DATA_SEED=${QEMU_DATA_SEED:-$ROOT/build/data-seed.img}
+QEMU_NAME=${QEMU_NAME:-}
+
+# Ends this run's machine: by its `-name` when one was given (two machines share the host in
+# the 2-VM lane), else every QEMU (the single-VM lanes' long-standing behaviour).
+stop_qemu() {
+  if [[ -n "$QEMU_NAME" ]]; then
+    pkill -f "qemu-system-riscv64.*-name[[:space:]]${QEMU_NAME}( |$)" >/dev/null 2>&1 || true
+  else
+    pkill -f qemu-system-riscv64 >/dev/null 2>&1 || true
+  fi
+}
 # TASK-0328 U1 (RFC-0099): a USB host controller and the devices behind it — the `usb` lane
 # attaches `qemu-xhci` with a hub and HID devices on it; empty (the default) attaches none.
 QEMU_USB_DEVICE=${QEMU_USB_DEVICE:-}
@@ -255,7 +271,7 @@ prepare_blk_image() {
       bundleset=(--system-bundles "$ROOT/build/system-bundles-next"
         --reuse-from "$ROOT/build/system-bundles")
     fi
-    "$nx_bin" image fixtures --kernel "$BOOT_PAYLOAD" --data-out "$ROOT/build/data-seed.img" \
+    "$nx_bin" image fixtures --kernel "$BOOT_PAYLOAD" --data-out "$QEMU_DATA_SEED" \
       --sign-os "$sign_key" --sign-publisher "$publisher_key" \
       --build-id "$build_id" "${bundleset[@]}" >/dev/null
     rm -f "$QEMU_BLK_IMG"
@@ -274,7 +290,7 @@ prepare_blk_image() {
     fi
     "$nx_bin" image build --kernel "$BOOT_PAYLOAD" --out "$QEMU_BLK_IMG" \
       --sign "$sign_key" --build-id "$build_id" --rollback-index 1 \
-      --data "$ROOT/build/data-seed.img" "${sysvol[@]}" "${disk[@]}" >/dev/null
+      --data "$QEMU_DATA_SEED" "${sysvol[@]}" "${disk[@]}" >/dev/null
     # TASK-0289-B: arm a loader-backstop trial (boot-b image nxboot MUST
     # reject + BSB next=b). Fresh-build path only — the armed BSB is the
     # lane's precondition, a kept disk would carry stale runtime state.
@@ -332,6 +348,7 @@ build_qemu_args() {
   # under MTTCG (hart marked STARTED, never reaches the kernel entry).
   # RFC-0098 C4 (TASK-0286 P3b): the kernel sizes itself from the tree, so the
   # machine memory is a lane knob, not a kernel constant (256M and 1G are proven).
+  [[ -n "$QEMU_NAME" ]] && args+=(-name "$QEMU_NAME")
   args+=(-machine "virt,aclint=${QEMU_ACLINT:-on}" -cpu max -m "${QEMU_MEM:-320M}" -smp "${SMP:-4}" -bios default)
   # The machine's memory is the host's BEFORE the guest runs (`-mem-prealloc`): a guest's
   # first touch of a fresh 2 MiB region of its RAM otherwise waits on the host's page fault —
@@ -595,14 +612,14 @@ monitor_uart_stream() {
       *"EXC: scause="*|*"PANIC "*|*"SELFTEST: fail"*|*"ILLEGAL"*|*"rx guard:"*)
         if [[ "$RUN_UNTIL_MARKER" != "1" ]]; then
           echo "[warn] Exception/Panic marker detected – stopping QEMU early for triage" >&2
-          pkill -f qemu-system-riscv64 >/dev/null 2>&1 || true
+          stop_qemu
           break
         fi ;;
       # The heap's canary markers only: `KHEAP: grew (…)` is the growing kernel heap at work.
       *"LOCKDEP:"*|*"PT-VERIFY:"*|*"HEAP: header canary"*|*"HEAP: tail canary"*)
         if [[ "$RUN_UNTIL_MARKER" != "1" ]]; then
           echo "[warn] Kernel debug-hardening marker detected – stopping QEMU for triage" >&2
-          pkill -f qemu-system-riscv64 >/dev/null 2>&1 || true
+          stop_qemu
           break
         fi ;;
     esac
@@ -714,7 +731,7 @@ monitor_uart_stream() {
       # Flush a trailing unterminated fragment so nothing is silently lost.
       [[ -n "$pending" ]] && echo "$pending"
       echo "[info] init: ready seen, grace period done – stopping QEMU" >&2
-      pkill -f qemu-system-riscv64 >/dev/null 2>&1 || true
+      stop_qemu
       break
     fi
   done

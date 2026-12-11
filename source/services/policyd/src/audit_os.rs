@@ -6,7 +6,8 @@
 //! (RFC-0068; RFC-0091 adds `abi-rule:<class>` refusals and the `abi-mode`
 //! transition). Bounded per boot (`AUDIT_EMIT_LIMIT`), best-effort, never
 //! blocking a decision; a deferred append is printed live so a lost audit
-//! never hides. Split out of `os_lite.rs` for the structure ratchet.
+//! never hides. Split out of `os_lite.rs` for the structure ratchet, with the per-decision audit
+//! (`audit_decision`) and ADR-0107's remote deny record (`audit_remote_eval`: asker, peer id, right).
 //! OWNERS: @runtime @security
 //! STATUS: Experimental
 //! API_STABILITY: Internal
@@ -15,6 +16,9 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use nexus_abi::policyd;
+
+use crate::lite_protocol::FrameOut;
 use crate::os_lite::{
     emit_line, OP_CHECK, OP_CHECK_CAP, OP_CHECK_CAP_DELEGATED, OP_EXEC, OP_ROUTE,
 };
@@ -38,6 +42,76 @@ pub(crate) enum AuditDecision {
     Deny,
 }
 
+/// The audit of one `lite_protocol` decision (moved from `os_lite::handle_frame` with the structure
+/// ratchet). Only allow/deny statuses; v2 frames carry the status after the nonce (offset 8), v1 at 4.
+pub(crate) fn audit_decision(
+    frame: &[u8],
+    out: &FrameOut,
+    sender_service_id: u64,
+    counters: &mut DenyCounters,
+) {
+    let (Some(&ver), Some(&op)) = (frame.get(2), frame.get(3)) else {
+        return;
+    };
+    let status_at = if ver == policyd::VERSION_V2 { 8 } else { 4 };
+    let reason = match (ver, op) {
+        (policyd::VERSION_V2, policyd::OP_ABI_EVAL) => {
+            AuditReason::AbiRule(frame.get(16).copied().unwrap_or(0))
+        }
+        (policyd::VERSION_V2, policyd::OP_SET_ABI_MODE) => AuditReason::AbiMode,
+        _ => AuditReason::Policy,
+    };
+    let observability_only = ver == policyd::VERSION_V2 && op == policyd::OP_ABI_LEARN_STATS;
+    // Hot-path allows (delegated cap checks, per-put argument evaluation) are not audited: they
+    // would exhaust `AUDIT_EMIT_LIMIT` before the interesting phases (TASK-0043 P0). Every DENY is.
+    let hot_path_allow =
+        ver == policyd::VERSION_V2 && matches!(op, OP_CHECK_CAP_DELEGATED | policyd::OP_ABI_EVAL);
+    if out.len <= status_at || observability_only {
+        return;
+    }
+    match out.buf[status_at] {
+        policyd::STATUS_ALLOW => {
+            if matches!(reason, AuditReason::AbiMode) {
+                crate::abi_host_os::emit_abi_mode_marker(frame);
+                emit_audit(op, AuditDecision::Allow, sender_service_id, None, reason);
+            } else if !hot_path_allow {
+                emit_audit(op, AuditDecision::Allow, sender_service_id, None, reason);
+            }
+        }
+        policyd::STATUS_DENY => {
+            if let AuditReason::AbiRule(class) = reason {
+                // The evaluated subject (offset 4..12 of the v2 eval frame).
+                let subject =
+                    frame.get(4..12).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes);
+                counters.note_abi_deny(class, subject);
+            }
+            emit_audit(op, AuditDecision::Deny, sender_service_id, None, reason)
+        }
+        _ => {}
+    }
+}
+
+/// ADR-0107: every refused remote evaluation (DENY or MALFORMED) is audited with the asker, the peer id
+/// and the right. These are written only if well-formed (`remote_eval::audit_fields`), otherwise `?`.
+/// Allows are the hot path (admission + every remote call) and are not audited.
+pub(crate) fn audit_remote_eval(frame: &[u8], out: &FrameOut, sender_service_id: u64) {
+    if out.as_slice().get(8).is_none_or(|s| *s == policyd::STATUS_ALLOW) {
+        return;
+    }
+    let (peer, right) = crate::remote_eval::audit_fields(frame);
+    let mut buf = [0u8; 256];
+    let mut len = 0usize;
+    let _ = push_bytes(&mut buf, &mut len, b"audit v1 op=remote_eval decision=deny subject=0x");
+    write_hex_u64(&mut buf, &mut len, sender_service_id);
+    let _ = push_bytes(&mut buf, &mut len, b" peer=");
+    let _ = push_bytes(&mut buf, &mut len, peer.unwrap_or(b"?"));
+    let _ = push_bytes(&mut buf, &mut len, b" right=");
+    let _ = push_bytes(&mut buf, &mut len, right.map_or(b"?".as_slice(), str::as_bytes));
+    let _ = push_bytes(&mut buf, &mut len, b" reason=");
+    let _ = push_bytes(&mut buf, &mut len, audit_reason_name(AuditReason::Policy));
+    append_audit(&buf[..len]);
+}
+
 pub(crate) fn emit_audit(
     op: u8,
     decision: AuditDecision,
@@ -45,9 +119,6 @@ pub(crate) fn emit_audit(
     target_id: Option<u64>,
     reason: AuditReason,
 ) {
-    if AUDIT_EMIT_COUNT.fetch_add(1, Ordering::Relaxed) >= AUDIT_EMIT_LIMIT {
-        return;
-    }
     let mut buf = [0u8; 256];
     let mut len = 0usize;
     let _ = push_bytes(&mut buf, &mut len, b"audit v1 op=");
@@ -62,7 +133,15 @@ pub(crate) fn emit_audit(
     }
     let _ = push_bytes(&mut buf, &mut len, b" reason=");
     let _ = push_bytes(&mut buf, &mut len, audit_reason_name(reason));
-    let ok = append_logd_deterministic(AUDIT_SCOPE.as_bytes(), &buf[..len]);
+    append_audit(&buf[..len]);
+}
+
+/// One audit record to logd, bounded per boot (`AUDIT_EMIT_LIMIT`), best-effort.
+fn append_audit(record: &[u8]) {
+    if AUDIT_EMIT_COUNT.fetch_add(1, Ordering::Relaxed) >= AUDIT_EMIT_LIMIT {
+        return;
+    }
+    let ok = append_logd_deterministic(AUDIT_SCOPE.as_bytes(), record);
     if ok {
         // RFC-0068 P4: the audit RECORD is now in logd's subject journal (rendered as a `policyd`
         // verdict at quiet), so this success echo is redundant — fold it away in interactive boots.
@@ -88,6 +167,7 @@ fn audit_op_name(op: u8) -> &'static [u8] {
         nexus_abi::policyd::OP_SET_ABI_MODE => b"abi_mode",
         nexus_abi::policyd::OP_ABI_EVAL => b"abi_eval",
         nexus_abi::policyd::OP_ABI_LEARN_STATS => b"abi_learn_stats",
+        nexus_abi::policyd::OP_REMOTE_EVAL => b"remote_eval",
         _ => b"unknown",
     }
 }

@@ -3,9 +3,9 @@ schema: 1
 title: "Device identity and key custody"
 role: guide
 subsystem: security
-sources: [userspace/identity, source/services/keystored, source/services/rngd, source/services/identityd, userspace/dsoftbus/src/lib.rs, source/services/dsoftbusd/src/os/entry_pure.rs]
+sources: [userspace/identity, source/services/keystored, source/services/rngd, source/services/identityd, userspace/dsoftbus/src/lib.rs, source/services/dsoftbusd/src/os/identity.rs, userspace/dsoftbus/core/src/discovery/identity.rs]
 contracts: [ADR-0006, RFC-0016, RFC-0008]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -51,7 +51,7 @@ Proof markers: `SELFTEST: device key pubkey ok`, `SELFTEST: device key private e
 | Build | Noise XK static key | What the peer proves |
 |---|---|---|
 | Host (`userspace/dsoftbus`) | derived from the in-process `Identity` (`derive_noise_keys`: SHA-256 of the Ed25519 secret, clamped to X25519) | it signs a proof over its Noise static key and role with its Ed25519 key; the receiver checks the signature and that the `DeviceId` matches discovery |
-| OS (`dsoftbusd`) | `derive_test_secret(tag, port)` in `source/services/dsoftbusd/src/os/entry_pure.rs`, labeled `SECURITY: bring-up test keys, NOT production custody` | its Noise static public key equals the one expected for that node; a mismatch holds the daemon (`dsoftbusd: identity mismatch …`), a match prints `dsoftbusd: identity bound peer=node-b` |
+| OS (`dsoftbusd`) | `bringup_secret_from_mac(mac)` (BLAKE2s of a fixed label and the NIC MAC) in `userspace/dsoftbus/core/src/discovery/identity.rs`, used by `source/services/dsoftbusd/src/os/identity.rs` — bring-up test keys, NOT production custody (ADR-0061 amendment; keystored replaces the source before N1) | the device id is self-certifying: 32 hex of BLAKE2s(static public key); an announce whose id is not its key's fingerprint is refused, admission is policyd's (ADR-0107), and an established session prints `dsoftbusd: identity bound peer=<id>` |
 
 On the OS, keystored's device key does not feed the Noise handshake. Binding DSoftBus to the device key is not wired.
 

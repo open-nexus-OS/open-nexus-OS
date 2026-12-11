@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [scripts/qemu-test.sh, scripts/qemu-launcher.sh, scripts/build.sh, scripts/hypothesis-log.sh, tools/os2vm.sh, tools/uart-filter.py]
 contracts: [RFC-0107, ADR-0063]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -31,7 +31,7 @@ build/logs/
     trace-loader.txt           the loader lines the boot disk kept (RFC-0107)
     trace-os-<seq>.txt         each boot's kernel console text as the block owner kept it
     (pixel-proof PNG/JSON on visible lanes)
-  os2vm--<ts>/                 2-VM run: uart-A.txt, uart-B.txt, host-A/B.txt, summary.json, …
+  os2vm--<ts>/                 2-VM run: uart-A.txt, uart-B.txt, host-A/B.txt, link.txt + link-summary.json (the host relay), summary.json, …
   board--<ts>/                 a board boot (`just board-serial` or `just board-log`):
     uart.log, trace-all.log    latest boot / every kept boot
   latest-board -> board--<ts>/
@@ -59,10 +59,10 @@ Each line: `{"runId", "hypothesisId", "location", "message", "data", "timestamp"
 | `D` | `qemu-test.sh:diag-exec-progress` | exec progress around the crash | kernel crash |
 | `E` | `qemu-test.sh:diag-address-range` | fault address vs the syscall's buffer | MMU / syscall |
 | `F` | `qemu-test.sh:diag-exec-routing` | routing readiness before the crash | IPC routing |
-| `H1` | `qemu-test.sh:effective-config`, `:verify-uart-pre/-post`; `qemu-launcher.sh:resolved-config`; `build.sh:build-paths`; `os2vm.sh:session_wait_timeout` | effective env/flags/paths; profile vs harts; verify-uart result | env or profile misconfig |
+| `H1` | `qemu-test.sh:effective-config`, `:verify-uart-pre/-post`; `qemu-launcher.sh:resolved-config`; `build.sh:build-paths`; `os2vm.sh:phase_build` | effective env/flags/paths; profile vs harts; verify-uart result | env or profile misconfig |
 | `H2` | `qemu-test.sh:artifact-state`; `os2vm.sh:launch`; `justfile:test-dsoftbus-*` | kernel/init ELF presence, size, mtime before launch; 2-VM launch | build output missing |
-| `H3` | `qemu-test.sh:marker-progression`; `os2vm.sh:discovery_wait_*`, `session_wait_*` | marker counts and last UART line; 2-VM waits | guest progress |
-| `H4` | `build.sh:build-errors`; `tools/qmp_input.py`, `tools/qmp_visible_input_inject.py`; `os2vm.sh:session_wait_done`, `remote_markers_done` | cargo errors per service; injector and scenario steps (`scenario step ok`, `[scenario] FAIL …`); 2-VM phase results | compiler errors; input lanes |
+| `H3` | `qemu-test.sh:marker-progression`; `os2vm.sh:summary` | marker counts and last UART line; 2-VM result | guest progress |
+| `H4` | `build.sh:build-errors`; `tools/qmp_input.py`, `tools/qmp_visible_input_inject.py`; `os2vm.sh:remote_markers_done` | cargo errors per service; injector and scenario steps (`scenario step ok`, `[scenario] FAIL …`); 2-VM phase results | compiler errors; input lanes |
 | `H4b` | `build.sh:build-warnings` | warnings per service (the warning gate under `NEXUS_WARN_GATE=1`) | warning hygiene |
 | `H5` | `qemu-test.sh:pm-cli-select`; `justfile:test-all:start/end` | which `nexus-proof-manifest` binary was used; `test-all` bounds | tooling |
 | `H6` | `qemu-test.sh:diag-metrics-selftest-order` | metrics selftest marker order and misses | observability |
@@ -140,7 +140,8 @@ are normal: each process prints only the frames it judged slow.
 | `INIT_LITE_LOG_TOPICS=general,svc-meta,probe` | extra init diagnostics (build-time, baked via `option_env!`) |
 | `INIT_LITE_WATCHDOG_TICKS=<n>` | init panics after n cooperative yields (catch a silent spin) |
 | `UART_LOG_MAX`, `QEMU_LOG_MAX` | raise the post-run trim caps |
-| `QEMU_MEM_PREALLOC=0` | leave the machine's memory lazy on the host (default: preallocated — a first touch that faults on the HOST stalls a hart inside whatever it holds for tens of ms) |
+| `QEMU_NAME`, `QEMU_DATA_SEED` | machine name and data seed per node (set by `tools/os2vm.sh`) |
+| `QEMU_MEM_PREALLOC=0` | leave the machine's memory lazy on the host (default: preallocated; a host-side first-touch fault stalls a hart) |
 | `tools/uart-filter.py --strip-escape --grep <s> uart.log` | decode `E`-prefixed probe lines, filter lines |
 | `just check-markers <uart.log>` | run the chain-marker contract against any log |
 

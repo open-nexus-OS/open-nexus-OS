@@ -5,7 +5,7 @@ role: guide
 subsystem: observability
 sources: [source/services/logd, source/libs/nexus-log, source/libs/nexus-event, source/services/metricsd, userspace/nexus-metrics, recipes/observability/metrics.toml]
 contracts: [RFC-0003, RFC-0011, RFC-0024, RFC-0068, RFC-0087, RFC-0019]
-verified: 2026-12-09
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

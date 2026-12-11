@@ -5,12 +5,12 @@
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Stable
-//! TEST_COVERAGE: 11 tests
+//! TEST_COVERAGE: 12 tests
 //!
 //! TEST_SCOPE:
 //!   - deterministic reject labels
-//!   - bounded flow-control and backpressure behavior
-//!   - keepalive timeout determinism and scheduler starvation bounds
+//!   - bounded flow-control and backpressure behavior (per stream and the 64 KiB session pool)
+//!   - scheduler starvation bounds
 //!
 //! TEST_SCENARIOS:
 //!   - test_reject_mux_frame_oversize(): reject oversize outbound frames
@@ -18,8 +18,9 @@
 //!   - test_reject_window_credit_overflow_or_underflow(): reject credit overflow and underflow
 //!   - test_reject_unknown_stream_frame(): reject data for unknown stream id
 //!   - test_reject_unauthenticated_session(): fail-closed when session is unauthenticated
+//!   - test_reject_inbound_data_over_session_window(): receiver caps unread bytes at 64 KiB per session
 //!   - backpressure_returns_would_block_when_credit_exhausted(): enforce bounded send budget
-//!   - keepalive_timeout_is_deterministic(): emit deterministic keepalive verdicts
+//!   - session_credit_pool_bounds_all_streams(): the sum over streams never passes 64 KiB in flight
 //!   - scheduler_enforces_bounded_starvation(): release lower priority stream within budget
 //!   - scheduler_prevents_low_priority_starvation_with_mixed_classes(): avoid starvation across mixed lower classes
 //!   - stream_name_rejects_empty_and_oversized_values(): reject invalid stream naming inputs
@@ -30,10 +31,10 @@
 #![cfg(nexus_env = "host")]
 
 use dsoftbus::{
-    apply_stream_transition, apply_window_delta, KeepaliveVerdict, MuxHostEndpoint,
-    MuxSessionState, PriorityClass, PriorityScheduler, SendBudgetOutcome, StreamId, StreamName,
-    StreamState, StreamTransition, WindowCredit, HIGH_PRIORITY_BURST_LIMIT,
-    MAX_FRAME_PAYLOAD_BYTES, REJECT_DUPLICATE_STREAM_NAME, REJECT_FRAME_OVERSIZE,
+    apply_stream_transition, apply_window_delta, InboundFrame, MuxHostEndpoint, MuxSessionState,
+    PriorityClass, PriorityScheduler, SendBudgetOutcome, StreamId, StreamName, StreamState,
+    StreamTransition, WindowCredit, HIGH_PRIORITY_BURST_LIMIT, MAX_FRAME_PAYLOAD_BYTES,
+    MAX_SESSION_CREDIT, REJECT_DUPLICATE_STREAM_NAME, REJECT_FRAME_OVERSIZE,
     REJECT_INVALID_STREAM_NAME, REJECT_INVALID_STREAM_STATE_TRANSITION,
     REJECT_UNAUTHENTICATED_SESSION, REJECT_UNKNOWN_STREAM_FRAME,
     REJECT_WINDOW_CREDIT_OVERFLOW_OR_UNDERFLOW,
@@ -53,7 +54,7 @@ fn stream_name(raw: &str) -> StreamName {
 
 #[test]
 fn test_reject_mux_frame_oversize() {
-    let mut session = MuxSessionState::new_authenticated(0);
+    let mut session = MuxSessionState::new_authenticated();
     session
         .open_stream(stream_id(1), priority(0), WindowCredit::new(u32::MAX))
         .expect("open stream");
@@ -84,7 +85,7 @@ fn test_reject_window_credit_overflow_or_underflow() {
 
 #[test]
 fn test_reject_unknown_stream_frame() {
-    let mut session = MuxSessionState::new_authenticated(0);
+    let mut session = MuxSessionState::new_authenticated();
     session.open_stream(stream_id(1), priority(0), WindowCredit::new(64)).expect("open stream");
 
     let err = session.send_data(stream_id(42), 4).expect_err("unknown stream must reject");
@@ -93,7 +94,7 @@ fn test_reject_unknown_stream_frame() {
 
 #[test]
 fn test_reject_unauthenticated_session() {
-    let mut session = MuxSessionState::new_unauthenticated(0);
+    let mut session = MuxSessionState::new_unauthenticated();
     let err = session
         .open_stream(stream_id(1), priority(0), WindowCredit::new(64))
         .expect_err("unauthenticated session must reject stream open");
@@ -102,7 +103,7 @@ fn test_reject_unauthenticated_session() {
 
 #[test]
 fn backpressure_returns_would_block_when_credit_exhausted() {
-    let mut session = MuxSessionState::new_authenticated(0);
+    let mut session = MuxSessionState::new_authenticated();
     session.open_stream(stream_id(1), priority(0), WindowCredit::new(4)).expect("open stream");
 
     let outcome = session.send_data(stream_id(1), 8).expect("backpressure should not reject");
@@ -110,11 +111,59 @@ fn backpressure_returns_would_block_when_credit_exhausted() {
 }
 
 #[test]
-fn keepalive_timeout_is_deterministic() {
-    let mut session = MuxSessionState::new_authenticated(0);
-    assert_eq!(session.keepalive_tick(1), KeepaliveVerdict::Healthy);
-    assert_eq!(session.keepalive_tick(3), KeepaliveVerdict::SendPing);
-    assert_eq!(session.keepalive_tick(9), KeepaliveVerdict::TimedOut);
+fn session_credit_pool_bounds_all_streams() {
+    let half = MAX_FRAME_PAYLOAD_BYTES;
+    assert_eq!(2 * half, MAX_SESSION_CREDIT as usize);
+    let mut session = MuxSessionState::new_authenticated();
+    let (a, b) = (stream_id(1), stream_id(2));
+    session.open_stream(a, priority(0), WindowCredit::new(64 * 1024)).expect("open a");
+    session.open_stream(b, priority(1), WindowCredit::new(64 * 1024)).expect("open b");
+
+    assert!(matches!(session.send_data(a, half), Ok(SendBudgetOutcome::Sent { .. })));
+    assert!(matches!(session.send_data(b, half), Ok(SendBudgetOutcome::Sent { .. })));
+    // Stream a still holds 32 KiB of its own credit, but the session pool is spent.
+    assert_eq!(session.session_credit(), WindowCredit::new(0));
+    let blocked = session.send_data(a, 1).expect("pool backpressure is not a reject");
+    assert_eq!(
+        blocked,
+        SendBudgetOutcome::WouldBlock { remaining_credit: WindowCredit::new(32 * 1024) }
+    );
+
+    // The receiver read 4 KiB of b and returned it: the pool refills by exactly that much.
+    let _ = session
+        .apply_inbound_frame(b, priority(1), InboundFrame::WindowUpdate { delta: 4096 })
+        .expect("window update");
+    assert_eq!(session.session_credit(), WindowCredit::new(4096));
+    assert!(matches!(session.send_data(a, 4096), Ok(SendBudgetOutcome::Sent { .. })));
+    // A return beyond what was sent saturates at the session cap.
+    let _ = session
+        .apply_inbound_frame(a, priority(0), InboundFrame::WindowUpdate { delta: 1 << 20 })
+        .expect("window update");
+    assert_eq!(session.session_credit(), WindowCredit::new(MAX_SESSION_CREDIT));
+}
+
+#[test]
+fn test_reject_inbound_data_over_session_window() {
+    let mut session = MuxSessionState::new_authenticated();
+    let (a, b, c) = (stream_id(1), stream_id(2), stream_id(3));
+    for (sid, pri) in [(a, 0), (b, 1), (c, 2)] {
+        let _ = session.apply_inbound_frame(sid, priority(pri), InboundFrame::Open).expect("open");
+    }
+    let full = InboundFrame::Data { payload_len: MAX_FRAME_PAYLOAD_BYTES };
+    let _ = session.apply_inbound_frame(a, priority(0), full).expect("first 32 KiB");
+    let _ = session.apply_inbound_frame(b, priority(1), full).expect("second 32 KiB");
+    assert_eq!(session.received_unread(), MAX_SESSION_CREDIT as usize);
+    let err = session
+        .apply_inbound_frame(c, priority(2), InboundFrame::Data { payload_len: 1 })
+        .expect_err("a 64 KiB + 1 unread session must reject");
+    assert_eq!(err.label(), REJECT_WINDOW_CREDIT_OVERFLOW_OR_UNDERFLOW);
+    assert_eq!(session.stream_buffered_bytes(c), Some(0), "the refused frame left no bytes");
+
+    // Reading frees the window again.
+    assert_eq!(session.release_received(a, 1024), 1024);
+    let _ = session
+        .apply_inbound_frame(c, priority(2), InboundFrame::Data { payload_len: 1024 })
+        .expect("room after the read");
 }
 
 #[test]
@@ -186,7 +235,7 @@ fn stream_name_rejects_empty_and_oversized_values() {
 
 #[test]
 fn duplicate_stream_name_rejects_endpoint_open() {
-    let mut endpoint = MuxHostEndpoint::new_authenticated(0);
+    let mut endpoint = MuxHostEndpoint::new_authenticated();
     endpoint
         .open_stream(stream_id(20), priority(1), stream_name("rpc"), WindowCredit::new(64))
         .expect("first stream open");

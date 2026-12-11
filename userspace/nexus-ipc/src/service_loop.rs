@@ -36,9 +36,7 @@ use crate::IpcError;
 #[cfg(all(nexus_env = "os", feature = "os-lite", feature = "kernel-ipc"))]
 mod kernel;
 #[cfg(all(nexus_env = "os", feature = "os-lite", feature = "kernel-ipc"))]
-pub use kernel::{
-    Deadlines, NotifyHandler, NotifySource, Request, RequestHandler, Responder, ServiceLoop,
-};
+pub use kernel::{NotifyHandler, NotifySource, Request, RequestHandler, Responder, ServiceLoop};
 
 /// The bound on a loop's waitset members (RFC-0033 §1).
 pub const MAX_MEMBERS: usize = 16;

@@ -154,6 +154,7 @@ fn handler<K: Sys>(op: u8) -> Option<Handler<K>> {
         wire::OP_TCP_LISTEN => Stack::tcp_listen,
         wire::OP_TCP_ACCEPT => Stack::tcp_accept,
         wire::OP_UDP_BIND => Stack::udp_bind,
+        wire::OP_UDP_JOIN => Stack::udp_join,
         wire::OP_SHUTDOWN => Stack::shutdown,
         wire::OP_CLOSE => Stack::close,
         wire::OP_PING => Stack::ping,

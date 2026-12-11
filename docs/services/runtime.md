@@ -5,7 +5,7 @@ role: reference
 subsystem: app-platform
 sources: [source/libs/nexus-sync, source/libs/nexus-abi/src/syscall/task.rs, source/libs/nexus-service-entry/src/magazine.rs, source/libs/nexus-service-entry/src/freelist.rs, source/libs/nexus-service-entry/src/scope_owner.rs, source/libs/nexus-service-entry/src/os/global_alloc.rs, source/libs/nexus-service-entry/src/os/frame_arena.rs, source/libs/nexus-workpool/src/pool.rs, userspace/nexus-ipc/src/exchange.rs, userspace/nexus-ipc/src/reply_rule.rs, userspace/nexus-ipc/src/service_loop.rs, userspace/nexus-ipc/src/service_loop/kernel.rs]
 contracts: [RFC-0124, ADR-0105, ADR-0065, ADR-0046]
-verified: 2026-12-10
+verified: 2026-12-11
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

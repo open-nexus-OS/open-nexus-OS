@@ -27,6 +27,12 @@
 //!   dequeue): nothing is lost to a full ring, the library holds it until the client reads.
 //! - Every payload copy of ours goes through `copies::Copies`. Bounded: at most
 //!   [`RECORDS_PER_TURN`] records per socket and direction per turn.
+//! - Multicast membership (`UDP_JOIN`): only a [`UdpKind::Bound`] socket joins, and only a group in
+//!   224.0.0.0/4. The table holds at most [`MAX_GROUPS`] groups, the library's group table,
+//!   const-asserted. A socket's memberships are one bit per group slot, and a group's `members` is
+//!   the number of sockets with its bit set. So joining twice changes nothing, and `close`
+//!   decrements exactly once per membership. A group whose count reaches 0 is reported to the
+//!   caller, which leaves it on the interface, and its slot is freed.
 
 use alloc::rc::Rc;
 use alloc::vec;
@@ -39,7 +45,7 @@ use nexus_net::layout::{
     UDP_SLOT_BYTES,
 };
 use nexus_net::records::{self, Peeked, Popped, PushError};
-use nexus_net::wire::WireAddr;
+use nexus_net::wire::{is_multicast_v4, WireAddr};
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::udp;
 use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint, Ipv4Address};
@@ -59,6 +65,61 @@ const LIB_BYTES: usize = 8 * 1024;
 // A client socket's port search (netstackd) finds a free ephemeral port within `MAX_UDP + 1`
 // candidates only while every socket holds one port and the range is larger than the table.
 const _: () = assert!(MAX_UDP < EPHEMERAL_PORTS as usize, "MAX_UDP + 1 ephemeral candidates");
+
+/// Multicast groups the stack holds at most (RFC-0105 §2 "Multicast membership").
+pub const MAX_GROUPS: usize = 4;
+
+// The table is the library's group table: every group the table admits fits the NIC interface,
+// so a join the table admitted is never refused by the library. A socket's memberships are one
+// `u8` bitmask, and a group's member count fits `u16` (at most `MAX_UDP` sockets).
+const _: () = {
+    assert!(MAX_GROUPS == smoltcp::config::IFACE_MAX_MULTICAST_GROUP_COUNT, "RFC-0105 §2: 4");
+    assert!(MAX_GROUPS <= u8::BITS as usize);
+    assert!(MAX_UDP <= u16::MAX as usize);
+};
+
+/// Why a `UDP_JOIN` was refused by the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinError {
+    /// No such socket.
+    NoSocket,
+    /// A client socket (the stack picked its port): it never joins.
+    Client,
+    /// Not in 224.0.0.0/4.
+    NotMulticast,
+    /// All [`MAX_GROUPS`] groups are held by other groups.
+    Full,
+}
+
+/// One multicast group and the number of sockets that are members.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Group {
+    addr: [u8; 4],
+    members: u16,
+}
+
+/// Ends one socket's membership of group slot `slot`: clears its bit and decrements. Returns the
+/// group when that was the last member (the caller leaves it on the interface).
+fn drop_membership(
+    groups: &mut [Option<Group>; MAX_GROUPS],
+    bits: &mut u8,
+    slot: usize,
+) -> Option<[u8; 4]> {
+    let bit = 1u8 << slot;
+    if *bits & bit == 0 {
+        return None;
+    }
+    *bits &= !bit;
+    let place = groups.get_mut(slot)?;
+    let group = place.as_mut()?;
+    group.members = group.members.saturating_sub(1);
+    if group.members > 0 {
+        return None;
+    }
+    let addr = group.addr;
+    *place = None;
+    Some(addr)
+}
 
 /// Who named a UDP socket's port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +200,8 @@ struct Sock {
     dropped: u32,
     kind: UdpKind,
     remotes: Remotes,
+    /// Bit `i` = member of group slot `i`.
+    groups: u8,
 }
 
 impl Sock {
@@ -153,6 +216,8 @@ pub struct UdpTable {
     socks: Vec<Option<Sock>>,
     /// Datagrams a client socket dropped: their source was not an admitted remote.
     unsolicited: u64,
+    /// The multicast groups bound sockets joined.
+    groups: [Option<Group>; MAX_GROUPS],
 }
 
 impl Default for UdpTable {
@@ -169,7 +234,7 @@ fn v4(addr: IpAddress) -> [u8; 4] {
 
 impl UdpTable {
     pub fn new() -> Self {
-        Self { socks: Vec::new(), unsolicited: 0 }
+        Self { socks: Vec::new(), unsolicited: 0, groups: [None; MAX_GROUPS] }
     }
 
     /// Datagrams client sockets dropped because their source was not an admitted remote.
@@ -220,8 +285,16 @@ impl UdpTable {
             }
             handles[which.idx()] = Some(sets[which.idx()].add(s));
         }
-        self.socks[idx] =
-            Some(Sock { obj, rx, tx, handles, dropped: 0, kind, remotes: Remotes::new() });
+        self.socks[idx] = Some(Sock {
+            obj,
+            rx,
+            tx,
+            handles,
+            dropped: 0,
+            kind,
+            remotes: Remotes::new(),
+            groups: 0,
+        });
         Ok(UdpId(idx as u16))
     }
 
@@ -233,13 +306,65 @@ impl UdpTable {
         }
     }
 
-    /// `CLOSE`: the library sockets leave their sets, then the object goes.
-    pub(crate) fn close(&mut self, sets: &mut [Sockets; 2], id: UdpId) -> bool {
+    /// `CLOSE`: the socket's memberships end (`left` hears every group whose last member it
+    /// was), the library sockets leave their sets, then the object goes.
+    pub(crate) fn close(
+        &mut self,
+        sets: &mut [Sockets; 2],
+        id: UdpId,
+        left: &mut dyn FnMut([u8; 4]),
+    ) -> bool {
         let Some(mut sock) = self.socks.get_mut(id.index()).and_then(Option::take) else {
             return false;
         };
+        for slot in 0..MAX_GROUPS {
+            if let Some(group) = drop_membership(&mut self.groups, &mut sock.groups, slot) {
+                left(group);
+            }
+        }
         Self::unbind(sets, &mut sock.handles);
         true
+    }
+
+    /// `UDP_JOIN` of `group` for bound socket `id`. `Ok(true)` = the group is new to the table
+    /// (the caller joins it on the interface); `Ok(false)` = already held (by this socket: no
+    /// change; by others: one member more).
+    pub(crate) fn join(&mut self, id: UdpId, group: [u8; 4]) -> Result<bool, JoinError> {
+        if !is_multicast_v4(group) {
+            return Err(JoinError::NotMulticast);
+        }
+        let Self { socks, groups, .. } = self;
+        let sock = socks.get_mut(id.index()).and_then(Option::as_mut).ok_or(JoinError::NoSocket)?;
+        if sock.kind == UdpKind::Client {
+            return Err(JoinError::Client);
+        }
+        let held = groups.iter().position(|g| g.is_some_and(|g| g.addr == group));
+        let slot = match held {
+            Some(slot) => slot,
+            None => groups.iter().position(Option::is_none).ok_or(JoinError::Full)?,
+        };
+        let bit = 1u8 << slot;
+        if sock.groups & bit != 0 {
+            return Ok(false);
+        }
+        let entry = groups[slot].get_or_insert(Group { addr: group, members: 0 });
+        sock.groups |= bit;
+        entry.members = entry.members.saturating_add(1);
+        Ok(held.is_none())
+    }
+
+    /// Undoes a [`Self::join`] that reported a new group the interface then refused.
+    pub(crate) fn unjoin(&mut self, id: UdpId, group: [u8; 4]) {
+        let Self { socks, groups, .. } = self;
+        let Some(sock) = socks.get_mut(id.index()).and_then(Option::as_mut) else { return };
+        if let Some(slot) = groups.iter().position(|g| g.is_some_and(|g| g.addr == group)) {
+            let _ = drop_membership(groups, &mut sock.groups, slot);
+        }
+    }
+
+    /// The groups held and their member counts.
+    pub fn groups(&self) -> impl Iterator<Item = ([u8; 4], u16)> + '_ {
+        self.groups.iter().flatten().map(|g| (g.addr, g.members))
     }
 
     /// The socket's object (its capability for the client; on the host its client view).
@@ -336,7 +461,7 @@ impl UdpTable {
         copies: &mut Copies,
         on: &mut dyn FnMut(UdpId, UdpEdges),
     ) -> u32 {
-        let Self { socks, unsolicited } = self;
+        let Self { socks, unsolicited, .. } = self;
         let mut moved = 0;
         for (i, slot) in socks.iter_mut().enumerate() {
             let Some(sock) = slot else { continue };

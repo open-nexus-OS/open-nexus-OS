@@ -15,7 +15,8 @@
 //!   only in ONE session's own table ([`Session::resolve`]): index + generation. No table maps a
 //!   bare handle or number to state.
 //! - The reverse index ([`Owners`]) forgets a socket BEFORE the engine may reuse its id.
-//! - Bounds: sessions ≤ 4 per identity / 32 in all, sockets ≤ 64 per session (const-asserted).
+//! - Bounds: sessions ≤ 4 per identity / 32 in all, sockets ≤ 64 per session (const-asserted);
+//!   multicast groups ≤ 4 per stack (the engine's table, `udp::MAX_GROUPS`, const-asserted there).
 
 use alloc::vec::Vec;
 
@@ -27,7 +28,7 @@ use nexus_net_os::dhcp::AddrState;
 use nexus_net_os::engine::{Engine, EngineEvent, TcpRef};
 use nexus_net_os::store::SharedObject;
 use nexus_net_os::tcp::TcpOptions;
-use nexus_net_os::udp::UdpId;
+use nexus_net_os::udp::{UdpId, UdpKind, MAX_GROUPS};
 use nexus_net_os::TcpState;
 use nexus_service_topology::{plane_owner, DevicePlane};
 
@@ -46,6 +47,7 @@ pub const LINGER_NS: u64 = 10_000_000_000;
 const _: () = {
     assert!(SESSIONS_PER_IDENTITY == 4 && SESSIONS_MAX == 32, "RFC-0105 §2: 4 / 32 sessions");
     assert!(MAX_SOCKETS == 64, "RFC-0105 §2: 64 sockets per session");
+    assert!(MAX_GROUPS == 4, "RFC-0105 §2: 4 multicast groups per stack");
     // A handle's low byte is the socket's place; a place number never reads as 0xFF, so no
     // handle equals `SESSION_SOCK`.
     assert!(MAX_SOCKETS < 0xFF);
@@ -201,6 +203,8 @@ pub(crate) struct UdpSock {
     pub id: UdpId,
     /// The bound address; a client socket's port is the one the stack picked.
     pub local: WireAddr,
+    /// Who named the port: only a [`UdpKind::Bound`] socket may join a multicast group.
+    pub kind: UdpKind,
     /// Refusal lines written for this socket's records (bounded, the count is not).
     pub deny_lines: u8,
 }
@@ -338,6 +342,10 @@ pub struct Counters {
     pub sessions_broken: u32,
     /// Closed sockets dropped without FIN/RST above [`LINGER_MAX`].
     pub linger_dropped: u32,
+    /// `UDP_JOIN`s refused before policy: a client socket (the stack picked its port).
+    pub join_refused: u32,
+    /// `UDP_JOIN`s refused `NO_BUFS`: the stack's group table (`udp::MAX_GROUPS`) is full.
+    pub groups_full: u32,
 }
 
 /// The device as the stack knows it: who may attach one, whether one is, how to wake it.

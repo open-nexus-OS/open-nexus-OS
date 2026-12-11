@@ -329,48 +329,6 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
     }
 }
 
-/// Declared deadlines for a service whose waits are procedures rather than one loop (dsoftbusd's
-/// sequential session setup): the same sources, arming and firing rules as [`ServiceLoop`], with
-/// the ONE one-shot timer bound here (wait gate rule 7 — a timer exists only as a declared
-/// deadline source). The caller adds [`Self::recv_slot`] to its own waitset, calls
-/// [`Self::arm`] before it waits and [`Self::fire`] when that member woke it.
-pub struct Deadlines<S, const D: usize> {
-    timer: NotifyTimer,
-    sources: [DeadlineSource<S>; D],
-}
-
-impl<S, const D: usize> Deadlines<S, D> {
-    /// Binds the one-shot timer on the service's declared notify pair.
-    pub fn bind(timer: SlotPair, sources: [DeadlineSource<S>; D]) -> Result<Self, IpcError> {
-        Ok(Self { timer: NotifyTimer::bind(timer)?, sources })
-    }
-
-    /// The timer's RECV half: a member of the caller's waitset.
-    pub fn recv_slot(&self) -> u32 {
-        self.timer.recv_slot()
-    }
-
-    /// Arms the timer at the earliest `next + slack` of the sources (0 = nothing owed: disarmed).
-    /// `false` = the kernel did not take the deadline; the caller must not sleep through it.
-    pub fn arm(&mut self, state: &S) -> bool {
-        let want = arm_value(&self.sources, state);
-        self.timer.arm_at(want);
-        self.timer.armed_ns() == want
-    }
-
-    /// The timer's member woke the caller: on a confirmed fire, runs every source whose `next`
-    /// the clock has reached (a stale fire runs nothing early). Returns how many ran.
-    pub fn fire(&mut self, state: &mut S) -> usize {
-        if !self.timer.drain() {
-            return 0;
-        }
-        match nexus_abi::nsec() {
-            Ok(now) => run_due(&self.sources, state, now),
-            Err(_) => 0,
-        }
-    }
-}
-
 /// One pass of the waitset form over the loop's parts (the order is `service_loop::pass`).
 struct Pass<'a, S, const N: usize, const D: usize> {
     svc: &'a mut ServiceLoop<S, N, D>,

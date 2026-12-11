@@ -1,7 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Remote packagefs read-only v1 protocol helpers (TASK-0016).
+//! CONTEXT: Remote packagefs read-only v1 protocol helpers (TASK-0016) and, OS only, the
+//! `pkgfs` bus stream handler (`serve`, RFC-0128 §7: one PK frame per stream, handles per
+//! session).
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
@@ -325,5 +327,113 @@ pub(crate) mod client {
         })();
         let _ = nexus_abi::cap_close(vmo);
         outcome
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The `pkgfs` bus stream (`remote.pkgfs.read`, RFC-0128 §7): one PK frame per stream, served
+// for the authorized principal of ONE session — its handles live in that session's slot and
+// end with it (≤ PK_MAX_HANDLES, each ≤ PK_MAX_OPEN_FILE_BYTES). OS only, like `client`.
+// ---------------------------------------------------------------------------
+#[cfg(nexus_env = "os")]
+pub(crate) mod serve {
+    use super::{
+        client, encode_open_rsp, encode_read_rsp, encode_stat_rsp, encode_status_only,
+        parse_request, reject_reason_to_status, PackagefsRequest, PACKAGEFS_KIND_FILE,
+        PK_MAX_HANDLES, PK_MAX_OPEN_FILE_BYTES, PK_OP_CLOSE, PK_OP_STAT, PK_STATUS_BADF,
+        PK_STATUS_BAD_REQUEST, PK_STATUS_IO, PK_STATUS_LIMIT, PK_STATUS_NOT_FOUND, PK_STATUS_OK,
+        PK_STATUS_OVERSIZED,
+    };
+    use alloc::vec::Vec;
+
+    /// One session's open files (bytes read once at OPEN, bounded).
+    pub(crate) struct Handles {
+        open: Vec<(u32, Vec<u8>)>,
+        next: u32,
+    }
+
+    impl Handles {
+        pub(crate) const fn new() -> Self {
+            Self { open: Vec::new(), next: 1 }
+        }
+
+        /// The session ended: every handle goes.
+        pub(crate) fn clear(&mut self) {
+            self.open.clear();
+            self.next = 1;
+        }
+
+        fn insert(&mut self, bytes: Vec<u8>) -> Option<u32> {
+            if self.open.len() >= PK_MAX_HANDLES {
+                return None;
+            }
+            let mut id = self.next.max(1);
+            while self.open.iter().any(|(h, _)| *h == id) {
+                id = id.wrapping_add(1).max(1);
+            }
+            self.next = id.wrapping_add(1).max(1);
+            self.open.push((id, bytes));
+            Some(id)
+        }
+
+        fn get(&self, handle: u32) -> Option<&[u8]> {
+            self.open.iter().find(|(h, _)| *h == handle).map(|(_, b)| b.as_slice())
+        }
+
+        fn remove(&mut self, handle: u32) -> bool {
+            let before = self.open.len();
+            self.open.retain(|(h, _)| *h != handle);
+            self.open.len() != before
+        }
+    }
+
+    /// Serves one PK frame (the stream is authenticated and authorized by the caller).
+    pub(crate) fn serve(handles: &mut Handles, req: &[u8]) -> Vec<u8> {
+        let op_for_error = req.get(3).copied().unwrap_or(PK_OP_STAT);
+        let parsed = match parse_request(req, true) {
+            Ok(v) => v,
+            Err(reason) => {
+                return encode_status_only(op_for_error, reject_reason_to_status(reason))
+            }
+        };
+        match parsed {
+            PackagefsRequest::Stat { rel_path } => match client::resolve_package_entry(&rel_path) {
+                Ok(Some(entry)) => encode_stat_rsp(PK_STATUS_OK, entry.size, entry.kind),
+                Ok(None) => encode_stat_rsp(PK_STATUS_NOT_FOUND, 0, 0),
+                Err(()) => encode_stat_rsp(PK_STATUS_IO, 0, 0),
+            },
+            PackagefsRequest::Open { rel_path } => match client::resolve_package_entry(&rel_path) {
+                Ok(Some(entry)) if entry.kind != PACKAGEFS_KIND_FILE => {
+                    encode_open_rsp(PK_STATUS_BAD_REQUEST, 0)
+                }
+                Ok(Some(entry)) if entry.size as usize > PK_MAX_OPEN_FILE_BYTES => {
+                    encode_open_rsp(PK_STATUS_OVERSIZED, 0)
+                }
+                Ok(Some(_)) if handles.open.len() >= PK_MAX_HANDLES => {
+                    encode_open_rsp(PK_STATUS_LIMIT, 0)
+                }
+                Ok(Some(entry)) => match client::read_package_entry(&rel_path, entry.size) {
+                    Ok(bytes) => match handles.insert(bytes) {
+                        Some(h) => encode_open_rsp(PK_STATUS_OK, h),
+                        None => encode_open_rsp(PK_STATUS_LIMIT, 0),
+                    },
+                    Err(()) => encode_open_rsp(PK_STATUS_IO, 0),
+                },
+                Ok(None) => encode_open_rsp(PK_STATUS_NOT_FOUND, 0),
+                Err(()) => encode_open_rsp(PK_STATUS_IO, 0),
+            },
+            PackagefsRequest::Read { handle, offset, read_len } => match handles.get(handle) {
+                Some(data) => {
+                    let start = (offset as usize).min(data.len());
+                    let end = start.saturating_add(read_len as usize).min(data.len());
+                    encode_read_rsp(PK_STATUS_OK, &data[start..end])
+                }
+                None => encode_read_rsp(PK_STATUS_BADF, &[]),
+            },
+            PackagefsRequest::Close { handle } => {
+                let status = if handles.remove(handle) { PK_STATUS_OK } else { PK_STATUS_BADF };
+                encode_status_only(PK_OP_CLOSE, status)
+            }
+        }
     }
 }

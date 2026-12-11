@@ -2,12 +2,25 @@
 schema: 1
 id: TASK-0030
 title: "DSoftBus discovery/authz hardening: NXSB TTL/backoff + pre-session ACL + rate-limits (rebased 2026-08-14 onto shipped NXSB discovery; host-first, OS-gated)"
-status: draft
+status: done
 owner: ["@runtime"]
 created: 2025-12-22
-updated: 2026-12-09
+updated: 2026-12-11
 subsystem: distributed
+kind: hardening
+novelty: variant
 estimate: 2
+started: 2026-12-11
+done: 2026-12-11
+active_days: 2
+dates_source: recorded
+variance_note: "built as one package with TASK-0024 (see its variance note): 2 active days for the family"
+goal:
+  metric: "strangers refused before any session state"
+  baseline: "a peer LRU admitted every announce; no ACL, no rate limit, MSG1 from anyone"
+  target: "an unlisted node refused at the announce, a flood rate-limited, an unadmitted MSG1 refused — all on node A with zero state for the stranger"
+  instrument: "just ci-os-os2vm: node A refusal lines + PEERS counters; discovery_hardening suite"
+  result: "node A refused the intruder: 26 at admission, 94 by the discovery bucket, 2 unadmitted MSG1, zero state for the stranger; policyd remote principals deny by default"
 consumer: TASK-0040
 depends_on: [TASK-0003, TASK-0020, TASK-0021]
 links:
@@ -23,9 +36,13 @@ links:
     target: scripts/qemu-test.sh
 phases:
   - id: P1
-    story: "discovery refuses before it trusts: announce TTL and backoff as declared deadlines with a slack, token buckets with a derived refill deadline, the ACL decided before any session state"
-    state: planned
+    story: "discovery refuses before it trusts: announce TTL and backoff as declared deadlines with a slack, token buckets refilled on arrival (no deadline), the ACL decided before any session state"
+    state: done
     gate: "host: test_reject_stale_announce, test_reject_unlisted_peer, test_reject_announce_flood; QEMU 2-VM: an unlisted node refused before the handshake, hardening markers"
+    started: 2026-12-11
+    done: 2026-12-11
+    evidence: build/logs/os2vm--2026-12-11T10-36-09
+    note: "2026-12-11: package B3.9 — os2vm green at 7.7 % loss (every phase, evidence, chain markers A 32/32 B 15/15); headless/dhcp/smp/many-apps, check, test-host, dep-gate green; board cycle board--2026-12-11T11-33-51 regression-clean (FAIL set = board--2026-12-09T14-48-42)."
 ---
 
 ## Short description
@@ -267,5 +284,5 @@ Notes:
    - marker: `dsoftbusd: rate-limit active (handshake|discovery)`.
 
 5. **Docs**
-   - `docs/distributed/discovery.md`: NXSB packet schema, TTL/backoff, rate limits.
-   - `docs/security/dsoftbus-acl.md`: ACL schema and examples.
+   - `docs/network/dsoftbus.md`: NXSB packet schema, TTL/backoff, rate limits (contract: RFC-0128 §5).
+   - `docs/security/policyd.md`: the remote-principal grammar and examples (ADR-0107; no separate ACL file).

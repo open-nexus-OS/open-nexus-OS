@@ -171,6 +171,15 @@ pm_apply_profile_env() {
   local profile=$1
   local cli
   cli=$(pm_cli) || return 1
+  # TASK-0331 P0 (runner truth): this script runs only the profiles that declare it. A profile
+  # of another runner (the 2-VM lane's tools/os2vm.sh) booted here would wait for markers that
+  # cannot exist on one machine and fail for a fabricated reason.
+  local runner
+  runner=$("$cli" runner --profile="$profile" --manifest="$NEXUS_PROOF_MANIFEST_PATH" 2>/dev/null || true)
+  if [[ -n "$runner" && "$runner" != "scripts/qemu-test.sh" ]]; then
+    echo "[error] profile '$profile' declares runner '$runner' — run it with: just test-os $profile" >&2
+    return 1
+  fi
   local env_lines
   if ! env_lines=$("$cli" list-env --profile="$profile" --manifest="$NEXUS_PROOF_MANIFEST_PATH" 2>&1); then
     echo "[error] proof-manifest list-env failed for profile '$profile':" >&2

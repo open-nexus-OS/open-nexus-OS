@@ -63,28 +63,31 @@ fn list_phases_full_returns_twelve_phase_ladder() {
 }
 
 #[test]
-fn list_env_quic_required_inherits_from_full() {
-    let (code, stdout, stderr) = run(&["list-env", "--profile=quic-required", &manifest_arg()]);
+fn runner_follows_the_declared_profile() {
+    // TASK-0331 P0 (runner truth): `just test-os <profile>` runs what this prints.
+    let (code, stdout, stderr) = run(&["runner", "--profile=os2vm", &manifest_arg()]);
     assert_eq!(code, 0, "stderr=`{stderr}`");
-    // `quic-required` extends `full` (env={}) and adds REQUIRE_DSOFTBUS=1.
-    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
-    assert!(
-        lines.iter().any(|l| *l == "REQUIRE_DSOFTBUS=1"),
-        "missing REQUIRE_DSOFTBUS in lines={lines:?}"
-    );
+    assert_eq!(stdout.trim(), "tools/os2vm.sh");
+    let (code, stdout, stderr) = run(&["runner", "--profile=dhcp", &manifest_arg()]);
+    assert_eq!(code, 0, "stderr=`{stderr}`");
+    assert_eq!(stdout.trim(), "scripts/qemu-test.sh");
+    // `quic-required` was folded into os2vm: it is no profile any more.
+    let (code, _stdout, _stderr) = run(&["runner", "--profile=quic-required", &manifest_arg()]);
+    assert_ne!(code, 0);
 }
 
 #[test]
-fn list_env_os2vm_carries_three_remote_flags() {
+fn list_env_os2vm_is_lossy_and_carries_no_remote_flags() {
+    // TASK-0331 P0 S9: the runner (tools/os2vm.sh) owns the 2-VM ladder; the profile only sets
+    // the relay's loss (every 13th bus-session frame per direction) — the REQUIRE_DSOFTBUS* trio
+    // of the single-VM ladder is gone.
     let (code, stdout, stderr) = run(&["list-env", "--profile=os2vm", &manifest_arg()]);
     assert_eq!(code, 0, "stderr=`{stderr}`");
-    for needle in [
-        "REQUIRE_DSOFTBUS=1",
-        "REQUIRE_DSOFTBUS_REMOTE_PKGFS=1",
-        "REQUIRE_DSOFTBUS_REMOTE_STATEFS=1",
-    ] {
-        assert!(stdout.lines().any(|l| l == needle), "missing `{needle}` in stdout=`{stdout}`");
-    }
+    assert!(
+        stdout.lines().any(|l| l == "OS2VM_DROP_SESSION_EVERY=13"),
+        "missing `OS2VM_DROP_SESSION_EVERY=13` in stdout=`{stdout}`"
+    );
+    assert!(!stdout.contains("REQUIRE_DSOFTBUS"), "stdout=`{stdout}`");
 }
 
 #[test]
@@ -94,7 +97,7 @@ fn list_env_json_format_emits_object() {
     assert_eq!(code, 0, "stderr=`{stderr}`");
     let trimmed = stdout.trim();
     assert!(trimmed.starts_with('{') && trimmed.ends_with('}'), "stdout=`{trimmed}`");
-    assert!(trimmed.contains("\"REQUIRE_DSOFTBUS\":\"1\""), "stdout=`{trimmed}`");
+    assert!(trimmed.contains("\"OS2VM_DROP_SESSION_EVERY\":\"13\""), "stdout=`{trimmed}`");
 }
 
 #[test]
@@ -132,14 +135,14 @@ fn list_markers_full_is_byte_identical_lower_bound() {
 }
 
 #[test]
-fn list_forbidden_quic_required_returns_four_markers() {
-    let (code, stdout, stderr) =
-        run(&["list-forbidden", "--profile=quic-required", &manifest_arg()]);
+fn list_forbidden_os2vm_returns_three_markers() {
+    let (code, stdout, stderr) = run(&["list-forbidden", "--profile=os2vm", &manifest_arg()]);
     assert_eq!(code, 0, "stderr=`{stderr}`");
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
-    // The on-disk manifest forbids exactly four markers under quic-required:
-    // tcp transport selection, quic-disabled fallback, fallback-ok signal, quic msg1 timeout.
-    assert_eq!(lines.len(), 4, "expected 4 forbidden markers for quic-required, got {lines:?}");
+    // The on-disk manifest forbids exactly three markers on the 2-VM lane (quic-required folded
+    // in): tcp transport selection, quic-disabled fallback, fallback-ok signal. (`quic msg1
+    // timeout` went with the single-VM probe, TASK-0331 P0 S9.)
+    assert_eq!(lines.len(), 3, "expected 3 forbidden markers for os2vm, got {lines:?}");
     assert!(lines.iter().any(|l| l.contains("quic")), "{lines:?}");
 }
 

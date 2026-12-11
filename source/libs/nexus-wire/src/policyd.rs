@@ -47,6 +47,14 @@ pub const OP_APP_GRANTS_PUT: u8 = 10;
 /// RFC-0111 §6: the lifecycle authority / the service launcher ask an app's grants. Sender
 /// must hold `app.grants.read`; an app never published answers `STATUS_DENY` (fail-closed).
 pub const OP_APP_GRANTS_GET: u8 = 11;
+/// ADR-0107: the bus seam asks policyd whether a remote principal (a device id) holds one right of
+/// the closed remote vocabulary from a source address. Only dsoftbusd holding `policy.delegate` is
+/// answered; every other sender gets `STATUS_DENY`.
+pub const OP_REMOTE_EVAL: u8 = 12;
+/// A remote principal's id on the wire: 32 lowercase hex characters (RFC-0128 §2).
+pub const REMOTE_PEER_ID_BYTES: usize = 32;
+/// Longest remote right name on the wire.
+pub const MAX_REMOTE_RIGHT_BYTES: usize = 32;
 
 /// Longest bundle id an app-grants frame carries (= the requester bound).
 pub const MAX_APP_ID_BYTES: usize = 48;
@@ -180,6 +188,17 @@ crate::frames! {
         payload_len: u32le,
         deadline_ms: u32le,
         path: bytes8(min = 0, max = MAX_ABI_EVAL_PATH_BYTES),
+    }
+    /// v2 remote-principal evaluation request (ADR-0107):
+    /// `[P,O,ver=2,OP_REMOTE_EVAL, nonce:u32le, peer_len:u8=32, peer[32], source_be:u32le,
+    ///   right_len:u8, right...]`. `peer` is the device id (lowercase hex), `source_be` the IPv4
+    /// source as big-endian `u32`, `right` one name of the closed remote vocabulary.
+    /// Reply is the generic `encode_rsp_v2` with `STATUS_ALLOW|DENY|MALFORMED`.
+    request encode_remote_eval_v2 / decode_remote_eval_v2 (op = OP_REMOTE_EVAL) {
+        nonce: u32le,
+        peer: bytes8(min = REMOTE_PEER_ID_BYTES, max = REMOTE_PEER_ID_BYTES),
+        source_be: u32le,
+        right: bytes8(min = 1, max = MAX_REMOTE_RIGHT_BYTES),
     }
     /// v2 ABI profile fetch response:
     /// `[P,O,ver=2,OP_ABI_PROFILE_GET|0x80,nonce:u32le,status:u8,_reserved:u8,profile_len:u16le,profile...]`.

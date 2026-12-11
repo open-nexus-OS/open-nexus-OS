@@ -26,6 +26,9 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Tag};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use zeroize::Zeroize;
 
+mod explicit;
+use explicit::make_nonce;
+pub use explicit::PacketCipher;
 pub const PROTOCOL_NAME: &str = "Noise_XK_25519_ChaChaPoly_BLAKE2s";
 
 pub const DHLEN: usize = 32;
@@ -282,7 +285,23 @@ impl XkInitiator {
         self.symmetric.mix_hash(out);
     }
 
+    /// Reads MSG2 and writes MSG3. Transactional: a refused MSG2 (forged by an off-path sender
+    /// who knows the connection id) leaves the handshake as it was, so the real one still
+    /// completes it — verify before the state moves.
     pub fn read_msg2_write_msg3(
+        &mut self,
+        msg2: &[u8],
+        out_msg3: &mut [u8; MSG3_LEN],
+    ) -> Result<TransportKeys, NoiseError> {
+        let saved = (self.symmetric, self.re_pub);
+        let r = self.read_msg2_inner(msg2, out_msg3);
+        if r.is_err() {
+            (self.symmetric, self.re_pub) = saved;
+        }
+        r
+    }
+
+    fn read_msg2_inner(
         &mut self,
         msg2: &[u8],
         out_msg3: &mut [u8; MSG3_LEN],
@@ -407,7 +426,18 @@ impl XkResponder {
         Ok(())
     }
 
+    /// Reads MSG3 and finishes. Transactional like [`XkInitiator::read_msg2_write_msg3`]: a
+    /// refused MSG3 leaves the handshake as it was.
     pub fn read_msg3_finish(&mut self, msg3: &[u8]) -> Result<TransportKeys, NoiseError> {
+        let saved = self.symmetric;
+        let r = self.read_msg3_inner(msg3);
+        if r.is_err() {
+            self.symmetric = saved;
+        }
+        r
+    }
+
+    fn read_msg3_inner(&mut self, msg3: &[u8]) -> Result<TransportKeys, NoiseError> {
         if msg3.len() != MSG3_LEN {
             return Err(NoiseError::BadLength);
         }
@@ -461,12 +491,6 @@ impl Transport {
     pub fn decrypt(&mut self, ciphertext: &[u8], out: &mut [u8]) -> Result<usize, NoiseError> {
         self.recv.decrypt_with_ad(&[], ciphertext, out)
     }
-}
-
-fn make_nonce(n: u64) -> [u8; 12] {
-    let mut out = [0u8; 12];
-    out[4..12].copy_from_slice(&n.to_le_bytes());
-    out
 }
 
 fn dh(secret: &X25519Secret, public_bytes: &[u8; 32]) -> Result<[u8; 32], NoiseError> {
@@ -537,63 +561,4 @@ fn hkdf2(chaining_key: &[u8; 32], ikm: &[u8]) -> ([u8; 32], [u8; 32]) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse_hex_32(hex: &str) -> [u8; 32] {
-        assert_eq!(hex.len(), 64, "hex must be 32 bytes");
-        let mut out = [0u8; 32];
-        let bytes = hex.as_bytes();
-        for i in 0..32 {
-            let hi = from_hex_nibble(bytes[i * 2]);
-            let lo = from_hex_nibble(bytes[i * 2 + 1]);
-            out[i] = (hi << 4) | lo;
-        }
-        out
-    }
-
-    fn from_hex_nibble(b: u8) -> u8 {
-        match b {
-            b'0'..=b'9' => b - b'0',
-            b'a'..=b'f' => b - b'a' + 10,
-            b'A'..=b'F' => b - b'A' + 10,
-            _ => panic!("invalid hex nibble"),
-        }
-    }
-
-    #[test]
-    fn x25519_wrapper_matches_rfc7748_vector() {
-        // RFC 7748 section 6.1 test vectors.
-        let alice_secret =
-            parse_hex_32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
-        let alice_public_expected =
-            parse_hex_32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
-        let bob_secret =
-            parse_hex_32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
-        let bob_public_expected =
-            parse_hex_32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
-        let shared_expected =
-            parse_hex_32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
-
-        let alice = X25519Secret::from_bytes(alice_secret);
-        let bob = X25519Secret::from_bytes(bob_secret);
-        let alice_public = alice.public_key();
-        let bob_public = bob.public_key();
-
-        assert_eq!(alice_public.to_bytes(), alice_public_expected);
-        assert_eq!(bob_public.to_bytes(), bob_public_expected);
-
-        let alice_shared = alice.diffie_hellman(&bob_public).unwrap().to_bytes();
-        let bob_shared = bob.diffie_hellman(&alice_public).unwrap().to_bytes();
-        assert_eq!(alice_shared, shared_expected);
-        assert_eq!(bob_shared, shared_expected);
-    }
-
-    #[test]
-    fn x25519_wrapper_rejects_all_zero_shared_secret() {
-        let secret = X25519Secret::from_bytes([0x42; 32]);
-        let low_order_public = X25519Public::from_bytes([0u8; 32]);
-        let result = secret.diffie_hellman(&low_order_public);
-        assert!(matches!(result, Err(NoiseError::InvalidSharedSecret)));
-    }
-}
+mod tests;

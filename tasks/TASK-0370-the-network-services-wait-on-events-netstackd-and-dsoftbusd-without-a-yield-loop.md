@@ -2,7 +2,7 @@
 schema: 1
 id: TASK-0370
 title: "Every service waits on events: one service loop, declared deadlines, no yield and no clock-bound wait in the fleet"
-status: in_progress
+status: done
 owner: ["@runtime"]
 created: 2026-11-11
 updated: 2026-12-10
@@ -11,6 +11,7 @@ kind: service
 novelty: variant
 estimate: 5
 started: 2026-12-09
+done: 2026-12-10
 active_days: 2
 dates_source: recorded
 variance_note: "estimate 5d, took 2 active days: P0 one day with three writers (loop, sweep, init outbox), P1 inside the network package; gate reworded with the operator (exit-storm probe + rule 7 timer list stay on the ratchet)"

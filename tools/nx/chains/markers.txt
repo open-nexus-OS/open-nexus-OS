@@ -107,8 +107,47 @@ gpud: framebuffer granted (
 windowd: display mode from gpud (
 inputd: display space from windowd (
 
-# group: os2vm — 2-VM DSoftBus harness ladder (harness-emitted, not simulated)
-dsoftbusd: discovery cross-vm up
-dsoftbusd: cross-vm session ok
-SELFTEST: remote resolve ok
-SELFTEST: remote query ok
+# group: os2vm — 2-VM DSoftBus harness ladder (harness-emitted, not simulated; RFC-0128)
+# A plain line is required on BOTH nodes; `[A] ` / `[B] ` restricts a line to node A
+# (10.42.0.10) or node B (10.42.0.11). `scripts/check-chain-markers.sh --node A|B` checks a
+# node's log for the plain lines plus its own; without `--node` only the plain lines count.
+# Lines are substrings (prefixes of lines that go on with ids/counts).
+dsoftbusd: discovery up (group 239.42.0.1:37020)
+dsoftbusd: peer admitted device=
+dsoftbusd: transport selected quic
+dsoftbusd: identity bound peer=
+dsoftbusd: auth ok
+transport=quic
+dsoftbus:mux session up
+dsoftbus:mux data ok
+[A] dsoftbusd: session up peer=a553711bcdb14e7e9dbfbcddc358a54d transport=quic
+[A] SELFTEST: remote resolve ok
+[A] SELFTEST: remote query ok
+[A] SELFTEST: remote statefs rw ok
+[A] SELFTEST: remote pkgfs stat ok
+[A] SELFTEST: remote pkgfs open ok
+[A] SELFTEST: remote pkgfs read step ok
+[A] SELFTEST: remote pkgfs close ok
+[A] SELFTEST: remote pkgfs read ok
+[A] SELFTEST: quic data transfer ok (bytes=262144
+[A] SELFTEST: quic backpressure ok
+[A] SELFTEST: mux bulk ok
+[A] SELFTEST: bus ping ok (rtt_us=
+[A] SELFTEST: trace cross-node ok (trace=
+[A] SELFTEST: obs logs read ok
+[A] SELFTEST: obs metrics read ok
+[A] SELFTEST: acl deny ok
+[A] SELFTEST: acl allow ok
+[A] SELFTEST: obs logs rate ok
+[A] dsoftbusd: peer refused (acl) device=
+[A] dsoftbusd: rate-limit active (discovery)
+[A] dsoftbusd: msg1 refused (unadmitted)
+[A] dsoftbusd: obs: scrape rejected (acl)
+[A] dsoftbusd: bus stats (sessions=
+[B] dsoftbusd: session up peer=09ee9c8422b722a17561fdfdc083233e transport=quic
+[B] dsoftbusd: remote statefs served
+[B] dsoftbusd: remote packagefs served
+[B] dsoftbusd: trace context propagated root=
+[B] dsoftbusd: obs: scrape rejected (rate_limit)
+[B] SELFTEST: obs scrape denied ok
+[B] SELFTEST: intruder sent

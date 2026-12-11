@@ -1,0 +1,4 @@
+# expect: RemoteBadId
+# ADR-0107: a subject name is not a device id; only the 32-hex fingerprint names a remote principal.
+[remote."dsoftbusd"]
+allow = ["bus.peer"]
