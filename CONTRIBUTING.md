@@ -2,10 +2,12 @@
 
 Thanks for your interest in contributing. Open Nexus OS is an independent,
 capability-based operating system for RISC-V, from microkernel to desktop. It
-runs on QEMU RISC-V `virt` and on a real RISC-V single-board computer, and it
-is developed **host-first, QEMU-last**: most logic lives in host-testable
-userspace crates, and QEMU boots are bounded end-to-end proofs. This document explains how to get a working setup, how we
-verify changes, and how decisions are made.
+runs on a real RISC-V single-board computer and on QEMU RISC-V `virt`, and it
+is developed **host-first, QEMU-last, board-tested**: most logic lives in
+host-testable userspace crates, QEMU boots are bounded end-to-end proofs, and
+every commit also passes a board cycle on the real hardware (`docs/board/`).
+This document explains how to get a working setup, how we verify changes, and
+how decisions are made.
 
 Please also read our [Code of Conduct](CODE_OF_CONDUCT.md) and
 [Security Policy](SECURITY.md).

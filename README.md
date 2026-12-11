@@ -2,7 +2,7 @@
 
 **Open Nexus OS is an independent, capability-based operating system for RISC-V,
 from microkernel to desktop. It is early-stage: it boots to a graphical desktop
-in QEMU and on real RISC-V hardware, but it is not yet a daily driver.**
+on real RISC-V hardware and in QEMU, but it is not yet a daily driver.**
 
 The `neuron` microkernel keeps only scheduling, virtual memory, IPC and
 capabilities. Everything else — drivers, filesystem, networking, the window
@@ -30,7 +30,8 @@ system — runs as userspace services under deny-by-default capability policy.
 - **Its own desktop.** A compositor service, a GPU backend and a declarative
   `.nx` app platform — not a Linux derivative.
 - **Runs on real hardware.** A RISC-V single-board computer boots it from eMMC
-  to a 1080p desktop driven by a USB keyboard and mouse.
+  on all eight cores to a 1080p desktop composited on its own GPU and driven by
+  a USB keyboard and mouse; every commit is tested on it.
 
 ## At a glance
 
@@ -38,8 +39,8 @@ system — runs as userspace services under deny-by-default capability policy.
 | --- | --- |
 | **Status** | Early-stage. Boots to a usable desktop; not yet a daily driver. |
 | **Kernel** | `neuron` — a capability microkernel in Rust (`no_std`): scheduling, virtual memory, IPC, capabilities. Drivers and policy stay out of it. |
-| **Architecture** | RISC-V 64-bit — userspace `riscv64gc-unknown-none-elf` (hard float), kernel `riscv64imac-unknown-none-elf`; SMP=4 by default |
-| **Runs on** | `qemu-system-riscv64 virt` (virtio-gpu 2D, virgl 3D) and one RISC-V single-board computer (eMMC boot, HDMI 1080p60, USB input) |
+| **Architecture** | RISC-V 64-bit — userspace `riscv64gc-unknown-none-elf` (hard float, vector), kernel `riscv64imac-unknown-none-elf`; every hart the device tree names runs, without a kernel lock |
+| **Runs on** | a RISC-V single-board computer (eight cores, eMMC boot, HDMI 1080p60 on its own GPU, USB keyboard and mouse) and `qemu-system-riscv64 virt` for development (virtio-gpu 2D, virgl 3D, virtio-net) |
 | **Security model** | Capability-based, deny-by-default; identity is the kernel-provided `sender_service_id`, never payload strings |
 | **Desktop / GUI** | `windowd` compositor service + `gpud` GPU backend + a declarative `.nx` app platform |
 | **License** | Apache-2.0 — see [LICENSE](LICENSE); third-party notices in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) |
@@ -71,33 +72,46 @@ just start                  # build + launch the desktop in a QEMU window
 make build && make run      # or: one bounded headless boot
 ```
 
+On the board: `just board-image` builds its disk, `just board-flash` writes it
+over USB in the board's download mode, and `just board-log` pulls the boot trace
+back — see `docs/board/`.
+
 Setup flags, `make doctor`, the `just`/`make` entrypoints and the verification
 ladder are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Current state
 
-The system boots to an interactive graphical desktop in QEMU RISC-V and on a
-real RISC-V board. Every feature below is regression-gated by deterministic
-QEMU marker proofs:
+The system boots to an interactive graphical desktop on a real RISC-V board and
+in QEMU. Every feature below is regression-gated by deterministic QEMU proof
+lanes, and every commit also passes a board cycle — a stress run with 60+ windows
+on the real hardware:
 
 - **UI stack**: `windowd` compositor service + `gpud` (virtio-gpu 2D, virgl 3D,
   and the board's own GPU) + a declarative DSL app platform — apps are `.nx`
   files run by the app-host (launcher, settings, file manager, chat,
   calculator, ...).
-- **Hardware**: the board boots from eMMC through its stock boot chain, drives
-  HDMI at 1920x1080@60 through the SoC's display controller and takes USB
-  keyboard and mouse input. Its proof ladder is `just board-test`
-  (see `docs/board/`).
-- **SMP**: soft-realtime SMP=4 is the interactive default (declarative CPU
-  placement, phased/lock-free syscall classes).
+- **Hardware**: the board boots from eMMC through its stock boot chain on all
+  eight cores, composites the desktop on its own GPU, drives HDMI at
+  1920x1080@60 through the SoC's display controller and takes USB keyboard and
+  mouse input through the system's own xHCI driver. Its proof ladder is
+  `just board-test` (see `docs/board/`).
+- **Kernel and SMP**: the kernel runs without a big lock — every lock has a
+  class and a measured budget; scheduling is per hart with tickless idle,
+  deadline wakes and time rights; threads of a process share one capability
+  table; memory is committed on first touch, and hidden apps are frozen and
+  swapped out under pressure.
+- **Services**: one service loop for the whole fleet — services wait on events
+  and declared deadlines, never poll or yield.
 - **Storage**: nxfs + VFS v2 provide persistent user-data storage (`svc.files`,
   cold-boot persistence proofs).
-- **Networking**: DSoftBus with stream mux and a Noise XK handshake. Session
-  establishment and transport selection are proven host-first and in single-VM
-  QEMU (`ci-os-dhcp` green); real QUIC (quinn/rustls) exists on the host
-  transport path, while the in-OS transport is currently a Noise-authenticated
-  UDP datagram facade. The 2-VM cross-device harness exists but its discovery
-  lane is currently failing — see `tasks/TRACK-NETWORK-PROOF-LANES.md`.
+- **Networking**: the network driver is its own process, sockets are shared
+  rings, and idle network services do not wake at all (DHCP, DNS, TCP and UDP,
+  proven by `ci-os-dhcp`). The device bus (DSoftBus) runs on QUIC-v2 over UDP:
+  multicast discovery, a Noise XK handshake, admission by the policy authority
+  with remote devices as principals, a stream mux, a trace across two nodes and
+  remote logs and metrics under ACL — proven on two QEMU machines over a lossy
+  link (`ci-os-os2vm`). Networking on the board (its Ethernet MAC, then WiFi) is
+  the next milestone.
 
 Day-to-day status lives in the planning documents under `tasks/` (RFC-0115): the milestones in
 `tasks/milestones/`, this week's sprint in `tasks/sprints/`, the task ledgers. `just brief` prints
@@ -109,8 +123,9 @@ the active milestone, the sprint and the open work.
 
 It is a full OS image: the `neuron` microkernel plus a userland of services and
 drivers that boots to a graphical desktop. It is **early-stage**, though —
-every lane proves it on `qemu-system-riscv64 virt`, real hardware is one RISC-V
-board so far, and it is not a distribution you would install as a daily driver.
+real hardware is one RISC-V board so far (every commit is tested on it and on
+`qemu-system-riscv64 virt`), and it is not a distribution you would install as
+a daily driver.
 
 ### Why a microkernel written in Rust for RISC-V?
 
@@ -129,14 +144,15 @@ payload. See `docs/security/policyd.md`.
 
 ### Does the RISC-V desktop run on real hardware?
 
-Yes, as of 2026-10: a RISC-V single-board computer boots the OS from its eMMC
-through the stock boot chain, shows the desktop at 1920x1080@60 (from the CEA
-timing table — reading the monitor's EDID follows with the GPU work) on its
-HDMI output through the SoC's display controller, and a USB keyboard and mouse
-drive it (the pointer rides the controller's own hardware layer). The board
-ladder (`just board-test`, `docs/board/`) proves it. The proof target for every
-lane is still QEMU `virt` with virtio devices; the board added drivers and SoC
-glue, not a new kernel.
+Yes: a RISC-V single-board computer boots the OS from its eMMC through the
+stock boot chain on all eight cores, composites the desktop on its own GPU,
+shows it at 1920x1080@60 on its HDMI output through the SoC's display
+controller, and a USB keyboard and mouse drive it (the pointer rides the
+controller's own hardware layer). The board ladder (`just board-test`,
+`docs/board/`) proves it, and every commit passes a board cycle with 60+
+windows. QEMU `virt` with virtio devices stays the development target for the
+proof lanes; the board added drivers and SoC glue, not a new kernel. The board's
+network (Ethernet, then WiFi) comes next.
 
 ### How does it relate to other RISC-V operating systems?
 
@@ -165,7 +181,8 @@ design contracts (`docs/rfcs/`) and architecture decisions (`docs/adr/`).
 
 - **Overview and layout**: `docs/README.md`
 - **Architecture** (start here for the design): `docs/architecture/README.md`
-- **Testing (host-first, QEMU-last)**: `docs/testing/README.md`
+- **Testing (host-first, then QEMU lanes and the board)**: `docs/testing/README.md`
+- **The board** — bring-up, flashing and its proof ladder: `docs/board/`
 - **Security** — policy authority and audit: `docs/security/signing.md`,
   `docs/rfcs/RFC-0015-policy-authority-audit-baseline-v1.md`; device identity
   keys (virtio-rng → `rngd` → `keystored`): `docs/security/identity.md`

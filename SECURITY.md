@@ -4,8 +4,8 @@
 
 Open Nexus OS is an **early-stage operating system**. It is not a production
 system, ships no supported releases, and comes with **no stability or
-security guarantees**. It runs against QEMU RISC-V `virt` and boots on one
-RISC-V development board, but there is no supported deployment on real
+security guarantees**. It boots on one RISC-V single-board computer and runs
+against QEMU RISC-V `virt`, but there is no supported deployment on real
 hardware or in production environments. Please calibrate expectations (and CVE
 requests) accordingly — findings are very welcome, and they are treated as
 findings against a pre-release target.
