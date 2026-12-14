@@ -5,8 +5,17 @@ title: "The board's Ethernet MAC as a network device: a real lease and the resol
 status: draft
 owner: ["@platform"]
 created: 2025-12-25
-updated: 2026-12-08
-subsystem: devx
+updated: 2026-12-11
+subsystem: networking
+kind: driver
+novelty: first
+estimate: 4
+goal:
+  metric: "the board on a real network: link, lease, name resolution, idle cost"
+  baseline: "no network device on the board (no driver for its Ethernet MAC)"
+  target: "link up, a lease from the desk's router, a name resolves, 0 wakeups/s of the driver and the stack on an idle link"
+  instrument: "board cycle: net lines + KINIT wake top"
+consumer: TASK-0194
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -22,6 +31,19 @@ links:
     target: tasks/TASK-0136-policy-v1-capability-matrix-foreground-adapters-audit.md
   - label: "Data formats rubric (JSON vs Cap'n Proto)"
     target: docs/adr/0021-structured-data-formats-json-vs-capnp.md
+phases:
+  - id: P0
+    story: "the stock system measured first: the MAC's link, its descriptor rings, interrupt and throughput as the board's own OS drives them"
+    state: planned
+    gate: "a measurement note in docs/board/measurements/: link speed, ring layout, IRQ, stock TCP throughput"
+  - id: P1
+    story: "the MAC driver is a process like virtionetd: it owns the MAC's MMIO, IRQ and DMA and hands the stack a device ring over the shared ring"
+    state: planned
+    gate: "host: descriptor-ring suites against a fake MMIO, test_reject_* for malformed descriptors; QEMU ladder unchanged"
+  - id: P2
+    story: "the board gets a real lease and resolves a name: DHCP renewal and the resolver in the stack as declared deadlines"
+    state: planned
+    gate: "board: net: link up, a lease from the desk's router, a name resolves, idle link 0 wakeups/s; throughput ≥ 80 % of the stock system's, best effort"
 ---
 
 ## Context

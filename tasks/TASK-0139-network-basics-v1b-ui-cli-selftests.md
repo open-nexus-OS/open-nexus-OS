@@ -5,8 +5,17 @@ title: "Settings' network page over the stack's link and lease events, the nx-ne
 status: draft
 owner: ["@ui"]
 created: 2025-12-25
-updated: 2026-12-08
-subsystem: security
+updated: 2026-12-11
+subsystem: ui
+kind: ui
+novelty: variant
+estimate: 2
+goal:
+  metric: "the network visible and controllable in Settings"
+  baseline: "Settings' Connections page has no live data (its controls are disabled)"
+  target: "link, address, lease and DNS live from the stack's events; the nx net CLI shows the same; changes only through policy"
+  instrument: "board cycle + host page goldens"
+consumer: TASK-0249
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -22,6 +31,15 @@ links:
     target: scripts/qemu-test.sh
   - label: "Data formats rubric (JSON vs Cap'n Proto)"
     target: docs/adr/0021-structured-data-formats-json-vs-capnp.md
+phases:
+  - id: P1
+    story: "Settings' network page shows link, address, lease and DNS from the stack's link and lease events, never by polling"
+    state: planned
+    gate: "host: page goldens; board: the page shows the real lease after the lease event, best effort within a frame"
+  - id: P2
+    story: "the nx net CLI reads the same state, and a change of the network configuration goes through the policy gate"
+    state: planned
+    gate: "test_reject_unprivileged_net_config; QEMU ladder with the CLI's output"
 ---
 
 ## Context

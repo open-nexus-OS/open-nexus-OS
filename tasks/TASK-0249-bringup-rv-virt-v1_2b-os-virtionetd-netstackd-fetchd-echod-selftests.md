@@ -6,8 +6,17 @@ status: draft
 status_note: "Body's old virtionetd bring-up superseded by TASK-0375 (RFC-0105); task = board WiFi driver (N1), body rewritten at N1 planning"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-09
+updated: 2026-12-11
 subsystem: networking
+kind: driver
+novelty: first
+estimate: 8
+goal:
+  metric: "the board on WiFi"
+  baseline: "no WiFi on the board"
+  target: "scan, join the desk's network, a lease over WiFi, the radio asleep on an idle link"
+  instrument: "board cycle: wifid lines + KINIT wake top"
+consumer: TASK-0139
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -21,6 +30,15 @@ links:
     target: tasks/TASK-0010-device-mmio-access-model.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P1
+    story: "the WiFi driver on the board: firmware under the provenance gate, scan and join, the link as a network device"
+    state: planned
+    gate: "board: wifid: assoc ok, a lease over WiFi"
+  - id: P2
+    story: "the radio sleeps on an idle link and wakes on traffic"
+    state: planned
+    gate: "board: radio asleep when idle, 0 driver wakeups/s on an idle link, best effort"
 ---
 
 ## Context

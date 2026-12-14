@@ -3,10 +3,20 @@ schema: 1
 id: TASK-0299
 title: "Time sync v1 (seed): SNTP client in time-syncd → timed anchor refinement"
 status: draft
-status_note: "seed — not scheduled"
+status_note: "planned for milestone step N4 (2026-12-11): SNTP on the socket contract, the board's RTC as second source"
 owner: ["@runtime"]
 created: 2026-07-21
-subsystem: hardware
+updated: 2026-12-11
+subsystem: networking
+kind: service
+novelty: variant
+estimate: 2
+goal:
+  metric: "real time on the board"
+  baseline: "the board boots without a valid time (walltime rtc FAIL is allow-listed)"
+  target: "time within 100 ms of a reference after boot, the time zone set, the RTC as a second source"
+  instrument: "board cycle: timed lines"
+consumer: TASK-0194
 depends_on: [TASK-0297]
 implements: [RFC-0076]
 links:
@@ -16,6 +26,15 @@ links:
     target: CLAUDE.md
   - label: "Wall-clock baseline"
     target: tasks/TASK-0297-time-v1-rtcd-walltime-tz-live-clock.md
+phases:
+  - id: P1
+    story: "an SNTP client on the socket contract refines timed's anchor; the retry is a declared protocol deadline"
+    state: planned
+    gate: "host: offset math and test_reject_* (kiss-of-death, bad stratum, wrong origin); QEMU: timed anchored from a host server"
+  - id: P2
+    story: "the board sets real time and its zone at boot, and its RTC carries the time across a cold boot"
+    state: planned
+    gate: "board: timed offset < 100 ms, best effort; SELFTEST: walltime rtc ok"
 ---
 
 ## Context (seed)

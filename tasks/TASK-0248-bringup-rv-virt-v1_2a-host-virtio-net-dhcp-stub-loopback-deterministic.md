@@ -6,8 +6,17 @@ status: draft
 status_note: "Body's old virtio-net bring-up superseded by TASK-0375 (RFC-0105); task = WiFi host side (N1), body rewritten at N1 planning"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-09
+updated: 2026-12-11
 subsystem: networking
+kind: driver
+novelty: first
+estimate: 5
+goal:
+  metric: "the WiFi chip's host side proven on the host"
+  baseline: "no SDIO function driver, no WiFi host interface"
+  target: "the SDIO function and the chip's host interface pass suites against frames recorded from the stock system"
+  instrument: "host suites"
+consumer: TASK-0249
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -17,6 +26,15 @@ links:
     target: tasks/TASK-0003-networking-virtio-smoltcp-dsoftbus-os.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P0
+    story: "the stock system's WiFi measured first: SDIO clock, firmware load, scan and join timeline, power states, recorded frames"
+    state: planned
+    gate: "a measurement note in docs/board/measurements/ with the timeline and a recorded frame set"
+  - id: P1
+    story: "the SDIO function and the chip's host interface, host-tested against the recorded frames"
+    state: planned
+    gate: "host: frame and state-machine suites; test_reject_* for malformed firmware events"
 ---
 
 ## Context

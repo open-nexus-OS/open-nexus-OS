@@ -5,8 +5,17 @@ title: "TLS in the system services on the device: a pure-Rust crypto provider, e
 status: draft
 owner: ["@networking"]
 created: 2025-12-27
-updated: 2026-12-08
+updated: 2026-12-11
 subsystem: networking
+kind: service
+novelty: first
+estimate: 3
+goal:
+  metric: "entropy and TLS on the device"
+  baseline: "the board's rng entropy FAIL is allow-listed; no TLS on the device"
+  target: "rngd fed by the SoC's TRNG (no tolerated rng FAIL); a TLS fetch over Ethernet; ingressd's TLS slot filled"
+  instrument: "board cycle + QEMU TLS fetch from a host server"
+consumer: TASK-0111
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -26,6 +35,15 @@ links:
     target: tasks/TASK-0009-persistence-v1-virtio-blk-statefs.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P1
+    story: "rngd draws from the SoC's TRNG, so the device key and statefs encryption have real entropy on the board"
+    state: planned
+    gate: "board: SELFTEST: rng entropy ok and device key persist ok without an allow-list entry"
+  - id: P2
+    story: "TLS in the system services with the pure-Rust provider: a fetch over Ethernet, ingressd's TLS slot filled"
+    state: planned
+    gate: "QEMU: a TLS fetch from a host server; board: a TLS fetch over Ethernet; test_reject_* for bad certificates on the device"
 ---
 
 ## Context

@@ -5,8 +5,17 @@ title: "TLS on the host first: chain validation, pinning, the trust store and a 
 status: draft
 owner: ["@networking"]
 created: 2025-12-27
-updated: 2026-12-08
+updated: 2026-12-11
 subsystem: networking
+kind: protocol
+novelty: first
+estimate: 2
+goal:
+  metric: "TLS certificate validation in our own library"
+  baseline: "no TLS client library of our own"
+  target: "chains, names, dates and pins validated against a trust store; a small fetch client; every reject named"
+  instrument: "host suites + dep-gate"
+consumer: TASK-0194
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -20,6 +29,11 @@ links:
     target: tasks/TASK-0138-network-basics-v1a-offline-controlplane-daemons.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P1
+    story: "a fetch client library validates chains, names and dates against a trust store, with pinning, host-tested"
+    state: planned
+    gate: "host: test_reject_bad_chain, test_reject_name_mismatch, test_reject_expired, test_reject_unpinned; just dep-gate (licenses, no forbidden crates)"
 ---
 
 ## Context
