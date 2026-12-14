@@ -1,0 +1,17 @@
+[package]
+name = "fetch"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Open Nexus OS Contributors"]
+
+# A small HTTPS GET client over nexus-tls: a step machine without a clock, bounded parsing.
+[dependencies]
+nexus-net = { path = "../nexus-net" }
+nexus-tls = { path = "../nexus-tls" }
+httparse = { version = "1.10", default-features = false }
+
+[dev-dependencies]
+# The TLS peer of tests/over_tls.rs, host only (dep-gate reads the OS graph with `-e normal`).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+proptest = "1.3"

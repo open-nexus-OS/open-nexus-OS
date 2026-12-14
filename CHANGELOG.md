@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-14 (TLS on the host — TASK-0193 P1, RFC-0129)
+
+- **`nexus-tls`**: a TLS 1.3 client library for the process that owns the connection (no TLS
+  service). rustls without default features over our own pure-Rust provider, with entropy and time
+  injected. The verifier (bounds → parse → path at the injected time → name → SPKI pins on the
+  validated path), the trust store and pins from bounded bundles, one stable label per refusal.
+  `TlsStream` drives rustls's sans-IO client over `nexus_net::TcpStream` with bounded buffers.
+- **`fetch`**: an HTTPS GET step machine without a clock (redirects returned, not followed) and a
+  bounded HTTP/1.1 response parser.
+- **Dependency hygiene** (RFC-0009 amendment): `ring` and `aws-lc` are forbidden in the OS graph;
+  `just dep-gate` and `just diag` check both libraries against the OS target.
+- **Measured**: the board's Ethernet MAC, the SoC's TRNG and RTC under the stock system
+  (`docs/board/measurements/2026-12-14-ethernet-entropy-clock/`).
+
 ### Changed - 2026-12-11 (the device bus on two machines — TASK-0331 P0, TASK-0024/0030/0038/0040 P1)
 
 - **One session path** (RFC-0128): dsoftbusd waits in one service loop (server, socket events, one

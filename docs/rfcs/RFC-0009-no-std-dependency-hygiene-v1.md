@@ -199,6 +199,11 @@ cd /home/jenning/open-nexus-OS && just dep-gate
 
 **Implementation**: `just dep-gate` iterates over all OS services, runs `cargo tree --target riscv64imac-unknown-none-elf --no-default-features --features os-lite`, and greps for forbidden crates (`parking_lot`, `parking_lot_core`, `getrandom`).
 
+**Amendment 2026-12-14 (RFC-0129, TASK-0193):** the forbidden list grows by `ring`, `aws-lc-rs`
+and `aws-lc-sys` (C/assembly crypto with its own randomness path; the OS's TLS is pure Rust), and
+the gate also walks `os_bound_libs` (justfile): libraries bound for the OS that no listed service
+links yet, so they are not vacuously green. For them an unresolvable graph fails the gate.
+
 Required properties (verified):
 
 - ✅ deterministic output

@@ -2,14 +2,16 @@
 schema: 1
 id: TASK-0193
 title: "TLS on the host first: chain validation, pinning, the trust store and a small fetch client library"
-status: draft
+status: in_progress
 owner: ["@networking"]
 created: 2025-12-27
-updated: 2026-12-11
+updated: 2026-12-14
 subsystem: networking
 kind: protocol
 novelty: first
 estimate: 2
+started: 2026-12-14
+dates_source: recorded
 goal:
   metric: "TLS certificate validation in our own library"
   baseline: "no TLS client library of our own"
@@ -32,98 +34,83 @@ links:
 phases:
   - id: P1
     story: "a fetch client library validates chains, names and dates against a trust store, with pinning, host-tested"
-    state: planned
+    state: done
     gate: "host: test_reject_bad_chain, test_reject_name_mismatch, test_reject_expired, test_reject_unpinned; just dep-gate (licenses, no forbidden crates)"
+    started: 2026-12-14
+    done: 2026-12-14
+    evidence: "host: nexus-tls 106 tests (verify.rs test_reject_bad_chain/name_mismatch/expired/unpinned + 11 more rejects; interop.rs 12 handshakes vs an independent ring-backed TLS 1.3 server), fetch 23 tests (over_tls.rs 7); just dep-gate PASS (ring/aws-lc forbidden, os-bound libs), just check PASS, just diag PASS (both libs on riscv64gc-unknown-none-elf)"
 ---
 
 ## Context
 
-We currently keep OS/QEMU offline and deterministic. We still want a **real HTTPS path** for development and
-integration testing, but only behind a **developer flag** (“devnet”) and with a deterministic fixture server.
+The device has no TLS; the only TLS in the tree is the host half of the device bus, on a crypto
+crate RFC-0009 forbids in the OS graph. The NET lane needs a TLS client on the board (TASK-0194 P2:
+a fetch over Ethernet, ingressd's TLS slot). The contract is **RFC-0129**: TLS is a library in the
+process that owns the connection, the same code on host and OS, entropy and time injected.
 
-This task is host-first and does not require OS networking to work. OS enablement is handled in `TASK-0194`.
+Rewritten 2026-12-14 from the architect's decision (`build/agents/arch-tls-0193-2026-12-14.md`).
+The old cut (a devnet flag, resolverd/tlsd/netd/tlstestd daemons, a clockless dev mode) is deleted
+from the plan, not deferred.
 
 ## Goal
 
-Deliver:
+One TLS client library and one fetch client that the OS services link unchanged in TASK-0194 P2:
+chains, names, dates and pins validated against a trust store; time and entropy injected; every
+refusal labelled; proven on the host and compiled for the OS target.
 
-1. Policy/config surface (host-first):
-   - caps:
-     - `net.dev.enable`, `net.tcp.connect`, `net.dns.resolve`, `net.tls.validate`, `net.trust.manage`
-   - config schema includes:
-     - `network.devnet.enabled=false` by default
-     - deterministic hosts map (no external DNS)
-     - HTTP timeout and max body bytes
-2. `resolverd` (hosts-only resolver):
-   - resolves from config hosts map only (no external queries)
-   - deterministic list/set behavior (set gated by devnet)
-3. TLS client service (host-first) using rustls:
-   - trust roots from `pkg://trust/roots-dev.pem` plus optional dev-installed roots
-   - pinning support (SPKI sha256) for selected hosts
-   - deterministic validation policy:
-     - **dev-only**: allow ignoring NotBefore/NotAfter due to clocklessness (must be explicit and gated by devnet)
-     - hostname/SNI validation is still required
-4. `fetchd` integration:
-   - keep existing fixture routing (`http://fixture.local/* → httpstubd`)
-   - add real backends:
-     - `http://host:port` and `https://host:port` only when `devnet.enabled=true`
-   - enforce:
-     - caps checks
-     - response size cap
-     - redirect policy (same-host only)
-5. TLS fixture server `tlstestd` (host app):
-   - deterministic TLS server on 127.0.0.1 with static cert chain
-   - fixed responses from `pkg://fixtures/tls/www/`
-6. Host tests (`tests/networking_v1_host/`):
-   - devnet off denies real fetch deterministically
-   - devnet on succeeds against tlstestd
-   - pinning ok/fail deterministic
-   - redirect same-host ok, cross-host denied
-   - body size cap enforced
-7. Docs:
-   - devnet model and determinism guardrails
-   - trust roots/pinning and fixture cert generation notes
+- `userspace/nexus-tls`: `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, no `nexus_env`.
+  rustls without default features + rustls-webpki, an own pure-Rust provider over RustCrypto
+  (TLS 1.3, ChaCha20-Poly1305 / AES-GCM, X25519 + P-256, verification of ECDSA P-256/P-384,
+  Ed25519, RSA 2048..=8192), the `Entropy` and `Clock` seams, the trust bundle and pin codec,
+  `verify_server`, `ClientContext`, `TlsStream<S: nexus_net::TcpStream>`.
+- `userspace/fetch`: an HTTPS GET step machine without a clock, bounded response parsing,
+  redirects returned and never followed.
 
 ## Non-Goals
 
-- OS/QEMU real networking.
-- External DNS or Internet access.
+A TLS or devnet daemon; any devnet flag; a clockless mode; TLS 1.2, resumption, 0-RTT; client
+certificates; the server side and QUIC (TASK-0194 P2 and a follow-up); revocation; plain http;
+the resolver; the public CA set (an operator decision before the web lane); the rngd and timed
+adapters, policy calls and markers (TASK-0194 P2).
 
-## Constraints / invariants (hard requirements)
+## Constraints / invariants
 
-- Offline by default: devnet disabled unless explicitly enabled.
-- Deterministic tests (fixture server + fixed seeds; no wallclock dependency).
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
-
-## Red flags / decision points (track explicitly)
-
-- **RED (clockless TLS is dev-only)**:
-  - Ignoring certificate time validity is insecure. This must be gated behind `net.dev.enable` and clearly documented as dev-only.
+- No application byte leaves before chain, name, dates and pin are accepted; every refusal has one
+  stable label (RFC-0129).
+- Every secret from the injected entropy; a failed fill aborts; no trusted time, no handshake.
+- Every input bounded before parsing (RFC-0129 §Invariants).
+- No `getrandom`, `ring`, `aws-lc` in the OS-target graph; no `unwrap`/`expect` on peer input.
+- Host tests deterministic: fixed fixtures, a fixed clock, seeded entropy; no wall clock.
 
 ## Stop conditions (Definition of Done)
 
-- **Proof (Host)**:
-  - `cargo test -p networking_v1_host -- --nocapture`
+- Host: the four named rejects plus the verifier, bounds, provider known-answer, interop (a
+  ring-backed rustls server as dev-dependency peer) and fetch suites of the architect's gates
+  G1–G5, in `cargo test -p nexus-tls -p fetch`.
+- OS target: `cargo check -p nexus-tls -p fetch --target riscv64gc-unknown-none-elf
+  --no-default-features` without warnings; its `cargo tree` free of forbidden crates;
+  `grep nexus_env` in both crates empty.
+- `just dep-gate` covers the two libraries (an `os_bound_libs` pass until a service links them;
+  `ring aws-lc-rs aws-lc-sys` added to the forbidden crates); `just check`, `just diag`.
+- No QEMU or board cycle: no image content changes in this phase.
 
 ## Touched paths (allowlist)
 
-- `source/services/fetchd/` (extend backend selection)
-- `source/services/resolverd/` (new)
-- `source/services/tlsd/` (new, host-first)
-- `source/services/netd/` (new, host-first)
-- `userspace/apps/tlstestd/` (new; host app)
-- `tools/nx-net/` (new; host tool)
-- `tests/networking_v1_host/`
-- `pkg://trust/` + `pkg://fixtures/tls/`
-- `docs/networking/`
+- `userspace/nexus-tls/**`, `userspace/fetch/**`, `Cargo.lock`
+- `justfile` (dep-gate, diag lists)
+- `docs/rfcs/RFC-0129-*.md`, `docs/rfcs/RFC-0009-*.md` (one line), `docs/network/` (a page for the library), `CHANGELOG.md`
+- this ledger
 
-## Plan (small PRs)
+## Plan
 
-1. resolverd + config schema + host tests
-2. tlstestd + dev roots fixtures
-3. tlsd/netd host-first + fetchd backend selection + tests
-4. docs + nx-net helper
-
-## Acceptance criteria (behavioral)
-
-- Host tests deterministically prove devnet gating, TLS verification/pinning, redirect policy, and size caps.
+0. Dependency probe (done 2026-12-14): the RSA crate resolves without OS randomness, P-384 sits on
+   the same curve line, rustls builds for the OS target, `cargo deny` green.
+1. RFC-0129 seed and this body.
+2. Test fixtures (a generator script and DER outputs; test vectors, not secrets).
+3. Seams, refusals, trust bundle, pins + bounds suites.
+4. Provider + known-answer suites.
+5. Verifier + the named rejects.
+6. Client and stream + interop suites.
+7. Fetch + its suites.
+8. Gates in the justfile, RFC-0009 line, check/diag/dep-gate/test-host.
+9. Docs, CHANGELOG, ledger, commit proposal.

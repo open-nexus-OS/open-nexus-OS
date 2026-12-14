@@ -2,14 +2,16 @@
 schema: 1
 id: TASK-0138
 title: "The board's Ethernet MAC as a network device: a real lease and the resolver in the stack"
-status: draft
+status: in_progress
 owner: ["@platform"]
 created: 2025-12-25
-updated: 2026-12-11
+updated: 2026-12-14
 subsystem: networking
 kind: driver
 novelty: first
 estimate: 4
+started: 2026-12-14
+dates_source: recorded
 goal:
   metric: "the board on a real network: link, lease, name resolution, idle cost"
   baseline: "no network device on the board (no driver for its Ethernet MAC)"
@@ -34,16 +36,19 @@ links:
 phases:
   - id: P0
     story: "the stock system measured first: the MAC's link, its descriptor rings, interrupt and throughput as the board's own OS drives them"
-    state: planned
+    state: done
     gate: "a measurement note in docs/board/measurements/: link speed, ring layout, IRQ, stock TCP throughput"
+    started: 2026-12-14
+    done: 2026-12-14
+    evidence: "docs/board/measurements/2026-12-14-ethernet-entropy-clock/README.md: 1000/full RGMII, 2x1024x16 B rings, PLIC 131 edge, stock TCP TX 514 / RX 797 Mbit/s (host on WLAN), idle 1.5 IRQ/s from real frames"
   - id: P1
     story: "the MAC driver is a process like virtionetd: it owns the MAC's MMIO, IRQ and DMA and hands the stack a device ring over the shared ring"
     state: planned
     gate: "host: descriptor-ring suites against a fake MMIO, test_reject_* for malformed descriptors; QEMU ladder unchanged"
   - id: P2
-    story: "the board gets a real lease and resolves a name: DHCP renewal and the resolver in the stack as declared deadlines"
+    story: "the board gets a real lease and resolves a name: its MAC address read from the board's EEPROM over the SoC's I2C controller (one controller driver, reused by TASK-0299's RTC), DHCP renewal and the resolver in the stack as declared deadlines"
     state: planned
-    gate: "board: net: link up, a lease from the desk's router, a name resolves, idle link 0 wakeups/s; throughput ≥ 80 % of the stock system's, best effort"
+    gate: "board: net: link up, the MAC address from the EEPROM (ONIE TLV 0x24) over I2C, a lease from the desk's router, a name resolves; idle link: no empty wakeup (emacd stats empty delta 0) and wakes <= rx + 2*tx_batches + deadlines over 10 s (operator 2026-12-14); TCP over the stock path (host on WLAN) TX >= 410 / RX >= 640 Mbit/s = 80 % of the stock 514 / 797, best effort; host: I2C controller + EEPROM TLV suites with test_reject_* (NAK, bus deadline, bad TLV header/CRC, MAC TLV missing or multicast) (2026-12-14-ethernet-entropy-clock)"
 ---
 
 ## Context

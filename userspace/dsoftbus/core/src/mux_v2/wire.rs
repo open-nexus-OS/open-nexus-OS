@@ -270,7 +270,7 @@ mod tests {
             let Decoded::Frame { event, .. } = decode_frame(&bytes).unwrap() else { panic!() };
             // Every frame of a clean exchange must be taken: a swallowed reject here hid the
             // OPEN-ACK that arrived after the opener's FIN (2-VM lane, 2026-12-11).
-            to.ingest(event).expect("a frame of a clean exchange is taken");
+            let _outcome = to.ingest(event).expect("a frame of a clean exchange is taken");
         }
     }
 

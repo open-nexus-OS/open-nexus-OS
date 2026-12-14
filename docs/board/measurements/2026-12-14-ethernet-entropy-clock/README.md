@@ -1,0 +1,141 @@
+<!-- Copyright 2026 Open Nexus OS Contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# 2026-12-14 — the Ethernet MAC, the TRNG and the clocks on the stock system (TASK-0138 P0)
+
+Status: **measured on the stock system over adb (root, read-only), Ethernet cable to the desk's
+router, the internet reachable.** One session covers the three SoC blocks the NET lane needs:
+the MAC (N2, TASK-0138), the TRNG (N3, TASK-0194 P1) and the real-time clocks (N4, TASK-0299 P2).
+
+## Question
+
+1. Link, descriptor rings, interrupt and TCP throughput of the MAC as the stock OS drives it:
+   the numbers TASK-0138's gates are judged against.
+2. How often the MAC interrupts on an idle link: what "0 wakeups/s on an idle link" can mean.
+3. What the lease offers: lease time, resolver, time server.
+4. Which TRNG block the stock system uses and how fast it delivers.
+5. Which of the two real-time clocks the stock system keeps its time in.
+
+## Instrument
+
+- `/proc/device-tree/soc/…` raw cells (`xxd -p`), `/sys/bus/mdio_bus`, `/sys/class/{net,rtc,misc/hw_random}`,
+  `/sys/kernel/debug/clk/clk_summary`, `ethtool` (link, coalescing, features, MAC counters),
+  `nmcli` (the lease), `resolvectl`, `timedatectl`.
+- Register windows word by word with `busybox devmem <addr> 32` (264 words for the MAC, 64 for the
+  TRNG), read twice 2 s apart; the raw files are next to this README. DRAM is closed to
+  `/dev/mem` on this kernel (`mmap: Operation not permitted`), so the descriptors themselves
+  could not be read.
+- Throughput: 256 MiB of zeros per run over one TCP connection, `nc` on the board, `socat` on the
+  host, three runs per direction; wire bytes from the MAC's own counters, interrupts from
+  `/proc/interrupts`, CPU from `/proc/stat` before/after (`throughput-runs.txt`).
+  **The host reaches the router over WLAN, not a cable**, so the path, not the board, may bound
+  these numbers. Our OS is later measured over the same path, so the ratio stays fair.
+
+## Results
+
+### The MAC
+
+| item | value |
+|---|---|
+| node | `ethernet@cac80000` (`end0`, cabled) and `ethernet@cac81000` (`end1`, no carrier); `compatible = "spacemit,k1x-emac"` in the vendor tree, `"spacemit,k1-emac"` in ours |
+| window | `0xcac8_0000`, 0x420 bytes: DMA block at 0x000–0x044, MAC block from 0x100 (`emac0-regs-idle-*.txt`) |
+| interrupt | PLIC 131 (`end1`: 133), edge, all 2474 counts on hart 0 since boot |
+| link | 1000 Mb/s full duplex, autonegotiated, RGMII, external PHY at MDIO address 1, PHY id `0x001cc916`, pause rx/tx, PHY is clock slave |
+| rings | `tx-ring-num = rx-ring-num = 0x400` (1024 each) in the tree; live: TX base `0x5811_0000` (reg 0x1c), RX base `0x5811_4000` (reg 0x20), the current-descriptor words (0x30 TX `…0090`, 0x38 RX `…7010` → `…7040`) step in 16 bytes: **1024 descriptors × 16 B = 16 KiB per direction, bases in the low 2 GiB** |
+| thresholds | `rx-threshold = 0xc`, `tx-threshold = 0x5ee` (1518); MAC words 0x10c/0x1c4 = `0x5ee`, 0x110/0x114 = `0x600` (1536-byte buffers) |
+| coalescing | `rx-usecs 120`, `rx-frames 64` (driver defaults; TX not coalesced) |
+| offloads | TX checksum off, TSO off, scatter-gather on (GSO/GRO in software) |
+| MAC address | from the tree: `local-mac-address`/`mac-address` and an `nvmem-cells` entry named `mac-address`; the address MAC words 0x120–0x128 hold it; the locally-administered bit is set |
+| clocks | `emac0_bus_clk` (gate), `emac0_ptp_clk` 500 MHz; APMU word `0xd428_2be4` (base `0xd428_2800` + `ctrl-reg 0x3e4`) = `0x0000a007`, matching socd's table |
+| delay line | APMU `0xd428_2be8` (`dline-reg 0x3e8`) = `0x3c01_4901`: `tx-phase 0x3c`, `rx-phase 0x49` from the tree, delay-line tuning enabled, the reference clock from the PHY |
+| PHY reset | `emac,reset-gpio = <gpio 110>`, active low, delays 10 ms / 100 ms |
+| power | power domain index 0 of the APMU controller; `dma-burst-len 5`; interconnect `dma-mem` |
+
+| throughput (payload, one TCP stream) | run 1 | run 2 | run 3 | MAC interrupts/s | CPU (of 8 harts) |
+|---|---|---|---|---|---|
+| board → host (TX) | 446 Mbit/s | 514 Mbit/s | 532 Mbit/s | 760–900 | ≈ 6 % (≈ 0.5 hart) |
+| host → board (RX) | 643 Mbit/s¹ | 798 Mbit/s | 797 Mbit/s | ≈ 7 000 | ≈ 3 % (≈ 0.2 hart) |
+
+¹ includes the connection setup and the receiver's start.
+
+**Idle link:** 15 interrupts in 10 s (1.5/s), and the MAC's counters show where they come from:
+of 4893 frames received since the link came up, 2494 were multicast and 623 broadcast. The
+network itself sends the board about one frame per second.
+
+### The lease and the resolver
+
+Lease time 864 000 s (10 days); server = gateway = DNS server = the router; the lease also names a
+**time server** (option 42, the router) and a search domain. A name resolves in 35 ms through the
+router (AAAA answers first). The interface carries ULA and link-local IPv6 addresses next to the
+IPv4 lease.
+
+### The TRNG
+
+`crng@f0703800`, `compatible = "spacemit,hw_crng"`, window 0x100 bytes, one clock and one reset, no
+interrupt in the tree. The stock kernel registers it as the hardware RNG (`rng_quality 900`), and
+the kernel's pool reports ready at 3.9 s. `/dev/hwrng` delivers **59 kB/s** (1 MiB in 17.7 s).
+Live window: five non-zero words (0x40/0x44 = `0x03c0_0000`, 0x64 = `0xd`, 0xc4/0xc8 a 64-bit
+value that did not change between two reads 2 s apart, so it is latched until a new request).
+
+### The clocks
+
+| clock | node | state in the stock tree | used |
+|---|---|---|---|
+| SoC RTC | `rtc@d4010000`, `mrvl,mmp-rtc`, IRQ 21/22 (1 Hz, alarm) | **`disabled`** | no |
+| PMIC RTC | `spm8821@41` on `i2c@d401d800` (`spacemit,k1x-i2c`, IRQ 19), child `rtc` | okay | **yes**: `rtc0`, `hctosys=1`, it set the system clock at 4.95 s of boot |
+
+The PMIC RTC read `08:19:03` UTC while the network-synchronized system clock read
+`08:19:03.15`: it carried the right time into this boot. The first network time arrived 2 min
+after boot (the stock time daemon's first server timed out; it asks a public server, not the router
+the lease names).
+
+**Power removed for one minute, then a cold boot (the operator, 08:27 UTC):** the PMIC RTC came
+back at its reset value. The stock kernel logged `setting system clock to 2000-01-01T00:00:00 UTC`
+at 4.95 s; the time daemon restored its last recorded timestamp (`time unset or jumped backwards`)
+and reached a network server 3 min 11 s after boot, then wrote the RTC: 1 min later it read
+`08:30:27` against the host's `08:30:26`. **No backup cell keeps the PMIC RTC on this board as
+it stands on the desk**: it carries the time across a reset, not across a power loss. (Whether
+the board has a socket for a cell was not inspected.)
+
+### Follow-up for the driver design (same day, same stock system)
+
+| question | answer |
+|---|---|
+| neighbours of the TRNG in page `0xf070_3000` | `/proc/iomem` lists only `crng@f0703800` in that page (the fuse bank sits at `0xf070_2990`, the page before) |
+| TRNG clock / reset cells | `clocks = <&ccu 0x92>`, `resets = <&reset 0x51>` (stock ids) |
+| PHY reset line | GPIO 110 (`mdio-reset`, out, high = released) is pad **116** (`gpio-ranges`: GPIOs 110 → pins 116), pad word `0xd401_e1d0` = `0x0000_b040`; `end1`'s PHY reset is GPIO 115 |
+| PHY interrupt | the stock PHY node names none (`phy-mode`, `device_type`, `compatible`, `reg` only): link state comes from MDIO |
+| where the MAC address comes from | an **I2C EEPROM** (`atmel,24c02` at address 0x50 on `i2c@d4012000`, node `disabled` in the stock tree, so the kernel never touches it) in the ONIE TLV format: header `TlvInfo\0`, version 1; TLV `0x24` (base MAC, 6 bytes) = `fe:fe:fe:da:60:9d`, TLV `0x2a` (MAC count) = 2, TLV `0x23` = the board serial. The stock boot loader reads it and writes `local-mac-address` into the tree (end1 = base + 1). **Our boot chain carries no MAC address at all** (no `local-mac-address` and no `mac-address` anywhere in our tree, loader or init). Instrument: one combined I2C transfer (address pointer 0, read 32 bytes) over `/dev/i2c-2`, no data written |
+
+The EEPROM's controller is the same `spacemit,k1x-i2c` block as the PMIC's (`i2c@d401d800`,
+TASK-0299 P2): one I2C controller driver serves both.
+
+## Verdict
+
+1. **The MAC is a plain two-ring DMA engine**: 16-byte descriptors, 1024 per direction, one
+   interrupt line, an external RGMII PHY behind MDIO with a GPIO reset and a delay line in the
+   APMU. TASK-0138 P1's driver process needs the window, IRQ 131, DMA memory below 2 GiB, the MDIO
+   access in the MAC window, the reset GPIO and the APMU delay word. Our tree has the MAC nodes,
+   clocks and resets, but no PHY/MDIO node, no reset GPIO, no delay-line values and no MAC
+   address: P1 adds them to `config/board/bpi-f3/board.dts`, the one hardware truth.
+2. **The descriptor bit layout was not measurable** (DRAM closed to `/dev/mem`). The P1 design
+   takes it from the stock kernel's driver as a name and layout reference only (driver-bringup
+   legal rule) and proves it on the board in the first cycle.
+3. **Gate for P2's throughput**: ≥ 80 % of this path's stock numbers, best effort: **TX ≥ 410
+   Mbit/s, RX ≥ 640 Mbit/s** (80 % of the median 514 / 797), measured over the same host path.
+4. **Gate for the idle link, sharpened by this measurement**: an idle link is not silent (about
+   1 frame/s arrives). "0 wakeups/s" becomes **no driver or stack wakeup without a received frame
+   or a declared deadline**: driver wakeups ≤ received frames + lease deadlines over a 10 s window.
+5. **Lease and resolver**: one DHCP renewal deadline per 5 days (T1 = half of 10 days) is the only
+   timer the lease needs. The router answers DNS and offers time, so TASK-0299 can take its first
+   server from the lease (option 42) instead of a configured pool.
+6. **TRNG**: an MMIO block with a clock and a reset, no interrupt, 59 kB/s. That is enough for
+   seeding rngd's pool at boot (TASK-0194 P1). Its register protocol is not visible in the idle
+   window; the P1 design takes it from the stock driver as a reference, the same way as the MAC.
+7. **RTC**: the time lives in the **PMIC over I2C**, not in the SoC RTC (disabled in the stock
+   tree). TASK-0299 P2 therefore needs an I2C controller driver (`spacemit,k1x-i2c`) and the
+   PMIC's RTC registers (added to P2 on 2026-12-14). **The RTC does not survive a power loss**
+   (reset to 2000-01-01 after one minute without power): it is a second source across a reset
+   only. After a power loss the clock must recognize the reset value as "unset", not as a time,
+   and take the network (or a recorded last time as a lower bound) instead; the stock system
+   writes the RTC once it has network time, and ours must too.

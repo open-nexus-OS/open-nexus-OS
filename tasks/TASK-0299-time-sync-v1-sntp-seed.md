@@ -6,7 +6,7 @@ status: draft
 status_note: "planned for milestone step N4 (2026-12-11): SNTP on the socket contract, the board's RTC as second source"
 owner: ["@runtime"]
 created: 2026-07-21
-updated: 2026-12-11
+updated: 2026-12-14
 subsystem: networking
 kind: service
 novelty: variant
@@ -32,9 +32,9 @@ phases:
     state: planned
     gate: "host: offset math and test_reject_* (kiss-of-death, bad stratum, wrong origin); QEMU: timed anchored from a host server"
   - id: P2
-    story: "the board sets real time and its zone at boot, and its RTC carries the time across a cold boot"
+    story: "the board sets real time and its zone at boot from the network; the PMIC's RTC (behind the SoC's I2C controller; no backup cell, the SoC RTC is disabled) carries the time across a reset and is written once network time is known"
     state: planned
-    gate: "board: timed offset < 100 ms, best effort; SELFTEST: walltime rtc ok"
+    gate: "board: timed offset < 100 ms, best effort; the PMIC RTC read over I2C (the controller driver of TASK-0138 P2) carries the time across a reset (SELFTEST: walltime rtc ok); after a power loss its reset value (2000-01-01) is reported unset, never taken as time, and the network time (SNTP from the lease's server) wins, a recorded last time only as a lower bound; the RTC is written after the first network time; host: PMIC RTC suites with test_reject_rtc_reset_value, test_reject_* for NAK, bus deadline, out-of-range date (2026-12-14-ethernet-entropy-clock)"
 ---
 
 ## Context (seed)

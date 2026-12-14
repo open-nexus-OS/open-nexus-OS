@@ -214,7 +214,9 @@ impl Reply {
         Self(out)
     }
 
-    /// `true` for a `status::FAIL` answer.
+    /// `true` for a `status::FAIL` answer. Only the OS call path reads it; the host contract test
+    /// that includes this file never does.
+    #[cfg(nexus_env = "os")]
     pub(crate) fn is_fail(&self) -> bool {
         self.0.get(4) == Some(&status::FAIL)
     }
