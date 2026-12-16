@@ -32,6 +32,7 @@ use nexus_net_os::TcpState;
 
 use super::authz;
 use super::events::ev;
+use super::observability;
 use super::state::{Owner, Phase, Place, Session, Sock, Stack, Sys};
 
 /// The service loop's drained hook: once per wake, last before the park decision.
@@ -59,8 +60,11 @@ pub fn drained<K: Sys>(stack: &mut Stack<K>, now: u64) -> AfterDrain {
 impl<K: Sys> Stack<K> {
     /// One turn at `now`; `true` = something moved (run again before parking).
     pub fn turn(&mut self, now: u64) -> bool {
-        // Before the engine's events: the link marker precedes the address markers.
+        // Before the engine's events: the link marker precedes the address markers; the
+        // role's one read of the link word precedes the turn that sends what it started.
+        let was_bound = self.iface_state() == super::address::IfaceState::Bound;
         self.mark_iface();
+        self.watch_link(now);
         let mut raised = core::mem::take(&mut self.scratch);
         let progress = {
             let Self { engine, sys, sessions, owners, counters, .. } = self;
@@ -69,6 +73,8 @@ impl<K: Sys> Stack<K> {
             };
             engine.turn(now, &mut admit, &mut |e| raised.push(e))
         };
+        // The frames before what they caused (the ACK's N5 before `net: dhcp bound`).
+        self.chain_lines(now);
         for event in raised.drain(..) {
             self.on_engine_event(event);
         }
@@ -76,8 +82,13 @@ impl<K: Sys> Stack<K> {
         let acted = self.sweep(now);
         if progress.notify_driver {
             if let Some(doorbell) = self.device.doorbell {
-                self.sys.notify(doorbell);
+                if !self.sys.notify(doorbell) {
+                    self.driver_gone();
+                }
             }
+        }
+        if !was_bound && self.iface_state() == super::address::IfaceState::Bound {
+            self.sys.line(&alloc::format!("netstackd: chain N6 bound t_us={}", now / 1000));
         }
         self.flush_events(now);
         // A socket reset in this turn sends its RST with the next turn's poll.
@@ -90,8 +101,9 @@ impl<K: Sys> Stack<K> {
     fn sweep(&mut self, now: u64) -> bool {
         self.watch_device();
         self.sweep_lingering(now);
-        let mut again = false;
-        let mut next: Option<u64> = None;
+        // The role's part of the one deadline: a held lease's expiry while it is the role's.
+        let mut next: Option<u64> = self.lease_deadline(now);
+        let mut again = self.take_again();
         let mut fold = |at: u64| next = Some(next.map_or(at, |n: u64| n.min(at)));
         for linger in self.lingering.iter().filter(|l| !l.aborted) {
             fold(linger.until);
@@ -147,6 +159,20 @@ impl<K: Sys> Stack<K> {
         again
     }
 
+    /// The DHCP frames of this turn as the `net-lease` chain's N2 / N5 hops, one line each.
+    fn chain_lines(&mut self, now: u64) {
+        let Some(notes) = self.engine.device().map(|d| d.take_notes()) else { return };
+        if notes.is_empty() {
+            return;
+        }
+        for note in notes.iter() {
+            self.sys.line(&observability::chain_dhcp(note, now / 1000));
+        }
+        if notes.lost != 0 {
+            self.sys.line(&alloc::format!("netstackd: frame notes lost (n={})", notes.lost));
+        }
+    }
+
     /// `SELFTEST: net iface ok`, once: the device is attached (its header accepted), wired
     /// both ways (the driver holds the stack's notify endpoint, the stack its doorbell) and
     /// its link word says up.
@@ -172,7 +198,21 @@ impl<K: Sys> Stack<K> {
                 self.sys.close(doorbell);
             }
             self.sys.line("netstackd: device closed (the driver broke the ring)");
+            self.iface_closed();
         }
+    }
+
+    /// The doorbell's peer is gone (RFC-0105 §1 "driver gone and restart": the stack holds
+    /// its own SEND half of `DEVICE_NOTIFY`, so the driver's death shows here and nowhere
+    /// else): the device is dropped — its lent buffers are never touched again — the DHCP
+    /// unit parked, address and sockets kept. The driver's restart attaches a new object.
+    fn driver_gone(&mut self) {
+        self.engine.drop_device();
+        self.device.attached = false;
+        if let Some(doorbell) = self.device.doorbell.take() {
+            self.sys.close(doorbell);
+        }
+        self.iface_gone();
     }
 
     /// Closed sockets leave once their FIN or RST is out, or their linger is over. A socket

@@ -50,6 +50,8 @@ pub(crate) struct PhaseCtx {
     pub(crate) local_ip: Option<[u8; 4]>,
     /// True iff this is Node A in the 2-VM os2vm harness mode.
     pub(crate) os2vm: bool,
+    /// True iff the board ladder runs (`Profile::Board`): the net phase runs the board's step.
+    pub(crate) board: bool,
 }
 
 impl PhaseCtx {
@@ -66,6 +68,7 @@ impl PhaseCtx {
             reply_recv_slot: reply.recv,
             local_ip: None,
             os2vm: false,
+            board: false,
         })
     }
 }

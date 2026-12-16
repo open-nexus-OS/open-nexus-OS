@@ -16,10 +16,10 @@
 use std::net::Ipv4Addr;
 use std::rc::Rc;
 
-use netstackd::os::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
 use netstackd::Stack;
 use nexus_abi::policyd::ABI_CLASS_NET_CONNECT;
 use nexus_abi::shared_mem::SharedMem;
+use nexus_driverkit::netring::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
 use nexus_driverkit::netring::{object_bytes, DriverSide, NetGeometry, LINK_UP};
 use nexus_net::wire::{self, status, JoinBody, ListenBody, WireAddr};
 use nexus_net_os::engine::Which;

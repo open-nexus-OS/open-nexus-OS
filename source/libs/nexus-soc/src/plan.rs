@@ -350,7 +350,58 @@ pub fn plan(node: Node<'_>, providers: &Providers) -> Result<Plan, PlanError> {
         }
     }
     gpio_lines(node, "vbus-gpios", providers, &mut p)?;
+    // A device's reset pulse (RFC-0106 amendment 2026-12-14, the mainline PHY binding):
+    // `reset-gpios` to its asserted level, `reset-assert-us`, to its deasserted level,
+    // `reset-deassert-us` — the same GPIO and settle steps, the same settle bound.
+    reset_pulse(node, providers, &mut p)?;
     Ok(p)
+}
+
+/// The longest hold of one reset-pulse edge, in microseconds (the settle bound).
+const RESET_HOLD_MAX_US: u32 = SETTLE_MAX_MS * 1000;
+
+fn reset_pulse(node: Node<'_>, providers: &Providers, p: &mut Plan) -> Result<(), PlanError> {
+    let mut lines = node.specifiers("reset-gpios", "#gpio-cells");
+    let Some(spec) = lines.next() else { return Ok(()) };
+    if lines.next().is_some() {
+        return Err(PlanError::GpioUnknown(u32::MAX));
+    }
+    let hold = |prop: &str| -> Result<u32, PlanError> {
+        let us = node.prop_u32(prop).unwrap_or(0);
+        if us > RESET_HOLD_MAX_US {
+            return Err(PlanError::SettleTooLong(us / 1000));
+        }
+        Ok(us)
+    };
+    let (assert_us, deassert_us) = (hold("reset-assert-us")?, hold("reset-deassert-us")?);
+    let kind = ProviderKind::of(spec.provider).ok_or(PlanError::ProviderKindUnknown)?;
+    let base = providers.get(kind).ok_or(PlanError::ProviderUnknown(kind))?.base;
+    let (bank, line, flags) = (
+        spec.arg(0).unwrap_or(u32::MAX),
+        spec.arg(1).unwrap_or(u32::MAX),
+        spec.arg(2).unwrap_or(0),
+    );
+    let offset = table::gpio_bank(kind, bank).ok_or(PlanError::GpioUnknown(bank))?;
+    if line >= 32 {
+        return Err(PlanError::GpioUnknown(line));
+    }
+    let (bank, bit) = (base + offset as usize, 1 << line);
+    // Active-low (flag bit 0): asserted = low.
+    let asserted_high = flags & 1 == 0;
+    p.push(Step::GpioOut { bank, bit, high: asserted_high })?;
+    p.push(settle(assert_us))?;
+    p.push(Step::GpioOut { bank, bit, high: !asserted_high })?;
+    p.push(settle(deassert_us))?;
+    Ok(())
+}
+
+/// A hold as the executor's pause: whole milliseconds as `Settle`, the rest as `SettleUs`.
+fn settle(us: u32) -> Step {
+    if us >= 1000 && us % 1000 == 0 {
+        Step::Settle { ms: us / 1000 }
+    } else {
+        Step::SettleUs { us }
+    }
 }
 
 /// Every line of `prop` as an output step: the bank's base from the GPIO provider and its

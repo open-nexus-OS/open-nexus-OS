@@ -68,11 +68,17 @@ pub(crate) const RNGD: ServiceSpec = ServiceSpec {
     routes_to: &[
         Route { to: ServiceId::Logd, kind: RouteKind::ReplyInbox, slots: slots::rngd::LOGD },
         Route { to: ServiceId::Policyd, kind: RouteKind::ReplyInbox, slots: slots::rngd::POLICYD },
+        // TASK-0194 P1 (ADR-0108): the SoC TRNG's node through socd (RFC-0106).
+        Route { to: ServiceId::Socd, kind: RouteKind::ReplyInbox, slots: slots::rngd::SOCD },
     ],
     announce: false,
     server_slots: slots::rngd::SERVER,
     reply_slots: slots::rngd::REPLY,
-    extra_slots: &[],
+    extra_slots: &[
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::rngd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::rngd::TIMER.send },
+        NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::rngd::DEVICE_TREE },
+    ],
 };
 
 // RFC-0092 (TASK-0052 P3): both legs are CAP_MOVE reply-inbox routes —
@@ -168,6 +174,44 @@ pub(crate) const VIRTIONETD: ServiceSpec = ServiceSpec {
             name: NamedSlot::NetRingNotifySend,
             slot: slots::virtionetd::RING_NOTIFY.send,
         },
+    ],
+};
+
+/// The declaration of `emacd` (RFC-0105 §1, TASK-0138 P1): the board MAC's driver process, a
+/// Net plane driver beside virtionetd (the tree decides which one runs). The net-driver table
+/// as virtionetd's plus the one-shot of its `Device` deadline, the tree, and two more legs on
+/// the same inbox: socd (its node and the PHY's, RFC-0106) and i2cd (the MAC address cell,
+/// RFC-0130).
+pub(crate) const EMACD: ServiceSpec = ServiceSpec {
+    id: ServiceId::Emacd,
+    stage: Stage::Platform,
+    exposes_server: true,
+    reply_inbox: true,
+    routes_to: &[
+        Route {
+            to: ServiceId::Netstackd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::emacd::NETSTACKD,
+        },
+        Route { to: ServiceId::Socd, kind: RouteKind::ReplyInbox, slots: slots::emacd::SOCD },
+        Route { to: ServiceId::I2cd, kind: RouteKind::ReplyInbox, slots: slots::emacd::I2CD },
+    ],
+    announce: false,
+    server_slots: slots::emacd::SERVER,
+    reply_slots: slots::emacd::REPLY,
+    extra_slots: &[
+        NamedSlotBinding { name: NamedSlot::IrqNotify, slot: slots::emacd::IRQ_NOTIFY },
+        NamedSlotBinding {
+            name: NamedSlot::NetRingNotifyRecv,
+            slot: slots::emacd::RING_NOTIFY.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetRingNotifySend,
+            slot: slots::emacd::RING_NOTIFY.send,
+        },
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::emacd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::emacd::TIMER.send },
+        NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::emacd::DEVICE_TREE },
     ],
 };
 

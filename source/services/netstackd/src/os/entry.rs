@@ -25,7 +25,7 @@ use nexus_ipc::policyd::{abi_eval_on, PolicySlots};
 use nexus_ipc::service_loop::{
     DeadlineKind, DeadlineSource, NotifySource, Request, Responder, ServiceLoop,
 };
-use nexus_ipc::ReplyCap;
+use nexus_ipc::{IpcError, ReplyCap};
 use nexus_net_os::store::SharedObject;
 use nexus_service_topology::slots;
 
@@ -59,9 +59,12 @@ impl Sys for Os {
         let _ = nexus_abi::debug_write(b"\n");
     }
 
-    fn notify(&mut self, endpoint: Cap) {
-        // A full queue already holds a wake.
-        let _ = exchange::send_nonblocking(endpoint, &[1]);
+    fn notify(&mut self, endpoint: Cap) -> bool {
+        // A full queue already holds a wake; only a peer that is gone is a failure.
+        !matches!(
+            exchange::send_nonblocking(endpoint, &[1]),
+            Err(IpcError::Disconnected | IpcError::Stale)
+        )
     }
 
     fn close(&mut self, cap: Cap) {

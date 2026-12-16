@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-11
+verified: 2026-12-14
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -86,9 +86,10 @@ Generated from `policies/base.toml [allow]`.
 | `device.mmio.blk` | blkd |
 | `device.mmio.display` | gpud |
 | `device.mmio.gpu` | gpud |
+| `device.mmio.i2c` | i2cd |
 | `device.mmio.input` | hidrawd, selftest-client |
 | `device.mmio.mmc` | blkd |
-| `device.mmio.net` | virtionetd |
+| `device.mmio.net` | emacd, virtionetd |
 | `device.mmio.rng` | rngd |
 | `device.mmio.rtc` | timed |
 | `device.mmio.syscon` | socd |
@@ -96,16 +97,20 @@ Generated from `policies/base.toml [allow]`.
 | `device.pubkey.read` | selftest-client |
 | `fs.read` | bundlemgrd, execd, init-lite, nexus-init, packagefsd |
 | `fs.verify` | bundlemgrd |
-| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, execd, gpud, hidrawd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, timed, updated, vfsd, virtionetd, windowd, xhcid |
+| `i2c.eeprom` | emacd |
+| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, timed, updated, vfsd, virtionetd, windowd, xhcid |
 | `net.expose` | selftest-client |
 | `policy.abi_mode` | selftest-client |
-| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, socd, statefsd, updated, xhcid |
+| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, socd, statefsd, updated, xhcid |
 | `proc.spawn` | abilitymgr, execd, init-lite, nexus-init, selftest-client |
 | `rng.entropy` | keystored, selftest-client |
 | `session.query` | abilitymgr, windowd |
 | `settings.query` | windowd |
 | `soc.glue.display` | gpud, selftest-client |
 | `soc.glue.gpu` | gpud |
+| `soc.glue.i2c` | i2cd |
+| `soc.glue.net` | emacd |
+| `soc.glue.rng` | rngd |
 | `soc.glue.storage` | blkd |
 | `soc.glue.usb` | xhcid |
 | `statefs.admin` | selftest-client |

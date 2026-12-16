@@ -64,6 +64,16 @@ const APBC_UART1_CLK_RST: u16 = 0x00; // = uart0 in the binding
                                       // 0x08, gpio_clk BIT1 parent vctcxo_24m, gpio_bus_clk BIT0) — TASK-0260B P3, the boot LED.
 const APBC_GPIO_CLK_RST: u16 = 0x08;
 const APBC_AIB_CLK_RST: u16 = 0x3c;
+// The two I2C controllers the board uses (RFC-0130; mainline k1-syscon.h, measured 2026-12-14:
+// 0x38 = 0x3 — both gates on, mux 0 = the 31.5 MHz parent, reset clear). TWSI8's word reads
+// as zero whatever it holds (mainline ccu-k1: "reading always results in zero"), so its
+// function and bus gates are one mask and every bring-up writes it — the stock value, 0x3.
+const APBC_TWSI2_CLK_RST: u16 = 0x38;
+const APBC_TWSI8_CLK_RST: u16 = 0x20;
+/// The crypto block's clock, which the TRNG and the fuse bank share (mainline `aes_clk`:
+/// gate BIT5, mux bit 6, reset BIT4 SET = released). Measured stock `0x70` = mux 1 (102.4 MHz),
+/// gate on, released (2026-12-14-ethernet-entropy-clock).
+const APMU_AES_CLK_RES_CTRL: u16 = 0x068;
 
 // ---- ids (config/board/include/dt-bindings/clock/spacemit,k1-syscon.h) ----
 pub const CLK_UART0: u32 = 0;
@@ -89,6 +99,11 @@ pub const CLK_EMAC0_BUS: u32 = 37;
 pub const CLK_EMAC0_PTP: u32 = 38;
 pub const CLK_EMAC1_BUS: u32 = 39;
 pub const CLK_EMAC1_PTP: u32 = 40;
+pub const CLK_AES: u32 = 20;
+pub const CLK_TWSI2: u32 = 34;
+pub const CLK_TWSI8: u32 = 39;
+pub const CLK_TWSI2_BUS: u32 = 86;
+pub const CLK_TWSI8_BUS: u32 = 91;
 pub const RESET_UART0: u32 = 0;
 pub const RESET_AIB: u32 = 42;
 pub const RESET_SDH_AXI: u32 = 2;
@@ -108,6 +123,9 @@ pub const RESET_PCIE0_DBI: u32 = 25;
 pub const RESET_PCIE0_GLOBAL: u32 = 26;
 pub const RESET_EMAC0: u32 = 35;
 pub const RESET_EMAC1: u32 = 36;
+pub const RESET_AES: u32 = 14;
+pub const RESET_TWSI2: u32 = 34;
+pub const RESET_TWSI8: u32 = 39;
 // ---- The GPIO block (TASK-0328 U3): four banks of 32 lines; the first three at 4-byte strides,
 // the fourth at +0x100 (the kernel's boot LED and the loader drive bank 3 line 0 through the
 // same map). Per bank: the level register, the direction register, set/clear the level, set
@@ -340,6 +358,11 @@ pub static CLOCKS: &[ClockEntry] = &[
     gate(Apbc, CLK_GPIO_BUS, "gpio_bus_clk", APBC_GPIO_CLK_RST, BIT0, 0),
     gate(Apbc, CLK_AIB, "aib_clk", APBC_AIB_CLK_RST, BIT1, 0),
     gate(Apbc, CLK_AIB_BUS, "aib_bus_clk", APBC_AIB_CLK_RST, BIT0, 0),
+    gate(Apbc, CLK_TWSI2, "twsi2_clk", APBC_TWSI2_CLK_RST, BIT1, 31_507_692),
+    gate(Apbc, CLK_TWSI2_BUS, "twsi2_bus_clk", APBC_TWSI2_CLK_RST, BIT0, 0),
+    gate(Apbc, CLK_TWSI8, "twsi8_clk", APBC_TWSI8_CLK_RST, BIT1 | BIT0, 31_507_692),
+    gate(Apbc, CLK_TWSI8_BUS, "twsi8_bus_clk", APBC_TWSI8_CLK_RST, BIT1 | BIT0, 0),
+    gate(Apmu, CLK_AES, "aes_clk", APMU_AES_CLK_RES_CTRL, BIT5, 102_400_000),
 ];
 
 const fn apmu_reset(id: u32, name: &'static str, reg: u16, mask: u32) -> ResetEntry {
@@ -381,6 +404,9 @@ pub static RESETS: &[ResetEntry] = &[
     apmu_reset(RESET_EMAC1, "emac1", APMU_EMAC1_CLK_RES_CTRL, BIT1),
     apbc_reset(RESET_UART0, "uart0", APBC_UART1_CLK_RST),
     apbc_reset(RESET_AIB, "aib", APBC_AIB_CLK_RST),
+    apbc_reset(RESET_TWSI2, "twsi2", APBC_TWSI2_CLK_RST),
+    apbc_reset(RESET_TWSI8, "twsi8", APBC_TWSI8_CLK_RST),
+    apmu_reset(RESET_AES, "aes", APMU_AES_CLK_RES_CTRL, BIT4),
 ];
 
 /// The register offset of pad `pin` (the binding's pin number — the GPIO number) inside the

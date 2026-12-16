@@ -1,5 +1,5 @@
 == oops
-837-[ 9355.572760] RTW: setkey_hdl: set group key for 3c:a6:2f:37:65:b9, kid:2 type:1 algo:AES
+837-[ 9355.572760] RTW: setkey_hdl: set group key for <access point, redacted>, kid:2 type:1 algo:AES
 838-[ 9355.572988] RTW: send eapol packet - WPA Group Key 2/2
 839:[ 9652.748572] Unable to handle kernel access to user memory without uaccess routines at virtual address 0000000000000ba4
 840:[ 9652.759426] Oops [#1]

@@ -431,7 +431,8 @@ proves = "RFC-0101 §8 (TASK-0216, TASK-0342): the controller's interrupt is bou
 
 [marker."gpud: dc vblank ok ("]
 phase = "bringup"
-emit_when = { profile = "board-visible" }
+# The headless board brings the desktop up too (board cycle 2026-12-14): both profiles.
+emit_when = { profile = ["board-headless", "board-visible"] }
 proves = "RFC-0101 §8 (TASK-0216, TASK-0342): thirty-two wakes of the flip interrupt served — the shortest interval between two (a frame or more with one source a flip; a fraction of a millisecond in a storm), the scan line the first saw, and what raised them (`taken=` the latch taken, `vsyncs=`)"
 
 [marker."gpud: FAIL dc vblank ("]
@@ -441,7 +442,8 @@ forbidden_when = { profile = ["board-headless", "board-visible"] }
 
 [marker."gpud: dc flip ok ("]
 phase = "bringup"
-emit_when = { profile = "board-visible" }
+# The headless board brings the desktop up too (board cycle 2026-12-14): both profiles.
+emit_when = { profile = ["board-headless", "board-visible"] }
 proves = "RFC-0101 §8 (TASK-0216, TASK-0342): the first flip after the reveal — a present drawn into a free plane of the ring, its address and stride written with the configuration latch at whatever line the scan was on (`line=`), taken by the controller at its next frame boundary; nothing is drawn in view from here on"
 
 [marker."gpud: FAIL dc present front ("]
@@ -584,4 +586,65 @@ emit_when = { profile = "board-headless" }
 [marker."gpud: glass rest misses ("]
 phase = "end"
 proves = "TASK-0351 P19 (W5): per 32 frames the glass writes that end a hold with a key miss, by the first print that differs from the rows' — layers came or went, only its own window's moved, another window's moved, drawn otherwise, a new wallpaper; whole=base/owe/new/shape names why a write was the whole glass, owe=full/lost/owed/displaced the owe that made it whole (P19-e: a held glass owes only the frame's changes within its reach plus its displacement so far) and owed_by=put_off/lost/placed/displaced the first rule that did; a measurement, the planner counted, never changed"
+emit_when = { profile = "board-headless" }
+
+# TASK-0138 P1/P2 (RFC-0105 §1, RFC-0130): the board's Ethernet MAC as a network device — the I2C
+# controller's owner up, the MAC's driver bound with its address read from the identity EEPROM
+# (the line names the source, never the address), the MAC programmed after its own soft reset,
+# the stack attached, the link up over MDIO, a lease from the desk's router.
+[marker."i2cd: ready (bus=0x"]
+phase = "bringup"
+proves = "TASK-0138 P2: the I2C controller's one owner found its node by the granted window, socd brought it up, its line is bound and the unit was reset with the stock timing words (RFC-0130)"
+emit_when = { profile = "board-headless" }
+
+[marker."emacd: device bound (irq="]
+phase = "bringup"
+proves = "TASK-0138 P1: emacd bound the tree's MAC — its node and PHY up through socd, two descriptor rings and the device ring made for the device, its line bound; nothing written to the MAC yet"
+emit_when = { profile = "board-headless" }
+
+[marker."emacd: mac from eeprom"]
+phase = "bringup"
+proves = "TASK-0138 P2: the MAC address came from the board's identity EEPROM — read through i2cd under emacd's i2c.eeprom, the ONIE container checked whole (magic, length, CRC) and the base address TLV 0x24 plus the cell's index valid and unicast"
+emit_when = { profile = "board-headless" }
+
+[marker."emacd: ready"]
+phase = "bringup"
+proves = "TASK-0138 P1: the MAC's soft reset read complete and the MAC was programmed (rings, filter, interrupts) — the pass rule's driver is running"
+emit_when = { profile = "board-headless" }
+
+[marker."net: emac up"]
+phase = "bringup"
+proves = "TASK-0138 P1: netstackd attached emacd's device ring (stack_state attached) — the one net driver of this boot"
+emit_when = { profile = "board-headless" }
+
+[marker."emacd: link up ("]
+phase = "bringup"
+proves = "TASK-0138 P1: the PHY reported an up link over MDIO (speed, duplex) and emacd published it in the link word with a new generation"
+emit_when = { profile = "board-headless" }
+
+[marker."emacd: stats ("]
+phase = "end"
+proves = "TASK-0138 P2: emacd's wake counters for the idle gate (empty == 0, wakes <= rx + 2*tx_batches + deadline) and its drops; a measurement"
+emit_when = { profile = "board-headless" }
+
+[marker."net: dhcp bound "]
+phase = "bringup"
+proves = "TASK-0138 P2 on the board (the QEMU DHCP lanes print it too): the stack holds a lease — address, prefix and gateway from a real DHCP server"
+
+# TASK-0194 P1 (ADR-0108): rngd draws from the SoC's TRNG — the startup test over 1024 bytes
+# passed before any byte was used; `rngd: ready` follows only once the generator is seeded.
+[marker."rngd: trng up (startup ok)"]
+phase = "bringup"
+proves = "TASK-0194 P1: socd brought the TRNG node up, the step machine delivered words (the first after enable discarded, the seed never counted), and 1024 bytes passed the repetition-count and adaptive-proportion tests before any reached the conditioner"
+emit_when = { profile = "board-headless" }
+
+# TASK-0138 P2: the net phase's board step — the lease held, one A record of the reserved
+# documentation name through the stack's `RESOLVE` (the name servers the lease named).
+[marker."SELFTEST: net resolve ok"]
+phase = "net"
+proves = "TASK-0138 P2: a RESOLVED event with the request's tag, status 0 and an address came back from netstackd, which asked the lease's name servers on port 53 under the selftest's net.connect"
+emit_when = { profile = "board-headless" }
+
+[marker."SELFTEST: net resolve FAIL"]
+phase = "net"
 emit_when = { profile = "board-headless" }

@@ -6,7 +6,7 @@ status: draft
 owners: ["@runtime"]
 created: 2026-12-09
 subsystem: networking
-tasks: [TASK-0375, TASK-0370]
+tasks: [TASK-0375, TASK-0370, TASK-0138]
 depends_on: [RFC-0125, RFC-0120, RFC-0091, RFC-0006]
 links:
   - label: "The shared ring"
@@ -103,7 +103,7 @@ Status: 0 OK, 1 NOT_FOUND, 2 MALFORMED, 4 IO, 5 TIMED_OUT (the protocol gave up;
 | 8 `CLOSE` | sock → status | |
 | 9 `PING` | v4 addr, seq, give_up_ms → status; result = event | |
 | 10 `IF_INFO` | — → link, mac, addr/prefix, gateway, dns[2] | |
-| 11 `RESOLVE` | name → `UNSUPPORTED` until milestone step N2 (frame reserved) | |
+| 11 `RESOLVE` | tag, name → status; result = event `RESOLVED` (amendment 2026-12-14) | |
 | 12 `UDP_JOIN` | sock, v4 group → status (amendment 2026-12-10, RFC-0128) | |
 | 15 `KICK` | — (fire-and-forget, no capability, no reply) | |
 
@@ -240,6 +240,85 @@ object trusts an index, length, buffer number, epoch or count from it — every 
 bounded against a private shadow, and a failure is counted, never acted on (the rejects named in §1/§2).
 Contract: RFC-0105 (new) + an ADR for the two boundaries (driver↔stack, client↔stack objects), RFC-0125,
 amendments to RFC-0006, RFC-0120, ADR-0026.
+
+
+## Amendment 2026-12-14 (TASK-0138 P1/P2: a second net driver, the link lifecycle, the resolver)
+
+Decided in `build/agents/arch-mac-trng-pkg2-2026-12-14.md` (§1, §2, §7, follow-up F1–F5). The ring
+stays version 1; nothing below changes a byte that virtionetd or a client writes today.
+
+**§1 — drivers of the plane.** The Net plane has drivers (`virtionetd`, `emacd`). A driver is resumed
+when the tree names a device it binds (virtio-net by device id, the MAC by its compatible); the rule
+is per driver, not "one per plane". The control frames live once in `nexus-driverkit`
+(`netring::control`), the attach exchange once in `nexus_ipc::netdev::attach`; one slot table
+`slots::netdriver` for every net driver. netstackd accepts `ATTACH` from a declared driver; after the
+first attach only that driver (its restart): `test_reject_attach_from_the_other_net_driver_after_attach`.
+netstackd keeps per-interface state; `MAX_IFACES = 1` until the multi-interface RFC (routes, source
+selection, the default) — that RFC comes before a second interface on one machine.
+
+**§1 — the `link` word.** bit0 up; **bits 1..=7 the link generation**, incremented (mod 128) by the
+driver on every 0 → 1 of bit0 and whenever the attachment point may have changed while up (a WLAN
+roam); bits 8.. speed in Mbit/s (0 = unknown). One load gives all three, so a flap between two stack
+turns is seen. "Up" = the stack may send IP now (Ethernet: negotiation finished; WLAN: associated and
+keyed). virtionetd writes generation 0.
+
+**§1 — `stack_state`.** bit0 attached, **bit1 admin-down** (reserved; built with TASK-0139),
+`0x100 | code` refused. Drivers test bits by mask. On bit1 a driver stops receive/transmit, powers
+the PHY or radio down and publishes link 0.
+
+**§1 — the driver process (normative for every net driver).** The pass rule: notify handlers only
+record; one pass per wake in the drained hook; the device's event source is completed or re-enabled
+only with a `Drained` proof (acknowledged, then both directions drained to empty; the type lives in
+driverkit); a source that does not re-fire by level is read once more after re-enabling, before
+parking. An acknowledge-drain loop is bounded (8 rounds); a status bit still set with no work
+behind it is masked, counted and named once (`test_reject_irq_status_bit_that_never_clears`).
+`start` resets the device before any DMA (a restarted driver takes over a device in any state). The
+stats line carries `wakes irq ring deadline empty rx tx tx_batches`; idle gate for every net driver:
+`empty == 0` and `wakes ≤ rx + 2·tx_batches + deadlines`.
+
+**§1 — driver gone and restart.** netstackd holds its own SEND half of `DEVICE_NOTIFY`, so a dead
+driver is seen at the first failing doorbell send: interface `Absent`, `net: link down (driver
+gone)`, the device dropped, the DHCP unit parked, address and sockets kept. A re-attach counts as a
+generation change. Respawning a net driver and any driver-kill test on QEMU or hardware wait for the
+rule on a dead driver's DMA memory (`build/agents/arch-dead-driver-dma-2026-12-14.md`).
+
+**§2 — the interface and its configuration.** States per interface: `Absent`, `Down`, `Acquiring`,
+`Unverified` (up after a generation change or re-attach with an unexpired lease held), `Bound`. A
+configuration role inside netstackd drives the DHCP unit; the unit never reads the link. Down or
+gone: the unit is parked (no socket in the set, no deadline), the held address stays applied but is
+not usable for new traffic, sockets untouched. Up or a new generation: the unit is resumed and the
+DHCP answer decides "same network" (same lease → `Bound` silently; another lease → every TCP socket
+on the old address gets `ERROR`). The address is removed by exactly three causes: expiry, NAK, a
+different lease. No lease persistence across reboots, no INIT-REBOOT (the unit's `park`/`resume`
+interface keeps both possible inside `dhcp.rs`).
+
+**§2 — events and ops.**
+- `ADDR` (kind 7): `flags` = cause: 1 bound, 2 changed, 3 refreshed, 4 lost, 5 unverified (`up`
+  stays 1 for 5). Built with TASK-0138 P2. As built: 5 is raised once when a held address stops
+  being confirmed (link down, driver gone, another generation while up) and answered by 3 (the same
+  lease again — also every renewal), 2 (another lease; each TCP socket on the old address gets
+  `ERROR` with status `IO`) or 4 (expiry or NAK; `a` = the address that left, `up` = 0). A session
+  opened later hears the level with cause 1 or 5. Lines: `net: link down`, `net: link down (driver
+  gone)`, `net: link up` (every up but the boot's first, which is `SELFTEST: net iface ok`),
+  `net: lease revalidated <ip>/<p>`, `net: lease ended (expired|nak|changed)`, `net: address lost`.
+- `LINK` (kind 10): `a` = the link word, `b` = interface index. Reserved; built with TASK-0139.
+- `IF_INFO` v2: request `{ifindex:u8}` (empty = 0); reply adds the whole link word, the interface
+  state, a configuration counter, the lease server, seconds to T1 and to expiry. Reserved; built with
+  TASK-0139. Lease times come from the acknowledged packet's options 51/58/59/54, parsed bounded
+  (`test_reject_dhcp_option_overruns_packet`).
+- `RESOLVE` (the reserved op): body `{tag:u32, len:u8, name[len]}`, `len ≤ 253`, labels 1..=63 of
+  letters/digits/hyphen, checked before the library sees the name; reply `OK` (accepted),
+  `MALFORMED`, `DENY` (no `net.connect` of the sender id to EVERY known name server on port 53 —
+  the hosts the name goes to), `NO_BUFS` (16 queries), `NOT_FOUND` (no name server). Checked in
+  this order: name, server known, authority, table. Result = event `RESOLVED` (kind 9): `flags` 0 or a status, `a` = tag, `b` = the v4
+  address (`u32::from_le_bytes` of its bytes, as `ADDR`'s `a`); a name that does not exist, has
+  no A record or was not answered before the library gave up is `NOT_FOUND`. One A record, no cache (the library's answer carries no TTL). A session's queries die
+  with it. Rejects: `test_reject_resolve_without_net_connect`, `_name_too_long`, `_bad_label`,
+  `_without_name_server`, `_table_full`.
+
+**§2 — Timers.** Still one `Protocol` deadline: the library's DHCP (retransmits, T1, T2, the expiry
+of a lease it holds) and DNS retransmits/give-up. The role owns exactly one more value: the expiry
+of a HELD lease while the unit does not possess it (parked or re-running). Boot clock only.
 
 
 ## Proof

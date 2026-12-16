@@ -96,70 +96,9 @@ const _: () = {
     }
 };
 
-/// One ring slot: a buffer and the frame inside it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Descriptor {
-    /// The buffer's index, below `buf_count`.
-    pub buffer: u16,
-    /// Where the frame starts inside the buffer.
-    pub offset: u16,
-    /// The frame's bytes.
-    pub len: u16,
-    /// Bit0 = [`FLAG_ERROR`]; every other bit 0.
-    pub flags: u16,
-}
-
-impl Descriptor {
-    /// The slot's bytes (four little-endian u16).
-    pub fn encode(self) -> [u8; SLOT] {
-        let ([b0, b1], [o0, o1]) = (self.buffer.to_le_bytes(), self.offset.to_le_bytes());
-        let ([l0, l1], [f0, f1]) = (self.len.to_le_bytes(), self.flags.to_le_bytes());
-        [b0, b1, o0, o1, l0, l1, f0, f1]
-    }
-
-    /// A private copy of a slot, parsed. Nothing in it is trusted yet.
-    pub fn decode(raw: [u8; SLOT]) -> Self {
-        let word = |i: usize| u16::from_le_bytes([raw[i], raw[i + 1]]);
-        Self { buffer: word(0), offset: word(2), len: word(4), flags: word(6) }
-    }
-}
-
-/// What the driver declares about its device and the stack reads once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NetGeometry {
-    /// Packet buffers, a power of two in `MIN_BUFFERS..=MAX_BUFFERS`.
-    pub buf_count: u16,
-    /// Bytes in front of every tx frame that belong to the driver (its device's header).
-    pub head_room: u16,
-    /// Bytes behind every frame that stay free.
-    pub tail_room: u16,
-    /// The link's MTU.
-    pub mtu: u16,
-    /// The device's MAC address.
-    pub mac: [u8; 6],
-}
-
-impl NetGeometry {
-    /// Whether every field is inside the contract's bounds.
-    pub const fn valid(&self) -> bool {
-        self.buf_count.is_power_of_two()
-            && self.buf_count >= MIN_BUFFERS
-            && self.buf_count <= MAX_BUFFERS
-            && self.head_room <= MAX_HEAD_ROOM
-            && self.tail_room <= MAX_TAIL_ROOM
-            && self.mtu >= MIN_MTU
-            && self.mtu <= MAX_MTU
-    }
-
-    /// Whether `d` is a frame inside its buffer: from `min_offset` on, before the tail room,
-    /// at least an Ethernet header.
-    fn frame_ok(&self, d: &Descriptor, min_offset: u16) -> bool {
-        let end = usize::from(d.offset) + usize::from(d.len);
-        d.len >= MIN_FRAME
-            && d.offset >= min_offset
-            && end <= BUF_BYTES - usize::from(self.tail_room)
-    }
-}
+/// One ring slot and the device's declared geometry: the data both sides check.
+mod geometry;
+pub use geometry::{Descriptor, NetGeometry};
 
 /// The four ring offsets, the buffers' offset and the object's bytes for `buf_count` buffers.
 const fn layout(buf_count: u16) -> Option<([usize; 4], usize, usize)> {
@@ -357,6 +296,22 @@ impl<M: SharedMem + Clone> DriverSide<M> {
     /// endpoint. Call [`Self::sleep_disarm`] on every wake.
     pub fn sleep_arm(&mut self) -> Result<bool, RingError> {
         arm(&mut self.rx_free, &mut self.tx)
+    }
+
+    /// Before parking, for a driver that leaves lent buffers in `rx_free` until it can use them
+    /// (a MAC that re-arms its receive descriptors a cache block at a time): `rx` = a buffer the
+    /// stack lends must wake it (the driver is starved for one). Without `rx` only `tx` is armed
+    /// and `rx_free` may hold buffers. `true` = park. Call [`Self::sleep_disarm`] on every wake.
+    pub fn sleep_arm_for(&mut self, rx: bool) -> Result<bool, RingError> {
+        if rx {
+            return self.sleep_arm();
+        }
+        self.rx_free.sleep_disarm();
+        if self.tx.sleep_arm()? {
+            return Ok(true);
+        }
+        self.tx.sleep_disarm();
+        Ok(false)
     }
 
     /// Awake again: the stack need not notify.
@@ -575,6 +530,19 @@ impl<M: SharedMem + Clone> StackSide<M> {
 
 /// In-place frames for the stack: a held buffer instead of a copy.
 pub mod inplace;
+
+/// The control frames between a net driver and the stack (one module for both sides).
+pub mod control;
+
+/// A driver's hops of the `net-lease` chain: the frames a pass resolved, numbered as the stack
+/// numbers them.
+pub mod hops;
+
+/// The pass rule's proof and a DMA object's runs: the driver-side helpers every net driver shares.
+mod pass;
+mod runs;
+pub use pass::Drained;
+pub use runs::bus_at;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

@@ -1,0 +1,38 @@
+# The net-lease chain (TASK-0138 P2) — what must happen, in this order, from every link up to an
+# address, and how long each hop may take. Read by scripts/check-net-lease-chain.sh against a
+# UART log (board-test.sh, the QEMU DHCP lanes).
+#
+# The hops (each line carries t_us = the kernel's boot clock in microseconds; frames are
+# numbered as the stack hands them to the device ring, and the drivers count the same way):
+#   N1  netstackd  link up, the DHCP unit asks the network      netstackd: chain N1 link up t_us=
+#   N2  netstackd  a DHCP frame handed to the device ring        netstackd: chain N2 tx n= dhcp= id= sum= t_us=
+#   N3  driver     frame n sent (or given back unsent)          <driver>: chain N3 tx n= [by= sum=] t_us=
+#   N4  driver     received frame n completed to the stack      <driver>: chain N4 rx n= [by= sum=] t_us=
+#   N5  netstackd  DHCP frame n read by the library's client     netstackd: chain N5 rx n= dhcp= bad= eth= xid= repeat= id= sum= t_us=
+#
+# The measurements a hop carries, so a divergence explains itself:
+#   id=   the DHCP transaction id (random per transaction, identifies nobody): an answer with
+#         xid=other is paired with the request that carried its id — late (it reached the
+#         stack long after that request) or a stale transmit (received within the answer
+#         budget of the LATEST request, in an interrupt pass: the wire carried old bytes).
+#   sum=  driverkit's FrameSum (FNV-1a) of the frame: the stack's sum against the driver's —
+#         transmit as the driver took it, receive as the device wrote it (read after the
+#         flush). Different sums of one frame = FAIL, naming the hop where the bytes changed.
+#   by=   what ran the driver pass that saw the frame: irq, ring, deadline (the silence
+#         read), again — a frame received by a deadline pass was not reported by its interrupt.
+#   N6  netstackd  the interface is bound (a lease, or again)    netstackd: chain N6 bound t_us=
+#
+# The expected chain of one segment (a link up to the next): N1 → discover N2 → its N3 → offer
+# N4 → its N5 (bad=none, xid=match) → request N2 → its N3 → ack N4 → its N5 (bad=none,
+# xid=match) → N6. A segment without N2 that reaches N6 is a declared address (no DHCP).
+#
+# Verdicts: a segment that never reaches N6, an OFFER/ACK read with xid=other or bad≠none, or a
+# stack frame its driver never resolved = FAIL (the order is the contract). A hop over its
+# budget = WARN (times are best effort; the line names the hop and both times).
+#
+# Budgets, milliseconds (key=value):
+ask_ms=1000
+send_ms=50
+answer_ms=2000
+deliver_ms=50
+react_ms=50

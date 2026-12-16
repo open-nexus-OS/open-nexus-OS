@@ -240,3 +240,28 @@ pub(crate) const UPDATED: ServiceSpec = ServiceSpec {
     reply_slots: slots::updated::REPLY,
     extra_slots: &[],
 };
+
+/// The declaration of `i2cd` (RFC-0130, TASK-0138 P2): the I2C controller's one owner, an I2c
+/// plane driver (resumed only when the tree names an enabled controller). Its window is the
+/// fleet-wide `DEVICE_MMIO_SLOT` (`device.mmio.i2c`); its loop waits on its server endpoint, the
+/// controller's line and a one-shot. Outbound on one inbox: policyd (the requester's
+/// `i2c.<class>`) and socd (the controller node, RFC-0106).
+pub(crate) const I2CD: ServiceSpec = ServiceSpec {
+    id: ServiceId::I2cd,
+    stage: Stage::Platform,
+    exposes_server: true,
+    reply_inbox: true,
+    routes_to: &[
+        Route { to: ServiceId::Policyd, kind: RouteKind::ReplyInbox, slots: slots::i2cd::POLICYD },
+        Route { to: ServiceId::Socd, kind: RouteKind::ReplyInbox, slots: slots::i2cd::SOCD },
+    ],
+    announce: false,
+    server_slots: slots::i2cd::SERVER,
+    reply_slots: slots::i2cd::REPLY,
+    extra_slots: &[
+        NamedSlotBinding { name: NamedSlot::IrqNotify, slot: slots::i2cd::IRQ_NOTIFY },
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::i2cd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::i2cd::TIMER.send },
+        NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::i2cd::DEVICE_TREE },
+    ],
+};

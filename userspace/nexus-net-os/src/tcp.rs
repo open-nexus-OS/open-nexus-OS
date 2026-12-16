@@ -30,7 +30,7 @@ use nexus_net::window::{StackWindow, WindowRejects};
 use nexus_net::wire::WireAddr;
 use smoltcp::iface::{Context, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::Device;
-use smoltcp::socket::{dhcpv4, icmp, tcp, udp, AnySocket, Socket};
+use smoltcp::socket::{dhcpv4, dns, icmp, tcp, udp, AnySocket, Socket};
 use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
@@ -303,6 +303,8 @@ impl sealed::Sealed for icmp::Socket<'static> {}
 impl Other for icmp::Socket<'static> {}
 impl sealed::Sealed for dhcpv4::Socket<'static> {}
 impl Other for dhcpv4::Socket<'static> {}
+impl sealed::Sealed for dns::Socket<'static> {}
+impl Other for dns::Socket<'static> {}
 
 /// One interface's socket set and the TCP sockets in it, each against its object.
 pub struct Sockets {

@@ -160,6 +160,16 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     // RFC-0105 §1 (TASK-0375): the network driver attaches its device ring to the stack and
     // moves its ring-notify SEND half after it; the stack's answer moves its device-notify one.
     (ServiceId::Virtionetd, ServiceId::Netstackd),
+    // TASK-0138: the board MAC's driver — the same leg to the stack, its node and PHY through
+    // socd (RFC-0106), its MAC address cell through i2cd (RFC-0130); i2cd asks policyd for the
+    // requester's device class and has socd bring its controller up.
+    (ServiceId::Emacd, ServiceId::Netstackd),
+    (ServiceId::Emacd, ServiceId::Socd),
+    (ServiceId::Emacd, ServiceId::I2cd),
+    (ServiceId::I2cd, ServiceId::Policyd),
+    (ServiceId::I2cd, ServiceId::Socd),
+    // TASK-0194 P1 (ADR-0108): rngd has socd bring the SoC TRNG's node up.
+    (ServiceId::Rngd, ServiceId::Socd),
 ];
 
 /// How a service receives the target's replies on a declared route (RFC-0069).

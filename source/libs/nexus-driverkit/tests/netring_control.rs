@@ -1,20 +1,20 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: The control frames between the driver and the stack (RFC-0105 §1): the bytes are
-//! the contract netstackd implements.
+//! CONTEXT: The control frames between a net driver and the stack (RFC-0105 §1): the bytes are
+//! the contract every net driver and netstackd implement.
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_SCOPE: `virtionetd::wire`
+//! TEST_SCOPE: `nexus_driverkit::netring::control`
 //! TEST_SCENARIOS: the golden bytes of every op and of the NOTIFY answer; rejects: length,
 //!   magic, version, an answer where a request belongs, the answer to another op, reserved bytes
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use virtionetd::wire::{
+use nexus_driverkit::netring::control::{
     answer, parse_answer, parse_request, request, WireError, OP_ATTACH, OP_NOTIFY, OP_RING,
-    OP_STATS, STATUS_OK,
+    OP_STATS, STATUS_OK, STATUS_REFUSED,
 };
 
 #[test]
@@ -24,6 +24,7 @@ fn the_frames_are_the_bytes_the_rfc_names() {
     assert_eq!(request(OP_RING), [b'N', b'D', 1, 3]);
     assert_eq!(request(OP_STATS), [b'N', b'D', 1, 4]);
     assert_eq!(answer(OP_NOTIFY, STATUS_OK), [b'N', b'D', 1, 0x82, 0, 0, 0, 0]);
+    assert_eq!(answer(OP_NOTIFY, STATUS_REFUSED), [b'N', b'D', 1, 0x82, 1, 0, 0, 0]);
     assert_eq!(answer(OP_STATS, 3), [b'N', b'D', 1, 0x84, 3, 0, 0, 0]);
 }
 

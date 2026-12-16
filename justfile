@@ -699,7 +699,7 @@ structure-baseline:
 # -----------------------------------------------------------------------------
 
 # Fast pre-commit gate (~3-5 min): formatting, clippy, licenses, layering, structure.
-check: fmt-check lint deny-check arch-check structure-gate ledger-gate build-truth init-sync slot-ssot platform-literals fixed-windows display-ssot wait-not-poll ipc-bounds payload-vmo retired-names cache-lines ci-parity board-goldens firmware-provenance
+check: fmt-check lint deny-check arch-check structure-gate ledger-gate build-truth init-sync slot-ssot platform-literals fixed-windows display-ssot wait-not-poll ipc-bounds payload-vmo retired-names cache-lines ci-parity board-goldens firmware-provenance identifying-values
 
 # RFC-0115: every planning document (tasks, tracks, RFCs, milestones, sprints) is canonical
 # frontmatter that follows the rules; `nx ledger lint --fix` renders, `--notes` lists dangling ids.
@@ -714,6 +714,12 @@ brief:
 # sha256 (the hash holds) and has its LICENSE beside it — never a patched or undocumented blob.
 firmware-provenance:
     @./scripts/check-firmware-provenance.sh
+
+# CLAUDE.md security-invariants (operator 2026-12-14): no MAC address, private key block or
+# password/Wi-Fi key/token value in the tree — synthetic values only via
+# config/identifying-values-allow.txt.
+identifying-values:
+    @./scripts/check-identifying-values.sh
 
 # TASK-0260B: each board tree's golden (the nexus-fdt/nexus-soc host tests read it) is the tree
 # the board boots — config/board/<board>/board.dts compiled byte for byte.

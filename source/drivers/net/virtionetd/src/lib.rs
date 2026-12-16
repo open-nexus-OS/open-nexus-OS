@@ -10,13 +10,13 @@
 //! It waits in ONE service loop on its interrupt and the ring's doorbell — no timer, no period.
 //!
 //! `queue` (a split virtqueue over shared memory), `device` (the card between its queues and
-//! the ring) and `wire` (the control frames) are pure and host-tested; `os` binds them to the
+//! the ring) are pure and host-tested (the control frames are `nexus_driverkit::netring::control`); `os` binds them to the
 //! capability, the syscalls and the loop.
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional (TASK-0375 P2)
-//! API_STABILITY: Internal (the control wire is `wire`, RFC-0105 §1)
+//! API_STABILITY: Internal (the control wire is driverkit's `netring::control`, RFC-0105 §1)
 //! TEST_COVERAGE: tests/queue.rs (the device's used ring bounded), tests/device.rs (frames both
-//!   ways, the interrupt completed only after the drain), tests/wire.rs; QEMU:
+//!   ways, the interrupt completed only after the drain); QEMU:
 //!   `virtionetd: ready`, `net: virtio-net up`
 //! RFC: docs/rfcs/RFC-0105-the-network-driver-is-a-process-socket-contract-v2.md
 
@@ -28,7 +28,6 @@ extern crate alloc;
 
 pub mod device;
 pub mod queue;
-pub mod wire;
 
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 pub mod os;

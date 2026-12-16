@@ -76,19 +76,31 @@ pub(crate) struct VirtioDevices {
     pub blk: [Option<DeviceWindow>; 2],
     pub gpu: Option<DeviceWindow>,
     pub input: [Option<DeviceWindow>; 3],
+    /// The board's Ethernet MAC (`slots::emacd::COMPATIBLES`, first enabled): emacd's window.
+    pub emac: Option<DeviceWindow>,
+    /// The board's I2C controller (`slots::i2cd::COMPATIBLES`, first enabled): i2cd's window.
+    pub i2c: Option<DeviceWindow>,
     /// Transports seen (for the marker).
     pub transports: usize,
 }
 
 impl VirtioDevices {
-    /// The optional planes this machine has (`service_topology::PLANE_NEEDS`): the one place the
-    /// set is built — from the tree, never from a service's report.
+    /// The optional planes this machine has and the driver bound to each device
+    /// (`service_topology::PLANE_DRIVERS`): the one place the set is built — from the tree,
+    /// never from a service's report. The rule is per driver: virtio-net binds `virtionetd`, the
+    /// board's MAC `emacd`, its I2C controller `i2cd`.
     pub(crate) fn planes(&self) -> crate::service_topology::Planes {
-        let planes = crate::service_topology::Planes::NONE;
-        match self.net {
-            Some(_) => planes.with(crate::service_topology::DevicePlane::Net),
-            None => planes,
-        }
+        use crate::service_topology::ServiceId;
+        [
+            (self.net, ServiceId::Virtionetd),
+            (self.emac, ServiceId::Emacd),
+            (self.i2c, ServiceId::I2cd),
+        ]
+        .into_iter()
+        .filter(|(window, _)| window.is_some())
+        .fold(crate::service_topology::Planes::NONE, |planes, (_, driver)| {
+            planes.with_driver(driver)
+        })
     }
 }
 
@@ -228,6 +240,17 @@ pub(crate) fn discover_virtio() -> Result<VirtioDevices> {
             }
             _ => {}
         }
+    }
+    // The board's devices by compatible (TASK-0138, TASK-0194 P1); each driver declares the list
+    // it binds in its slot table, so a tree nobody declared binds nothing. The SoC TRNG is the rng
+    // plane only where no virtio-rng transport is.
+    let first = |compatibles: &'static [&'static str]| {
+        fdt.find_compatible(compatibles).filter(|n| n.is_enabled()).find_map(window_of)
+    };
+    found.emac = first(crate::service_topology::slots::emacd::COMPATIBLES);
+    found.i2c = first(crate::service_topology::slots::i2cd::COMPATIBLES);
+    if found.rng.is_none() {
+        found.rng = first(crate::service_topology::slots::rngd::TRNG_COMPATIBLES);
     }
     Ok(found)
 }

@@ -1,8 +1,8 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: the driver's `ATTACH` (RFC-0105 §1 "Control", as built in
-//! `source/drivers/net/virtionetd/src/wire.rs`): three frames `['N','D',1,op]` on this
+//! CONTEXT: the driver's `ATTACH` (RFC-0105 §1 "Control"; the frames are
+//! `nexus_driverkit::netring::control`): three frames `['N','D',1,op]` on this
 //! service's request endpoint, because a message moves one capability.
 //!
 //! | op | moved capability | what the stack does |
@@ -17,8 +17,9 @@
 //!   against a real device object, a bad object, a re-attach, `SELFTEST: net iface ok`)
 //!
 //! INVARIANTS:
-//! - Authority for all three frames: the kernel's sender id is the service the topology
-//!   declares as the Net plane's owner. Anyone else: the moved capability is closed UNMAPPED,
+//! - Authority for all three frames: the kernel's sender id is a service the topology
+//!   declares as a Net plane driver, and after the first taken `ATTACH` only that one
+//!   (one interface, `MAX_IFACES`). Anyone else: the moved capability is closed UNMAPPED,
 //!   counted, one line (bounded).
 //! - The object's length is bounded by the largest device object the contract allows before
 //!   it is mapped; its header is checked by the engine (`netring::StackSide::attach`).
@@ -26,25 +27,15 @@
 //!   attached must be the same, or the device is dropped.
 
 use nexus_abi::shared_mem::SharedMem;
+use nexus_driverkit::netring::control::{
+    self as wire, OP_ATTACH, OP_NOTIFY, OP_RING, STATUS_OK, STATUS_REFUSED,
+};
 use nexus_driverkit::netring::{object_bytes, MAX_BUFFERS};
 use nexus_net_os::store::DeviceObject;
 
 use super::{Incoming, Moved, Outcome, Reply, REPLY_MAX};
 use crate::os::address;
 use crate::os::state::{Cap, Stack, Sys};
-
-const MAGIC: [u8; 2] = *b"ND";
-const VERSION: u8 = 1;
-/// The device ring object moves to the stack.
-pub const OP_ATTACH: u8 = 1;
-/// The driver asks for the stack's notify endpoint.
-pub const OP_NOTIFY: u8 = 2;
-/// The driver's ring doorbell moves to the stack.
-pub const OP_RING: u8 = 3;
-const ANSWER: u8 = 0x80;
-const STATUS_OK: u8 = 0;
-/// No device of this driver is attached (its `ATTACH` was refused or never came).
-const STATUS_REFUSED: u8 = 1;
 
 /// Refusal lines per boot (every refusal is counted).
 const REFUSAL_LINES: u8 = 4;
@@ -54,26 +45,28 @@ const PAGE: usize = 4096;
 
 /// The op of a driver frame: exactly `['N','D',1,op]`.
 pub(super) fn parse(frame: &[u8]) -> Option<u8> {
-    match frame {
-        [m0, m1, VERSION, op] if [*m0, *m1] == MAGIC && op & ANSWER == 0 => Some(*op),
-        _ => None,
-    }
+    wire::parse_request(frame).ok()
 }
 
 fn answer(op: u8, status: u8, moved: Moved) -> Reply {
     let mut bytes = [0u8; REPLY_MAX];
-    bytes[..8].copy_from_slice(&[MAGIC[0], MAGIC[1], VERSION, op | ANSWER, status, 0, 0, 0]);
-    Reply { bytes, len: 8, moved, made: None }
+    bytes[..wire::ANSWER_LEN].copy_from_slice(&wire::answer(op, status));
+    Reply { bytes, len: wire::ANSWER_LEN, moved, made: None }
 }
 
 impl<K: Sys> Stack<K> {
     /// One frame of the driver's wire.
     pub(super) fn on_device_frame(&mut self, now: u64, request: &Incoming<'_>, op: u8) -> Outcome {
-        if self.device.driver == 0 || request.sender != self.device.driver {
-            return self.refuse_attach(request.cap, "the sender is not the net plane's driver");
+        if request.sender == 0 || !self.device.drivers.contains(&request.sender) {
+            return self.refuse_attach(request.cap, "the sender is not a net plane driver");
+        }
+        // One interface (`MAX_IFACES`): the driver that attached first owns it; its restart
+        // re-attaches, a second driver is beyond the bound.
+        if self.device.bound != 0 && request.sender != self.device.bound {
+            return self.refuse_attach(request.cap, "another driver holds the interface");
         }
         match (op, request.cap) {
-            (OP_ATTACH, Some(cap)) => self.attach_device(now, cap),
+            (OP_ATTACH, Some(cap)) => self.attach_device(now, request.sender, cap),
             (OP_NOTIFY, Some(_inbox)) => {
                 let reply = if self.device.attached {
                     answer(OP_NOTIFY, STATUS_OK, Moved::DeviceNotify)
@@ -111,16 +104,20 @@ impl<K: Sys> Stack<K> {
 
     /// Frame 1: the device object. A second one from the driver replaces the device (its
     /// restart): lent buffers are forgotten, sockets live on.
-    fn attach_device(&mut self, now: u64, cap: Cap) -> Outcome {
+    fn attach_device(&mut self, now: u64, sender: u64, cap: Cap) -> Outcome {
         // The driver hands over a device: what it attached before is void from here on —
         // its doorbell now, the device itself when this one is refused.
         if let Some(old) = self.device.doorbell.take() {
             self.sys.close(old);
         }
         let had_device = core::mem::take(&mut self.device.attached);
+        // A new object means the old one's driver is gone (its restart): the unit is parked
+        // now, and the new object's first up asks the network again.
+        self.iface_gone();
         match self.map_and_attach(now, cap) {
             Ok(()) => {
                 self.device.attached = true;
+                self.device.bound = sender;
                 Outcome::taken()
             }
             Err((left, why)) => {
@@ -146,7 +143,8 @@ impl<K: Sys> Stack<K> {
         let (lo, hi) =
             (object.load32(MAC_AT).to_le_bytes(), object.load32(MAC_AT + 4).to_le_bytes());
         let mac = [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1]];
-        if self.engine.attach(DeviceObject::new(object), address::profile_for(mac), now).is_err() {
+        let profile = address::profile_for(mac);
+        if self.engine.attach(DeviceObject::new(object), profile, now).is_err() {
             return Err((None, "the device header is not a device ring"));
         }
         if self.engine.device().map(|d| d.mac()) != Some(mac) {
@@ -154,6 +152,7 @@ impl<K: Sys> Stack<K> {
             self.engine.drop_device();
             return Err((None, "the device's address changed during attach"));
         }
+        self.iface_attached(profile);
         Ok(())
     }
 }

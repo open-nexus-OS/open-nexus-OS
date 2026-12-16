@@ -249,7 +249,9 @@ pub mod bootfs {
 }
 
 pub use ids::ServiceId;
-pub use planes::{needs_plane, plane_owner, DevicePlane, Planes, PLANE_NEEDS};
+pub use planes::{
+    driver_plane, drivers_of, needs_plane, DevicePlane, Planes, PLANE_DRIVERS, PLANE_NEEDS,
+};
 pub use routes::{Route, RouteKind, REQUIRED_ROUTES};
 pub use specs::{exposes_server, spec_for, ServiceSpec, SERVICE_SPECS};
 pub use stage::Stage;
@@ -330,7 +332,7 @@ mod tests {
                 .iter()
                 .any(|spec| spec.id == from && spec.routes_to.iter().any(|r| r.to == to))
         };
-        let driver = plane_owner(DevicePlane::Net);
+        let is_driver = |id: ServiceId| driver_plane(id) == Some(DevicePlane::Net);
         for spec in SERVICE_SPECS {
             for (recv, send) in pairs {
                 let (r, s) = (extra_slot(spec.id, recv), extra_slot(spec.id, send));
@@ -348,11 +350,11 @@ mod tests {
                     // The stack answers the driver's ATTACH: the driver routes to the stack.
                     NamedSlot::NetDeviceNotifyRecv => {
                         spec.id == ServiceId::Netstackd
-                            && driver.is_some_and(|d| routes(d, ServiceId::Netstackd))
+                            && drivers_of(DevicePlane::Net).all(|d| routes(d, ServiceId::Netstackd))
                     }
                     // The driver's second message after ATTACH: it routes to the stack.
                     NamedSlot::NetRingNotifyRecv => {
-                        Some(spec.id) == driver && routes(spec.id, ServiceId::Netstackd)
+                        is_driver(spec.id) && routes(spec.id, ServiceId::Netstackd)
                     }
                     // The client's OPEN: it routes to the stack.
                     _ => routes(spec.id, ServiceId::Netstackd),
@@ -369,7 +371,9 @@ mod tests {
                 .collect()
         };
         assert_eq!(holders(NamedSlot::NetDeviceNotifyRecv), [ServiceId::Netstackd]);
-        assert_eq!(holders(NamedSlot::NetRingNotifyRecv), [ServiceId::Virtionetd]);
+        // The ring notify's RECV half: exactly the Net plane's drivers (RFC-0105 §1 amendment).
+        let drivers: Vec<ServiceId> = drivers_of(DevicePlane::Net).collect();
+        assert_eq!(holders(NamedSlot::NetRingNotifyRecv), drivers);
     }
 
     /// RFC-0105 §1: the stack holds no device capability — no interrupt endpoint, no line.

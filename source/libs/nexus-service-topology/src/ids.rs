@@ -98,15 +98,21 @@ pub enum ServiceId {
     /// The network device's driver process (RFC-0105 §1, ADR-0106 / TASK-0375): the ONE holder
     /// of a NIC's window and line; it speaks the device ring to the stack, never a socket.
     Virtionetd = 36,
+    /// The board Ethernet MAC's driver process (RFC-0105 §1 / TASK-0138 P1): a Net plane
+    /// driver beside virtionetd, bound when the tree names its MAC.
+    Emacd = 37,
+    /// The I2C controller owner (RFC-0130 / TASK-0138 P2): devices named by tree path, each
+    /// request admitted by the device's class.
+    I2cd = 38,
 }
 
 impl ServiceId {
     /// Number of entries needed to index a per-service array by `id as usize`
-    /// (discriminants are `1..=36`, so the array spans `0..=36`; index 0 is unused).
-    pub const COUNT: usize = 37;
+    /// (discriminants are `1..=38`, so the array spans `0..=38`; index 0 is unused).
+    pub const COUNT: usize = 39;
 
     /// Every service identifier, for iterating a per-service routing array.
-    pub const ALL: [ServiceId; 36] = [
+    pub const ALL: [ServiceId; 38] = [
         Self::Vfsd,
         Self::Packagefsd,
         Self::Policyd,
@@ -143,6 +149,8 @@ impl ServiceId {
         Self::Screencapd,
         Self::Memd,
         Self::Virtionetd,
+        Self::Emacd,
+        Self::I2cd,
     ];
 
     /// Look up a service by its canonical name. Returns None for unknown names.
@@ -184,6 +192,8 @@ impl ServiceId {
             b"screencapd" => Self::Screencapd,
             b"memd" => Self::Memd,
             b"virtionetd" => Self::Virtionetd,
+            b"emacd" => Self::Emacd,
+            b"i2cd" => Self::I2cd,
             _ => return None,
         })
     }
@@ -227,6 +237,8 @@ impl ServiceId {
             Self::Screencapd => "screencapd",
             Self::Memd => "memd",
             Self::Virtionetd => "virtionetd",
+            Self::Emacd => "emacd",
+            Self::I2cd => "i2cd",
         }
     }
 }

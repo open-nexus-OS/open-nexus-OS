@@ -188,12 +188,16 @@ impl Client for KernelClient {
         let flags = wait_flags(wait);
         let sys_flags = flags | nexus_abi::IPC_SYS_TRUNCATE;
         let mut hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, 0);
-        let mut buf = [0u8; 512];
-        let n = nexus_abi::ipc_recv_v1(self.recv_slot, &mut hdr, &mut buf, sys_flags, 0)
+        // The whole frame the kernel can carry: a smaller buffer under TRUNCATE cut a reply short
+        // without a word (a readdir page of 30 bundles passed 512 bytes and failed to decode).
+        // On the heap — service stacks are small (a by-value 8 KiB frame is a stack trap).
+        let mut out = alloc::vec![0u8; nexus_abi::IPC_PAYLOAD_MAX];
+        let n = nexus_abi::ipc_recv_v1(self.recv_slot, &mut hdr, &mut out, sys_flags, 0)
             .map_err(|e| map_recv_err(e, wait))?;
-        let n = n as usize;
-        let mut out = Vec::with_capacity(n);
-        out.extend_from_slice(&buf[..n]);
+        out.truncate(n as usize);
+        // A reply as large as its content, as before: a caller that keeps replies must not keep
+        // 8 KiB each.
+        out.shrink_to_fit();
         Ok(out)
     }
 }

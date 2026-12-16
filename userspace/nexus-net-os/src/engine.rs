@@ -21,6 +21,9 @@
 //!   events, buffers back to the driver). It reports what moved; nothing moved = park.
 //! - No periodic timer: the only clock is the `now_ns` a turn is given, the only deadline
 //!   `next_deadline_ns` = the library's `poll_at` over both interfaces and the pings' give-ups.
+//!   A parked DHCP unit is not in the NIC's set: it adds nothing to that deadline.
+//! - The engine never acts on the link word: the caller's configuration role resumes and parks
+//!   the DHCP unit (`engine/device.rs`).
 //! - No TCP socket leaves `tcp::Sockets` (by value or `&mut`); no client value reaches the
 //!   library unclamped (`tcp`/`window` clamp, `records::pop` validates).
 //! - The NIC interface's multicast groups are exactly the UDP table's groups (`udp_join` joins a
@@ -28,23 +31,25 @@
 
 use alloc::vec::Vec;
 
-use nexus_driverkit::netring::STATE_ATTACHED;
-use nexus_driverkit::shared_ring::RingError;
 use nexus_net::layout::{EPHEMERAL_FIRST, EPHEMERAL_PORTS};
 use nexus_net::wire::WireAddr;
 use smoltcp::iface::{Config, Interface};
 use smoltcp::socket::tcp as lib_tcp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{
-    EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint, Ipv4Address,
+    HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint, Ipv4Address,
 };
 
+mod device;
+mod resolve;
+
 use crate::copies::Copies;
-use crate::dhcp::{AddrProfile, AddrState, Dhcp, LOOPBACK};
+use crate::dhcp::{AddrChange, AddrState, Dhcp, LOOPBACK};
+use crate::dns::{ResolveDone, Resolver};
 use crate::icmp::{PingDone, PingError, Pings};
 use crate::phy_loop::PhyLoop;
 use crate::phy_ring::{PhyCounters, PhyRing};
-use crate::store::{DeviceObject, SharedObject, TcpObject};
+use crate::store::{SharedObject, TcpObject};
 use crate::tcp::{OpenError, Published, Sockets, TcpCounters, TcpId, TcpOptions};
 use crate::udp::{JoinError, UdpEdges, UdpError, UdpId, UdpKind, UdpTable};
 
@@ -93,10 +98,13 @@ pub enum EngineEvent {
     TcpState { sock: TcpRef, state: lib_tcp::State },
     /// A UDP socket's ring edges.
     Udp { sock: UdpId, edges: UdpEdges },
-    /// The NIC's address changed (`ADDR`; `up` = configured).
-    Addr { state: AddrState, up: bool },
+    /// What the address unit made of the NIC's address (`ADDR`; the caller's configuration
+    /// role names the cause).
+    Addr(AddrChange),
     /// A ping finished (`PING`).
     Ping(PingDone),
+    /// A name query finished (`RESOLVED`).
+    Resolved(ResolveDone),
 }
 
 /// The `a`/`b` words of an `ADDR` event (RFC-0105 §2).
@@ -139,10 +147,11 @@ pub struct Engine {
     nic: Option<Nic>,
     udp: UdpTable,
     pings: Pings,
+    resolver: Resolver,
     dhcp: Dhcp,
     copies: Copies,
     states: [Vec<(TcpId, lib_tcp::State)>; 2],
-    pending_addr: Option<(AddrState, bool)>,
+    pending_addr: Option<AddrChange>,
     next_ns: Option<u64>,
     port: u16,
     seed: u64,
@@ -173,6 +182,7 @@ impl Engine {
             nic: None,
             udp: UdpTable::new(),
             pings: Pings::default(),
+            resolver: Resolver::default(),
             dhcp: Dhcp::default(),
             copies: Copies::default(),
             states: [Vec::new(), Vec::new()],
@@ -180,83 +190,6 @@ impl Engine {
             next_ns: Some(0),
             port: (seed % u64::from(EPHEMERAL_PORTS)) as u16,
             seed,
-        }
-    }
-
-    /// `ATTACH`: the device object (header checked, in-place layout checked), the address
-    /// profile. A second attach replaces the device: lent buffers are forgotten, sockets and
-    /// the lease live on. Publishes `STATE_ATTACHED` — notify the driver afterwards.
-    pub fn attach(
-        &mut self,
-        dev: DeviceObject,
-        profile: AddrProfile,
-        now_ns: u64,
-    ) -> Result<(), RingError> {
-        let mut phy = PhyRing::attach(dev)?;
-        let hw = HardwareAddress::Ethernet(EthernetAddress(phy.mac()));
-        let iface = match self.nic.take() {
-            Some(old) => {
-                let mut iface = old.iface;
-                iface.set_hardware_addr(hw);
-                iface
-            }
-            None => {
-                let mut cfg = Config::new(hw);
-                cfg.random_seed = self.seed;
-                let mut iface = Interface::new(cfg, &mut phy, instant(now_ns));
-                // Groups joined before the first device: the table fits the library's.
-                for (group, _) in self.udp.groups() {
-                    let _ = iface.join_multicast_group(ip(group));
-                }
-                iface
-            }
-        };
-        phy.set_state(STATE_ATTACHED);
-        phy.service();
-        let mut nic = Nic { iface, phy: Some(phy) };
-        let applied =
-            self.dhcp.start(profile, &mut self.sets[0], &mut nic.iface, &mut self.lo_iface);
-        self.pending_addr = applied.map(|s| (s, true));
-        self.nic = Some(nic);
-        self.next_ns = Some(now_ns);
-        Ok(())
-    }
-
-    /// The attached device (link, counters, faults); `None` before `ATTACH` or after a fault.
-    pub fn device(&self) -> Option<&PhyRing> {
-        self.nic.as_ref()?.phy.as_ref()
-    }
-
-    /// Closes a device that broke its ring (`device().broken()`); the interface stays.
-    pub fn drop_device(&mut self) {
-        if let Some(nic) = &mut self.nic {
-            nic.phy = None;
-        }
-    }
-
-    /// The NIC's address now.
-    pub fn addr(&self) -> Option<AddrState> {
-        self.dhcp.current()
-    }
-
-    /// The interface a remote address is reached over.
-    pub fn target(&self, addr: [u8; 4]) -> Which {
-        let own = self.dhcp.current().map(|s| s.addr);
-        if addr[0] == 127 || own == Some(addr) {
-            Which::Lo
-        } else {
-            Which::Nic
-        }
-    }
-
-    /// The interfaces a listener (TCP backlog place, UDP bind) on `local` lives in.
-    pub fn listen_ifaces(&self, local: [u8; 4]) -> &'static [Which] {
-        let own = self.dhcp.current().map(|s| s.addr);
-        match local {
-            [127, ..] => &[Which::Lo],
-            [0, 0, 0, 0] => &[Which::Nic, Which::Lo],
-            a if own == Some(a) => &[Which::Nic, Which::Lo],
-            _ => &[Which::Nic],
         }
     }
 
@@ -449,8 +382,8 @@ impl Engine {
             events += 1;
             on(e);
         };
-        if let Some((state, up)) = self.pending_addr.take() {
-            emit(EngineEvent::Addr { state, up });
+        if let Some(change) = self.pending_addr.take() {
+            emit(EngineEvent::Addr(change));
         }
         if let Some(phy) = self.device() {
             phy.service();
@@ -498,11 +431,15 @@ impl Engine {
         let mut udp_edge = |sock, edges| emit(EngineEvent::Udp { sock, edges });
         records += self.udp.after_poll(&mut self.sets, &mut self.copies, &mut udp_edge);
         self.pings.after_poll(&mut self.sets, now_ns, &mut |done| emit(EngineEvent::Ping(done)));
+        self.resolver.after_poll(&mut self.sets[0], &mut |done| emit(EngineEvent::Resolved(done)));
         let mut notify_driver = false;
         if let Some(nic) = &mut self.nic {
-            let addr = self.dhcp.after_poll(&mut self.sets[0], &mut nic.iface, &mut self.lo_iface);
-            if let Some((state, up)) = addr {
-                emit(EngineEvent::Addr { state, up });
+            let change =
+                self.dhcp.after_poll(&mut self.sets[0], &mut nic.iface, &mut self.lo_iface, now_ns);
+            if let Some(change) = change {
+                let dns = self.dhcp.current().map_or([[0; 4]; 2], |s| s.dns);
+                self.resolver.set_servers(&mut self.sets[0], dns);
+                emit(EngineEvent::Addr(change));
             }
             if let Some(phy) = &nic.phy {
                 phy.service();

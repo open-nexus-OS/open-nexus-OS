@@ -24,6 +24,12 @@ pub enum Class {
     Display,
     Gpu,
     Usb,
+    /// The Ethernet MAC and its PHY (RFC-0106 amendment 2026-12-14).
+    Net,
+    /// The SoC's true random number generator.
+    Rng,
+    /// The I2C controllers (RFC-0130: one owner of every bus).
+    I2c,
 }
 
 impl Class {
@@ -34,6 +40,9 @@ impl Class {
             Class::Display => "display",
             Class::Gpu => "gpu",
             Class::Usb => "usb",
+            Class::Net => "net",
+            Class::Rng => "rng",
+            Class::I2c => "i2c",
         }
     }
 
@@ -45,11 +54,22 @@ impl Class {
             Class::Display => b"soc.glue.display",
             Class::Gpu => b"soc.glue.gpu",
             Class::Usb => b"soc.glue.usb",
+            Class::Net => b"soc.glue.net",
+            Class::Rng => b"soc.glue.rng",
+            Class::I2c => b"soc.glue.i2c",
         }
     }
 
     /// Every class.
-    pub const ALL: [Class; 4] = [Class::Storage, Class::Display, Class::Gpu, Class::Usb];
+    pub const ALL: [Class; 7] = [
+        Class::Storage,
+        Class::Display,
+        Class::Gpu,
+        Class::Usb,
+        Class::Net,
+        Class::Rng,
+        Class::I2c,
+    ];
 }
 
 /// The board compatibles and their classes (the tree's data; a vendor string is a compatible).
@@ -63,6 +83,10 @@ const CLASSES: &[(&str, Class)] = &[
     ("spacemit,usb2-phy", Class::Usb),
     ("spacemit,k1x-combphy", Class::Usb),
     ("spacemit,usb3-hub", Class::Usb),
+    ("spacemit,k1-emac", Class::Net),
+    ("ethernet-phy-ieee802.3-c22", Class::Net),
+    ("spacemit,hw_crng", Class::Rng),
+    ("spacemit,k1-i2c", Class::I2c),
 ];
 
 /// The class of a compatible string, if the table places it.
@@ -87,6 +111,10 @@ mod tests {
         assert_eq!(of_compatible("img,rgx"), Some(Class::Gpu));
         assert_eq!(of_compatible("snps,dwc3"), Some(Class::Usb));
         assert_eq!(of_compatible("spacemit,usb3-hub"), Some(Class::Usb));
+        assert_eq!(of_compatible("spacemit,k1-emac"), Some(Class::Net));
+        assert_eq!(of_compatible("ethernet-phy-ieee802.3-c22"), Some(Class::Net));
+        assert_eq!(of_compatible("spacemit,hw_crng"), Some(Class::Rng));
+        assert_eq!(of_compatible("spacemit,k1-i2c"), Some(Class::I2c));
     }
 
     #[test]

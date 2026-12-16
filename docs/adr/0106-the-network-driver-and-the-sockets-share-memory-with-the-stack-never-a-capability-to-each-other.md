@@ -54,3 +54,26 @@ other side's resources:
   TX lease is refuted (one extra copy, tx 2).
 - A per-socket notify endpoint — rejected: readiness is per client session (waitsets hold ≤ 64
   members; one event ring per session scales).
+
+## Addendum 2026-12-14 (TASK-0138: a second driver of the plane)
+
+The boundary holds unchanged for the board's Ethernet MAC: `emacd` is a second driver process of
+the Net plane and shares the same device ring object with the stack, never a capability to it. The
+control frames and the attach exchange live once (driverkit, `nexus_ipc::netdev`), and one slot
+table serves every net driver. A driver is resumed when the tree names a device it binds. Link
+state, its generation and a driver's death travel only through the shared object and the existing
+notifies (RFC-0105 amendment 2026-12-14). Respawning a net driver waits for the rule on a dead
+driver's DMA memory (`build/agents/arch-dead-driver-dma-2026-12-14.md`).
+
+## Addendum 2026-12-16 (TASK-0138: who keeps the shared buffers coherent)
+
+On a board whose DMA does not snoop the harts' caches, the DRIVER maintains the shared packet
+buffers, never the stack: it writes a transmit frame back (`cbo.clean`) before the device reads it,
+and writes back and drops a receive buffer (`cbo.flush`) before the device writes it and again
+before the stack reads the frame. The stack never issues cache maintenance on the device ring
+object. The maintained range is any range inside the mapping — any offset, any length
+(`nexus_abi::within`), never the word predicate `holds`: the word predicate refused two of three
+receive buffers and nearly every frame, so no `cbo` ran and device and CPU read different bytes
+(board 2026-12-15, `docs/board/measurements/2026-12-14-ethernet-entropy-clock/README.md`). A
+refused range is a fault the driver names once (`emacd: FAIL (step=cache-range refused=N)`, a red
+the board gate does not allow), never a silent counter.

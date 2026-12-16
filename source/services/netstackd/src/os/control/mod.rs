@@ -29,8 +29,6 @@ use nexus_net_os::udp::UdpId;
 
 use super::state::{Cap, SockHandle, Stack, Sys};
 
-pub use attach::{OP_ATTACH, OP_NOTIFY, OP_RING};
-
 /// The longest reply frame.
 pub const REPLY_MAX: usize = REPLY_HEADER_LEN + IF_INFO_REPLY_LEN;
 

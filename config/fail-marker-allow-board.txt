@@ -4,18 +4,9 @@
 # board that is green on QEMU — never a hiding place. Remove a line once the proof is green on
 # the board; never add one without the tracking reference.
 #
-# The board has no entropy source yet (`init: rng plane none`: no virtio-rng, the SoC's TRNG
-# has no driver) — keystored gets no key material, so every authenticated statefs put and the
-# tamper/rollback denials built on it fail. Found by tasks/TASK-0327B P4 (H0), measured
-# 2026-09-29 (board-boot-2026-09-29T12-28-44). Tracked: the SoC's TRNG as rngd's board source,
-# step N3 in tasks/milestones/hardware-network.md.
-SELFTEST: rng entropy FAIL
-SELFTEST: device key pubkey FAIL
-SELFTEST: device key persist FAIL
-SELFTEST: statefs auth put FAIL
-SELFTEST: statefs tamper deny FAIL
-SELFTEST: statefs rollback deny FAIL
-SELFTEST: statefs enc roundtrip FAIL
+# (2026-12-14, TASK-0194 P1: the entropy entries — rng entropy, device key pubkey/persist,
+# statefs auth put/tamper deny/rollback deny/enc roundtrip — are removed: rngd draws from the
+# SoC's TRNG (ADR-0108), so the board judges those lines like QEMU does.)
 #
 # RFC-0108 (TASK-0334): the UX latency contract's verdicts, red on the board today and each
 # tracked by the package that meets it — measured 2026-10-20 (cycles 47/48,

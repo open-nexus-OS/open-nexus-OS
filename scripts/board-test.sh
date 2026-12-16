@@ -278,6 +278,24 @@ ladder_headless=(
   "xhcid: hid boot interface (vid=046d pid=c53f role=mouse if=1 ep=0x82 mps=32 interval=1"
   "hidrawd: usb hid device (vid=3434 pid=0123 role=keyboard)"
   "hidrawd: usb hid device (vid=046d pid=c53f role=mouse)"
+  # TASK-0138 P1/P2 (RFC-0105 §1, RFC-0130): the I2C controller's owner, the MAC's driver with
+  # its address from the identity EEPROM, the MAC programmed after its own reset, the stack
+  # attached, the link up, a lease from the desk's router. (The idle gate is judged on the
+  # `emacd: stats (` line, the TCP rates by the operator's host-side measurement.)
+  "i2cd: ready (bus=0x"
+  "emacd: device bound (irq="
+  "emacd: mac from eeprom"
+  "emacd: ready"
+  "net: emac up"
+  "emacd: link up ("
+  "net: dhcp bound "
+  # TASK-0194 P1 (ADR-0108): the SoC's TRNG feeds rngd — startup test passed, generator seeded —
+  # and the device key and statefs encryption have real entropy (their FAIL lines are no longer
+  # allow-listed on the board).
+  "rngd: trng up (startup ok)"
+  "rngd: ready"
+  "SELFTEST: rng entropy ok"
+  "SELFTEST: device key persist ok"
 )
 # Block 1's desktop (TASK-0251 P2a step 2): windowd granted the controller's framebuffer, the
 # reveal switched the controller from the splash to it, windowd heard the reveal ack. Block 2's
@@ -396,7 +414,7 @@ fi
 # anchor on the bare marker never saw them (26 board traces with `bkl budget FAIL` judged green,
 # found 2026-10-10).
 # RFC-0113: a key lost on the way (a sequence gap, a failed send, a key windowd could not hand on).
-fail_re="^(\[[A-Z]+ [^]]*\] )?(K?SELFTEST): .* FAIL|^gpud: FAIL|^xhcid: FAIL|^inputd: FAIL (input gap|key send)|^WINDOWD: FAIL key input"
+fail_re="^(\[[A-Z]+ [^]]*\] )?(K?SELFTEST): .* FAIL|^gpud: FAIL|^xhcid: FAIL|^emacd: FAIL|^inputd: FAIL (input gap|key send)|^WINDOWD: FAIL key input"
 fail_lines="$(grep -aE "$fail_re" "$LOG" || true)"
 for allow in "$ALLOW" "$ALLOW_BOARD"; do
   if [ -n "$fail_lines" ] && [ -f "$allow" ]; then
@@ -410,6 +428,12 @@ fi
 tolerated="$(grep -aE "$fail_re" "$LOG" | grep -Ff <(grep -v '^#' "$ALLOW_BOARD" 2>/dev/null | sed '/^[[:space:]]*$/d') || true)"
 [ -z "$tolerated" ] || log "known board reds tolerated (config/fail-marker-allow-board.txt): $(printf '%s\n' "$tolerated" | wc -l)"
 
+# ---- 3b. the net-lease chain (TASK-0138 P2): every link up's hops against their order and
+# budgets (tools/nx/chains/net-lease.txt) — printed before the ladder, so a missing lease shows
+# where it stopped and why; judged after it.
+chain_rc=0
+bash "$ROOT/scripts/check-net-lease-chain.sh" --log "$LOG" || chain_rc=$?
+
 # ---- 4. the required ladder (presence, as the QEMU harness judges it) --------------------------
 pos=0
 prev="(start)"
@@ -419,6 +443,7 @@ for m in "${ladder[@]}"; do
   prev=$m
 done
 log "ladder complete: ${#ladder[@]} rungs present"
+[ "$chain_rc" -eq 0 ] || fail "net-lease chain not complete (exit $chain_rc; the hop report above names the first divergence)"
 
 # ---- 5. operator-acked markers (board-visible) ---------------------------------------------------
 for name in "${acks[@]}"; do

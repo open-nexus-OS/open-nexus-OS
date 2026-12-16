@@ -19,6 +19,7 @@ pub(crate) mod icmp_ping;
 pub(crate) mod ingress;
 pub(crate) mod ingress_gateway;
 pub(crate) mod local_addr;
+pub(crate) mod resolve;
 pub(crate) mod session;
 pub(crate) mod tcp_listen;
 pub(crate) mod udp_dns;

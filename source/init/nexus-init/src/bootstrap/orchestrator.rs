@@ -560,17 +560,11 @@ where
     crate::bootstrap::wiring::wire_services(&mut ctrl_channels, &eps, init_fold, &mut init_wire)?;
     // Cap-table hygiene (RFC-0075/0078): a parked full table broke @mint-pair.
     endpoints::close_wired_eps(&eps);
-    crate::bootstrap::resume::resume_core(&ctrl_channels);
 
-    let owners = crate::bootstrap::device_planes::PlaneOwners {
-        virtionetd: find_pid(&ctrl_channels, "virtionetd").ok_or(InitError::MissingElf)?,
-        rngd: rngd_pid,
-        timed: timed_pid,
-        gpud: gpud_pid,
-        hidrawd: hidrawd_pid,
-        xhcid: xhcid_pid,
-        selftest: selftest_pid,
-    };
+    // The device planes are granted into still-suspended owners (one policyd exchange each,
+    // policyd runs since wave 0): no owner waits for its grant — rngd finds its window and tree
+    // alias the moment it first runs (TASK-0194 P1), as the disk's owner does in wave 0.
+    let owners = crate::bootstrap::device_planes::PlaneOwners::find(&ctrl_channels)?;
     let (devices, wire) = (&devices, (&mut init_wire, init_fold));
     crate::bootstrap::device_planes::grant_device_planes(
         &grant_stats,
@@ -580,6 +574,7 @@ where
         usb,
         wire,
     )?;
+    crate::bootstrap::resume::resume_core(&ctrl_channels);
 
     // TASK-0315: statefsd is a blockproto CLIENT — the double MMIO grant
     // (the ADR-0044 one-owner violation) is gone; blkd above is the

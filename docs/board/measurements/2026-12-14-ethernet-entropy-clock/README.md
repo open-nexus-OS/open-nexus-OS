@@ -105,7 +105,7 @@ the board has a socket for a cell was not inspected.)
 | TRNG clock / reset cells | `clocks = <&ccu 0x92>`, `resets = <&reset 0x51>` (stock ids) |
 | PHY reset line | GPIO 110 (`mdio-reset`, out, high = released) is pad **116** (`gpio-ranges`: GPIOs 110 → pins 116), pad word `0xd401_e1d0` = `0x0000_b040`; `end1`'s PHY reset is GPIO 115 |
 | PHY interrupt | the stock PHY node names none (`phy-mode`, `device_type`, `compatible`, `reg` only): link state comes from MDIO |
-| where the MAC address comes from | an **I2C EEPROM** (`atmel,24c02` at address 0x50 on `i2c@d4012000`, node `disabled` in the stock tree, so the kernel never touches it) in the ONIE TLV format: header `TlvInfo\0`, version 1; TLV `0x24` (base MAC, 6 bytes) = `fe:fe:fe:da:60:9d`, TLV `0x2a` (MAC count) = 2, TLV `0x23` = the board serial. The stock boot loader reads it and writes `local-mac-address` into the tree (end1 = base + 1). **Our boot chain carries no MAC address at all** (no `local-mac-address` and no `mac-address` anywhere in our tree, loader or init). Instrument: one combined I2C transfer (address pointer 0, read 32 bytes) over `/dev/i2c-2`, no data written |
+| where the MAC address comes from | an **I2C EEPROM** (`atmel,24c02` at address 0x50 on `i2c@d4012000`, node `disabled` in the stock tree, so the kernel never touches it) in the ONIE TLV format: header `TlvInfo\0`, version 1; TLV `0x24` (base MAC, 6 bytes; the value is not recorded — it identifies the board), TLV `0x2a` (MAC count) = 2, TLV `0x23` = the board serial. The stock boot loader reads it and writes `local-mac-address` into the tree (end1 = base + 1). **Our boot chain carries no MAC address at all** (no `local-mac-address` and no `mac-address` anywhere in our tree, loader or init). Instrument: one combined I2C transfer (address pointer 0, read 32 bytes) over `/dev/i2c-2`, no data written |
 
 The EEPROM's controller is the same `spacemit,k1x-i2c` block as the PMIC's (`i2c@d401d800`,
 TASK-0299 P2): one I2C controller driver serves both.
@@ -139,3 +139,52 @@ TASK-0299 P2): one I2C controller driver serves both.
    only. After a power loss the clock must recognize the reset value as "unset", not as a time,
    and take the network (or a recorded last time as a lower bound) instead; the stock system
    writes the RTC once it has network time, and ours must too.
+
+## Follow-up 2026-12-14: the I2C controllers (step 0d of package 2)
+
+Raw words, tree cells, pads, clocks: `i2c-regs.txt`. Both controllers are the same block
+(`spacemit,k1x-i2c`, window 0x38, edge interrupts PLIC 38 and 19, functional clock 31.5 MHz),
+programmed identically by the stock system (`0x10` = 0x082c469f, `0x14` = 0x142a, matching the
+tree's `i2c-lcr`/`i2c-wcr`), and idle and stable across two reads. The EEPROM's bus
+(`i2c@d4012000`) is **enabled** in the stock tree and in use by the audio codec at 0x19; only the
+EEPROM node itself is disabled. **The stock tree's nvmem cells for the EEPROM (`mac_address0@0`,
+`mac_address1@6`, raw 6-byte cells) do not match the part's content**, which starts with the ONIE
+header: a MAC taken from those cells would be the bytes `TlvInf`. Our tree must describe the
+EEPROM by its TLV layout, not by raw offsets.
+
+## Follow-up 2026-12-15/16: the MAC's own counters, and why our driver read bytes the DMA never wrote
+
+**Question** — our first leases took retries; answers carried the previous request's transaction
+id, a frame repeated byte for byte, and frames the MAC counted never reached the stack as sent.
+Lost on the wire, lost in the MAC, or read wrongly?
+
+**Instrument** — the MAC's statistics block (control word 0x1a8 receive / 0x1b4 transmit: index
+plus bit 15, wait for bit 15 to clear, read the high and low halves), named from the stock driver's
+`ethtool -S` (counts only): transmit 0 ok, 1 total, 2 ok bytes, 3 errors, 4–7 single/multiple/late/
+excessive collisions, 8 unicast, 9 multicast, 10 broadcast, 11 pause; receive 0 ok, 1 total, 2 CRC
+errors, 3 alignment errors, 4 errors, 5 ok bytes, 6 total bytes, 7 unicast, 8 multicast,
+9 broadcast, 10 pause, 11 length errors, 12 undersize, 13 oversize, 14 fragments, 15 jabber, 16–22
+size buckets (64, 65–127, 128–255, 256–511, 512–1023, 1024–1518, 1519+), 23 dropped FIFO full,
+24 truncated FIFO full. The counters count before the address filter (stock: MAC receive ok 268
+against the kernel's 150 received). Besides them: the MAC's current-descriptor registers 0x030 /
+0x038 against the driver's ring heads, and — for two runs only — the address filter opened with
+every frame classed by the destination the driver read from its buffer.
+
+**Results** (board logs `board--2026-12-15T15-27-39` … `board--2026-12-16T09-00-00`):
+- The MAC sent every frame the stack queued (transmit counter 0 = the stack's count). Its
+  current descriptors equalled the driver's heads at every sample.
+- With the filter open, MAC total = driver total (5283 = 5283): no frame lost — but 619 were read
+  with a destination the MAC had not classed them by. With 0xA5 stored into each receive buffer
+  before arming, 486 of 955 frames still read 0xA5 after the DMA completed.
+- Cause, in our code: `MappedMem::clean`/`flush` (nexus-abi) admitted a range only if its offset
+  was a multiple of its length — the aligned-word predicate. Two of three receive buffers, nearly
+  every received frame and nearly every transmitted frame were refused, so no `cbo` ran.
+- With the range predicate (`nexus_abi::within`): `refused=0`, driver classes equal the MAC's at
+  every sample (drift 0), every answer carries its request's id, a lease at the first exchange at
+  boot and after a cable pull, `SELFTEST: net resolve ok`, `board-test` PASS.
+
+**Verdict** — not the SoC: the cache instructions work as specified once they run. The driver
+maintains the shared buffers by range (ADR-0106 addendum 2026-12-16), and a refused range is a
+FAIL line, never a silent counter. Still open: the receive-done status bit (DMA_STATUS bit 4)
+stays set after its own acknowledge from before the first link up (stock idle: clear), so the
+driver masks it and every received frame waits for the 3 s silence read.

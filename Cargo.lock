@@ -1150,6 +1150,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "emacd"
+version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+ "nexus-driverkit",
+ "nexus-fdt",
+ "nexus-hal",
+ "nexus-ipc",
+ "nexus-service-entry",
+ "nexus-service-topology",
+ "nexus-wire",
+ "nvmem",
+]
+
+[[package]]
 name = "email_address"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1611,6 +1626,20 @@ dependencies = [
  "subtle",
  "typenum",
  "zeroize",
+]
+
+[[package]]
+name = "i2cd"
+version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+ "nexus-driverkit",
+ "nexus-fdt",
+ "nexus-hal",
+ "nexus-ipc",
+ "nexus-service-entry",
+ "nexus-service-topology",
+ "nexus-wire",
 ]
 
 [[package]]
@@ -2477,6 +2506,7 @@ name = "nexus-ipc"
 version = "0.1.0"
 dependencies = [
  "nexus-abi",
+ "nexus-driverkit",
  "nexus-service-topology",
  "nexus-sync",
  "nexus-wire",
@@ -2542,6 +2572,7 @@ dependencies = [
  "nexus-abi",
  "nexus-driverkit",
  "nexus-net",
+ "nexus-net-os",
  "smoltcp",
 ]
 
@@ -3265,6 +3296,10 @@ dependencies = [
  "autocfg",
  "libm",
 ]
+
+[[package]]
+name = "nvmem"
+version = "0.1.0"
 
 [[package]]
 name = "nx"
@@ -4191,12 +4226,19 @@ dependencies = [
 name = "rngd"
 version = "0.1.0"
 dependencies = [
+ "chacha20",
  "nexus-abi",
+ "nexus-driverkit",
+ "nexus-fdt",
+ "nexus-hal",
  "nexus-ipc",
  "nexus-service-entry",
  "nexus-service-topology",
+ "nexus-wire",
  "rng-virtio",
+ "sha2",
  "thiserror",
+ "trng-mmio",
 ]
 
 [[package]]
@@ -5158,6 +5200,13 @@ dependencies = [
  "thread_local",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "trng-mmio"
+version = "0.1.0"
+dependencies = [
+ "nexus-hal",
 ]
 
 [[package]]

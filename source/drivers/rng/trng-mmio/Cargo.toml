@@ -1,0 +1,15 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "trng-mmio"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The SoC TRNG as an in-process entropy source of rngd (ADR-0108): one 32-bit word per read, a step machine on rngd's deadline, never a wait inside a handler"
+
+[dependencies]
+nexus-hal = { path = "../../../libs/nexus-hal" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

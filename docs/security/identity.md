@@ -4,8 +4,8 @@ title: "Device identity and key custody"
 role: guide
 subsystem: security
 sources: [userspace/identity, source/services/keystored, source/services/rngd, source/services/identityd, userspace/dsoftbus/src/lib.rs, source/services/dsoftbusd/src/os/identity.rs, userspace/dsoftbus/core/src/discovery/identity.rs]
-contracts: [ADR-0006, RFC-0016, RFC-0008]
-verified: 2026-12-11
+contracts: [ADR-0006, RFC-0016, RFC-0008, ADR-0108]
+verified: 2026-12-14
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -23,7 +23,7 @@ verified: 2026-12-11
 
 | Piece | Build | Role |
 |---|---|---|
-| `rngd` | OS | the one entropy authority; drives virtio-rng (`device.mmio.rng`); requests ≤ 256 bytes, caller needs `rng.entropy` |
+| `rngd` | OS | the one entropy authority (ADR-0108): one source per boot — virtio-rng on QEMU, the SoC's TRNG on the board (`device.mmio.rng`, brought up through socd) — health-tested (repetition count, adaptive proportion; 1024 startup bytes discarded), SHA-256 conditioned and served from a ChaCha20 fast-key-erasure generator; `rngd: ready` only once the startup test passed and the generator is seeded, `UNAVAILABLE` before; requests ≤ 256 bytes, caller needs `rng.entropy`; no entropy byte is ever printed |
 | `keystored` (`src/os_stub.rs`) | OS | device key custody: keygen from rngd entropy, persist, public-key read, sign; never exports the private key |
 | `userspace/identity` | host (std) | Ed25519 `Identity`; `DeviceId` = hex SHA-256 of the verifying key |
 | `identityd` | host only | Cap'n Proto `GetDeviceId` / `Sign` / `Verify` over a fresh in-memory `Identity` per start. Excluded from OS builds (`OS_SKIP` in `scripts/discover-services.sh`); nothing on the OS calls it |

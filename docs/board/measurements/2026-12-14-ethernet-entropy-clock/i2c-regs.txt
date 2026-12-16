@@ -1,0 +1,28 @@
+# I2C controllers (compatible spacemit,k1x-i2c), stock system, 2026-12-14, busybox devmem, read-only.
+# Window 0x38 per controller. Offsets 0x20 and 0x2c (FIFO data words) deliberately NOT read: a read may pop.
+# Two runs 2 s apart; identical.
+0xd4012000 (adapter-id 2, the EEPROM's + audio codec's bus; idle):
+  0x00=0x04202106 0x04=0x00004000 0x08=0x00000000 0x0c=0x00000062 0x10=0x082C469F 0x14=0x0000142A
+  0x18=0x00000089 0x1c=0x00000003 0x24=0x00000000 0x28=0x00000000 0x30=0x00000000 0x34=0x00000000
+0xd401d800 (adapter-id 8, the PMIC's bus; idle):
+  0x00=0x04202002 0x04=0x00000000 0x08=0x0000007E 0x0c=0x0000000F 0x10=0x082C469F 0x14=0x0000142A
+  0x18=0x00000089 0x1c=0x00000003 0x24=0x00000000 0x28=0x00000000 0x30=0x00000000 0x34=0x00000000
+
+# Tree (raw cells):
+i2c@d4012000: reg d4012000/0x38, interrupts <38> (PLIC 38, edge), clocks <&ccu 0x5c>, resets <&reset 0x26>,
+  power-domains <&pd 0>, spacemit,i2c-clk-rate 32000000, spacemit,apb_clock 52000000, i2c-lcr 0x082c469f,
+  i2c-wcr 0x142a, i2c-master-code 0x0e, spacemit,i2c-fast-mode (empty), spacemit,dma-disable, status okay,
+  pinctrl i2c2_0_grp: pad 0x154 + 0x158, mux 4, config 0xd040 (live word 0xd044)
+  children: es8326@19 (audio codec, bound), eeprom@50 (atmel,24c02, status disabled)
+i2c@d401d800: reg d401d800/0x38, interrupts <19> (PLIC 19, edge), clocks <&ccu 0x61>, resets <&reset 0x2b>,
+  power-domains <&pd 0>, same clk-rate/apb/lcr/wcr/master-code, no fast-mode, dma-disable, status okay,
+  pinctrl i2c8_grp: pad 0x1d4 + 0x1d8, mux 0, config 0xd040 (live word 0xd040)
+  child: spm8821@41 (PMIC with RTC, bound)
+
+# EEPROM node's nvmem cells (stock tree):
+eeprom@50: mac_address0@0 reg <0 6>, mac_address1@6 reg <6 6>
+  -> WRONG for this part's content: bytes 0..7 are the ONIE header "TlvInfo\0" (see README §MAC address).
+     The stock loader parses the TLV itself; nothing must use these cells.
+
+# Clocks (clk_summary): twsi2_clk 31507692 Hz enabled (d4012000), twsi8_clk 31507692 Hz enabled (d401d800).
+# Interrupts after ~1 h uptime: d4012000 1169 (PLIC 38), d401d800 3657 (PLIC 19), d4010800 0 (PLIC 36).

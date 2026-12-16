@@ -14,18 +14,18 @@
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: QEMU `virtionetd: ready`, `net: virtio-net up`; the pass: tests/device.rs
 
-mod attach;
 mod device;
 
 use alloc::format;
 
+use nexus_driverkit::netring::hops::{Hop, Hops};
 use nexus_driverkit::netring::{STATE_ATTACHED, STATE_REFUSED};
 use nexus_ipc::service_loop::{AfterDrain, NotifySource, Request, Responder, ServiceLoop};
 use nexus_service_topology::slots;
 
 use crate::device::Fault;
-use crate::wire;
 use device::Card;
+use nexus_driverkit::netring::control as wire;
 
 pub type Result<T> = core::result::Result<T, &'static str>;
 
@@ -51,6 +51,8 @@ struct State {
     attach: Attach,
     /// Request frames that were not one of the wire's.
     unknown: u64,
+    /// The `net-lease` chain's driver hops (N3 sent, N4 received), one window from bind.
+    hops: Hops,
 }
 
 impl State {
@@ -87,12 +89,13 @@ impl State {
             return;
         };
         let state = card.stack_state();
-        if state == STATE_ATTACHED {
-            self.attach = Attach::Up;
-            emit("net: virtio-net up");
-        } else if state & STATE_REFUSED != 0 {
+        // By mask (RFC-0105 §1 amendment 2026-12-14): bit1 (admin-down) may join bit0 later.
+        if state & STATE_REFUSED != 0 {
             self.attach = Attach::Refused;
             emit(&format!("virtionetd: attach refused (state={state:#x})"));
+        } else if state & STATE_ATTACHED != 0 {
+            self.attach = Attach::Up;
+            emit("net: virtio-net up");
         }
     }
 }
@@ -116,7 +119,7 @@ fn on_irq(state: &mut State, _hdr: &nexus_abi::MsgHeader, _frame: &[u8]) {
 fn on_ring(_state: &mut State, _hdr: &nexus_abi::MsgHeader, _frame: &[u8]) {}
 
 /// One pass per wake, last before the park decision.
-fn drained(state: &mut State, _now: u64) -> AfterDrain {
+fn drained(state: &mut State, now: u64) -> AfterDrain {
     let Some(card) = state.card.as_mut() else {
         return AfterDrain::Park;
     };
@@ -133,6 +136,13 @@ fn drained(state: &mut State, _now: u64) -> AfterDrain {
     });
     match outcome {
         Ok(park) => {
+            if let Some(s) = state.card.as_ref().map(Card::stats) {
+                let t_us = now / 1000;
+                state.hops.advance(s.tx, s.rx, |hop| match hop {
+                    Hop::Tx(n) => emit(&format!("virtionetd: chain N3 tx n={n} t_us={t_us}")),
+                    Hop::Rx(n) => emit(&format!("virtionetd: chain N4 rx n={n} t_us={t_us}")),
+                });
+            }
             state.watch_attach();
             if park {
                 AfterDrain::Park
@@ -155,15 +165,23 @@ pub fn service_main_loop() -> Result<()> {
         stack: None,
         attach: Attach::Waiting,
         unknown: 0,
+        hops: Hops::default(),
     };
     match device::bind() {
         Ok(bound) => {
             emit(&format!("virtionetd: device up (queues=2x64 irq={})", bound.irq));
             state.irq = bound.irq;
             state.card = Some(bound.card);
+            state.hops.open();
             // The device is at DRIVER_OK and this process serves from here on.
             let _ = nexus_service_entry::ready("virtionetd: ready");
-            match attach::attach(&bound.object) {
+            let attached = nexus_ipc::netdev::attach(
+                slots::virtionetd::NETSTACKD.send,
+                slots::virtionetd::REPLY,
+                slots::virtionetd::RING_NOTIFY.send,
+                &bound.object,
+            );
+            match attached {
                 Ok(stack) => state.stack = Some(stack),
                 Err(step) => emit(&format!("virtionetd: FAIL (step=attach at={step})")),
             }

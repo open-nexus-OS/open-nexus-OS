@@ -145,12 +145,12 @@ impl ResumeSet {
 mod tests {
     use super::*;
     use crate::service_supervision::{Criticality, SUPERVISION};
-    use crate::service_topology::PLANE_NEEDS;
+    use crate::service_topology::{needs_plane, PLANE_DRIVERS, PLANE_NEEDS};
 
     const GRAPHS: [BootGraph; 3] = [BootGraph::Normal, BootGraph::Safe, BootGraph::Recovery];
 
     fn every_plane() -> Planes {
-        DevicePlane::ALL.iter().fold(Planes::NONE, |set, plane| set.with(*plane))
+        PLANE_DRIVERS.iter().fold(Planes::NONE, |set, (svc, _)| set.with_driver(*svc))
     }
 
     /// With every plane present the machine withholds nothing: the resume set IS the graph.
@@ -169,7 +169,7 @@ mod tests {
     fn a_machine_without_a_plane_withholds_exactly_its_services() {
         let set = ResumeSet::of(BootGraph::Normal, Planes::NONE);
         for id in &ServiceId::ALL {
-            let needs = PLANE_NEEDS.iter().find(|(svc, _)| svc == id).map(|(_, plane)| *plane);
+            let needs = needs_plane(*id);
             assert_eq!(set.withheld_for(id.name()), needs, "{}", id.name());
             assert_eq!(set.runs(id.name()), needs.is_none(), "{}", id.name());
         }
@@ -180,7 +180,7 @@ mod tests {
     /// would hang it.
     #[test]
     fn test_reject_a_plane_need_in_the_core_or_behind_a_stage_barrier() {
-        for (svc, plane) in PLANE_NEEDS {
+        for (svc, plane) in PLANE_DRIVERS.iter().chain(PLANE_NEEDS) {
             assert!(!in_core(svc.name()), "core {} needs {}", svc.name(), plane.name());
             for graph in GRAPHS {
                 for stage in crate::service_topology::Stage::ALL {

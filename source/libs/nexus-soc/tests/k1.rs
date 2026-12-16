@@ -27,6 +27,10 @@ mod display;
 /// The GPU's domain, clock and reset (TASK-0329 G1), on this file's fixtures.
 #[path = "k1/gpu.rs"]
 mod gpu;
+/// The Ethernet MAC, its PHY's reset pulse, the EEPROM's bus and the TRNG (TASK-0138 P2,
+/// TASK-0194 P1), on this file's fixtures.
+#[path = "k1/net.rs"]
+mod net;
 /// The USB host and its hub (TASK-0328 U3), on this file's fixtures (one test target; a
 /// `tests/*.rs` of its own would be a second copy of them).
 #[path = "k1/usb.rs"]

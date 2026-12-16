@@ -369,6 +369,12 @@ steps:
     state: active
     tasks: [TASK-0138, TASK-0139]
     gate: "board: net: link up, a lease from the desk's router, a name resolves, idle link 0 wakeups/s"
+  - key: N2r
+    section: NET
+    story: "a device keeps its DMA memory until the next driver claims it: no dead driver's device writes into another process's memory, and a net driver may come back"
+    state: planned
+    tasks: [TASK-0377]
+    gate: "QEMU: KSELFTEST: device tenure ok, every boot marker unchanged, the net kill lane; board: emacd killed under a receive flood, link and lease return"
   - key: N3
     section: NET
     story: "TLS on the device, entropy from the SoC's TRNG"

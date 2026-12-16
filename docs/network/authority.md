@@ -3,9 +3,9 @@ schema: 1
 title: "Networking authority"
 role: guide
 subsystem: networking
-sources: [source/drivers/net/virtionetd, source/services/netstackd, source/services/dsoftbusd, source/services/ingressd, source/apps/selftest-client/proof-manifest/profiles/harness.toml, tools/os2vm.sh]
+sources: [source/drivers/net/virtionetd, source/drivers/net/emacd, source/drivers/i2c/i2cd, source/services/netstackd, source/services/dsoftbusd, source/services/ingressd, source/apps/selftest-client/proof-manifest/profiles/harness.toml, tools/os2vm.sh]
 contracts: [RFC-0006, RFC-0007, RFC-0092, ADR-0025, ADR-0026]
-verified: 2026-12-11
+verified: 2026-12-16
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -14,9 +14,9 @@ verified: 2026-12-11
 # Networking authority
 
 > **Purpose** — which service owns the network stack, which paths are canonical, and the rules that keep parallel implementations from drifting.
-> **Owns** — `source/drivers/net/virtionetd/`, `source/services/netstackd/`, `source/services/dsoftbusd/`, `source/services/ingressd/`
+> **Owns** — `source/drivers/net/virtionetd/`, `source/drivers/net/emacd/`, `source/services/netstackd/`, `source/services/dsoftbusd/`, `source/services/ingressd/`
 > **Contracts** — [RFC-0006](../rfcs/RFC-0006-userspace-networking-v1.md) (userspace networking), [RFC-0105](../rfcs/RFC-0105-the-network-driver-is-a-process-socket-contract-v2.md) (driver process, socket contract v2), [RFC-0007](../rfcs/RFC-0007-dsoftbus-os-transport-v1.md) (DSoftBus OS transport), [RFC-0092](../rfcs/RFC-0092-service-exposure-contract-ingress-policy-ingressd.md) (one inbound gateway), [ADR-0025](../adr/0025-qemu-smoke-proof-gating.md) (smoke proof gating), [ADR-0026](../adr/0026-network-address-profiles-and-validation.md) (address profiles)
-> **Invariants** — one stack: `virtionetd` owns the NIC device, netstackd owns the stack and every socket. One inbound gateway: ingressd. Addresses are normative only in [address-matrix.md](address-matrix.md).
+> **Invariants** — one stack: one net driver per boot (`virtionetd` on QEMU, `emacd` on the board — the one whose device the tree names) owns the NIC device, netstackd owns the stack and every socket. One inbound gateway: ingressd. Addresses are normative only in [address-matrix.md](address-matrix.md).
 > **Read next** — [dsoftbus.md](dsoftbus.md), [address-matrix.md](address-matrix.md), [../security/network-policy.md](../security/network-policy.md)
 
 ## The canonical stack
@@ -24,6 +24,8 @@ verified: 2026-12-11
 | Service | Owns | Holds |
 |---|---|---|
 | `virtionetd` | the virtio-net device: MMIO, IRQ, DMA; attaches to netstackd with three frames (`ND 01 01/02/03`, RFC-0105 §1) | `device.mmio.net`, `ipc.core` |
+| `emacd` | the board's Ethernet MAC: MMIO, IRQ, DMA, the PHY over MDIO; node and PHY up through socd, the MAC address from the tree or from the identity EEPROM through i2cd (RFC-0130); the same attach and pass rule as virtionetd (RFC-0105 §1) | `device.mmio.net`, `ipc.core`, `soc.glue.net`, `i2c.eeprom` |
+| `i2cd` | the SoC's I2C controllers, one owner of all buses: a queue of transfers, each checked against policyd by the asker's kernel id (RFC-0130) | `device.mmio.i2c`, `ipc.core`, `policy.delegate`, `soc.glue.i2c` |
 | `netstackd` | smoltcp, the socket contract v2 (control by `exchange`, one event ring per session, TCP sockets as shared objects, UDP record rings, loopback as a second interface); policy seam for `net.connect` / `net.bind`; no device capability | `ipc.core`, `policy.delegate` |
 | `dsoftbusd` | discovery, Noise XK sessions, mux, remote gateway — all through netstackd's socket contract, no MMIO | `ipc.core`, `statefs.read`, `statefs.write` |
 | `ingressd` | a NIC-facing front; exposure intents → loopback backends | `ipc.core`, `policy.delegate` |
@@ -35,7 +37,7 @@ The network services stand on the network plane (`nexus_service_topology::planes
 ## Authority rules
 
 1. **One stack.** A new networking feature extends netstackd's socket contract or sits above it. It never opens a second NIC driver or socket layer.
-2. **No raw NIC for apps.** `device.mmio.net` is the NIC, held by `virtionetd` alone (not by netstackd, not by the selftest). Granting it anywhere else bypasses every network policy check ([network-policy.md](../security/network-policy.md)).
+2. **No raw NIC for apps.** `device.mmio.net` is the NIC, held by the boot's one net driver (`virtionetd` or `emacd`; not by netstackd, not by the selftest). Granting it anywhere else bypasses every network policy check ([network-policy.md](../security/network-policy.md)).
 3. **Inbound only through a front.** Only the NIC-facing fronts (`ingressd` for exposure intents, `dsoftbusd` for DSoftBus discovery and sessions) may bind `address = "any"`, each on the ports its profile names; the policy grammar enforces it (ADR-0061). A client socket — a TCP connect, a UDP socket on an ephemeral port — is no bind: it hears only from the remotes it was admitted to reach.
 4. **Name collisions.** A future minimal bring-up network path (planned in `tasks/TASK-0248-bringup-rv-virt-v1_2a-host-virtio-net-dhcp-stub-loopback-deterministic.md` / `tasks/TASK-0249-bringup-rv-virt-v1_2b-os-virtionetd-netstackd-fetchd-echod-selftests.md`) uses a `-lite` suffix (`netstackd-lite`, `virtionetd-lite`; the canonical driver process is `virtionetd`). It is opt-in, chosen by the boot profile, and must not run beside the canonical stack.
 5. **State the path.** Every networking task says which path it belongs to and links here.

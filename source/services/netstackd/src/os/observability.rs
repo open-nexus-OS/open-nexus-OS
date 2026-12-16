@@ -14,6 +14,8 @@ use alloc::format;
 use alloc::string::String;
 use core::fmt;
 
+use nexus_net_os::frame_note::{dhcp_name, Dir, EthDst, FrameNote};
+
 /// An IPv4 address as `a.b.c.d`.
 pub(crate) struct Ip(pub [u8; 4]);
 
@@ -37,6 +39,17 @@ pub(crate) fn static_address(addr: [u8; 4], prefix: u8, profile: &str) -> String
     format!("net: static address {}/{prefix} (profile {profile})", Ip(addr))
 }
 
+/// `net: lease revalidated <ip>/<prefix>` — after a link generation change or a re-attach the
+/// server acknowledged the held lease again.
+pub(crate) fn lease_revalidated(addr: [u8; 4], prefix: u8) -> String {
+    format!("net: lease revalidated {}/{prefix}", Ip(addr))
+}
+
+/// `net: lease ended (expired|nak|changed)` — why the held lease is no longer the address.
+pub(crate) fn lease_ended(why: &str) -> String {
+    format!("net: lease ended ({why})")
+}
+
 /// `net: smoltcp iface up <ip>` — the interface carries that address.
 pub(crate) fn iface_up(addr: [u8; 4]) -> String {
     format!("net: smoltcp iface up {}", Ip(addr))
@@ -57,6 +70,61 @@ pub(crate) fn cap_deny(subject: u64, connect: bool, addr: [u8; 4], port: u16, an
             "!cap-deny: enforcer=netstackd class=net.bind port={port} addr={class} subject=0x{subject:016x}"
         )
     }
+}
+
+/// The stack's DHCP hops of the `net-lease` chain (`tools/nx/chains/net-lease.txt`):
+/// `netstackd: chain N2 tx n=<n> dhcp=<step> t_us=<t>` — handed to the device ring;
+/// `netstackd: chain N5 rx n=<n> dhcp=<step> bad=<checks|none> eth=<own|bcast|other>
+/// xid=<match|other|none> repeat=<yes|no> t_us=<t>` — read by the library's client (`bad=`
+/// names the checks the frame failed). No address, no payload byte.
+pub(crate) fn chain_dhcp(note: &FrameNote, t_us: u64) -> String {
+    let step = note.dhcp.map_or("other", dhcp_name);
+    let n = note.n;
+    let (id, sum) = (note.xid.unwrap_or(0), note.sum);
+    let Some(c) = note.check else {
+        let dir = match note.dir {
+            Dir::Rx => "rx",
+            Dir::Tx => "tx",
+        };
+        let hop = if note.dir == Dir::Tx { "N2" } else { "N5" };
+        return format!(
+            "netstackd: chain {hop} {dir} n={n} dhcp={step} id={id:#010x} sum={sum:#010x} \
+             t_us={t_us}"
+        );
+    };
+    let failed = [
+        (c.ip_sum, "ip_sum"),
+        (c.udp_sum, "udp_sum"),
+        (c.chaddr_own, "chaddr"),
+        (c.reply, "reply"),
+        (c.server_id, "server_id"),
+        (c.yiaddr_unicast, "yiaddr"),
+    ];
+    let mut bad = String::new();
+    for (_, name) in failed.iter().filter(|(passed, _)| !passed) {
+        if !bad.is_empty() {
+            bad.push(',');
+        }
+        bad.push_str(name);
+    }
+    if bad.is_empty() {
+        bad.push_str("none");
+    }
+    let eth = match c.eth {
+        EthDst::Own => "own",
+        EthDst::Broadcast => "bcast",
+        EthDst::Other => "other",
+    };
+    let xid = match c.xid_match {
+        Some(true) => "match",
+        Some(false) => "other",
+        None => "none",
+    };
+    let repeat = if c.repeat { "yes" } else { "no" };
+    format!(
+        "netstackd: chain N5 rx n={n} dhcp={step} bad={bad} eth={eth} xid={xid} repeat={repeat} \
+         id={id:#010x} sum={sum:#010x} t_us={t_us}"
+    )
 }
 
 /// What the stats line reports (the copy counters are the P3 gate's evidence).

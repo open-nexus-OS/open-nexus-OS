@@ -25,6 +25,7 @@ pub mod clipboardd;
 pub mod codec;
 pub mod execd;
 mod frames;
+pub mod i2c;
 pub mod imed;
 pub mod memd;
 pub mod payload_vmo;

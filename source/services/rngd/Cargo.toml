@@ -15,6 +15,8 @@ os-lite = [
     "nexus-ipc/kernel-ipc",
     "dep:rng-virtio",
     "rng-virtio/os-lite",
+    "dep:nexus-driverkit",
+    "dep:nexus-wire",
 ]
 
 [package.metadata.nexus-service]
@@ -26,6 +28,18 @@ nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 rng-virtio = { path = "../../drivers/rng/virtio-rng", optional = true, default-features = false }
+# TASK-0194 P1 (ADR-0108): the pipeline — the TRNG source, the tree that names the device, the
+# conditioner's hash and the generator's cipher. Crates already in the OS graph only (statefs and
+# the noise channel bring sha2 0.11 / chacha20 0.10); `cipher` is chacha20's stream API and pulls
+# no rand_core.
+trng-mmio = { path = "../../drivers/rng/trng-mmio" }
+nexus-hal = { path = "../../libs/nexus-hal" }
+nexus-fdt = { path = "../../libs/nexus-fdt" }
+sha2 = { version = "0.11", default-features = false }
+chacha20 = { version = "0.10", default-features = false, features = ["cipher"] }
+# The OS half: the TRNG window as a `Bus`, socd's verdict codes.
+nexus-driverkit = { path = "../../libs/nexus-driverkit", optional = true }
+nexus-wire = { path = "../../libs/nexus-wire", optional = true }
 
 [[bin]]
 name = "rngd"

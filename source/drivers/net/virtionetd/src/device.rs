@@ -16,7 +16,7 @@
 //! - A buffer reaches a queue only out of `DriverSide::{rx_take, tx_take}` and leaves the
 //!   driver only through `rx_complete` / `tx_complete`, after the device returned it.
 //! - A pass on a pending interrupt acknowledges the device FIRST, then drains both used rings
-//!   until each is empty, then feeds. [`Drained`] — what the line's completion takes — exists
+//!   until each is empty, then feeds. [`Drained`] (driverkit's, shared by every net driver) — what the line's completion takes — exists
 //!   only as the result of such a pass.
 //! - Bounded work: a pass takes at most `buf_count` descriptors per ring and reaps at most
 //!   what is in flight; nothing is fed during the reap.
@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 
 use nexus_abi::{DmaRun, SharedMem};
 use nexus_driverkit::netring::{
-    Descriptor, DriverSide, NetGeometry, BUF_BYTES, LINK_UP, MAX_MTU, MIN_FRAME,
+    self, Descriptor, Drained, DriverSide, NetGeometry, BUF_BYTES, LINK_UP, MAX_MTU, MIN_FRAME,
 };
 use nexus_driverkit::shared_ring::RingError;
 use nexus_hal::Bus;
@@ -84,12 +84,6 @@ pub enum Fault {
     UsedIndex,
 }
 
-/// Proof that a pass acknowledged the device and then saw both used rings empty: the only
-/// value the line's completion accepts.
-#[must_use = "the interrupt line stays masked until it is completed with this"]
-#[derive(Debug)]
-pub struct Drained(());
-
 /// What one pass asks of the caller.
 #[derive(Debug)]
 #[must_use]
@@ -112,23 +106,6 @@ pub struct Stats {
     pub drop_nobuf: u64,
     /// Rejected words: the device's used elements and frames, the stack's descriptors.
     pub bad: u64,
-}
-
-/// The object offset → device address translation: the address of `offset`, when
-/// `offset..offset + len` lies inside ONE run.
-pub fn bus_at(runs: &[DmaRun], offset: usize, len: usize) -> Option<u64> {
-    let (offset, len) = (u64::try_from(offset).ok()?, u64::try_from(len).ok()?);
-    let mut start = 0u64;
-    for run in runs {
-        let end = start.checked_add(run.len)?;
-        if offset < end {
-            return (offset.checked_add(len)? <= end)
-                .then(|| run.bus.checked_add(offset - start))
-                .flatten();
-        }
-        start = end;
-    }
-    None
 }
 
 /// A started virtio-net device and its device ring.
@@ -254,7 +231,7 @@ impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
         }
         self.ring.sleep_disarm();
         match self.turn() {
-            Ok(notify) => Ok(Pass { notify, irq: irq.then_some(Drained(())) }),
+            Ok(notify) => Ok(Pass { notify, irq: irq.then(Drained::after_acknowledge_and_drain) }),
             Err(fault) => {
                 self.close();
                 Err(fault)
@@ -428,6 +405,6 @@ impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
         if offset.checked_add(len)? > BUF_BYTES {
             return None;
         }
-        bus_at(&self.runs, self.ring.buffer_at(buffer)? + offset, len)
+        netring::bus_at(&self.runs, self.ring.buffer_at(buffer)? + offset, len)
     }
 }

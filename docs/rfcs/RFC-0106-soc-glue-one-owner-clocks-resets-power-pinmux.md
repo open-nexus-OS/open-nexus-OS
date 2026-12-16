@@ -8,7 +8,7 @@ owners: ["@runtime", "@kernel-team"]
 created: 2026-09-22
 updated: 2026-10-10
 subsystem: hardware
-tasks: [TASK-0245B, TASK-0246, TASK-0251, TASK-0328, TASK-0329, TASK-0248]
+tasks: [TASK-0245B, TASK-0246, TASK-0251, TASK-0328, TASK-0329, TASK-0248, TASK-0138, TASK-0194]
 links:
   - label: Tasks
     target: "`tasks/TASK-0245B-board-support-v1c-soc-clock-reset-pinmux-power-from-fdt.md` (execution + proof); consumers `tasks/TASK-0246-*` (SDHCI), `TASK-0251-*` (DPU/HDMI), `TASK-0328-*` (USB), `TASK-0329-*` (GPU), `TASK-0248-*` (GMAC)"
@@ -140,6 +140,18 @@ clock-framework API (rates are read, not set, beyond what a node's binding deman
   bank the block does not have, a line past 32 or a longer delay is refused before any bus
   access; without the timer a plan with a settle fails as `step=settle`. The marker gains
   `gpios=`. The loader never drives a supply.
+- **Reset pulse and three classes** (amendment 2026-12-14, TASK-0138 P1/P2, TASK-0194 P1;
+  `build/agents/arch-mac-trng-pkg2-2026-12-14.md` §3, §6, F6): (a) the mainline PHY reset binding
+  `reset-gpios = <&gpio bank line flags>` + `reset-assert-us` + `reset-deassert-us` is glue: the
+  line goes to its asserted level, settles, goes to its deasserted level, settles, built from the
+  existing GPIO-out and settle steps under the existing settle bound
+  (`test_reject_reset_settle_beyond_bound`, `test_reject_reset_gpio_unknown_bank`); (b) three new
+  classes in `nexus_soc::class`: `net` (`soc.glue.net`: the MAC compatible and
+  `ethernet-phy-ieee802.3-c22`), `rng` (`soc.glue.rng`: the TRNG compatible), `i2c`
+  (`soc.glue.i2c`: `spacemit,k1x-i2c`), with `policies/base.toml` rows for emacd, rngd and i2cd
+  (`test_reject_soc_glue_class_net_*` in the existing pattern). The MAC's two controller bits
+  beyond the table's clock/reset bits and its delay-line word are `nexus,glue-words` entries with
+  the measured values (`docs/board/measurements/2026-12-14-ethernet-entropy-clock/`).
 - **The node operations** (`nexus_soc::bring_up`, `nexus_soc::clock_rate`; TASK-0246B P2) are
   the one definition of "up" and of "the rate": `socd` answers `OP_BRING_UP` and
   `OP_CLOCK_RATE` with them, and nothing else re-derives them.

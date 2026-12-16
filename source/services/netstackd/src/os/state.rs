@@ -30,8 +30,9 @@ use nexus_net_os::store::SharedObject;
 use nexus_net_os::tcp::TcpOptions;
 use nexus_net_os::udp::{UdpId, UdpKind, MAX_GROUPS};
 use nexus_net_os::TcpState;
-use nexus_service_topology::{plane_owner, DevicePlane};
+use nexus_service_topology::{drivers_of, DevicePlane, PLANE_DRIVERS};
 
+use super::address::Role;
 use super::authz::AdmitCache;
 use super::events::Events;
 
@@ -61,7 +62,8 @@ pub trait Sys {
     /// One UART line that is never folded: a refusal, the seam's status.
     fn witness(&mut self, text: &str);
     /// One wake frame on a SEND capability (an event endpoint, the driver's doorbell).
-    fn notify(&mut self, endpoint: Cap);
+    /// `false` = the peer is gone (a full queue already holds a wake: `true`).
+    fn notify(&mut self, endpoint: Cap) -> bool;
     /// Closes a capability.
     fn close(&mut self, cap: Cap);
     /// The byte length of a memory object capability; `None` for any other kind.
@@ -349,19 +351,29 @@ pub struct Counters {
 }
 
 /// The device as the stack knows it: who may attach one, whether one is, how to wake it.
+/// The interfaces the stack serves (RFC-0105 §1 amendment: one until the multi-interface RFC).
+pub(crate) const MAX_IFACES: usize = 1;
+/// Room for every declared driver of the Net plane.
+pub(crate) const MAX_NET_DRIVERS: usize = 4;
+const _: () = assert!(PLANE_DRIVERS.len() <= MAX_NET_DRIVERS && MAX_IFACES == 1);
+
 pub(crate) struct Device {
-    /// The service id of the Net plane's declared owner (0 = none declared: nobody attaches).
-    pub driver: u64,
+    /// The service ids of the Net plane's declared drivers (RFC-0105 §1 amendment 2026-12-14).
+    pub drivers: [u64; MAX_NET_DRIVERS],
+    /// The driver whose `ATTACH` was taken first (0 = none yet): from then on the only sender
+    /// accepted for this interface — its restart re-attaches, another driver is refused.
+    pub bound: u64,
     pub attached: bool,
     /// The SEND half of the driver's `RING_NOTIFY`.
     pub doorbell: Option<Cap>,
 }
 
-/// An outstanding ping: the engine's tag → the session and the sequence the client gave.
-pub(crate) struct PingRec {
+/// An outstanding ping or name query: the engine's tag → the session and the value the client
+/// gave (a ping's sequence, a query's tag), echoed in the event.
+pub(crate) struct Outstanding {
     pub tag: u32,
     pub epoch: u32,
-    pub seq: u32,
+    pub client: u32,
 }
 
 /// A closed TCP socket whose FIN or RST has not left yet.
@@ -391,18 +403,24 @@ pub struct Stack<K: Sys> {
     pub(crate) sessions: Vec<Session>,
     pub(crate) owners: Owners,
     pub(crate) device: Device,
+    /// The interface's configuration role (`address`): its state, the held address.
+    pub(crate) iface: Role,
     pub(crate) admitted: AdmitCache,
     /// Where the next client socket's port search starts (`EPHEMERAL_FIRST + cursor`).
     pub(crate) udp_cursor: u16,
-    pub(crate) pings: Vec<PingRec>,
-    pub(crate) ping_tags: u32,
+    pub(crate) pings: Vec<Outstanding>,
+    /// Name queries (`RESOLVE`), as the pings.
+    pub(crate) resolves: Vec<Outstanding>,
+    /// The engine tag of the next ping or query.
+    pub(crate) tags: u32,
     pub(crate) lingering: Vec<Linger>,
     pub(crate) counters: Counters,
     pub(crate) marks: Marks,
     pub(crate) epochs: u32,
     /// Requests served (the idle clock of the sessions).
     pub(crate) ops: u64,
-    /// The earliest give-up of the stack's own (a connect, a linger); recomputed every turn.
+    /// The earliest give-up of the stack's own (a connect, a linger, the expiry of a held
+    /// lease the DHCP unit does not possess); recomputed every turn.
     pub(crate) own_deadline: Option<u64>,
     pub(crate) scratch: Vec<EngineEvent>,
 }
@@ -410,18 +428,22 @@ pub struct Stack<K: Sys> {
 impl<K: Sys> Stack<K> {
     /// The stack with `lo` up, no device, no session. `seed` feeds the library's ISNs and ports.
     pub fn new(sys: K, seed: u64) -> Self {
-        let driver = plane_owner(DevicePlane::Net)
-            .map_or(0, |id| nexus_abi::service_id_from_name(id.name().as_bytes()));
+        let mut drivers = [0u64; MAX_NET_DRIVERS];
+        for (slot, id) in drivers.iter_mut().zip(drivers_of(DevicePlane::Net)) {
+            *slot = nexus_abi::service_id_from_name(id.name().as_bytes());
+        }
         Self {
             engine: Engine::new(seed),
             sys,
             sessions: Vec::new(),
             owners: Owners::default(),
-            device: Device { driver, attached: false, doorbell: None },
+            device: Device { drivers, bound: 0, attached: false, doorbell: None },
+            iface: Role::default(),
             admitted: AdmitCache::new(),
             udp_cursor: (seed % u64::from(EPHEMERAL_PORTS)) as u16,
             pings: Vec::new(),
-            ping_tags: 0,
+            resolves: Vec::new(),
+            tags: 0,
             lingering: Vec::new(),
             counters: Counters::default(),
             marks: Marks::default(),

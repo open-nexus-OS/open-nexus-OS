@@ -52,6 +52,33 @@ impl Bus for Mmio {
     }
 }
 
+/// One register block at `offset` inside its window, addressed by register offset: a block that
+/// starts inside its page (init grants whole pages; the driver reads the offset from the same
+/// tree node — the board's I2C and MAC blocks start at their page, other trees need not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmioAt {
+    window: Mmio,
+    offset: usize,
+}
+
+impl MmioAt {
+    pub const fn new(window: MmioWindow, offset: usize) -> Self {
+        MmioAt { window: Mmio::new(window), offset }
+    }
+}
+
+impl Bus for MmioAt {
+    fn read(&self, addr: usize) -> u32 {
+        self.offset.checked_add(addr).map_or(FLOATING, |at| self.window.read(at))
+    }
+
+    fn write(&self, addr: usize, value: u32) {
+        if let Some(at) = self.offset.checked_add(addr) {
+            self.window.write(at, value);
+        }
+    }
+}
+
 /// Up to `N` windows, addressed by absolute virtual address: a word belongs to the window
 /// whose `base..base + len` holds it.
 #[derive(Clone, Copy, Debug)]

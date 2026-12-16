@@ -22,6 +22,9 @@ use crate::os_lite::context::PhaseCtx;
 use crate::os_lite::net;
 
 pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
+    if ctx.board {
+        return board(ctx);
+    }
     let mut session = net::Net::open();
     let addr = session.as_mut().and_then(net::local_addr::local_addr);
     ctx.local_ip = addr.map(|(ip, _)| ip);
@@ -83,5 +86,26 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
         n.finish();
     }
 
+    Ok(())
+}
+
+/// The board's net step (TASK-0138 P2): the lease from the desk's router is held and a name
+/// resolves through the stack. The QEMU proofs above name user-net's hosts and are not run.
+fn board(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
+    let mut session = net::Net::open();
+    let addr = session.as_mut().and_then(net::local_addr::local_addr);
+    ctx.local_ip = addr.map(|(ip, _)| ip);
+    let resolved = match (session.as_mut(), addr) {
+        (Some(n), Some(_)) => net::resolve::resolve_probe(n).is_ok(),
+        _ => false,
+    };
+    emit_line(if resolved {
+        crate::markers::M_SELFTEST_NET_RESOLVE_OK
+    } else {
+        crate::markers::M_SELFTEST_NET_RESOLVE_FAIL
+    });
+    if let Some(n) = session {
+        n.finish();
+    }
     Ok(())
 }

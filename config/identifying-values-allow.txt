@@ -1,0 +1,17 @@
+# Synthetic values scripts/check-identifying-values.sh lets through (CLAUDE.md
+# `security-invariants`, operator 2026-12-14). One per line:
+#   <class> <path glob or *> <value or *>  # why it identifies nothing
+# Classes: mac, private-key, credential. Never add a value read from a real device, a real
+# network or a real account — record the source and the format instead.
+#
+# QEMU's locally assigned prefix 52:54:00: the os2vm nodes' declared MACs (policies/base.toml,
+# tools/os2vm.sh) — set by the harness, no device carries them.
+mac * 52:54:00:12:34:0a  # os2vm node A
+mac * 52:54:00:12:34:0b  # os2vm node B
+# Locally administered (bit 1 of the first byte): the bring-up ledgers' synthetic test MAC.
+mac * 02:00:00:00:00:01  # TASK-0248/0249 fixture
+#
+# Fixture keys: generated for the test or not a key at all, used nowhere else.
+private-key source/libs/nexus-evidence/tests/scan.rs *  # the evidence scanner's reject tests (fake bodies)
+private-key tools/sbom/src/lib.rs *  # a test name that only looks like a key header
+private-key userspace/dsoftbus/tests/quic_host_transport_contract.rs *  # a throwaway QUIC test server key

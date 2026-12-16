@@ -35,14 +35,21 @@ extern crate alloc;
 pub mod copies;
 /// The NIC's address: DHCPv4 or the declared static profile.
 pub mod dhcp;
+/// `RESOLVE`: the lease's name servers through the library's DNS socket (RFC-0105 §2).
+pub mod dns;
 /// The stack engine: both interfaces, one bounded turn, the one deadline.
 pub mod engine;
+/// What the NIC carried, as notes for the caller's log (no address, no payload byte).
+pub mod frame_note;
 /// `PING`: echo with give-up.
 pub mod icmp;
 /// `lo`: the loopback device.
 pub mod phy_loop;
 /// The library's device over the device ring, in place.
 pub mod phy_ring;
+/// The scripted DHCP and name server of the host tests (feature `scripted-peers`).
+#[cfg(feature = "scripted-peers")]
+pub mod scripted;
 /// Socket storage: the objects' memory, lent once to the library (the one unsafe module).
 #[allow(unsafe_code)]
 pub mod store;

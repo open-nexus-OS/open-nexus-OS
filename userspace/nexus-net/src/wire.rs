@@ -18,11 +18,13 @@
 //! TEST_COVERAGE: unit tests below (round trips, every reject); reply bodies in `wire/reply.rs`
 
 mod reply;
+mod resolve;
 
 pub use reply::{
     decode_sock_reply, AcceptReply, IfInfo, ACCEPT_REPLY_LEN, IF_CONFIGURED, IF_GATEWAY,
     IF_INFO_REPLY_LEN, IF_LEASED, SOCK_REPLY_LEN,
 };
+pub use resolve::{valid_name, NameError, ResolveBody, LABEL_MAX, NAME_MAX, RESOLVE_HEAD_LEN};
 
 /// Frame magic and version.
 pub const MAGIC: [u8; 2] = *b"NS";
@@ -56,7 +58,7 @@ pub const OP_CLOSE: u8 = 8;
 pub const OP_PING: u8 = 9;
 /// The interface: link, MAC, address/prefix, gateway, two DNS servers.
 pub const OP_IF_INFO: u8 = 10;
-/// Name resolution — reserved, `UNSUPPORTED` until milestone step N2.
+/// Name resolution of one A record (`ResolveBody`); the result is a `RESOLVED` event.
 pub const OP_RESOLVE: u8 = 11;
 /// Multicast membership of a fixed-port UDP socket (amendment 2026-12-10, RFC-0128 discovery).
 pub const OP_UDP_JOIN: u8 = 12;

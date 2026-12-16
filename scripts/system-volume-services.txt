@@ -20,6 +20,10 @@ abilitymgr
 sessiond
 # RFC-0105 §1 (TASK-0375): the NIC's driver ships beside its stack.
 virtionetd
+# TASK-0138: the board MAC's driver and the I2C controller's owner — each resumed only where the
+# tree binds its plane (emacd reads its address through i2cd).
+emacd
+i2cd
 netstackd
 ingressd
 dsoftbusd

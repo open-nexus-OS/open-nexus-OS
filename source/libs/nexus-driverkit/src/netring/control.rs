@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: The control frames between a network driver and the stack (RFC-0105 §1,
-//! "Control"): `['N','D',1,op]`, an answer `['N','D',1,op|0x80,status,0,0,0]`. A message moves
-//! ONE capability, so handing over the device takes three frames:
+//! "Control"; one module for every net driver and for netstackd, amendment 2026-12-14):
+//! `['N','D',1,op]`, an answer `['N','D',1,op|0x80,status,0,0,0]`. A message moves ONE
+//! capability, so handing over the device takes three frames:
 //!
 //! | op | frame | moved capability | answer |
 //! |---|---|---|---|
@@ -16,7 +17,7 @@
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional
 //! API_STABILITY: Unstable (RFC-0105 draft)
-//! TEST_COVERAGE: tests/wire.rs — round trip and every reject
+//! TEST_COVERAGE: tests/netring_control.rs — round trip and every reject
 
 /// The frame's first two bytes.
 pub const MAGIC: [u8; 2] = *b"ND";
@@ -34,6 +35,9 @@ pub const OP_STATS: u8 = 4;
 pub const ANSWER: u8 = 0x80;
 /// The answer's status: done.
 pub const STATUS_OK: u8 = 0;
+/// The answer's status: no device of this driver is attached (its `ATTACH` was refused or
+/// never came).
+pub const STATUS_REFUSED: u8 = 1;
 /// A request's bytes.
 pub const REQUEST_LEN: usize = 4;
 /// An answer's bytes.

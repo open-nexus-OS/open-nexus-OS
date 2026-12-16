@@ -5,7 +5,7 @@ title: "The board's Ethernet MAC as a network device: a real lease and the resol
 status: in_progress
 owner: ["@platform"]
 created: 2025-12-25
-updated: 2026-12-14
+updated: 2026-12-16
 subsystem: networking
 kind: driver
 novelty: first
@@ -43,104 +43,103 @@ phases:
     evidence: "docs/board/measurements/2026-12-14-ethernet-entropy-clock/README.md: 1000/full RGMII, 2x1024x16 B rings, PLIC 131 edge, stock TCP TX 514 / RX 797 Mbit/s (host on WLAN), idle 1.5 IRQ/s from real frames"
   - id: P1
     story: "the MAC driver is a process like virtionetd: it owns the MAC's MMIO, IRQ and DMA and hands the stack a device ring over the shared ring"
-    state: planned
+    state: done
     gate: "host: descriptor-ring suites against a fake MMIO, test_reject_* for malformed descriptors; QEMU ladder unchanged"
+    started: 2026-12-14
+    done: 2026-12-16
+    evidence: "emacd host suites 52 green (rings/desc/device/counters against the MMIO+DMA model, test_reject_* for malformed descriptors); QEMU headless + dhcp unchanged and green, net-lease chain PASS (build/logs/headless--2026-12-16T09-07-18, dhcp--2026-12-16T09-10-30); board: emacd bound/ready, refused=0, driver classes = MAC counters (board--2026-12-16T09-00-00)"
   - id: P2
     story: "the board gets a real lease and resolves a name: its MAC address read from the board's EEPROM over the SoC's I2C controller (one controller driver, reused by TASK-0299's RTC), DHCP renewal and the resolver in the stack as declared deadlines"
-    state: planned
+    state: building
     gate: "board: net: link up, the MAC address from the EEPROM (ONIE TLV 0x24) over I2C, a lease from the desk's router, a name resolves; idle link: no empty wakeup (emacd stats empty delta 0) and wakes <= rx + 2*tx_batches + deadlines over 10 s (operator 2026-12-14); TCP over the stock path (host on WLAN) TX >= 410 / RX >= 640 Mbit/s = 80 % of the stock 514 / 797, best effort; host: I2C controller + EEPROM TLV suites with test_reject_* (NAK, bus deadline, bad TLV header/CRC, MAC TLV missing or multicast) (2026-12-14-ethernet-entropy-clock)"
+    started: 2026-12-14
+    note: "2026-12-16 board--2026-12-16T09-00-00: MAC from the EEPROM, lease at the first exchange (boot and after a cable pull), SELFTEST: net resolve ok, idle gate met (empty delta 0; wakes 275 <= rx 279 + 2*19 + deadline 196); cause of the earlier lost/old answers: MappedMem clean/flush refused unaligned ranges (fixed, nexus_abi::within). OPEN in this phase: DMA_STATUS receive-done stays set after its acknowledge, masked, so every answer waits for the 3 s silence read; TCP rate not yet measured"
 ---
 
 ## Context
 
-Real networking milestones (`TASK-0003`/`TASK-0004`) are blocked on a userspace device/MMIO access model.
-We still need an **offline, deterministic** networking slice for QEMU and host tests so UI and platform
-code can depend on stable “network state” semantics without sending any external traffic.
+The board has an Ethernet port, and the stock system runs it at 1000/full. Our OS has no driver
+for it: the only network device it knows is QEMU's virtio-net, served by `virtionetd` over the
+device ring of RFC-0105. The board's MAC address lives only in an I2C EEPROM (ONIE TLV format);
+our boot chain carries no address at all. Measurement:
+`docs/board/measurements/2026-12-14-ethernet-entropy-clock/` (MAC registers and rings, interrupt,
+throughput, PHY, pads, the I2C controllers, the EEPROM).
 
-This task defines a **control-plane simulation** only:
+This file once described an offline control-plane simulation (`netcfgd`, `dhcpcd`, `dnsd`,
+`timesyncd`). That cut was replaced on 2026-12-14: the stack already has DHCP, and the device ring
+already has a link word. What the board lacks is a driver, an address, link edges in the stack and
+a resolver.
 
-- no packets are sent,
-- DNS resolves from local hosts + cache only,
-- time sync provides a deterministic offset model (no external NTP).
+Decision: `build/agents/arch-mac-trng-pkg2-2026-12-14.md` (§1–§8, follow-up F1–F8).
+Contracts: RFC-0105 amendment 2026-12-14, RFC-0106 amendment 2026-12-14, RFC-0130 (I2C),
+ADR-0106 addendum.
 
 ## Goal
 
-Deliver:
-
-1. `netcfgd` (interface manager for a single logical interface `simnet0`):
-   - modes: `offline`, `airplane`, `static`, `simDhcp`
-   - stores current iface config and exposes it via a small IDL
-   - in `simDhcp` mode, requests a simulated lease from `dhcpcd` and applies it
-   - markers:
-     - `netcfgd: ready`
-     - `net: mode=<...>`
-     - `net: iface up name=simnet0 addr=...`
-2. `dhcpcd` (simulated, deterministic):
-   - returns a fixed lease for `simnet0` and calls `netcfgd.applyLease`
-   - never sends packets
-   - markers:
-     - `dhcpcd: ready`
-     - `dhcp: lease 10.0.0.10/24 gw=10.0.0.1`
-3. `dnsd` (hosts + cache only):
-   - resolves from:
-     - `pkg://net/hosts.json` (fixtures)
-     - optional `state:/net/hosts.nxs` overrides (Cap'n Proto snapshot; canonical) (gated until `/state` exists)
-   - cache with negative caching (deterministic TTL using injectable clock)
-   - **never** performs upstream lookups
-   - markers:
-     - `dnsd: ready`
-     - `dns: resolve q=... rc=Ok ip=...`
-     - `dns: resolve q=... rc=NxDomain`
-4. `timesyncd` (deterministic, offline time model):
-   - reads a deterministic seed epoch (e.g. `pkg://net/time.seed`)
-   - computes and exposes a bounded offset relative to a userspace “wallclock shim”
-   - **does not** require a kernel “set time” syscall; consumers can use `timesyncd` as a time source
-   - markers:
-     - `timesyncd: ready`
-     - `timesync: sync offsetUs=...`
-5. Host tests proving deterministic behavior for all of the above.
+The board on a real network: link up, its own MAC address from the EEPROM, a lease from the desk's
+router, a name resolves, and an idle link costs no wakeup without a frame or a declared deadline.
 
 ## Non-Goals
 
+- A second interface in the stack (routes, source selection, default): its own RFC, before WLAN on
+  the board.
+- `LINK` events, `IF_INFO` v2, admin up/down and the configuration op: TASK-0139.
+- WLAN: TASK-0248/0249. INIT-REBOOT, lease persistence, a DNS cache.
+- Respawning a net driver, and any driver-kill test on QEMU or hardware: these wait for the rule on
+  a dead driver's DMA memory (`build/agents/arch-dead-driver-dma-2026-12-14.md`).
 - Kernel changes.
-- Real packet I/O, routing, ARP/ICMP, or upstream DNS.
-- Claiming “system time was set” without a real kernel time API.
 
 ## Constraints / invariants (hard requirements)
 
-- Offline-by-design: no sockets opened for upstream networking, no broadcast/mcast.
-- Deterministic behavior: injectable clock in tests; stable markers.
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
+- One driver process per network card, the device ring unchanged (version 1). One slot table and
+  one control module for every net driver. A driver is resumed when the tree names a device it
+  binds.
+- The pass rule (RFC-0105 §1 amendment): one pass per wake, and completion only with a `Drained`
+  proof. A stuck status bit is masked, never spun on.
+- Descriptor rings: block discipline for four 16-byte descriptors per 64-byte cache line. No cache
+  block ever holds bytes of two writers (Delicate 1).
+- The interface state machine and the configuration role. The address is removed only by expiry,
+  NAK or a different lease. The DHCP unit never reads the link.
+- i2cd: devices by tree path, authority by class, and the identity EEPROM is never written. emacd
+  knows no EEPROM and no board.
+- No MAC address, EEPROM byte or serial in any log. No `unwrap`/`expect` on device or network
+  input. Bounds before parsing.
+- QEMU ladder marker-identical: on virt, neither emacd nor i2cd is resumed.
 
 ## Stop conditions (Definition of Done)
 
-### Proof (Host) — required
-
-`tests/network_basics_v1_host/`:
-
-- sim DHCP lease request/renew stable
-- netcfgd mode transitions stable and reflected in `list()`
-- dnsd:
-  - hosts resolve OK
-  - cache hit/miss stats deterministic
-  - negative caching TTL deterministic
-- timesyncd:
-  - syncNow produces bounded offset and getLast returns the same value deterministically
+- P1: `cargo test -p emacd` (descriptor and ring suites against the MMIO model, the rejects of
+  §5), the refactor step marker-identical on QEMU (headless, `ci-os-dhcp`).
+- P2: the follow-up host gates 1–8 (link flap on the same network, flap to another network,
+  missed flap, no cable means no wakes, expiry while down, renewal failing, driver restart,
+  interface bound), the resolver rejects, the i2cd and nvmem rejects (RFC-0130), and the board
+  lines H1–H13 + H3b against the P2 gate.
 
 ## Touched paths (allowlist)
 
-- `source/services/netcfgd/` (new)
-- `source/services/dhcpcd/` (new, sim)
-- `source/services/dnsd/` (new)
-- `source/services/timesyncd/` (new)
-- `tools/nexus-idl/schemas/{netcfg,dhcp,dns,time}.capnp` (new)
-- `tests/network_basics_v1_host/` (new)
-- `docs/network/` (added in follow-up task)
+- `source/drivers/net/emacd/` (new), `source/drivers/net/virtionetd/` (shared modules out)
+- `source/drivers/i2c/i2cd/` (new), `userspace/nvmem/` (new)
+- `source/libs/nexus-driverkit/` (netring control + `Drained`), `source/libs/nexus-ipc/` (netdev
+  attach), `source/libs/nexus-service-topology/` (plane drivers, slots), `source/libs/nexus-soc/`
+  (classes, reset pulse) — protection zone, with approval
+- `source/init/nexus-init/` (per-driver binding), `source/services/netstackd/`,
+  `userspace/nexus-net-os/` (DHCP park/resume, DNS)
+- `config/board/*/board.dts` + goldens, `policies/base.toml` — protection zone, with approval
+- `docs/network/`, `docs/rfcs/RFC-0105*`, `docs/rfcs/RFC-0106*`, `docs/rfcs/RFC-0130*`, `docs/adr/0106*`
 
-## Plan (small PRs)
+## Plan
 
-1. Add IDL schemas + netcfgd core + markers
-2. Add sim dhcpcd + applyLease wiring + markers
-3. Add dnsd hosts+cache (injectable clock) + markers
-4. Add timesyncd local-offset model + markers
-5. Host tests
+The architect's step list with the follow-up deltas; done-marks live in the work order.
+
+1. Contracts (RFC-0105/0106 amendments, RFC-0130, ADR-0106 addendum, this body).
+2. Refactor without behaviour change: shared control module and `Drained`, netdev attach, one slot
+   table, per-driver binding, per-interface netstackd. Gate: QEMU marker-identical.
+3. nexus-soc and the tree: classes, reset pulse, I2C nodes with the EEPROM's TLV layout,
+   `nvmem-cells` on `emac0`, the PHY's reset pad, policy rows.
+4. emacd host half (regs, desc, mdio, phy, model; rings and pass via the critical-writer).
+   4b: the i2c backend + model, i2cd, nvmem.
+5. emacd OS half, socd glue, topology/init wiring.
+6. netstackd: configuration role with park/resume, `ADDR` causes, resolver.
+7. (TASK-0194 P1 in the same package: rngd's TRNG pipeline.)
+8. check, diag, dep-gate, QEMU lanes.
+9. One board cycle, measurement note, docs sweep, ledger, commit proposal.

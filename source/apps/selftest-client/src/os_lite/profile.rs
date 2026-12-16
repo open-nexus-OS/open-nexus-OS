@@ -66,8 +66,9 @@ pub enum Profile {
     /// to confirm a binary built with skip semantics actually skips).
     None,
     /// A board without fw_cfg names neither a profile nor a mode in `/chosen`: the whole
-    /// ladder except the phases that write the boot slots (OTA staging) or need a network
-    /// device (Net, Remote) — the live disk is never a fixture (TASK-0327B P4 H0b).
+    /// ladder except the phase that writes the boot slots (OTA staging) and the remote phase
+    /// (a second node) — the live disk is never a fixture (TASK-0327B P4 H0b). The net phase
+    /// runs its board step only: the lease and a resolved name (TASK-0138 P2).
     Board,
 }
 
@@ -124,7 +125,7 @@ impl Profile {
     pub fn includes(self, p: PhaseId) -> bool {
         match self {
             Profile::Full => true,
-            Profile::Board => !matches!(p, PhaseId::Ota | PhaseId::Net | PhaseId::Remote),
+            Profile::Board => !matches!(p, PhaseId::Ota | PhaseId::Remote),
             Profile::Bringup | Profile::None => {
                 matches!(p, PhaseId::Bringup | PhaseId::End)
             }
@@ -296,7 +297,8 @@ mod tests {
         assert_eq!(board, Profile::Board);
         assert!(board.includes(PhaseId::Bringup) && board.includes(PhaseId::Vfs));
         assert!(board.includes(PhaseId::Mmio) && board.includes(PhaseId::End));
-        assert!(!board.includes(PhaseId::Ota) && !board.includes(PhaseId::Net));
+        // The net phase runs its board step (lease + resolve, TASK-0138 P2), not the QEMU proofs.
+        assert!(!board.includes(PhaseId::Ota) && board.includes(PhaseId::Net));
         assert!(!board.includes(PhaseId::Remote));
         // A build-time choice still wins when the tree says nothing.
         assert_eq!(

@@ -8,12 +8,12 @@
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: 6 tests, 3 of them rejects
+//! TEST_COVERAGE: 7 tests, 4 of them rejects
 
 use netstackd::os::address::profile_for;
-use netstackd::os::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
 use netstackd::Moved;
 use nexus_abi::shared_mem::SharedMem;
+use nexus_driverkit::netring::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
 use nexus_driverkit::netring::{object_bytes, MAX_BUFFERS, STATE_ATTACHED};
 use nexus_net::layout::{event, SESSION_SOCK};
 use nexus_net::wire::{self, status};
@@ -42,7 +42,7 @@ fn test_reject_attach_from_a_non_driver() {
     assert_eq!(
         stack
             .sys()
-            .lines_starting("netstackd: attach refused (the sender is not the net plane's driver)"),
+            .lines_starting("netstackd: attach refused (the sender is not a net plane driver)"),
         3
     );
     assert!(stack.engine().device().is_none());
@@ -52,6 +52,38 @@ fn test_reject_attach_from_a_non_driver() {
     // An unattributed sender is nobody's driver either.
     let outcome = device_frame(&mut stack, 0, OP_ATTACH, Some(503));
     assert!(outcome.cap_taken && stack.sys().closed.contains(&503));
+}
+
+#[test]
+fn test_reject_attach_beyond_iface_bound() {
+    // One interface (`MAX_IFACES`): the driver that attached first holds it. The Net plane's
+    // other declared driver is a driver, but its device would be a second interface.
+    let mut stack = stack();
+    let first = attach(&mut stack, 500, OTHER_MAC);
+    settle(&mut stack, 0);
+    let other = nexus_abi::service_id_from_name(b"emacd");
+    assert_ne!(other, driver_id());
+    let second = device(&mut stack, 700, NODE_A);
+    for (op, cap) in [(OP_ATTACH, 700), (OP_NOTIFY, 701), (OP_RING, 702)] {
+        let outcome = device_frame(&mut stack, other, op, Some(cap));
+        assert!(outcome.reply.is_none() && outcome.cap_taken, "refused, its capability closed");
+    }
+    assert!(!stack.sys().mapped.contains(&700), "the second object is closed UNMAPPED");
+    assert_eq!(stack.counters().attach_refused, 3);
+    assert_eq!(
+        stack
+            .sys()
+            .lines_starting("netstackd: attach refused (another driver holds the interface)"),
+        3
+    );
+    assert_ne!(second.side.stack_state(), STATE_ATTACHED);
+    // The interface is untouched: its device, its doorbell, its DHCP unit (one resume).
+    assert!(stack.engine().device().is_some_and(|d| d.mac() == OTHER_MAC));
+    assert_eq!(first.side.stack_state(), STATE_ATTACHED);
+    assert!(!stack.sys().closed.contains(&502));
+    assert_eq!(stack.sys().lines_starting("net: link down"), 0);
+    let runs = stack.engine().dhcp_runs();
+    assert_eq!((runs.resumes, runs.parks), (1, 0));
 }
 
 #[test]

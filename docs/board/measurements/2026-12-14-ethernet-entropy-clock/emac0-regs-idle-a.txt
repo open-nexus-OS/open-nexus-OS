@@ -70,9 +70,9 @@ cac80110 0x00000600
 cac80114 0x00000600
 cac80118 0x00000001
 cac8011c 0x00000040
-cac80120 0x0000FEFE
-cac80124 0x0000DAFE
-cac80128 0x00009D60
+cac80120 <the board MAC address word, redacted>
+cac80124 <the board MAC address word, redacted>
+cac80128 <the board MAC address word, redacted>
 cac8012c 0x00000000
 cac80130 0x00000000
 cac80134 0x00000000

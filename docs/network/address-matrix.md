@@ -5,7 +5,7 @@ role: reference
 subsystem: networking
 sources: [source/services/netstackd/src/os/address.rs, source/services/dsoftbusd/src/os/net_io.rs, tools/os2vm.sh]
 contracts: [ADR-0026, ADR-0025, RFC-0105]
-verified: 2026-12-11
+verified: 2026-12-16
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -24,6 +24,7 @@ verified: 2026-12-11
 | Profile | Scope | Address source | Local address/cidr | Gateway | DNS target(s) | Primary consumers |
 | --- | --- | --- | --- | --- | --- | --- |
 | `qemu-smoke-dhcp` | 1-VM QEMU smoke (every MAC not in the static table) | slirp DHCP lease | lease-provided (commonly `10.0.2.15/24`) | lease-provided (commonly `10.0.2.2`) | the server `IF_INFO` names | the selftest's net phase (v2 clients) |
+| `board-lan-dhcp` | the board on a real LAN (TASK-0138 P2) | the LAN's DHCP server, via emacd | lease-provided (a private range) | lease-provided | the name servers the lease names — the selftest may reach port 53 in `192.168.0.0/16` and `172.16.0.0/12` only (`policies/base.toml`) | the selftest's board net step (lease + `RESOLVE`) |
 | `os2vm-static` | 2-VM socket/mcast harness | DECLARED table MAC → address in netstackd (`net: static address <ip>/<prefix> (profile os2vm)`) | `10.42.0.<lsb-or-1>/24` | none | n/a | `netstackd` (os2vm path) |
 
 ## Validation Rules
@@ -43,8 +44,13 @@ verified: 2026-12-11
 ## Runtime Code Anchors
 
 - `source/services/netstackd/src/os/address.rs`
-  - the declared table MAC → static address (2-VM nodes), DHCP for every other MAC — no
-    fallback by deadline (RFC-0105 §2 "Timers"); the address markers and the `ADDR` event
+  - the interface's configuration role (RFC-0105 §2, states `Absent`/`Down`/`Acquiring`/
+    `Unverified`/`Bound`): the declared table MAC → static address (2-VM nodes), DHCP for every
+    other MAC — no fallback by deadline (RFC-0105 §2 "Timers"). Every link generation change or
+    attach resumes the DHCP unit once, every down parks it (no cable = no stack wake); the held
+    address survives a flap and leaves only by expiry, NAK or another lease. The address lines
+    and the `ADDR` event with its cause (`nexus_net::layout::addr_cause`: bound, changed,
+    refreshed, lost, unverified)
 - `source/apps/selftest-client/src/os_lite/net/` — the DNS and ping proofs (v2 clients; they left
   the stack with RFC-0105)
 - `source/services/dsoftbusd/src/os/net_io.rs`
@@ -55,6 +61,9 @@ verified: 2026-12-11
 
 - `source/services/netstackd/tests/contract/attach.rs`
   - the profile per MAC, the address lines, the `ADDR` event
+- `source/services/netstackd/tests/contract/link.rs`, `userspace/nexus-net-os/tests/through/link.rs`
+  - link flaps on the same and another network, a missed flap, no cable no wakes, expiry while
+    down, renewal unanswered, NAK on renew, a driver restart (scripted DHCP peers)
 - `scripts/qemu-test.sh`
   - DHCP strict gate and DNS proof checks
 - `tools/os2vm.sh`

@@ -422,20 +422,9 @@ pub mod socd {
     pub const TIMER: SlotPair = SlotPair::new(0x69, 0x68);
 }
 
-/// rngd (TASK-0324 P4f-1a). Its policyd leg used to land on 7 or 8 depending on whether logd
-/// was in the image (the logd transfer came first); declared, it is 8 either way.
-pub mod rngd {
-    use super::SlotPair;
-
-    /// rngd's own server endpoint.
-    pub const SERVER: SlotPair = crate::SERVER_SLOTS;
-    /// The shared CAP_MOVE reply inbox.
-    pub const REPLY: SlotPair = SlotPair::new(6, 5);
-    /// Log sink (optional target).
-    pub const LOGD: SlotPair = SlotPair::new(7, REPLY.recv);
-    /// Delegated policy checks.
-    pub const POLICYD: SlotPair = SlotPair::new(8, REPLY.recv);
-}
+/// rngd (TASK-0324 P4f-1a; the entropy pipeline's slots, TASK-0194 P1). Its policyd leg used to
+/// land on 7 or 8 depending on whether logd was in the image; declared, it is 8 either way.
+pub mod rngd;
 
 /// samgrd (TASK-0324 P4f-1a).
 pub mod samgrd {
@@ -488,8 +477,10 @@ pub mod screencapd {
 /// `slots/memd.rs`).
 pub mod memd;
 
-/// virtionetd — the network device's driver process (RFC-0105 §1; its table is
-/// `slots/virtionetd.rs`).
+// The net drivers (RFC-0105 §1) and the I2C owner (RFC-0130): each file's header says more.
+pub mod emacd;
+pub mod i2cd;
+pub mod netdriver;
 pub mod virtionetd;
 
 /// sessiond (TASK-0324 P4f-1a). A pure server.

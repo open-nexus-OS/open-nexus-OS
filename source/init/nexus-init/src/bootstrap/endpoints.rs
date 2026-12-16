@@ -168,6 +168,10 @@ pub(crate) struct FacadePairs {
     /// body — the generic wiring arm transfers only a pre-minted pair, and its request endpoint
     /// is the driver loop's first member.
     pub virtionetd: Option<(u32, u32)>,
+    /// The board MAC's driver (TASK-0138): the same body as virtionetd's.
+    pub emacd: Option<(u32, u32)>,
+    /// The I2C controller's owner (RFC-0130): emacd's MAC-cell leg clones this pair.
+    pub i2cd: Option<(u32, u32)>,
 }
 
 /// Pre-mints every facade's pair and the network driver's (one body per service would grow the
@@ -181,6 +185,8 @@ pub(crate) fn mint_facade_pairs(
         screencapd: pair("screencapd")?,
         memd: pair("memd")?,
         virtionetd: pair("virtionetd")?,
+        emacd: pair("emacd")?,
+        i2cd: pair("i2cd")?,
     })
 }
 
@@ -249,6 +255,9 @@ impl Endpoints {
             ServiceId::Memd => self.facades.memd,
             // The network driver (RFC-0105 §1): no client leg yet; its loop serves the pair.
             ServiceId::Virtionetd => self.facades.virtionetd,
+            // The board's net and I2C drivers (TASK-0138): emacd's leg to i2cd clones i2cd's pair.
+            ServiceId::Emacd => self.facades.emacd,
+            ServiceId::I2cd => self.facades.i2cd,
             _ => None,
         }
     }

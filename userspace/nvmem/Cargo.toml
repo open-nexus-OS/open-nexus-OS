@@ -1,0 +1,14 @@
+[package]
+name = "nvmem"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Open Nexus OS Contributors"]
+
+# The cells of a non-volatile memory as the tree's layout names them (RFC-0130): the ONIE TLV
+# container (magic, version, length, CRC) and its `mac-address` / `num-macs` cells. Pure, no_std,
+# no allocation; every length bounded before use; values never printed.
+[dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

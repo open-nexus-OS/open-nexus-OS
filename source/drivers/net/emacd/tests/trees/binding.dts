@@ -1,0 +1,62 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Synthetic MAC nodes for emacd's binding (TASK-0138 P1): what it binds and what it refuses
+// by name. The addresses are locally administered test values, never a board's.
+// Compiled with  dtc -I dts -O dtb -o binding.dtb binding.dts
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	phy: ethernet-phy@3 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <3>;
+	};
+
+	phy_far: ethernet-phy@32 {
+		reg = <32>;
+	};
+
+	cell: mac-cell {
+		#nvmem-cell-cells = <1>;
+	};
+
+	mac-in-tree {
+		phy-mode = "rgmii-id";
+		phy-handle = <&phy>;
+		local-mac-address = [02 00 00 00 00 01];
+	};
+
+	mac-zero-then-cell {
+		phy-mode = "rgmii";
+		phy-handle = <&phy>;
+		local-mac-address = [00 00 00 00 00 00];
+		nvmem-cells = <&cell 1>;
+		nvmem-cell-names = "mac-address";
+	};
+
+	mac-multicast {
+		phy-mode = "rgmii";
+		phy-handle = <&phy>;
+		mac-address = [03 00 00 00 00 01];
+	};
+
+	mac-sgmii {
+		phy-mode = "sgmii";
+		phy-handle = <&phy>;
+		local-mac-address = [02 00 00 00 00 01];
+	};
+
+	mac-no-phy {
+		phy-mode = "rgmii";
+		local-mac-address = [02 00 00 00 00 01];
+	};
+
+	mac-phy-past-31 {
+		phy-mode = "rgmii";
+		phy-handle = <&phy_far>;
+		local-mac-address = [02 00 00 00 00 01];
+	};
+};

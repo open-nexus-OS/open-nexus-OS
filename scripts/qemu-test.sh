@@ -3740,6 +3740,11 @@ if [[ "${MARKER_CONTRACT:-1}" == "1" ]]; then
       bash "$ROOT/scripts/check-chain-markers.sh" --log "$UART_LOG" --groups input-route,input-live,gpu-core,display || exit 1
       ;;
   esac
+  # TASK-0138 P2: the net-lease chain (tools/nx/chains/net-lease.txt) — every link up's hops in
+  # order and within budget; a boot without a net driver has no chain (exit 2 = skipped).
+  lease_rc=0
+  bash "$ROOT/scripts/check-net-lease-chain.sh" --log "$UART_LOG" || lease_rc=$?
+  if [[ $lease_rc -eq 1 ]]; then exit 1; fi
 fi
 
 # TASK-0348 Phase 6 (RFC-0112): the many-windows lane's restart. The ladder is a presence check;

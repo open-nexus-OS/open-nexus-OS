@@ -434,7 +434,11 @@
 						 <K1_PADCONF(9, 1)>,	/* gmac0_tx_d2 */
 						 <K1_PADCONF(10, 1)>,	/* gmac0_tx_d3 */
 						 <K1_PADCONF(11, 1)>,	/* gmac0_tx_en */
-						 <K1_PADCONF(12, 1)>;	/* gmac0_mdc */
+						 <K1_PADCONF(12, 1)>,	/* gmac0_mdc */
+						 /* TASK-0138 board cycle 2026-12-14: without the data line on its MAC
+						  * function every MDIO read returned all ones (`emacd: phy gone`); the
+						  * stock word 0xd401e038 = 0x41 (function 1), as the clock's 0x034. */
+						 <K1_PADCONF(13, 1)>;	/* gmac0_mdio */
 					bias-pull-up = <0>;
 					drive-strength = <21>;
 				};
@@ -444,6 +448,33 @@
 					pinmux = <K1_PADCONF(45, 1)>;	/* gmac0_clk_ref */
 					bias-pull-up = <0>;
 					drive-strength = <21>;
+				};
+			};
+
+			// The PHY's reset line as a GPIO (TASK-0138 P2; stock pad word 0xd401e1d0 =
+			// 0xb040: function 0, pulled down — 2026-12-14-ethernet-entropy-clock).
+			phy0_reset_cfg: phy0-reset-cfg {
+				phy0-reset-pins {
+					pinmux = <K1_PADCONF(110, 0)>;	/* gpio 110 */
+					bias-pull-down;
+				};
+			};
+
+			// The two I2C buses (RFC-0130; stock words 2026-12-14, i2c-regs.txt): bus 2's
+			// pads 0x154/0x158 = 0xd044 (function 4, pulled up), bus 8's 0x1d4/0x1d8 =
+			// 0xd040 (function 0, pulled up).
+			i2c2_0_cfg: i2c2-0-cfg {
+				i2c2-0-pins {
+					pinmux = <K1_PADCONF(84, 4)>,	/* twsi2 scl */
+						 <K1_PADCONF(85, 4)>;	/* twsi2 sda */
+					bias-pull-up;
+				};
+			};
+			i2c8_cfg: i2c8-cfg {
+				i2c8-pins {
+					pinmux = <K1_PADCONF(93, 0)>,	/* twsi8 scl */
+						 <K1_PADCONF(94, 0)>;	/* twsi8 sda */
+					bias-pull-up;
 				};
 			};
 
@@ -485,6 +516,70 @@
 			clock-names = "core", "bus";
 			gpio-controller;
 			#gpio-cells = <3>;
+		};
+
+		// The I2C controllers (RFC-0130: one owner, i2cd; mainline shape, measured
+		// 2026-12-14 — i2c-regs.txt). Bus 2 carries the EEPROM (and the audio codec at
+		// 0x19, which nothing binds); its SCL measured ≈ 394 kHz.
+		i2c2: i2c@d4012000 {
+			compatible = "spacemit,k1-i2c";
+			reg = <0x0 0xd4012000 0x0 0x38>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <38>;
+			clocks = <&syscon_apbc CLK_TWSI2>, <&syscon_apbc CLK_TWSI2_BUS>;
+			clock-names = "func", "bus";
+			resets = <&syscon_apbc RESET_TWSI2>;
+			clock-frequency = <400000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&i2c2_0_cfg>;
+			status = "okay";
+
+			// The board's identity EEPROM (read-only here): ONIE TLV content, the base MAC
+			// in TLV 0x24. The cells are named by the layout, never by raw offsets (the
+			// stock tree's raw cells at 0 and 6 read the TLV header).
+			eeprom@50 {
+				compatible = "atmel,24c02";
+				reg = <0x50>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "onie,tlv-layout";
+
+					mac_address: mac-address {
+						#nvmem-cell-cells = <1>;
+					};
+					num-macs {
+					};
+				};
+			};
+		};
+
+		// Bus 8 carries the PMIC and its RTC (SCL measured ≈ 97 kHz). Enabled by the time
+		// work (TASK-0299 P2), which adds the PMIC node.
+		i2c8: i2c@d401d800 {
+			compatible = "spacemit,k1-i2c";
+			reg = <0x0 0xd401d800 0x0 0x38>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <19>;
+			clocks = <&syscon_apbc CLK_TWSI8>, <&syscon_apbc CLK_TWSI8_BUS>;
+			clock-names = "func", "bus";
+			resets = <&syscon_apbc RESET_TWSI8>;
+			clock-frequency = <100000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&i2c8_cfg>;
+			status = "disabled";
+		};
+
+		// The TRNG (TASK-0194 P1, ADR-0108): no interrupt; its clock is the crypto block's,
+		// shared with the fuse bank (stock `aes_clk`, 102.4 MHz).
+		rng@f0703800 {
+			compatible = "spacemit,hw_crng";
+			reg = <0x0 0xf0703800 0x0 0x100>;
+			clocks = <&syscon_apmu CLK_AES>;
+			resets = <&syscon_apmu RESET_AES>;
+			status = "okay";
 		};
 
 		// The debug console: 16550-class registers at a 4-byte stride. `spacemit,pxa-uart`
@@ -680,9 +775,39 @@
 				power-domains = <&syscon_apmu K1_PD_BUS>;
 				pinctrl-names = "default";
 				pinctrl-0 = <&gmac0_cfg>, <&gmac0_clk_ref_cfg>;
+				// The controller glue the stock system runs with (TASK-0138 P2,
+				// 2026-12-14-ethernet-entropy-clock): bits 2 and 13 of the clock-reset
+				// word beyond the table's gates and reset (stock 0xa007 = 0x8003 + 0x2004),
+				// and the RGMII delay line, both measured.
+				nexus,glue-words = <&syscon_apmu 0x3e4 0x00002004 0x00002004>,
+						   <&syscon_apmu 0x3e8 0xffffffff 0x3c014901>;
+				phy-mode = "rgmii";
+				phy-handle = <&phy0>;
+				// The MAC address: the base-MAC TLV of the board's EEPROM (RFC-0130).
+				nvmem-cells = <&mac_address 0>;
+				nvmem-cell-names = "mac-address";
 				status = "okay";
+
+				mdio {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					// The stock PHY reset: GPIO 110 (bank 3 line 14), active low,
+					// held 10 ms, then 100 ms before the first MDIO access.
+					phy0: ethernet-phy@1 {
+						compatible = "ethernet-phy-ieee802.3-c22";
+						reg = <1>;
+						reset-gpios = <&gpio 3 14 1>;
+						reset-assert-us = <10000>;
+						reset-deassert-us = <100000>;
+						pinctrl-names = "default";
+						pinctrl-0 = <&phy0_reset_cfg>;
+					};
+				};
 			};
 
+			// The second port: no driver binds it yet (MAX_IFACES = 1, RFC-0105 amendment
+			// 2026-12-14) and its pads are not set.
 			emac1: ethernet@cac81000 {
 				compatible = "spacemit,k1-emac";
 				reg = <0x0 0xcac81000 0x0 0x420>;
@@ -691,7 +816,7 @@
 				clock-names = "bus", "ptp";
 				resets = <&syscon_apmu RESET_EMAC1>;
 				power-domains = <&syscon_apmu K1_PD_BUS>;
-				status = "okay";
+				status = "disabled";
 			};
 		};
 

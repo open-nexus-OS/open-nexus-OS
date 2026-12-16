@@ -8,6 +8,8 @@ publish = false
 
 [features]
 default = []
+# The scripted DHCP and name server of the host tests (`scripted`); never in an OS build.
+scripted-peers = []
 
 [dependencies]
 # Socket contract v2 (RFC-0105): the object layouts and the TCP window protocol.
@@ -18,6 +20,10 @@ nexus-abi = { path = "../../source/libs/nexus-abi" }
 # `medium-ip`: the loopback interface `lo` (RFC-0105 §2); `socket-dhcpv4`: the NIC's address;
 # `auto-icmp-echo-reply`: the stack answers a ping (also over `lo`); `multicast`: `UDP_JOIN`
 # (RFC-0105 §2) with the default group table of 4 (`udp::MAX_GROUPS` asserts it).
-smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-icmp", "socket-dhcpv4", "medium-ethernet", "medium-ip", "auto-icmp-echo-reply", "multicast"] }
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-icmp", "socket-dhcpv4", "socket-dns", "dns-max-server-count-2", "medium-ethernet", "medium-ip", "auto-icmp-echo-reply", "multicast"] }
 # The device ring's stack side, in place (`phy_ring`), and the UDP objects' rings (both builds).
 nexus-driverkit = { path = "../../source/libs/nexus-driverkit" }
+
+[dev-dependencies]
+# The crate's own test peers (`tests/through.rs`).
+nexus-net-os = { path = ".", features = ["scripted-peers"] }

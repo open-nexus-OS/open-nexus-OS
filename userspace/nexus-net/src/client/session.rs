@@ -34,8 +34,8 @@ use crate::records::PushError;
 use crate::window::take_kick;
 use crate::wire::{
     self, decode_sock_reply, status, AcceptReply, BindBody, ConnectBody, IfInfo, JoinBody,
-    ListenBody, OpenAnswer, PingBody, WireAddr, CONNECT_BODY_LEN, HEADER_LEN, LOG2_DEFAULT,
-    OPEN_ANSWER_LEN, REPLY_HEADER_LEN,
+    ListenBody, OpenAnswer, PingBody, ResolveBody, WireAddr, CONNECT_BODY_LEN, HEADER_LEN,
+    LOG2_DEFAULT, OPEN_ANSWER_LEN, REPLY_HEADER_LEN,
 };
 
 /// A TCP socket of a session on the OS.
@@ -343,6 +343,14 @@ impl Session {
     /// `PING` of `ip`; the result is a `PING` event (`a` = `seq`).
     pub fn ping(&mut self, ip: [u8; 4], seq: u32, give_up_ms: u32) -> Result<(), CallError> {
         self.plain(wire::OP_PING, &PingBody { ip, seq, give_up_ms }.encode())
+    }
+
+    /// `RESOLVE` of one A record for `name`; the answer is a `RESOLVED` event (`a` = `tag`). A
+    /// name the wire refuses (empty, too long, a bad label) never leaves the client.
+    pub fn resolve(&mut self, tag: u32, name: &[u8]) -> Result<(), CallError> {
+        let mut body = [0u8; wire::RESOLVE_HEAD_LEN + wire::NAME_MAX];
+        let len = ResolveBody { tag, name }.encode(&mut body).ok_or(CallError::Protocol)?;
+        self.plain(wire::OP_RESOLVE, &body[..len])
     }
 
     /// `IF_INFO`.

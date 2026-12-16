@@ -12,7 +12,7 @@
 //! (`nexus_driverkit::shared_ring::HostMem`).
 //! OWNERS: @runtime
 //! STATUS: Functional
-//! PUBLIC API: SharedMem, holds(), span(); OS: MappedMem::{map, of_dma, runs, handle, refused}
+//! PUBLIC API: SharedMem, holds(), within(), span(); OS: MappedMem::{map, of_dma, runs, handle, refused}
 //! TEST_COVERAGE: `tests` below (the bounds); the ring's host tests in nexus-driverkit; every
 //!   QEMU lane with a network device ring (RFC-0105)
 
@@ -78,6 +78,14 @@ pub const fn holds(len: usize, at: usize, width: usize) -> bool {
     width != 0 && at.is_multiple_of(width) && at <= len && len - at >= width
 }
 
+/// Whether the `n` bytes from `at` lie inside `len` bytes — a RANGE, any offset, any length
+/// (cache maintenance of a frame). Not [`holds`]: a word's alignment is no range's business
+/// (board 2026-12-15: the word predicate refused two of three receive buffers and nearly every
+/// frame, so no `cbo` ran and the device and the CPU read different bytes).
+pub const fn within(len: usize, at: usize, n: usize) -> bool {
+    n != 0 && at <= len && len - at >= n
+}
+
 /// How many of `want` bytes from `at` lie inside `len` bytes (0 at or past the end).
 pub const fn span(len: usize, at: usize, want: usize) -> usize {
     if at >= len {
@@ -96,7 +104,7 @@ pub use mapped::MappedMem;
 mod mapped {
     use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-    use super::{holds, span, SharedMem};
+    use super::{holds, span, within, SharedMem};
     use crate::{page_flags, AbiError, DmaRun, DmaVmo, Handle, SysResult};
 
     /// What keeps the mapping alive and what ends it.
@@ -167,6 +175,27 @@ mod mapped {
         /// Accesses refused or clamped so far (wrapping). Not 0 = a bug in the caller's bounds.
         pub fn refused(&self) -> u32 {
             self.refused.load(Ordering::Relaxed)
+        }
+
+        /// Writes `len` bytes at `at` back (`cbo.clean`, `block` = the device's cache block):
+        /// the device reads them next — a frame the stack wrote, for a non-coherent DMA master.
+        /// A range outside the mapping is refused (counted), never touched.
+        pub fn clean(&self, at: usize, len: usize, block: usize) {
+            if within(self.len, at, len) {
+                crate::syscall::dma::cache_clean_mapped(self.base + at, len, block);
+            } else {
+                self.refuse();
+            }
+        }
+
+        /// Writes `len` bytes at `at` back and drops them (`cbo.flush`): the device writes them,
+        /// or wrote them and the CPU reads next. Bounds as [`Self::clean`].
+        pub fn flush(&self, at: usize, len: usize, block: usize) {
+            if within(self.len, at, len) {
+                crate::syscall::dma::cache_flush_mapped(self.base + at, len, block);
+            } else {
+                self.refuse();
+            }
         }
 
         fn refuse(&self) {
@@ -290,7 +319,28 @@ mod mapped {
 
 #[cfg(test)]
 mod tests {
-    use super::{holds, span};
+    use super::{holds, span, within};
+
+    /// The board's case (2026-12-15): 2048-byte buffers after a 4 KiB header, armed for 1536
+    /// bytes — the word predicate passed one buffer in three (6144 = 4 x 1536) and refused the
+    /// rest (8192), and refused nearly every frame of its own length.
+    #[test]
+    fn a_maintenance_range_at_any_offset_and_length_is_within() {
+        assert!(holds(4 << 20, 4096 + 2048, 1536), "the one buffer in three that passed");
+        assert!(!holds(4 << 20, 4096 + 2 * 2048, 1536), "the defect: a word's alignment");
+        assert!(!holds(4 << 20, 4096 + 2048, 590), "a frame of its own length");
+        assert!(within(4 << 20, 4096 + 2 * 2048, 1536) && within(4 << 20, 4096 + 2048, 590));
+        assert!(within(4096, 7, 59), "odd offset, odd length");
+        assert!(within(4096, 0, 4096) && within(4096, 4095, 1));
+    }
+
+    #[test]
+    fn test_reject_maintenance_range_outside_the_mapping() {
+        assert!(!within(4096, 4090, 7), "the end past the mapping");
+        assert!(!within(4096, 4097, 1), "beyond the end");
+        assert!(!within(4096, usize::MAX - 3, 8), "no wrap");
+        assert!(!within(4096, 0, 0) && !within(0, 0, 1), "nothing to maintain");
+    }
 
     #[test]
     fn a_word_inside_the_mapping_and_aligned_is_held() {

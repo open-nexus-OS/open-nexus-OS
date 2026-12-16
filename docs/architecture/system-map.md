@@ -5,7 +5,7 @@ role: guide
 subsystem: devx
 sources: [source, userspace, tools/arch-check, tools/nx]
 contracts: [ADR-0001, ADR-0080, ADR-0081]
-verified: 2026-12-11
+verified: 2026-12-16
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -30,7 +30,7 @@ source/
   apps/init-lite/       the OS init binary over nexus-init
   apps/selftest-client/ the proof client and its proof manifest
   services/<name>d/     userspace daemons (windowd, policyd, samgrd, execd, memd, …)
-  drivers/              userspace drivers: gpud, virtio-*, sdhci, xhcid, socd, …
+  drivers/              userspace drivers: gpud, virtio-*, sdhci, xhcid, socd, emacd, i2cd, …
   libs/                 shared no_std libraries (nexus-abi, nexus-driverkit, nexus-wire, …)
 userspace/              host-testable domain crates (nexus_env = host | os)
 userspace/apps/         DSL `.nx` apps (desktop-shell, launcher, settings, …) and window-kit

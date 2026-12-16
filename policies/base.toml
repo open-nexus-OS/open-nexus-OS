@@ -56,6 +56,13 @@ netstackd = ["ipc.core", "policy.delegate"]
 # RFC-0105 §1 (TASK-0375): the NIC's driver process, the ONE holder of `device.mmio.net`
 # (the window carries the device's line); `ipc.core` for its one leg, `ATTACH` to netstackd.
 virtionetd = ["device.mmio.net", "ipc.core"]
+# TASK-0138 P1: the board MAC's driver process — the same window class as virtionetd (the tree
+# binds one of them); `soc.glue.net` for its node and PHY (RFC-0106); `i2c.eeprom` to read its
+# MAC address cell through i2cd (RFC-0130).
+emacd = ["device.mmio.net", "ipc.core", "soc.glue.net", "i2c.eeprom"]
+# TASK-0138 P2 (RFC-0130): the I2C controller's one owner — `device.mmio.i2c` its window,
+# `soc.glue.i2c` its node, `policy.delegate` to ask for a requester's `i2c.<class>`.
+i2cd = ["device.mmio.i2c", "ipc.core", "policy.delegate", "soc.glue.i2c"]
 # RFC-0092 / TASK-0052: the ONE inbound gateway. `policy.delegate` because it
 # asks policyd whether the DECLARED subject of an exposure holds `net.expose`
 # (the sender is already kernel-attributed). Its RFC-0091 profile below is the
@@ -65,7 +72,8 @@ ingressd = ["ipc.core", "policy.delegate"]
 # backend: `device.mmio.blk` for a virtio disk, `device.mmio.mmc` for an SD/MMC host.
 # RFC-0106 per-class floor (TASK-0329 G1): `soc.glue.storage` — the disk's node alone.
 blkd = ["device.mmio.blk", "device.mmio.mmc", "ipc.core", "soc.glue.storage"]
-rngd = ["device.mmio.rng", "ipc.core", "policy.delegate"]
+# TASK-0194 P1 (ADR-0108): `soc.glue.rng` — it has socd bring the SoC TRNG's node up (RFC-0106).
+rngd = ["device.mmio.rng", "ipc.core", "policy.delegate", "soc.glue.rng"]
 # RFC-0106: the ONE holder of the syscon/pinctrl windows; `policy.delegate` because
 # it asks policyd whether a requester holds `soc.glue.<class>` before touching a register.
 socd = ["device.mmio.syscon", "ipc.core", "policy.delegate"]
@@ -175,6 +183,19 @@ address = "loopback"
 action = "allow"
 cidr = "10.0.2.0/24"
 ports = ["53", "80", "443"]
+
+# TASK-0138 P2: the board's resolve step — the stack asks the name servers the lease
+# named, which on a home or office LAN is the router in a private range. Port 53 only;
+# 10.0.0.0/8 hosts beyond QEMU's /24 are not needed (the board's lease decides).
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "192.168.0.0/16"
+ports = ["53"]
+
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "172.16.0.0/12"
+ports = ["53"]
 
 # RFC-0105 §2 (TASK-0375 P3): the ICMP echo of `PING` to QEMU user-net's
 # gateway — the one host `SELFTEST: net ping ok` reaches. `echo` is the one

@@ -12,9 +12,10 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use netstackd::os::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
 use netstackd::{Cap, Incoming, Moved, Stack, Sys};
 use nexus_abi::policyd::{STATUS_ALLOW, STATUS_DENY, STATUS_UNSUPPORTED};
+use nexus_abi::shared_mem::SharedMem;
+use nexus_driverkit::netring::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
 use nexus_driverkit::netring::{object_bytes, DriverSide, NetGeometry, LINK_UP, STATE_ATTACHED};
 use nexus_driverkit::shared_ring::{Consumer, Producer, Ring, HEADER_BYTES};
 use nexus_ipc::service_loop::AfterDrain;
@@ -43,6 +44,8 @@ pub struct FakeSys {
     pub lines: Vec<String>,
     pub witnesses: Vec<String>,
     pub notified: Vec<Cap>,
+    /// Endpoints whose peer is gone: a notify on them fails.
+    pub dead: Vec<Cap>,
     pub closed: Vec<Cap>,
     /// Memory objects a test "moved" to the stack, by capability.
     pub objects: HashMap<Cap, SharedObject>,
@@ -69,8 +72,9 @@ impl Sys for FakeSys {
         self.witnesses.push(text.to_string());
     }
 
-    fn notify(&mut self, endpoint: Cap) {
+    fn notify(&mut self, endpoint: Cap) -> bool {
         self.notified.push(endpoint);
+        !self.dead.contains(&endpoint)
     }
 
     fn close(&mut self, cap: Cap) {
@@ -298,6 +302,73 @@ pub fn nd(op: u8) -> [u8; 4] {
 /// The mock driver's side of a device object.
 pub struct Wire {
     pub side: DriverSide<Rc<ObjectMem>>,
+    /// The object as the device sees it (frames are read and written here, not copied by us).
+    pub mem: Rc<ObjectMem>,
+}
+
+impl Wire {
+    /// Frames the stack queued, read out of their buffers; every buffer is given back.
+    pub fn sent(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(Some(d)) = self.side.tx_take() {
+            let at = self.side.buffer_at(d.buffer).expect("buffer") + usize::from(d.offset);
+            let mut frame = vec![0u8; usize::from(d.len)];
+            self.mem.read(at, &mut frame);
+            out.push(frame);
+            self.side.tx_complete(d.buffer, true).expect("complete");
+        }
+        out
+    }
+
+    /// One frame into a lent receive buffer; `false` if the stack lent none.
+    pub fn deliver(&mut self, frame: &[u8]) -> bool {
+        let Ok(Some(buffer)) = self.side.rx_take() else { return false };
+        self.mem.write(self.side.buffer_at(buffer).expect("buffer") + 2, frame);
+        let len = u16::try_from(frame.len()).expect("frame");
+        self.side.rx_complete(buffer, Some((2, len))).expect("rx complete");
+        true
+    }
+}
+
+/// Runs the stack against the scripted peers on `wire` (the DHCP server, which names itself the
+/// name server; the name server only when `names`) until `done` (bounded); idle turns jump the
+/// clock to the stack's deadline. Returns the clock.
+pub fn run_peers(
+    stack: &mut Stack<FakeSys>,
+    wire: &mut Wire,
+    mut now: u64,
+    names: bool,
+    mut done: impl FnMut(&Stack<FakeSys>) -> bool,
+) -> u64 {
+    use nexus_net_os::scripted::{dhcp_reply, name_server_reply};
+    for _ in 0..2_000 {
+        settle(stack, now);
+        if done(stack) {
+            return now;
+        }
+        let mut moved = false;
+        for frame in wire.sent() {
+            moved = true;
+            let reply = dhcp_reply(&frame, true)
+                .or_else(|| names.then(|| name_server_reply(&frame)).flatten());
+            if let Some(reply) = reply.filter(|r| !r.is_empty()) {
+                assert!(wire.deliver(&reply), "the stack lent no receive buffer");
+            }
+        }
+        if !moved {
+            let next = stack.next_deadline().expect("idle with no deadline: it would park forever");
+            stack.deadline_taken();
+            now = now.max(next) + 1;
+        }
+    }
+    panic!("the stack did not get there");
+}
+
+/// The stack attached to a DHCP-profile device and leased by the scripted server.
+pub fn leased(stack: &mut Stack<FakeSys>) -> (Wire, u64) {
+    let mut wire = attach(stack, 100, OTHER_MAC);
+    let now = run_peers(stack, &mut wire, 0, false, |s| s.engine().addr().is_some());
+    (wire, now)
 }
 
 /// Makes a device object as the driver does and registers it under `cap` (as if it moved).
@@ -306,11 +377,11 @@ pub fn device(stack: &mut Stack<FakeSys>, cap: Cap, mac: [u8; 6]) -> Wire {
     let len = object_bytes(64).expect("layout");
     let object = SharedObject::new(len).expect("object");
     let mem = Rc::new(object.peer_view());
-    let side = DriverSide::create(mem, geo).expect("create");
+    let side = DriverSide::create(mem.clone(), geo).expect("create");
     side.set_link(LINK_UP);
     stack.sys_mut().objects.insert(cap, object);
     stack.sys_mut().lens.insert(cap, len);
-    Wire { side }
+    Wire { side, mem }
 }
 
 /// One driver frame from `sender` with its moved capability.

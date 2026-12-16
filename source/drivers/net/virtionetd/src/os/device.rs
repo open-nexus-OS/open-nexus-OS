@@ -16,7 +16,8 @@ use nexus_driverkit::netring::object_bytes;
 use nexus_driverkit::Mmio;
 use nexus_service_topology::slots;
 
-use crate::device::{Drained, Net, StartError, BUFFERS, QUEUES_BYTES};
+use crate::device::{Net, StartError, BUFFERS, QUEUES_BYTES};
+use nexus_driverkit::netring::Drained;
 
 /// The started card on this process's memory.
 pub(super) type Card = Net<Mmio, Arc<MappedMem>>;

@@ -9,7 +9,7 @@
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_SCOPE: `virtionetd::device::{Net, bus_at}`
+//! TEST_SCOPE: `virtionetd::device::Net`
 //! TEST_SCENARIOS: a frame each way, in place, the header in the head room; the interrupt's
 //!   completion only after both used rings were seen empty (with a completion arriving during
 //!   the drain); the backlog behind full queues and the park decision; the link state the stack
@@ -28,7 +28,7 @@ use nexus_driverkit::netring::{object_bytes, StackSide, BUF_BYTES, LINK_UP, STAT
 use nexus_driverkit::shared_ring::{HostMem, RingError};
 use nexus_hal::Bus;
 use nexus_virtio::VirtioError;
-use virtionetd::device::{bus_at, Fault, Net, StartError, BUFFERS, HEAD_ROOM, QUEUES_BYTES};
+use virtionetd::device::{Fault, Net, StartError, BUFFERS, HEAD_ROOM, QUEUES_BYTES};
 use virtionetd::queue::{AVAIL_AT, QUEUE_BYTES, USED_AT};
 
 /// The device's address of the shared object and of the queue memory.
@@ -458,22 +458,6 @@ fn test_reject_a_used_index_beyond_what_the_device_holds_closes_the_device() {
     assert_eq!(r.net.sleep_arm(), Ok(true));
     let mut out = [0u8; BUF_BYTES];
     assert_eq!(r.stack.rx_pop(&mut out).unwrap(), None);
-}
-
-#[test]
-fn test_reject_a_device_address_across_runs() {
-    let runs = [DmaRun { bus: 0x1000, len: 4096 }, DmaRun { bus: 0x9000, len: 8192 }];
-    assert_eq!(bus_at(&runs, 0, 2048), Some(0x1000));
-    assert_eq!(bus_at(&runs, 2048, 2048), Some(0x1800));
-    assert_eq!(bus_at(&runs, 4096, 2048), Some(0x9000));
-    assert_eq!(bus_at(&runs, 4096 + 6144, 2048), Some(0x9000 + 6144));
-    // Across two runs, past the last, no runs, a sum that overflows.
-    assert_eq!(bus_at(&runs, 2049, 2048), None);
-    assert_eq!(bus_at(&runs, 12288, 1), None);
-    assert_eq!(bus_at(&runs, 12287, 2), None);
-    assert_eq!(bus_at(&[], 0, 1), None);
-    assert_eq!(bus_at(&runs, usize::MAX, 2), None);
-    assert_eq!(bus_at(&[DmaRun { bus: u64::MAX, len: 4096 }], 1, 1), None);
 }
 
 fn start_with(patch: impl FnOnce(&mut [u32; 0x200 / 4]), object: usize) -> Option<StartError> {

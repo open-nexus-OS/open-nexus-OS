@@ -30,6 +30,7 @@ use nexus_driverkit::shared_ring::RingError;
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
 
+use crate::frame_note::{dhcp_type, dhcp_xid, digest, Dir, Notes, Seen};
 use crate::store::DeviceObject;
 
 /// The device object as the ring code holds it.
@@ -62,6 +63,12 @@ pub struct PhyRing {
     dev: DeviceMem,
     ring: RefCell<InPlace<DeviceMem>>,
     counters: Cell<PhyCounters>,
+    /// The first frames and every DHCP frame, for the caller's log (`frame_note`).
+    notes: RefCell<Notes>,
+    /// The `xid` of the last DHCP frame sent (a received one is compared with it).
+    last_xid: Cell<Option<u32>>,
+    /// The digest of the last DHCP frame received (a repeat is compared with it).
+    last_rx: Cell<Option<u32>>,
     rx_left: Cell<u32>,
     notify: Cell<bool>,
     broken: Cell<bool>,
@@ -85,6 +92,9 @@ impl PhyRing {
             dev,
             ring: RefCell::new(ring),
             counters: Cell::new(PhyCounters::default()),
+            notes: RefCell::new(Notes::default()),
+            last_xid: Cell::new(None),
+            last_rx: Cell::new(None),
             rx_left: Cell::new(RX_PER_ROUND),
             notify: Cell::new(false),
             broken: Cell::new(false),
@@ -100,7 +110,13 @@ impl PhyRing {
 
     /// Whether the driver says the link is up (one load).
     pub fn link_up(&self) -> bool {
-        self.ring.try_borrow().is_ok_and(|r| r.side().link() & LINK_UP != 0)
+        self.link() & LINK_UP != 0
+    }
+
+    /// The driver's link word in ONE load (RFC-0105 §1): bit0 up, bits 1..=7 the link
+    /// generation, bits 8.. the speed. A flap between two turns shows as another generation.
+    pub fn link(&self) -> u32 {
+        self.ring.try_borrow().map_or(0, |r| r.side().link())
     }
 
     /// Publishes the stack's state word (`STATE_ATTACHED` or refused); then notify the driver.
@@ -118,6 +134,31 @@ impl PhyRing {
     /// What the device did since attach.
     pub fn counters(&self) -> PhyCounters {
         self.counters.get()
+    }
+
+    /// The frame notes since the last call (the first frames, every DHCP frame); cleared.
+    pub fn take_notes(&self) -> Notes {
+        self.notes.try_borrow_mut().map(|mut n| core::mem::take(&mut *n)).unwrap_or_default()
+    }
+
+    /// Notes the frame that is the `n`th of its direction (a refused lend: an empty one).
+    fn note(&self, dir: Dir, n: u64, frame: &[u8]) {
+        let seen = Seen { own: self.mac(), xid: self.last_xid.get(), last_rx: self.last_rx.get() };
+        if let Ok(mut notes) = self.notes.try_borrow_mut() {
+            notes.note(dir, n, frame, seen);
+        }
+        match dir {
+            Dir::Tx => {
+                if let Some(xid) = dhcp_xid(frame) {
+                    self.last_xid.set(Some(xid));
+                }
+            }
+            Dir::Rx => {
+                if dhcp_type(frame).is_some() {
+                    self.last_rx.set(Some(digest(frame)));
+                }
+            }
+        }
     }
 
     /// Descriptors from the driver dropped, buffers it returned with an error, refused own
@@ -241,16 +282,22 @@ impl Drop for Rx<'_> {
 impl phy::RxToken for Rx<'_> {
     fn consume<R, F: FnOnce(&[u8]) -> R>(mut self, f: F) -> R {
         let Some(frame) = self.frame else { return f(&[]) };
-        let r = match self.phy.dev.lend(frame.at, frame.len, f) {
+        let phy = self.phy;
+        let n = phy.counters().rx_frames + 1;
+        let noted = |b: &[u8]| {
+            phy.note(Dir::Rx, n, b);
+            f(b)
+        };
+        let r = match phy.dev.lend(frame.at, frame.len, noted) {
             Ok(r) => {
-                self.phy.count(|c| {
+                phy.count(|c| {
                     (c.rx_frames, c.rx_bytes) = (c.rx_frames + 1, c.rx_bytes + frame.len as u64)
                 });
                 r
             }
-            Err(f) => {
-                self.phy.count(|c| c.rx_dropped = c.rx_dropped.saturating_add(1));
-                f(&[])
+            Err(noted) => {
+                phy.count(|c| c.rx_dropped = c.rx_dropped.saturating_add(1));
+                noted(&[])
             }
         };
         self.release();
@@ -286,7 +333,13 @@ impl phy::TxToken for Tx<'_> {
             }
             return self.drop_frame(len, f);
         };
-        match phy.dev.lend_mut(slot.at, len, f) {
+        let n = phy.counters().tx_frames + 1;
+        let built = |b: &mut [u8]| {
+            let r = f(b);
+            phy.note(Dir::Tx, n, b);
+            r
+        };
+        match phy.dev.lend_mut(slot.at, len, built) {
             Ok(r) => {
                 // A refused submit (our bug, counted by `InPlace`) gives the buffer back.
                 let submitted = phy.with_ring(|ring| match ring.tx_submit(slot.buffer, len) {
@@ -304,9 +357,9 @@ impl phy::TxToken for Tx<'_> {
                 }
                 r
             }
-            Err(f) => {
+            Err(built) => {
                 phy.with_ring(|r| r.tx_unreserve(slot.buffer));
-                self.drop_frame(len, f)
+                self.drop_frame(len, built)
             }
         }
     }

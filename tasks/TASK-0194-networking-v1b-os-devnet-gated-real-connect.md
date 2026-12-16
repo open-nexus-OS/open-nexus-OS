@@ -2,14 +2,16 @@
 schema: 1
 id: TASK-0194
 title: "TLS in the system services on the device: a pure-Rust crypto provider, entropy from the SoC's TRNG, ingress's TLS slot"
-status: draft
+status: in_progress
 owner: ["@networking"]
 created: 2025-12-27
-updated: 2026-12-11
+updated: 2026-12-16
 subsystem: networking
 kind: service
 novelty: first
 estimate: 3
+started: 2026-12-14
+dates_source: recorded
 goal:
   metric: "entropy and TLS on the device"
   baseline: "the board's rng entropy FAIL is allow-listed; no TLS on the device"
@@ -38,8 +40,11 @@ links:
 phases:
   - id: P1
     story: "rngd draws from the SoC's TRNG, so the device key and statefs encryption have real entropy on the board"
-    state: planned
+    state: done
     gate: "board: SELFTEST: rng entropy ok and device key persist ok without an allow-list entry"
+    started: 2026-12-14
+    done: 2026-12-16
+    evidence: "board--2026-12-16T09-00-00: rngd: trng up (startup ok), rngd: ready, SELFTEST: rng entropy ok, SELFTEST: device key persist ok, no allow-list entry; board-test board-headless PASS (112 rungs)"
   - id: P2
     story: "TLS in the system services with the pure-Rust provider: a fetch over Ethernet, ingressd's TLS slot filled"
     state: planned

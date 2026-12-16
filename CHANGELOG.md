@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-14 (the board's Ethernet and entropy — TASK-0138 P1/P2, TASK-0194 P1, RFC-0105/0130, ADR-0108)
+
+- **`emacd`**: the board's Ethernet MAC as a driver process beside virtionetd: MMIO, IRQ, DMA rings,
+  the PHY over MDIO, the link word with a generation, the interrupt completed only after a drained
+  pass; the MAC address from the tree or the identity EEPROM (ONIE TLV, `nvmem`), never printed.
+  Init grants the net plane to the driver whose device the tree names; one net driver per boot.
+- **`i2cd`**: one owner of the SoC's I2C buses (RFC-0130): a bounded queue, one deadline, NAK and
+  stuck-bus answers, every transfer checked against policyd by the asker's kernel id.
+- **netstackd's configuration role**: link edges park and resume the DHCP unit (no cable, no stack
+  wake), a held address survives a flap and leaves only by expiry, NAK or another lease; `ADDR`
+  carries its cause; `RESOLVE` answers A records through the lease's name servers.
+- **rngd as a pipeline** (ADR-0108): the SoC's TRNG on the board, virtio-rng on QEMU, health tests
+  with a discarded startup window, a SHA-256 conditioner and a fast-key-erasure generator;
+  `rngd: ready` only once seeded. Init grants device planes before it resumes their owners.
+- **Board gates**: the network and entropy lines are required on the board, the entropy entries are
+  gone from its allow-list, and the selftest's board net step resolves a name.
+- **The net-lease chain** (`tools/nx/chains/net-lease.txt`, `scripts/check-net-lease-chain.sh`):
+  every link up's lease hop by hop with times — stack and driver hops numbered alike, each answer
+  paired with its request by transaction id, the stack's and the driver's sum of each frame
+  compared, the pass that saw a frame named — checked in the QEMU lanes and by `board-test`.
+
+### Fixed - 2026-12-16 (TASK-0138 P2)
+
+- **Shared-buffer cache maintenance by range**: `MappedMem::clean`/`flush` admitted only ranges
+  whose offset was a multiple of their length (the word predicate), so on the board most packet
+  buffers were never written back or dropped and the MAC and the CPU read different bytes (old
+  transaction ids, repeated frames, lost answers). `nexus_abi::within` admits any range inside the
+  mapping; emacd names a refused range as `emacd: FAIL (step=cache-range)`, a red on the board.
+  Measured by the MAC's own counters against the driver's classes
+  (`docs/board/measurements/2026-12-14-ethernet-entropy-clock/`).
+
 ### Added - 2026-12-14 (TLS on the host — TASK-0193 P1, RFC-0129)
 
 - **`nexus-tls`**: a TLS 1.3 client library for the process that owns the connection (no TLS

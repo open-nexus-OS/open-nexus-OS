@@ -156,6 +156,13 @@ pub mod policyd;
 /// route.
 pub mod socd;
 
+/// The ONE i2cd client (RFC-0130, TASK-0138 P2): `READ` of a device named by tree path.
+pub mod i2c;
+
+/// The ONE attach exchange of a net driver with the stack (RFC-0105 §1 "Control",
+/// amendment 2026-12-14): every net driver hands its device ring over through it.
+pub mod netdev;
+
 /// Typed circuit breaker for server recv loops (SMP robustness): #[must_use]
 /// verdict so die-on-error loops cannot be written silently.
 pub mod resilience;

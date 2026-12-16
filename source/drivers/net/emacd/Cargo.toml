@@ -1,0 +1,58 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "emacd"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The Ethernet MAC driver process (RFC-0105 §1, TASK-0138): the one owner of the board's MAC — its window, its line, its DMA rings — speaking the device ring to the stack, woken by its interrupt, the ring's doorbell and its declared deadlines, never polled"
+
+[features]
+default = []
+# The OS glue: the window and line from the device capability, DMA memory made for it, the
+# service loop over the line, the ring's doorbell and the link deadline.
+os-lite = [
+    "dep:nexus-ipc",
+    "dep:nexus-service-entry",
+    "dep:nexus-wire",
+    "dep:nvmem",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 8
+features = ["os-lite"]
+
+[dependencies]
+# `SharedMem`, `DmaRun` and, on the OS, the syscalls and `MappedMem`.
+nexus-abi = { path = "../../../libs/nexus-abi" }
+# The device ring (`netring::DriverSide`), `Drained`, the shared DMA discipline.
+nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
+# The register bus (`Bus`).
+nexus-hal = { path = "../../../libs/nexus-hal" }
+# The node's binding: `phy-mode`, `phy-handle`, the PHY's address.
+nexus-fdt = { path = "../../../libs/nexus-fdt" }
+nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default-features = false }
+nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
+# socd's verdict codes (the bring-up of the MAC's node and its PHY's).
+nexus-wire = { path = "../../../libs/nexus-wire", optional = true }
+# The MAC address cell: the ONIE container the EEPROM carries (RFC-0130).
+nvmem = { path = "../../../../userspace/nvmem", optional = true }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+
+[[bin]]
+name = "emacd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+# The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
+# warning-free under the hard warning gate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

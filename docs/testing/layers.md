@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [userspace, source/services, source/kernel/neuron/src/lib.rs, tests, scripts/qemu-test.sh, tools/os2vm.sh]
 contracts: [RFC-0014, ADR-0025]
-verified: 2026-12-11
+verified: 2026-12-16
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -94,6 +94,14 @@ compiles every example in `docs/dev/dsl/`.
 emit every one; `scripts/check-chain-markers.sh` greps the same list in a real `uart.log`.
 Example: group `input-route` — `inputd: chain I5 delivered to windowd` →
 `windowd: chain I6 input recv (state applied)`.
+
+The lease path is a timed chain, not a presence list: `tools/nx/chains/net-lease.txt` names the
+hops N1 (link up) → N2 (a DHCP frame handed to the device ring) → N3 (the driver sent it) → N4 (the
+driver received the answer) → N5 (the stack read it) → N6 (bound), their order and their budgets.
+`scripts/check-net-lease-chain.sh` walks every link up's segment of a real `uart.log` (QEMU lanes
+and the board), pairs each answer with the request whose transaction id it carries, compares the
+stack's and the driver's sum of each frame (driverkit `FrameSum`), prints every hop with its time
+and the pass that saw it (`by=irq|ring|deadline`), and names the first divergence.
 
 ## QEMU lanes (`scripts/qemu-test.sh`)
 

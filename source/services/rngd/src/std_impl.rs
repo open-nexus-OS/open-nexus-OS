@@ -3,10 +3,11 @@
 
 //! Host/std backend for rngd — for testing and development.
 //!
-//! This provides a mock implementation for host testing.
+//! The host half: errors, the ready notifier and the wire's encode/parse helpers. Every
+//! answer, host and OS, comes from the pipeline (`serve::get_entropy`); there is no mock
+//! entropy here.
 
 use crate::protocol::*;
-use crate::MAX_ENTROPY_BYTES;
 
 /// Errors from the rngd service.
 #[derive(Debug, thiserror::Error)]
@@ -36,39 +37,6 @@ impl ReadyNotifier {
     pub fn notify(self) {
         (self.0)();
     }
-}
-
-/// Handle a GET_ENTROPY request (for testing).
-///
-/// # Arguments
-/// * `sender_service_id` - The kernel-provided sender service ID
-/// * `n` - Number of bytes requested
-/// * `policy_check` - Callback to check policy (returns true if allowed)
-///
-/// # Returns
-/// * `(status, entropy_bytes)` tuple
-pub fn handle_get_entropy_request<F>(
-    sender_service_id: u64,
-    n: usize,
-    policy_check: F,
-) -> (u8, Vec<u8>)
-where
-    F: FnOnce(u64, &[u8]) -> bool,
-{
-    // Bounds check
-    if n == 0 || n > MAX_ENTROPY_BYTES {
-        return (STATUS_OVERSIZED, Vec::new());
-    }
-
-    // Policy check
-    if !policy_check(sender_service_id, CAP_RNG_ENTROPY) {
-        return (STATUS_DENIED, Vec::new());
-    }
-
-    // Generate mock entropy (deterministic for tests)
-    // SECURITY: In real implementation, never log these bytes!
-    let entropy: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(0x5A)).collect();
-    (STATUS_OK, entropy)
 }
 
 /// Parse a GET_ENTROPY request frame.
@@ -132,49 +100,6 @@ mod tests {
     }
 
     #[test]
-    fn test_reject_oversized_request() {
-        let (status, entropy) = handle_get_entropy_request(
-            1, // sender_service_id
-            MAX_ENTROPY_BYTES + 1,
-            |_, _| true, // policy would allow
-        );
-        assert_eq!(status, STATUS_OVERSIZED);
-        assert!(entropy.is_empty());
-    }
-
-    #[test]
-    fn test_reject_zero_length_request() {
-        let (status, entropy) = handle_get_entropy_request(1, 0, |_, _| true);
-        assert_eq!(status, STATUS_OVERSIZED);
-        assert!(entropy.is_empty());
-    }
-
-    #[test]
-    fn test_reject_denied_by_policy() {
-        let (status, entropy) = handle_get_entropy_request(
-            1,
-            32,
-            |_, _| false, // policy denies
-        );
-        assert_eq!(status, STATUS_DENIED);
-        assert!(entropy.is_empty());
-    }
-
-    #[test]
-    fn test_success_with_policy_allow() {
-        let (status, entropy) = handle_get_entropy_request(1, 32, |_, _| true);
-        assert_eq!(status, STATUS_OK);
-        assert_eq!(entropy.len(), 32);
-    }
-
-    #[test]
-    fn test_max_size_request() {
-        let (status, entropy) = handle_get_entropy_request(1, MAX_ENTROPY_BYTES, |_, _| true);
-        assert_eq!(status, STATUS_OK);
-        assert_eq!(entropy.len(), MAX_ENTROPY_BYTES);
-    }
-
-    #[test]
     fn test_parse_malformed_request() {
         // Wrong magic
         let frame = vec![b'X', b'Y', VERSION, OP_GET_ENTROPY, 0, 32];
@@ -196,44 +121,5 @@ mod tests {
     fn test_parse_response_too_short() {
         let frame = vec![MAGIC0, MAGIC1, VERSION, OP_GET_ENTROPY | OP_RESPONSE, STATUS_OK];
         assert!(parse_response(&frame).is_none());
-    }
-
-    // ==========================================================================
-    // Negative tests (security proofs)
-    // ==========================================================================
-
-    #[test]
-    fn test_reject_oversized_entropy_request_boundary() {
-        // Test exactly at MAX_ENTROPY_BYTES + 1
-        let (status, entropy) = handle_get_entropy_request(1, MAX_ENTROPY_BYTES + 1, |_, _| true);
-        assert_eq!(status, STATUS_OVERSIZED);
-        assert!(entropy.is_empty());
-    }
-
-    #[test]
-    fn test_reject_entropy_without_capability() {
-        // Test that denial is returned when policy check fails
-        let (status, entropy) = handle_get_entropy_request(
-            0xDEADBEEF, // arbitrary service ID
-            32,
-            |_, cap| {
-                // Simulate denial for rng.entropy capability
-                cap != CAP_RNG_ENTROPY
-            },
-        );
-        assert_eq!(status, STATUS_DENIED);
-        assert!(entropy.is_empty());
-    }
-
-    #[test]
-    fn test_entropy_bytes_not_logged() {
-        // This test verifies the contract that entropy is NOT logged.
-        // We can't directly test logging, but we verify the API contract:
-        // - Success returns entropy bytes only in the response
-        // - Error returns empty payload
-        let (status, entropy) = handle_get_entropy_request(1, 32, |_, _| true);
-        assert_eq!(status, STATUS_OK);
-        assert_eq!(entropy.len(), 32);
-        // Contract: entropy is returned but must NOT be logged by callers
     }
 }

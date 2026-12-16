@@ -46,4 +46,19 @@
 	glue-no-cells {
 		nexus,glue-words = <&apmu 0x3c8 0x8000 0x8000>;
 	};
+
+	// A device's reset pulse (TASK-0138 P2, RFC-0106 amendment 2026-12-14): a hold past the
+	// settle bound, a line on a bank the block does not have, two lines where one is the rule.
+	phy-reset-long-hold {
+		reset-gpios = <&gpio 3 14 1>;
+		reset-assert-us = <2000000>;
+	};
+
+	phy-reset-bad-bank {
+		reset-gpios = <&gpio 4 14 1>;
+	};
+
+	phy-reset-two-lines {
+		reset-gpios = <&gpio 3 14 1>, <&gpio 3 15 1>;
+	};
 };

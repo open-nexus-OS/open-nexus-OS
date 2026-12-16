@@ -66,10 +66,28 @@ pub mod event {
     pub const CLOSED: u8 = 5;
     /// `a` = the status.
     pub const ERROR: u8 = 6;
-    /// `a` = v4 address, `b` = prefix | up << 8.
+    /// `a` = v4 address, `b` = prefix | up << 8, `flags` = the cause ([`super::addr_cause`]).
     pub const ADDR: u8 = 7;
     /// `a` = sequence, `b` = round trip in µs or [`super::PING_LOST`].
     pub const PING: u8 = 8;
+    /// A `RESOLVE`'s answer: `flags` = 0 or the status, `a` = the tag, `b` = the v4 address
+    /// (`u32::from_le_bytes` of its four bytes, as `ADDR`'s `a`).
+    pub const RESOLVED: u8 = 9;
+}
+
+/// Why an `ADDR` event was raised: its `flags` (RFC-0105 §2 "events and ops"). The event is an
+/// edge of a level; a client that only reads `up` (bit 8 of `b`) stays correct.
+pub mod addr_cause {
+    /// The interface got an address it did not hold (`up` = 1).
+    pub const BOUND: u8 = 1;
+    /// Another address replaced the held one: every TCP socket on the old one got `ERROR`.
+    pub const CHANGED: u8 = 2;
+    /// Renewed or revalidated: times or verification changed, the address did not.
+    pub const REFRESHED: u8 = 3;
+    /// The address was removed (expiry or NAK; `up` = 0, `a` = the address that left).
+    pub const LOST: u8 = 4;
+    /// Held, but the link is down or the lease is being revalidated (`up` stays 1).
+    pub const UNVERIFIED: u8 = 5;
 }
 
 /// A ping's `b` when no answer came within its give-up time.
@@ -98,7 +116,7 @@ impl Event {
 
     /// `None` for an unknown kind or non-zero reserved bytes (the client counts and skips it).
     pub fn decode(b: &[u8; EVENT_BYTES]) -> Option<Self> {
-        if !(event::READABLE..=event::PING).contains(&b[0]) || b[2..4] != [0, 0] {
+        if !(event::READABLE..=event::RESOLVED).contains(&b[0]) || b[2..4] != [0, 0] {
             return None;
         }
         Some(Self {
@@ -284,7 +302,7 @@ mod tests {
     #[test]
     fn test_reject_event_of_unknown_kind_or_dirty_reserved() {
         let mut b = Event { kind: event::READABLE, flags: 0, sock: 1, a: 0, b: 0 }.encode();
-        b[0] = 9;
+        b[0] = event::RESOLVED + 1;
         assert_eq!(Event::decode(&b), None);
         b[0] = 0;
         assert_eq!(Event::decode(&b), None);

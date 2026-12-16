@@ -94,7 +94,8 @@ impl<K: Sys> Stack<K> {
         // The address is a level: a session opened after it was set hears it as its first edge.
         if let Some(state) = self.engine.addr() {
             let (a, b) = addr_words(&state, true);
-            session.events.push(Event { kind: event::ADDR, flags: 0, sock: SESSION_SOCK, a, b });
+            let flags = self.addr_cause_now();
+            session.events.push(Event { kind: event::ADDR, flags, sock: SESSION_SOCK, a, b });
         }
         self.sessions.push(session);
         if !self.marks.facade_up {
@@ -152,6 +153,11 @@ impl<K: Sys> Stack<K> {
         }
         // A ping still out ends in the engine; its result finds no record and is dropped.
         self.pings.retain(|p| p.epoch != session.epoch);
+        // A name query still out dies with its session (its slot in the library is freed).
+        for q in self.resolves.iter().filter(|q| q.epoch == session.epoch) {
+            self.engine.resolve_cancel(q.tag);
+        }
+        self.resolves.retain(|q| q.epoch != session.epoch);
         self.sys.close(session.events.endpoint);
     }
 

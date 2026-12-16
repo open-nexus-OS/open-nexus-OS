@@ -1,0 +1,47 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "i2cd"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The one owner of the I2C buses (RFC-0130): devices named by tree path, class policy before the first bus cycle, read-only devices never written, one interrupt-driven transfer machine per bus"
+
+[features]
+default = []
+os-lite = [
+    "dep:nexus-abi",
+    "dep:nexus-driverkit",
+    "dep:nexus-ipc",
+    "dep:nexus-service-entry",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 8
+features = ["os-lite"]
+
+[dependencies]
+nexus-abi = { path = "../../../libs/nexus-abi", optional = true }
+# The controller window as `nexus_hal::Bus` (the MMIO seam) — i2cd carries no `unsafe`.
+nexus-driverkit = { path = "../../../libs/nexus-driverkit", optional = true }
+nexus-hal = { path = "../../../libs/nexus-hal" }
+nexus-fdt = { path = "../../../libs/nexus-fdt" }
+nexus-wire = { path = "../../../libs/nexus-wire" }
+nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default-features = false }
+nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
+# The controllers it binds (`slots::i2cd::COMPATIBLES`, shared with init) and its declared slots.
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+
+[[bin]]
+name = "i2cd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

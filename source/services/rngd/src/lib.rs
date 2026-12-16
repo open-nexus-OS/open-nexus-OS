@@ -5,14 +5,20 @@
 //! OWNERS: @runtime @security
 //! STATUS: Functional (OS-lite backend)
 //! API_STABILITY: Stable (v1.0)
-//! TEST_COVERAGE: Unit tests (host/std, including nonce-decoder hardening) + QEMU selftest markers (selftest-client)
+//! TEST_COVERAGE: tests/{health,pipeline,device}.rs + unit tests (generator key erasure,
+//!   host wire helpers) + QEMU selftest markers (selftest-client)
 //!
-//! PUBLIC API: service_main_loop(), ReadyNotifier
-//! DEPENDS_ON: nexus_ipc, nexus_abi, rng-virtio
-//! ADR: docs/adr/0006-device-identity-architecture.md
+//! PUBLIC API: service_main_loop(), ReadyNotifier; the pipeline modules (pure)
+//! DEPENDS_ON: nexus_ipc, nexus_abi, rng-virtio, trng-mmio, nexus-fdt, sha2, chacha20
+//! ADR: docs/adr/0006-device-identity-architecture.md,
+//!   docs/adr/0108-entropy-is-a-pipeline-sources-health-conditioner-generator-ready-means-seeded.md
 //!
 //! SECURITY INVARIANTS:
-//!   - Entropy bytes MUST NOT be logged
+//!   - No byte leaves rngd that did not pass source → health → conditioner → generator
+//!   - The generator's key is replaced before an output is returned
+//!   - Nothing is served before the startup test passed and the generator is seeded
+//!     (`STATUS_UNAVAILABLE`, never a zero buffer); `rngd: ready` means seeded
+//!   - Entropy, key and seed bytes MUST NOT be logged or carried in an error value
 //!   - All requests MUST be policy-gated via sender_service_id
 //!   - Requests are bounded to MAX_ENTROPY_BYTES
 
@@ -22,8 +28,26 @@
     no_std
 )]
 
-#[cfg(all(feature = "os-lite", nexus_env = "os"))]
 extern crate alloc;
+
+// The entropy pipeline (ADR-0108): source → health → conditioner → generator, pure — host and
+// OS alike. The OS half only steps it on its `Device` deadline and serves from it.
+/// The conditioner: SHA-256, >= 512 claimed bits per 32-byte output.
+pub mod conditioner;
+/// Which device the granted window is, from the tree.
+pub mod device;
+/// The generator: ChaCha20 with fast key erasure.
+pub mod generator;
+/// The health stage (SP 800-90B §4.4 continuous tests, the startup rule).
+pub mod health;
+/// The pipeline over one source.
+pub mod pipeline;
+/// The one holder of secret 32-byte values.
+pub mod secret;
+/// The wire, served from the pipeline.
+pub mod serve;
+/// The source stage (`Source`, the TRNG behind it).
+pub mod source;
 
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 mod os_lite;

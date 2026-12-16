@@ -41,6 +41,10 @@ test = false
 bench = false
 doctest = false
 
+[dev-dependencies]
+# The scripted DHCP and name server on the mock driver's wire (`tests/contract/common.rs`).
+nexus-net-os = { path = "../../../userspace/nexus-net-os", features = ["scripted-peers"] }
+
 # The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
 # warning-free under the hard warning gate.
 [lints.rust]

@@ -4,6 +4,13 @@
 dsoftbusd
 # RFC-0105 §1 (TASK-0375): the NIC's driver process (source/drivers/net/virtionetd).
 virtionetd
+# TASK-0138 P1: the board MAC's driver process (source/drivers/net/emacd).
+emacd
+# RFC-0130 (TASK-0138 P2): the I2C controller's one owner (source/drivers/i2c/i2cd).
+i2cd
+# ADR-0108 (TASK-0194 P1): the entropy authority — its pipeline links sha2/chacha20, so the
+# forbidden-crate scan must see its graph.
+rngd
 netstackd
 ingressd
 keystored

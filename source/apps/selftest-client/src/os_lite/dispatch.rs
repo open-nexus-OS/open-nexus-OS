@@ -46,6 +46,7 @@ pub fn run() -> core::result::Result<(), ()> {
     // to the pre-P4-08 ladder; non-Full profiles emit a single
     // `dbg: phase X skipped` breadcrumb in place of the phase body.
     let active = Profile::from_kernel_cmdline_or_default(Profile::Full);
+    ctx.board = active == Profile::Board;
 
     // Verdict aggregation: in an interactive boot the per-marker ladder is folded into one
     // `selftest:<phase> N/N OK <ms>` line per group (+ a final `SELFTEST` total) — slow groups

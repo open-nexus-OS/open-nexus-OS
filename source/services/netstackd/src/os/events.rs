@@ -27,6 +27,7 @@ use nexus_net::layout::{
 };
 use nexus_net::window;
 use nexus_net::wire::status;
+use nexus_net_os::dns::ResolveDone;
 use nexus_net_os::engine::{Engine, EngineEvent, TcpRef};
 use nexus_net_os::icmp::PingDone;
 use nexus_net_os::store::SharedObject;
@@ -143,8 +144,9 @@ impl<K: Sys> Stack<K> {
             EngineEvent::Tcp { sock, published } => self.on_tcp_edges(sock, published),
             EngineEvent::TcpState { sock, state } => self.on_tcp_state(sock, state),
             EngineEvent::Udp { sock, edges } => self.on_udp_edges(sock, edges),
-            EngineEvent::Addr { state, up } => self.on_addr(state, up),
+            EngineEvent::Addr(change) => self.on_addr(change),
             EngineEvent::Ping(done) => self.on_ping(done),
+            EngineEvent::Resolved(done) => self.on_resolved(done),
         }
     }
 
@@ -244,9 +246,23 @@ impl<K: Sys> Stack<K> {
                 kind: event::PING,
                 flags: 0,
                 sock: SESSION_SOCK,
-                a: rec.seq,
+                a: rec.client,
                 b: done.rtt_us,
             };
+            self.sessions[si].events.push(event);
+        }
+    }
+
+    fn on_resolved(&mut self, done: ResolveDone) {
+        let Some(at) = self.resolves.iter().position(|p| p.tag == done.tag) else { return };
+        let rec = self.resolves.swap_remove(at);
+        if let Some(si) = self.session_by_epoch(rec.epoch) {
+            let (flags, b) = match done.addr {
+                Some(addr) => (status::OK, u32::from_le_bytes(addr)),
+                None => (status::NOT_FOUND, 0),
+            };
+            let event =
+                Event { kind: event::RESOLVED, flags, sock: SESSION_SOCK, a: rec.client, b };
             self.sessions[si].events.push(event);
         }
     }

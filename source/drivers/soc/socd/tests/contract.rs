@@ -168,6 +168,12 @@ fn test_reject_soc_glue_class_mismatch() {
         ("/soc/multimedia-bus/display@c0440000", &b"soc.glue.display"[..]),
         ("/soc/hdmi@c0400500", &b"soc.glue.display"[..]),
         ("/soc/multimedia-bus/gpu@cac00000", &b"soc.glue.gpu"[..]),
+        // TASK-0138 P2 / TASK-0194 P1 (RFC-0106 amendment 2026-12-14): the MAC and its PHY are
+        // net, the TRNG rng, the EEPROM's bus i2c.
+        ("/soc/network-bus/ethernet@cac80000", &b"soc.glue.net"[..]),
+        ("/soc/network-bus/ethernet@cac80000/mdio/ethernet-phy@1", &b"soc.glue.net"[..]),
+        ("/soc/rng@f0703800", &b"soc.glue.rng"[..]),
+        ("/soc/i2c@d4012000", &b"soc.glue.i2c"[..]),
     ] {
         let n = soc::encode_bring_up_req(&mut req, 1, path).unwrap();
         assert_eq!(required_capability(&req[..n], Some(&fdt)), Some(cap), "{path}");
@@ -176,6 +182,15 @@ fn test_reject_soc_glue_class_mismatch() {
     }
     let bus = MockBus::stock();
     let rsp = bring_up("/soc/multimedia-bus/gpu@cac00000", Access::Denied, BOARD, &bus);
+    assert_eq!(rsp.status, soc::STATUS_DENIED);
+    assert_eq!(*bus.1.borrow(), 0);
+    // test_reject_soc_glue_class_net: a requester without `soc.glue.net` resets no PHY.
+    let rsp = bring_up(
+        "/soc/network-bus/ethernet@cac80000/mdio/ethernet-phy@1",
+        Access::Denied,
+        BOARD,
+        &bus,
+    );
     assert_eq!(rsp.status, soc::STATUS_DENIED);
     assert_eq!(*bus.1.borrow(), 0);
     // A node of no class, or no node: no capability (the caller denies without a policy trip).

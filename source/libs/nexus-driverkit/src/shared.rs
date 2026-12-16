@@ -14,6 +14,10 @@
 //! The caller keeps ONE rule: no cache block holds bytes of two writers — then a flush never
 //! drops a CPU write the device has not seen, and a clean never overwrites a device write
 //! (RFC-0099 §3 lays every structure out that way: each is 64-byte aligned on its own blocks).
+//! The rule may also be held in time instead of in space — a block both sides write (a MAC's
+//! descriptor ring: four 16-byte descriptors per block) is stored into by the CPU only while the
+//! device owns nothing in it, seen after `observe`, with the word that hands it over stored last
+//! and one `publish` behind it (`emacd::rings::DescRing::write`).
 //! A coherent device costs nothing; a non-coherent device on harts without Zicbom is refused.
 
 use core::ops::Range;

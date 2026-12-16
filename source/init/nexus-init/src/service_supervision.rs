@@ -106,6 +106,11 @@ pub const SUPERVISION: &[(ServiceId, Criticality, RestartPolicy)] = &[
     // RFC-0105 §1 (TASK-0375): the NIC's driver — a restart ATTACHes again and the stack
     // replaces the device (lent buffers forgotten, sockets live on).
     (ServiceId::Virtionetd, Criticality::Standard, RestartPolicy::OnFailure),
+    // TASK-0138: the board MAC's driver is NOT restarted until a dead driver's DMA memory has
+    // a rule (TASK-0377, RFC-0105 §1): its device would write into freed, reused pages. i2cd
+    // holds no DMA; it follows the input-class owners and comes back.
+    (ServiceId::Emacd, Criticality::Standard, RestartPolicy::Never),
+    (ServiceId::I2cd, Criticality::Standard, RestartPolicy::OnFailure),
     // RFC-0092 / TASK-0052: the inbound gateway follows the stack it fronts.
     (ServiceId::Ingressd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Dsoftbusd, Criticality::Standard, RestartPolicy::OnFailure),

@@ -69,6 +69,6 @@ pub use dma::{CacheOps, Direction, DmaBuffer, DmaError, DmaMemory, InFlight, Zic
 // TASK-0328 U1 (RFC-0099 §3): memory a controller and the CPU share for its lifetime.
 pub use shared::DmaShared;
 // TASK-0251 P2 (the MMIO seam): the one register bus every driver maps its window through.
-pub use mmio::{Mmio, MmioSet, FLOATING};
+pub use mmio::{Mmio, MmioAt, MmioSet, FLOATING};
 pub use qos::Qos;
 pub use ring::{RingError, Slot, SubmitRing, Ticket, MAX_SLOTS};

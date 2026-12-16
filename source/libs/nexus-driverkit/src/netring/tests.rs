@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use nexus_abi::DmaRun;
+
 use super::*;
 use crate::shared_ring::HostMem;
 
@@ -74,6 +76,47 @@ fn a_side_parks_on_both_its_rings_and_each_edge_notifies_once() {
     let d = driver.tx_take().unwrap().unwrap();
     assert_eq!(driver.tx_complete(d.buffer, false), Ok(true));
     assert_eq!((stack.tx_reap(), stack.errors(), stack.free_buffers()), (Ok(1), 2, 13));
+}
+
+/// A driver that leaves lent buffers in `rx_free` until it can use them (a MAC re-arming a
+/// cache block at a time) parks on `tx` alone: a buffer the stack lends then does not wake it,
+/// a frame to send does. Starved for a buffer, it arms both, as `sleep_arm`.
+#[test]
+fn a_driver_not_starved_for_buffers_parks_on_tx_alone() {
+    let (mut driver, mut stack) = pair();
+    assert_eq!(stack.rx_fill(2), Ok(false), "the driver is awake: no notify");
+    assert_eq!(driver.sleep_arm(), Ok(false), "both rings: lent buffers wait");
+    driver.sleep_disarm();
+    assert_eq!(driver.sleep_arm_for(false), Ok(true), "tx alone: park");
+    assert_eq!(stack.rx_fill(4), Ok(false), "a lent buffer does not wake it");
+    assert_eq!(stack.tx_send(&[0; 60]), Ok(Some(true)), "a frame to send does");
+    driver.sleep_disarm();
+    assert_eq!(driver.sleep_arm_for(false), Ok(false), "a frame waits: do not park");
+    let d = driver.tx_take().unwrap().unwrap();
+    assert_eq!(driver.tx_complete(d.buffer, true), Ok(false));
+    assert_eq!(driver.sleep_arm_for(true), Ok(false), "starved: lent buffers must be taken");
+    driver.sleep_disarm();
+    while driver.rx_take().unwrap().is_some() {}
+    assert_eq!(driver.sleep_arm_for(true), Ok(true));
+    // The driver holds the six lent so far: lending up to eight lends two more.
+    assert_eq!(stack.rx_fill(8), Ok(true), "starved and parked: a lent buffer wakes it");
+}
+
+/// The object offset → bus address translation every net driver uses: inside ONE run or none.
+#[test]
+fn test_reject_a_device_address_across_runs() {
+    let runs = [DmaRun { bus: 0x1000, len: 4096 }, DmaRun { bus: 0x9000, len: 8192 }];
+    assert_eq!(bus_at(&runs, 0, 2048), Some(0x1000));
+    assert_eq!(bus_at(&runs, 2048, 2048), Some(0x1800));
+    assert_eq!(bus_at(&runs, 4096, 2048), Some(0x9000));
+    assert_eq!(bus_at(&runs, 4096 + 6144, 2048), Some(0x9000 + 6144));
+    // Across two runs, past the last, no runs, a sum that overflows.
+    assert_eq!(bus_at(&runs, 2049, 2048), None);
+    assert_eq!(bus_at(&runs, 12288, 1), None);
+    assert_eq!(bus_at(&runs, 12287, 2), None);
+    assert_eq!(bus_at(&[], 0, 1), None);
+    assert_eq!(bus_at(&runs, usize::MAX, 2), None);
+    assert_eq!(bus_at(&[DmaRun { bus: u64::MAX, len: 4096 }], 1, 1), None);
 }
 
 #[test]

@@ -20,3 +20,5 @@ nexus-wire = { path = "../../source/libs/nexus-wire" }
 [target.'cfg(nexus_env = "os")'.dependencies]
 nexus-sync = { path = "../../source/libs/nexus-sync" }
 nexus-service-topology = { path = "../../source/libs/nexus-service-topology" }
+# TASK-0138: the net driver's attach exchange speaks driverkit's control frames (`netdev`).
+nexus-driverkit = { path = "../../source/libs/nexus-driverkit" }

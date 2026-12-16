@@ -403,8 +403,9 @@ blkd, and come back on touch. The contract:
   verdict, one request for two waiters, the page-in byte-exact and the wake, a waiter killed by a
   record that does not open, the drop at the object's death); `SELFTEST: swap out ok (` and
   `SELFTEST: swap in ok (` on the usb-visible lane (the drill's second `critical` at the first
-  freeze, then the thaw). The board has no entropy device: memd's first `critical` would say
-  `memd: swap off (no key)`.
+  freeze, then the thaw). The board had no entropy device until TASK-0194 P1 (2026-12-14): memd's
+  first `critical` said `memd: swap off (no key)`; since then rngd draws from the SoC's TRNG
+  (ADR-0108) and seeds the key on the board as on QEMU.
 
 **memd's journal and the `lowmem` lane (6f-3, filled 2026-10-29).** Every kill memd ordered and
 saw carried out (the victim's band came back `gone`) is recorded in the state store under memd's

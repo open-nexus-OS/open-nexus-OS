@@ -9,16 +9,22 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: `contract/sessions.rs` (identity, sessions, bounds), `contract/policy.rs` (the
 //!   seam), `contract/attach.rs` (the driver's three frames, the address), `contract/sockets.rs`
-//!   (the data path over `lo`), `contract/multicast.rs` (`UDP_JOIN`: admission, refcount, bound)
+//!   (the data path over `lo`), `contract/multicast.rs` (`UDP_JOIN`: admission, refcount, bound),
+//!   `contract/resolve.rs` (`RESOLVE`: bounds, authority, the table, the event),
+//!   `contract/link.rs` (the configuration role: flaps, expiry, NAK, the driver's restart)
 
 #[path = "contract/attach.rs"]
 mod attach;
 #[path = "contract/common.rs"]
 mod common;
+#[path = "contract/link.rs"]
+mod link;
 #[path = "contract/multicast.rs"]
 mod multicast;
 #[path = "contract/policy.rs"]
 mod policy;
+#[path = "contract/resolve.rs"]
+mod resolve;
 #[path = "contract/sessions.rs"]
 mod sessions;
 #[path = "contract/sockets.rs"]
