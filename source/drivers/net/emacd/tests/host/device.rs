@@ -285,11 +285,10 @@ fn start_reproduces_the_measured_idle_words() {
     for (addr, word) in stock {
         assert_eq!(w.mac.word(addr), word, "register {addr:#x}");
     }
-    // The listed differences: RX unavailable is enabled too (the poll demand follows it), and
-    // the receive mitigation (stock 0x80924040) is off — one interrupt per frame, the pass
-    // batches (`regs::RX_MITIGATION_OFF`).
+    // The listed difference: RX unavailable is enabled too (the poll demand follows it). The
+    // receive mitigation is the stock word (`regs::RX_MITIGATION_STOCK`).
     assert_eq!(w.mac.word(DMA_IRQ_ENABLE), IRQ_ENABLED);
-    assert_eq!(w.mac.word(0x02c), 0);
+    assert_eq!(w.mac.word(0x02c), 0x8092_4040);
     assert_eq!(IRQ_ENABLED ^ 0xd5, IRQ_RX_UNAVAILABLE);
     let words = address_words(MAC);
     assert_eq!([w.mac.word(0x120), w.mac.word(0x124), w.mac.word(0x128)], words);
@@ -339,6 +338,43 @@ fn test_reject_receive_done_that_never_clears_after_the_passes() {
     assert!(w.wake());
     assert!(!w.mac.line_pending());
     assert_eq!(w.stats().stuck, 1);
+}
+
+/// The driver writes back only status bits it read set — at the start, in the pass and at a
+/// link up — as the stock driver does (board 2026-12-16, read-only samples of the stock
+/// system's status under traffic); frames keep waking it through their interrupt across a
+/// cable flap.
+#[test]
+fn test_reject_acknowledge_of_a_bit_that_did_not_read_set() {
+    let mut w = World::up(Line::Level);
+    assert_eq!(w.mac.blind_writes(), 0, "the start wrote a status bit that read clear");
+    w.arrive(1);
+    w.cable(false);
+    w.run_while(|w| w.dev.link_up(), SILENCE_NS + SEC);
+    w.cable(true);
+    w.run_while(|w| !w.dev.link_up(), 5 * SEC);
+    let irqs = w.stats().irq;
+    w.arrive(2);
+    assert_eq!(w.got.len(), 2);
+    assert!(w.stats().irq > irqs, "the frame came through its interrupt");
+    assert_eq!(w.mac.blind_writes(), 0, "a status bit written while it read clear");
+    assert_eq!(w.stats().stuck, 0, "a bit masked");
+    assert_eq!(w.mac.word(DMA_IRQ_ENABLE), IRQ_ENABLED);
+}
+
+/// A mitigation word with a frame count of 0 holds receive done set (board 2026-12-16, the status
+/// read after each start step), so the interrupt that wakes the driver for a frame says nothing
+/// and gets masked: the driver writes the stock word, and a frame wakes it through its
+/// interrupt, no bit masked.
+#[test]
+fn test_reject_a_mitigation_word_that_holds_receive_done() {
+    let mut w = World::up(Line::Level);
+    assert_eq!(w.stats().stuck, 0, "receive done held and masked");
+    assert_eq!(w.mac.word(DMA_IRQ_ENABLE), IRQ_ENABLED);
+    let irqs = w.stats().irq;
+    w.arrive(3);
+    assert_eq!(w.got.len(), 1);
+    assert!(w.stats().irq > irqs, "the frame came through its interrupt");
 }
 
 /// A receive-done bit masked while it said nothing (board 2026-12-15: raised before the first

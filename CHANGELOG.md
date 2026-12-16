@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mapping; emacd names a refused range as `emacd: FAIL (step=cache-range)`, a red on the board.
   Measured by the MAC's own counters against the driver's classes
   (`docs/board/measurements/2026-12-14-ethernet-entropy-clock/`).
+- **Receive interrupt on the board MAC**: emacd wrote 0 (no mitigation) to the receive mitigation
+  register, a word that holds receive done set so no acknowledge clears it; the driver masked the
+  bit and every answer waited 3 s for the silence read. emacd writes the stock word (64 frames,
+  120 us), and acknowledges only status bits that read set; answers are read by their interrupt
+  within a millisecond, the net-lease chain shows 0 WARN.
 
 ### Added - 2026-12-14 (TLS on the host — TASK-0193 P1, RFC-0129)
 

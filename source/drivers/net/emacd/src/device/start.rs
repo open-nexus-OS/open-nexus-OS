@@ -25,7 +25,7 @@ use crate::regs::{
     JABBER_STOCK, MAC_ADDRESS1_HIGH, MAC_ADDRESS1_LOW, MAC_ADDRESS1_MED, MAC_ADDRESS_CONTROL,
     MAC_ADDRESS_FILTER1, MAC_IRQ_ENABLE, MAC_RX_CONTROL, MAC_RX_ENABLE, MAC_RX_STORE_FORWARD,
     MAC_TX_AUTO_RETRY, MAC_TX_CONTROL, MAC_TX_ENABLE, MAX_FRAME_SIZE, MAX_FRAME_STOCK,
-    RX_JABBER_SIZE, RX_MITIGATION, RX_MITIGATION_OFF, RX_RING_BASE, RX_START_STOCK,
+    RX_JABBER_SIZE, RX_MITIGATION, RX_MITIGATION_STOCK, RX_RING_BASE, RX_START_STOCK,
     RX_START_THRESHOLD, TX_FIFO_ALMOST_FULL, TX_FIFO_ALMOST_FULL_STOCK, TX_JABBER_SIZE,
     TX_RING_BASE, TX_START_STOCK, TX_START_THRESHOLD,
 };
@@ -146,7 +146,7 @@ where
     F: FrameCache,
 {
     bus.write(DMA_CONFIG, DMA_CONFIG_RUN);
-    bus.write(RX_MITIGATION, RX_MITIGATION_OFF);
+    bus.write(RX_MITIGATION, RX_MITIGATION_STOCK);
     let [high, med, low] = address_words(mac);
     bus.write(MAC_ADDRESS1_HIGH, high);
     bus.write(MAC_ADDRESS1_MED, med);
@@ -160,8 +160,12 @@ where
     bus.write(RX_START_THRESHOLD, RX_START_STOCK);
     bus.write(MAC_IRQ_ENABLE, 0);
     // What a previous owner left in the status is not this driver's event (cleared before the
-    // DMA runs, so no event of this driver's is lost to it).
-    bus.write(DMA_STATUS, IRQ_ALL);
+    // DMA runs, so no event of this driver's is lost to it). Only bits that read set are
+    // written: the stock driver writes back only what it read set.
+    let left = bus.read(DMA_STATUS) & IRQ_ALL;
+    if left != 0 {
+        bus.write(DMA_STATUS, left);
+    }
     bus.write(TX_RING_BASE, rings.tx_base());
     bus.write(RX_RING_BASE, rings.rx_base());
     // The receive DMA does not run yet: it starts at the base, so no poll demand is owed.

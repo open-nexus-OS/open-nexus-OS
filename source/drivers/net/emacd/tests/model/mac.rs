@@ -17,7 +17,7 @@ use std::rc::Rc;
 use emacd::regs::{
     DMA_CONFIG, DMA_CONFIG_SOFT_RESET, DMA_CONTROL, DMA_CONTROL_RX_RUN, DMA_CONTROL_TX_RUN,
     DMA_IRQ_ENABLE, DMA_STATUS, IRQ_RX_DONE, IRQ_RX_MISSED, IRQ_RX_UNAVAILABLE, IRQ_TX_DONE,
-    RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND, TX_RING_BASE,
+    RX_MITIGATION, RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND, TX_RING_BASE,
 };
 use nexus_hal::Bus;
 
@@ -43,6 +43,14 @@ struct State {
     status: u32,
     /// Status bits a write of 1 does not clear.
     stuck: u32,
+    /// Receive done held by a mitigation word whose frame count is 0 (board 2026-12-16, a status
+    /// read after each start step: the write of 0 to the mitigation register set receive done,
+    /// and no acknowledge cleared it, even with the receive DMA stopped). Only the reset clears
+    /// it.
+    held: u32,
+    /// Writes of a status bit that did not read set at the write (the stock driver writes back
+    /// only what it read set; a write of a clear bit is this driver's fault).
+    blind: u32,
     /// Reads that show the reset bit after it was set (`None`: it never clears).
     reset_reads: Option<u32>,
     /// While in reset: the reads left before it clears.
@@ -111,6 +119,12 @@ impl Mac {
     /// Whether the engine runs.
     pub fn dma_running(&self) -> bool {
         self.m.borrow().dma.is_some()
+    }
+
+    /// Status bits the driver wrote while they read clear (none, if it writes back only what
+    /// it read set).
+    pub fn blind_writes(&self) -> u32 {
+        self.s.borrow().blind
     }
 
     /// Makes `bits` never clear and raises them.
@@ -230,7 +244,8 @@ impl Mac {
         match addr {
             DMA_STATUS => {
                 let mut s = self.s.borrow_mut();
-                let clear = value & !s.stuck;
+                s.blind |= value & !s.status;
+                let clear = value & !s.stuck & !s.held;
                 s.status &= !clear;
             }
             DMA_CONFIG => {
@@ -240,7 +255,16 @@ impl Mac {
                     let mut s = self.s.borrow_mut();
                     s.resetting = Some(s.reset_reads);
                     (s.status, s.tx_base, s.rx_base) = (s.stuck, None, None);
+                    s.held = 0;
                     self.file.write(DMA_CONTROL, 0);
+                }
+            }
+            RX_MITIGATION => {
+                self.file.write(addr, value);
+                if value & 0xff == 0 {
+                    let mut s = self.s.borrow_mut();
+                    s.held |= IRQ_RX_DONE;
+                    s.status |= IRQ_RX_DONE;
                 }
             }
             TX_RING_BASE | RX_RING_BASE => {

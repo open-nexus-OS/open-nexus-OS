@@ -16,17 +16,18 @@
 //! - Nothing is DMA-visible before the reset was observed complete: until `start` read the
 //!   reset bit clear the pass touches no ring and writes only stopping words (`start.rs`).
 //! - The pass rule: notify handlers only record ([`Wake`]); one [`Device::pass`] per wake reads
-//!   the enabled status, acknowledges it (write 1 to clear), reaps transmit, reaps receive (and
-//!   re-arms), submits transmit — at most [`MAX_ROUNDS`] times while the status reads non-zero.
+//!   the enabled status, acknowledges it (write 1 to clear, only bits that read set, as the
+//!   stock driver does), reaps transmit, reaps receive (and re-arms), submits transmit — at
+//!   most [`MAX_ROUNDS`] times while the status reads non-zero.
 //!   The line is completed only with the `Drained` made after the last round, and the status
 //!   is read ONCE more after the completion: non-zero = run again (a level and an edge line).
 //! - A bit set after its acknowledge in two rounds in a row with no descriptor work in either
 //!   is masked, counted and returned once — never spun on. The two data bits (transmit and
-//!   receive done) have a ring behind them whose descriptor can become visible after the bit
-//!   (board 2026-12-15: receive done masked at boot while frames arrived): one of them is
-//!   masked only after [`STUCK_PASSES`] passes in a row that saw it so and moved no descriptor,
-//!   and enabled again at the next link up (board 2026-12-15: before the first up the MAC
-//!   raises receive done with no frame behind it) — bounded per link up, never spun on.
+//!   receive done) have a ring behind them whose descriptor can become visible after the bit:
+//!   one of them is masked only after [`STUCK_PASSES`] passes in a row that saw it so and moved
+//!   no descriptor, and enabled again at the next link up — bounded per link up, never spun on.
+//!   (Board 2026-12-16: receive done read set from the start on because the mitigation word 0
+//!   holds it; the stock word is written — `regs::RX_MITIGATION_STOCK`.)
 //! - `empty` counts exactly the passes that read no enabled status bit, moved no descriptor and
 //!   had no due deadline.
 //! - The link word is written only by `link`; this module never touches a descriptor or a
@@ -447,7 +448,10 @@ where
             out.unmasked |= core::mem::take(&mut self.data_masked);
             self.enabled |= out.unmasked;
             self.data_suspect = 0;
-            self.bus.write(DMA_STATUS, DATA_BITS);
+            let set = self.bus.read(DMA_STATUS) & DATA_BITS;
+            if set != 0 {
+                self.bus.write(DMA_STATUS, set);
+            }
             self.bus.write(DMA_IRQ_ENABLE, self.enabled);
         }
     }

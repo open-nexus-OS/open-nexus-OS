@@ -72,14 +72,14 @@ pub const IRQ_ENABLED: u32 = IRQ_TX_DONE
     | IRQ_RX_STOPPED
     | IRQ_RX_MISSED;
 
-/// The mitigation word the driver writes: OFF — one receive interrupt per frame. The stock
-/// word (measured 0x80924040: enabled, 64 frames, a timeout) held a lone frame until 64 more
-/// came or the next transmit completion started a pass: the timeout never fired under this
-/// driver (board cycles 2026-12-15: a DHCP OFFER waited ~10 s for the next DISCOVER's
-/// completion and missed its transaction). The pass model batches by itself: the kernel masks
-/// the line from its delivery until the pass completed it, so frames arriving meanwhile are
-/// reaped by that one pass.
-pub const RX_MITIGATION_OFF: u32 = 0;
+/// The mitigation word the driver writes: the stock word (measured 0x80924040 — enabled, 64
+/// frames, timeout 0x09240; the stock system's `ethtool -c` reads `rx-frames 64`, `rx-usecs 120`,
+/// so the timeout counts 312 per microsecond): a lone frame raises receive done at the latest
+/// 120 us after it. The word 0 (no mitigation, frame count 0) holds receive done set from its
+/// write on, and no acknowledge clears it (board 2026-12-16: a trace of the status after each
+/// start step read it set right after this write): every frame then waited for the silence
+/// deadline.
+pub const RX_MITIGATION_STOCK: u32 = 0x8092_4040;
 
 // ---- MAC block ----
 /// Speed 1:0 (0 = 10, 1 = 100, 2 = 1000 Mbit/s), bit 2 full duplex.

@@ -188,3 +188,35 @@ maintains the shared buffers by range (ADR-0106 addendum 2026-12-16), and a refu
 FAIL line, never a silent counter. Still open: the receive-done status bit (DMA_STATUS bit 4)
 stays set after its own acknowledge from before the first link up (stock idle: clear), so the
 driver masks it and every received frame waits for the 3 s silence read.
+
+## Follow-up 2026-12-16: the receive-done bit that no acknowledge cleared
+
+**Question** — why does DMA_STATUS bit 4 (receive done) read set from before the first link up
+and survive its own write-1 acknowledge on our driver, when the stock system's clears?
+
+**Instrument** — on the stock system, read-only under a ping: 600 samples of DMA_STATUS (0x008)
+and DMA_IRQ_ENABLE (0x00c) with `devmem`, and `ethtool -c`. On ours, three measurement lines,
+since removed: an acknowledge probe (write bit 4 alone, write 0, write the whole word back, stop
+the receive DMA and write bit 4 again), then the status after each of the fifteen writes of the
+start sequence.
+
+**Results** (board logs `board--2026-12-16T09-42-20` … `board--2026-12-16T13-16-30`):
+- Stock: bit 4 appears and clears again (1 of 600 samples set); the enable toggles between 0xD5
+  and 0xC4 while its driver polls. Its mitigation register (0x02c) reads 0x80924040: enabled,
+  64 frames (bits 7:0), timeout 0x09240 (bits 27:8) — `ethtool -c` reads `rx-frames 64`,
+  `rx-usecs 120`, so the timeout counts 312 per microsecond.
+- Ours, the probe: no write cleared bit 4, not even with the receive DMA stopped. Writing back
+  only bits that read set (as the stock driver does) changed nothing — that was not the cause.
+- Ours, the start sequence: the status reads 0 after the reset, a plain re-read and the DMA
+  configuration, and 0x10 right after our write of 0 to the mitigation register; nothing else
+  set it. The MAC block's own interrupt status (0x1e0) read 0 throughout.
+- With the stock mitigation word: bit 4 stays clear through the whole start, no bit masked,
+  every answer read by its interrupt (offer and ack read 0.1–1.0 ms after they arrived), net-lease
+  chain 2 bound, 0 WARN, `board-test` PASS.
+
+**Verdict** — a mitigation word with a frame count of 0 holds receive done set; no acknowledge
+clears it. The driver writes the stock word; the host model holds the bit for a frame count of 0,
+so the old word turns the device suite red (`test_reject_a_mitigation_word_that_holds_receive_done`).
+The earlier reason for mitigation off (a DHCP offer waited ~10 s) came from the cycles before the
+cache fix and does not stand. Unexplained: one earlier run (2026-12-15, before the cache fix)
+wrote 0 and showed no stuck bit.
