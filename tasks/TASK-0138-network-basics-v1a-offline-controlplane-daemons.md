@@ -50,10 +50,12 @@ phases:
     evidence: "emacd host suites 52 green (rings/desc/device/counters against the MMIO+DMA model, test_reject_* for malformed descriptors); QEMU headless + dhcp unchanged and green, net-lease chain PASS (build/logs/headless--2026-12-16T09-07-18, dhcp--2026-12-16T09-10-30); board: emacd bound/ready, refused=0, driver classes = MAC counters (board--2026-12-16T09-00-00)"
   - id: P2
     story: "the board gets a real lease and resolves a name: its MAC address read from the board's EEPROM over the SoC's I2C controller (one controller driver, reused by TASK-0299's RTC), DHCP renewal and the resolver in the stack as declared deadlines"
-    state: building
+    state: done
     gate: "board: net: link up, the MAC address from the EEPROM (ONIE TLV 0x24) over I2C, a lease from the desk's router, a name resolves; idle link: no empty wakeup (emacd stats empty delta 0) and wakes <= rx + 2*tx_batches + deadlines over 10 s (operator 2026-12-14); TCP over the stock path (host on WLAN) TX >= 410 / RX >= 640 Mbit/s = 80 % of the stock 514 / 797, best effort; host: I2C controller + EEPROM TLV suites with test_reject_* (NAK, bus deadline, bad TLV header/CRC, MAC TLV missing or multicast) (2026-12-14-ethernet-entropy-clock)"
     started: 2026-12-14
-    note: "2026-12-16 board--2026-12-16T09-00-00: MAC from the EEPROM, lease at the first exchange (boot and after a cable pull), SELFTEST: net resolve ok, idle gate met (empty delta 0; wakes 275 <= rx 279 + 2*19 + deadline 196); cause of the earlier lost/old answers: MappedMem clean/flush refused unaligned ranges (fixed, nexus_abi::within). OPEN in this phase: DMA_STATUS receive-done stays set after its acknowledge, masked, so every answer waits for the 3 s silence read; TCP rate not yet measured"
+    done: 2026-12-16
+    evidence: "board--2026-12-16T13-16-30: emacd mac from eeprom over i2cd, link up, dhcp bound at first exchange (boot + cable pull), net resolve ok, net-lease 2 bound 0 WARN (answers by irq <= 1 ms), idle empty delta 0, wakes 346 <= 357; board-test PASS 112 rungs; host i2c/eeprom suites with test_reject_*"
+    note: "TCP rate not measured (no TCP load tool on the device; operator 2026-12-16: close without it)"
 ---
 
 ## Context
