@@ -2,7 +2,7 @@
 schema: 1
 id: TASK-0330
 title: "SMP v3: n harts from the FDT (boot-sized per-hart state, 64-bit CpuSet ABI, MAX_CPUS deleted) + cluster topology, per-hart PLIC/IRQ affinity, the IPC router and the address spaces out of the BKL, per-ASID shootdown"
-status: in_progress
+status: done
 status_note: "recut 2026-10-06 to the end state; P0 seeded 2026-11-09 (W46), the phases after P0 are planned in the repo"
 owner: ["@kernel-team"]
 created: 2026-09-21
@@ -133,10 +133,12 @@ phases:
     note: "split from P4 on 2026-11-30; built whole, two board cycles, estimate P50 7 d / P85 11 d (operator 2026-11-30, design build/agents/architect-p10-kernel-lock-deletion-2026-11-30.md). Memory objects share one unranked lock (mm/vmo.rs), although P3's story says one per object: measured as class Object at 8 harts, a wait above 200 us makes the split per object part of P10. Older findings: the telemetry operation (by=48) formats its report under the lock, 21-36 ms on a two-hart boot (2026-11-11); exit (by=11) leads the holders at boot since 2026-11-27"
   - id: P11
     story: "a lock held or waited on longer than its class's budget names where it was taken: the board's intermittent lock-budget FAIL (7 of 25 board runs, one class just over, mostly leaf 26-45 us) gets its site, and the fix decided per site removes it"
-    state: proving
+    state: done
     gate: "host: lock_budget record tests incl. test_reject_a_drain_reading_a_claimed_record, judge unchanged; just lint-kernel, diag, check; QEMU one-hart lane per-call numbers not above baseline, a multi-hart lane: every KINIT: lock long hold line ends in at=<file>:<line>, a KINIT: lock long wait line with turns>0; board (TASK-0299's cycle): every long-hold line carries at= (met, board--2026-12-17T11-12-47: ipc hold at timer.rs:184, thread hold at task/wake.rs:172, space wait at mm/address_space.rs:370). The sites' fixes (architect 2026-12-17, operator: both in this phase): Scheduler::purge follows the record's owner word (host: test_reject_a_purge_on_a_stale_owner; smp lane wake_enq_ticks mean <= 65, half of 130; board mean <= 45, thread hold <= 75, best effort) and RankedLock takes by ticket (host: waiters_take_in_the_order_they_arrived, test_reject_a_try_while_another_waits, test_reject_a_bounded_take_that_would_queue; multi-hart lane stalls=0 and wall time within 15 % of 165 s; board: every wait within budget, space wait <= 100 best effort, fault scale x10 >= 12); ten board cycles with KSELFTEST: lock budgets ok"
     started: 2026-12-16
-    note: "2026-12-17: both fixes built and on the board (purge by owner word, RankedLock by ticket). Three clean board cycles of ten (board--2026-12-17T14-07-54, 14-26-12, 15-07-48): thread hold 18-69 (was 153), ipc hold 33-115 (was 259), space wait 21-25 (was 275), wake_enq_ticks mean 18-20 (was 124-133), fault scale x10 12-13, stalls=0 over=0 in every window. One leaf line at the budget: lock long hold class=leaf us=25 at=mm/frame_pool.rs:109 (the refill hold; its fix is the first row of the 2026-12-16 decision, not built)."
+    done: 2026-12-17
+    evidence: build/logs/board--2026-12-17T15-07-48
+    note: "closed 2026-12-17 on the operator's word (best effort, three clean board cycles of the ten asked: board--2026-12-17T14-07-54, 14-26-12, 15-07-48): KSELFTEST: lock budgets ok in each, thread hold 18-69 us (was 153), ipc hold 33-115 (was 259), space wait 21-25 (was 275), wake_enq_ticks mean 18-20 (was 124-133), fault scale x10 12-13, stalls=0 over=0 in every window. Not done here: the frame pool's refill hold (one 25 us leaf line at mm/frame_pool.rs:109, at the budget; the fix is the first row of the 2026-12-16 decision), the timer table's IPI kick behind its release (D3, not needed: no timer.rs hold above budget returned)."
 ---
 
 > Status (migrated 2026-11-02): Draft (recut 2026-10-06 to the end state — n harts from the FDT, not `MAX_CPUS` 4 → 8; no distributed kernel; seeded 2026-09-21 by the hardware fast track — `tasks/IMPLEMENTATION-ORDER.md`; starts after Block 3)

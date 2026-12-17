@@ -338,7 +338,7 @@ steps:
   - key: L7
     section: L
     story: "SMP, the dynamic kernel: n harts from the device tree, hard float and vectors, the scheduler with time rights, IPC and address spaces off the lock, the kernel lock deleted, threads of a process"
-    state: active
+    state: done
     done: 2026-12-08
     tasks: [TASK-0330, TASK-0306, TASK-0362, TASK-0363, TASK-0364]
     gate: "KSELFTEST: smp online ok harts=8 clusters=2; retired-name gate for KERNEL_LOCK; KSELFTEST: lock budgets ok at 8 harts"
