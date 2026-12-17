@@ -98,6 +98,12 @@ fn is_time_format(v: &str) -> bool {
     matches!(v, "24h" | "12h")
 }
 
+/// `time.server` (RFC-0131): empty (the lease's server, else the built-in default), or one
+/// address or name with an optional port — the parser time-syncd reads the key with.
+fn is_time_server(v: &str) -> bool {
+    time_sync::server::parse(v).is_ok()
+}
+
 /// `ime.personalization` (TASK-0204): `on`/`off` are the persisted toggle
 /// states; `forget` is a one-shot command — imed clears its learned store,
 /// re-enables, and writes the key back to `on` (so it never rests at `forget`).
@@ -120,6 +126,8 @@ const SPECS: &[KeySpec] = &[
     KeySpec { key: "input.keymap", default: "de", validate: is_keymap },
     KeySpec { key: "time.zone", default: "Europe/Berlin", validate: is_time_zone },
     KeySpec { key: "time.format", default: "24h", validate: is_time_format },
+    // RFC-0131 (TASK-0299): the time server; empty = the lease's, else the default.
+    KeySpec { key: "time.server", default: "", validate: is_time_server },
     KeySpec { key: "ime.personalization", default: "on", validate: is_personalization },
     // TASK-0066 window tiling (Settings → Personalisierung → Fenster); windowd applies them.
     KeySpec { key: "ui.tile.edges", default: "on", validate: is_on_off },
@@ -309,6 +317,9 @@ mod tests {
         assert_eq!(r.set("input.keymap", "us"), Ok(true));
         assert_eq!(r.set("time.zone", "Asia/Tokyo"), Ok(true));
         assert_eq!(r.set("time.format", "12h"), Ok(true));
+        assert_eq!(r.get("time.server"), Some(""));
+        assert_eq!(r.set("time.server", "10.0.2.2:12300"), Ok(true));
+        assert_eq!(r.set("time.server", ""), Ok(true));
         assert_eq!(r.set("ime.personalization", "off"), Ok(true));
     }
 
@@ -352,6 +363,8 @@ mod tests {
         assert_eq!(r.set("input.keymap", "neo"), Err(SetError::InvalidValue));
         assert_eq!(r.set("time.zone", "Mars/Olympus"), Err(SetError::InvalidValue));
         assert_eq!(r.set("time.format", "13h"), Err(SetError::InvalidValue));
+        assert_eq!(r.set("time.server", "10.0.2.2:0"), Err(SetError::InvalidValue));
+        assert_eq!(r.set("time.server", "-bad.test"), Err(SetError::InvalidValue));
         assert_eq!(r.set("ime.personalization", "maybe"), Err(SetError::InvalidValue));
         // Failed sets never mutate.
         assert_eq!(r.get("input.keymap"), Some("de"));

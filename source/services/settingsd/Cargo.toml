@@ -32,6 +32,8 @@ nexus-theme-tokens = { path = "../../../userspace/ui/theme-tokens" }
 settings = { path = "../../../userspace/settings", optional = true }
 inputd = { path = "../inputd", optional = true }
 keymaps = { path = "../../../userspace/keymaps", optional = true }
+# RFC-0131 (TASK-0299): `time.server` is validated by the same parser time-syncd uses.
+time-sync = { path = "../../../userspace/time_sync" }
 # Wire SSOT (watch table builds OP_EVENT frames; host-testable).
 nexus-wire = { path = "../../libs/nexus-wire" }
 # OS boot service (TASK-0072 Phase 8).

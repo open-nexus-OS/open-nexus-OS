@@ -4,7 +4,9 @@
 //! The executor: steps over a `Bus`, every write read back, every self-clearing
 //! bit and every power domain's status polled with a bound. A step already
 //! satisfied writes nothing — the stock state of the board is the first proof
-//! (`tests/k1.rs`).
+//! (`tests/k1.rs`). The one exception is a register the table lists as reading zero
+//! whatever it holds (`table::write_only`): its steps are written from the word this run
+//! has written, unread and unchecked — there is nothing to read (`tests/k1/net.rs`).
 
 use nexus_hal::Bus;
 
@@ -101,6 +103,19 @@ pub struct Executor<'b, B: Bus> {
     pause: Option<&'b dyn Pause>,
 }
 
+/// The words one run has written to registers that read as zero whatever they hold
+/// (`table::write_only`): address and word, in the order first written.
+struct Unread {
+    words: [(usize, u32); crate::plan::MAX_STEPS],
+    len: usize,
+}
+
+impl Default for Unread {
+    fn default() -> Self {
+        Unread { words: [(0, 0); crate::plan::MAX_STEPS], len: 0 }
+    }
+}
+
 impl<'b, B: Bus> Executor<'b, B> {
     /// An executor without a clock: a plan with a settle faults (`NoPause`).
     pub fn new(bus: &'b B) -> Self {
@@ -115,6 +130,7 @@ impl<'b, B: Bus> Executor<'b, B> {
     /// Run a plan in order; stop at the first fault.
     pub fn execute(&self, plan: &Plan) -> Result<Report, Fault> {
         let mut report = Report::default();
+        let mut unread = Unread::default();
         for step in plan.steps() {
             report.steps += 1;
             match *step {
@@ -145,17 +161,21 @@ impl<'b, B: Bus> Executor<'b, B> {
                     report.settled_us = report.settled_us.saturating_add(settled_us);
                     report.domains += 1;
                 }
-                Step::ReleaseReset { addr, mask, assert_sets } => {
+                Step::ReleaseReset { addr, mask, assert_sets, write_only } => {
                     let want = if assert_sets { 0 } else { mask };
-                    if self.set_bits(addr, mask, want)? {
-                        report.writes += 1;
-                    }
+                    let wrote = match write_only {
+                        true => self.set_bits_unread(&mut unread, addr, mask, want),
+                        false => self.set_bits(addr, mask, want)?,
+                    };
+                    report.writes += usize::from(wrote);
                     report.resets_released += 1;
                 }
-                Step::GateOn { addr, mask } => {
-                    if self.set_bits(addr, mask, mask)? {
-                        report.writes += 1;
-                    }
+                Step::GateOn { addr, mask, write_only } => {
+                    let wrote = match write_only {
+                        true => self.set_bits_unread(&mut unread, addr, mask, mask),
+                        false => self.set_bits(addr, mask, mask)?,
+                    };
+                    report.writes += usize::from(wrote);
                     report.clocks_on += 1;
                 }
                 Step::SetRate { clock, window, mux, div } => {
@@ -295,6 +315,35 @@ impl<'b, B: Bus> Executor<'b, B> {
         }
         self.set_mux_div(clock, window, mux, div)?;
         Ok(if clock.fc != 0 { 2 } else { 1 })
+    }
+
+    /// Make `mask` of a register that reads as zero whatever it holds carry `want`; true when
+    /// a write was made. Nothing is read: the word is what this run has written to it so far
+    /// (the first step on it writes the step's bits and zero elsewhere — the table's rows on
+    /// such a word together spell the whole word), and a step the word already satisfies
+    /// writes nothing.
+    fn set_bits_unread(&self, unread: &mut Unread, addr: usize, mask: u32, want: u32) -> bool {
+        let known = unread.words[..unread.len].iter_mut().find(|(a, _)| *a == addr);
+        match known {
+            Some((_, word)) => {
+                let next = (*word & !mask) | (want & mask);
+                if next == *word {
+                    return false;
+                }
+                self.bus.write(addr, next);
+                *word = next;
+            }
+            None => {
+                let next = want & mask;
+                self.bus.write(addr, next);
+                // One entry a step at most, and a plan holds at most `MAX_STEPS`: never full.
+                if let Some(slot) = unread.words.get_mut(unread.len) {
+                    *slot = (addr, next);
+                    unread.len += 1;
+                }
+            }
+        }
+        true
     }
 
     /// Make `mask` of the register at `addr` read `want`; true when a write was

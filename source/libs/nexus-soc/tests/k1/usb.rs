@@ -64,7 +64,7 @@ fn the_usb_host_plan_ends_with_the_measured_glue_bit() {
     assert_eq!(
         steps,
         vec![
-            Step::ReleaseReset { addr: pcie0, mask: 1 << 8, assert_sets: true },
+            Step::ReleaseReset { addr: pcie0, mask: 1 << 8, assert_sets: true, write_only: false },
             Step::SetWord { addr: pcie0, mask: 1 << 30, value: 0 },
             Step::SetWord { addr: APMU_BASE + 0x110, mask: 0x8, value: 0x8 },
         ]
@@ -89,7 +89,7 @@ fn the_usb_host_plan_ends_with_the_measured_glue_bit() {
     assert_eq!(
         steps,
         vec![
-            Step::GateOn { addr: APMU_BASE + 0x05c, mask: 1 << 8 },
+            Step::GateOn { addr: APMU_BASE + 0x05c, mask: 1 << 8, write_only: false },
             Step::SetWord { addr: mpmu + 0x14, mask: u32::MAX, value: 0x007d_0018 },
         ]
     );

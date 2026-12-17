@@ -73,23 +73,23 @@ pub(crate) fn provision_inputd_reply_inbox(pid: u32, chan: &mut CtrlChannel) {
     }
 }
 
-/// RFC-0076: policy-gated grant of the RTC MMIO window (the node the tree lists by
-/// compatible, RFC-0098 C3) to timed — the time authority reads its own wall-clock
-/// anchor. ONE waited policy exchange (TASK-0324 P8): a denied/failed/unanswered grant,
-/// or a tree without an RTC, leaves walltime honestly UNAVAILABLE, never fatal.
-pub(crate) fn grant_rtc_mmio_to_timed(
-    timed_pid: u32,
+/// RFC-0131 (ADR-0110): policy-gated grant of the RTC MMIO window (the node the tree lists by
+/// compatible, RFC-0098 C3) to time-syncd — every time source is its; timed holds no hardware.
+/// ONE waited policy exchange (TASK-0324 P8): a denied/failed/unanswered grant, or a tree
+/// without an MMIO RTC, leaves that source honestly unavailable, never fatal.
+pub(crate) fn grant_rtc_mmio_to_time_syncd(
+    pid: u32,
     pol_ctl_route_req: u32,
     pol_ctl_route_rsp: u32,
 ) -> crate::os_payload::Result<()> {
     use crate::os_payload::{grant_mmio_cap, DEVICE_MMIO_CAP_SLOT};
     let Some(rtc) = crate::bootstrap::device_tree::rtc() else {
-        debug_write_bytes(b"init: rtc not in the device tree (walltime unavailable)\n");
+        debug_write_bytes(b"init: rtc not in the device tree (no mmio rtc)\n");
         return Ok(());
     };
     if grant_mmio_cap(
-        timed_pid,
-        "timed",
+        pid,
+        "time-syncd",
         "device.mmio.rtc",
         rtc,
         pol_ctl_route_req,

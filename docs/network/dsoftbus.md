@@ -5,7 +5,7 @@ role: guide
 subsystem: distributed
 sources: [userspace/dsoftbus, source/services/dsoftbusd, source/libs/nexus-noise-xk, source/libs/nexus-discovery-packet, tools/os2vm.sh, tools/nx/src/lab_link.rs, source/services/policyd/src/remote_eval.rs]
 contracts: [RFC-0128, ADR-0107, ADR-0005, RFC-0008, RFC-0060, RFC-0105, RFC-0028, RFC-0030]
-verified: 2026-12-16
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

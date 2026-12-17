@@ -58,8 +58,31 @@ fn the_lease_options_are_read_up_to_the_end_option() {
         t1_s: Some(100),
         t2_s: Some(500),
         server: Some(SERVER),
+        ntp: [[0; 4]; 2],
     };
     assert_eq!(lease::parse(&packet(&options)), Ok(want), "nothing behind END counts");
+}
+
+#[test]
+fn the_lease_names_its_time_servers() {
+    let two =
+        lease::parse(&packet(&[53, 1, 5, 42, 12, 10, 0, 2, 2, 10, 0, 2, 3, 10, 0, 2, 4, 255]));
+    assert_eq!(two.map(|a| a.ntp), Ok([[10, 0, 2, 2], [10, 0, 2, 3]]), "the first two count");
+    let one = lease::parse(&packet(&[42, 4, 10, 0, 2, 2, 42, 4, 9, 9, 9, 9, 255]));
+    assert_eq!(one.map(|a| a.ntp), Ok([[10, 0, 2, 2], [0; 4]]), "the first option counts");
+}
+
+#[test]
+fn test_reject_dhcp_time_server_list_malformed() {
+    // A list of no multiple of four or of none names no server, and keeps the lease's times.
+    for options in
+        [&[42, 3, 10, 0, 2, 51, 4, 0, 0, 2, 88, 255][..], &[42, 0, 51, 4, 0, 0, 2, 88, 255]]
+    {
+        let acked = lease::parse(&packet(options));
+        assert_eq!(acked.map(|a| (a.ntp, a.lease_s)), Ok(([[0; 4]; 2], Some(600))));
+    }
+    // Its length running past the packet is still an overrun.
+    assert_eq!(lease::parse(&packet(&[42, 8, 10, 0, 2, 2])), Err(OptionError::Overrun));
 }
 
 fn leased(script: DhcpScript) -> Net {

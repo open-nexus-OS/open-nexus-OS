@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [scripts/qemu-test.sh, scripts/qemu-launcher.sh, scripts/build.sh, scripts/hypothesis-log.sh, tools/os2vm.sh, tools/uart-filter.py]
 contracts: [RFC-0107, ADR-0063]
-verified: 2026-12-16
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -103,7 +103,7 @@ hypotheses (`DNS`, `N*`, `B`–`F`). Rerun a slice with `RUN_PHASE=<phase>`.
 **A lock taken against the order (`smp8--*`, `NEURON_BOOT_FEATURES=lock_rank_check`):** grep
 `PANIC` — `KPANIC: lock <class> 0x… taken under <class> 0x…` names the two locks,
 `ranked lock held past an IPC syscall` the body, `frame owner` a double save;
-`KINIT: lock classes`, `lock long hold` (`by`: syscall; 80 timer, 83 fault), `lock stall`;
+`KINIT: lock classes`, `lock long hold` (`by`: syscall; 80 timer, 83 fault; `at=` the site), `lock long wait`, `lock stall`;
 [../kernel/memory-locks.md](../kernel/memory-locks.md#proof-and-numbers).
 
 **Input lane stuck:** `H4` records from the injector name the scenario step and the missing
@@ -156,8 +156,9 @@ are normal: each process prints only the frames it judged slow.
 | `KINIT: ipc call rt by hart (… trivial_fastest_us= trivial_n=)` | per calling hart; trivial = served in 16 us: P2's 64 us budget |
 | `KSELFTEST: lock budgets ok\|FAIL (harts= windows= registry=<hold>/<wait> … us hold/wait)` | the kernel's one lock verdict (RFC-0102 "Budgets"): every class's longest hold and wait since the first user dispatch; a class over is printed with its budget (`space=235/0>100/200`). A multi-hart QEMU lane's clock cannot judge it (`config/fail-marker-allow-mttcg.txt`); the one-hart lanes and the board do |
 | `KINIT: lock classes (w= over= stalls= …)`, `KINIT: lock takes (…)` | the same per window: `over` the windows a class was over so far, `stalls` the stall lines |
-| `KINIT: lock long hold class= us= cpu= by=<id>` | the holder of a hold over its class's budget, by what its hart was serving (`core/trap/lock_share.rs`: a syscall number, 80 timer, 81 IPI, 82 external, 83 fault, 84 idle) |
-| `KINIT: lock stall class= at=0x<lock> waited_ms= holder=cpuN by=<id> act=[…]` | a wait named while it lasts: the lock, its holder and the first eight CPUs' activity tags. A tag is hex, low byte the class, above it the detail: `1` in a trap (syscall number or cause), `2`/`3` a create's zero or copy, `4` idle, `6` spinning for a lock (detail: its address without the top byte), `7` waiting for shootdown acks (epoch), `a` arming the timer, `b` an unmap (1 clear, shootdown and forget, 3 reclaim), `c` holding the timer table (detail: its operation). Read the holder's tag first: what it waits for, or the stage it stands in; then the tag of the hart it waits on |
+| `KINIT: lock long hold class= us= cpu= by=<id> at=<file>:<line>` | the holder of a hold over its class's budget, by what its hart was serving (`core/trap/lock_share.rs`: a syscall number, 80 timer, 81 IPI, 82 external, 83 fault, 84 idle), and `at` the take site (path from `src/`) |
+| `KINIT: lock long wait class= us= cpu= by= turns= answered= holder=<cpu>:<by> at=<file>:<line>` | a wait over its class's budget: `turns` spin turns, `answered` those spent serving a shootdown. `us/turns` far above one turn: shootdowns (`answered > 0`) or firmware (`= 0`); near one turn: contention with `holder` |
+| `KINIT: lock stall class= at=0x<lock> waited_ms= holder=cpuN by=<id> act=[…]` | a wait named while it lasts: the lock, its holder and the first eight CPUs' activity tags. Tags: [../kernel/memory-locks.md](../kernel/memory-locks.md#proof-and-numbers). Read the holder's tag first, then the tag of the hart it waits on |
 | `KINIT: fault long step=<fill\|pressure\|exit> us= pid= va=` | which step of a page fault ran above 10 ms; `fill` on a multi-hart QEMU lane with `QEMU_MEM_PREALLOC=0` is the host's page fault ([measurement](../board/measurements/2026-11-11-n-harts/README.md)) |
 | `KINIT: boot stack (used= left= of=)`, then a panic `boot stack: <n> bytes left` | the boot hart entered its first idle turn with less than 32 KiB of its stack: a frame in `kmain` grew (a large value built on the stack — find it with `llvm-objdump -d` on an unstripped kernel, the functions whose prologue subtracts a `lui` constant). Without the check the symptom was a `KPGF` with `stval=0x10` right after `KINIT: cpuN sched loop`: the kernel's statics below the stack overwritten |
 | `virtio-blk: device failed (needs reset)` | the device reported failure; a slow device only delays requests |

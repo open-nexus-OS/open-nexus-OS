@@ -143,11 +143,16 @@ pub(crate) const TIMED: ServiceSpec = ServiceSpec {
     id: ServiceId::Timed,
     stage: Stage::Platform,
     exposes_server: true,
-    reply_inbox: false,
-    routes_to: &[],
+    reply_inbox: true,
+    // RFC-0131 (TASK-0299): `OP_SET_WALLTIME` is allowed only for a holder of `time.set`.
+    routes_to: &[Route {
+        to: ServiceId::Policyd,
+        kind: RouteKind::ReplyInbox,
+        slots: slots::timed::POLICYD,
+    }],
     announce: false,
     server_slots: slots::timed::SERVER,
-    reply_slots: SlotPair::UNDECLARED,
+    reply_slots: slots::timed::REPLY,
     extra_slots: &[
         // TASK-0370 P0: a sleeper is answered when its deadline fires (one kernel one-shot).
         NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::timed::TIMER.recv },

@@ -881,6 +881,55 @@ phase = "bringup"
 [marker."timed: ready"]
 phase = "bringup"
 
+# RFC-0131 / ADR-0110 (TASK-0299 P1): timed is the one clock and holds no hardware; the first
+# admitted set (any source) anchors it — on QEMU that is time-syncd's MMIO RTC reading.
+[marker."timed: walltime anchored"]
+phase = "bringup"
+proves = "timed admitted its first wall-time set through policyd's time.set check and its bounds (RFC-0131)"
+
+# time-syncd owns every time source. Ready after its one RTC read (offered or reported), before
+# the settings watch and the stack session — a machine without a network still gets RTC time.
+[marker."time-syncd: ready"]
+phase = "bringup"
+proves = "time-syncd read its RTC once and offered timed the reading before it waits for the network (RFC-0131)"
+
+[marker."timesync: rtc read (source=mmio)"]
+phase = "bringup"
+proves = "the MMIO RTC held a time past the floor and time-syncd offered it to timed as source=RTC (QEMU's RTC; the board has no MMIO RTC)"
+
+[marker."timesync: rtc read (source=i2c)"]
+phase = "bringup"
+proves = "the board power chip's RTC function, read through i2cd (latch rule, calendar-checked), held a time past the floor and was offered to timed as source=RTC (TASK-0299 P2)"
+
+[marker."timesync: rtc written (readback ok)"]
+phase = "bringup"
+proves = "after the first admitted network time, the RTC function was written at the next whole second (counter stopped, six bytes, started) and read back within 2 s of what was written"
+
+[marker."timesync: rtc write FAIL"]
+phase = "bringup"
+
+[marker."timesync: rtc unset"]
+phase = "bringup"
+proves = "the RTC read below the floor (a chip's reset value after power loss) and was reported, never offered as time"
+
+[marker."timesync: rtc unavailable"]
+phase = "bringup"
+proves = "no RTC window was granted or its read failed: no RTC source on this machine"
+
+# Network time (RFC-0131): the class of the answering candidate (`settings`, `lease`, `default`)
+# follows `server=`; no line names an address.
+[marker."timesync: anchored (sntp)"]
+phase = "bringup"
+proves = "the first SNTP sample of the boot was admitted by timed (followed by server=<settings|lease|default>)"
+
+[marker."timesync: check offset_us="]
+phase = "bringup"
+proves = "an admitted SNTP sample and the offset timed applied for it, in microseconds"
+
+[marker."timed: walltime refined (source=sntp)"]
+phase = "bringup"
+proves = "timed admitted the boot's first network set: it refines an RTC anchor (step or slew within RFC-0131's bounds), or is the anchor itself when no RTC reading counted"
+
 [marker."netstackd: ready"]
 phase = "bringup"
 
@@ -1608,6 +1657,16 @@ phase = "bringup"
 
 [marker."SELFTEST: walltime rtc FAIL"]
 phase = "bringup"
+
+[marker."SELFTEST: time set denied FAIL"]
+phase = "bringup"
+
+# TASK-0299 P2: no RTC reading anchored the clock — network time did, and the probe says so,
+# neither ok nor FAIL. Which case (a reset value after a power loss, or no RTC reachable) is
+# time-syncd's line: `timesync: rtc unset` or `timesync: rtc unavailable`.
+[marker."SELFTEST: walltime rtc unset"]
+phase = "bringup"
+proves = "the clock was anchored by network time and no RTC reading counted (a reset value is reported, never taken as time; an unreachable RTC is named by time-syncd)"
 
 [marker."SELFTEST: clock tz FAIL"]
 phase = "bringup"

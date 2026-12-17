@@ -19,6 +19,7 @@ mod commands;
 mod error;
 mod hops;
 mod lab_link;
+mod lab_sntp;
 mod output;
 mod runtime;
 

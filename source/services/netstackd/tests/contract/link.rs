@@ -436,6 +436,17 @@ fn no_cable_no_wakes() {
 }
 
 #[test]
+fn the_leases_time_server_reaches_if_info() {
+    // RFC-0131: the client asks for option 42, the lease's server names itself, the stack
+    // holds it with the address; a lease without it names none.
+    let lan = Lan::leased(DhcpScript { time_server: true, ..DhcpScript::home(false) });
+    let state = lan.stack.engine().addr().expect("leased");
+    assert_eq!(state.ntp, [SERVER, [0; 4]]);
+    let lan = Lan::leased(DhcpScript::home(false));
+    assert_eq!(lan.stack.engine().addr().map(|s| s.ntp), Some([[0; 4]; 2]));
+}
+
+#[test]
 fn lease_expires_while_link_down() {
     let script = DhcpScript { lease_s: Some(600), ..DhcpScript::home(false) };
     let mut lan = Lan::leased(script);

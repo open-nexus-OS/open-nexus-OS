@@ -6,5 +6,4 @@ bundlemgrd
 packagefsd
 vfsd
 execd
-timed
 metricsd

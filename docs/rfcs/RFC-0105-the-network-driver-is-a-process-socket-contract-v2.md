@@ -102,7 +102,7 @@ Status: 0 OK, 1 NOT_FOUND, 2 MALFORMED, 4 IO, 5 TIMED_OUT (the protocol gave up;
 | 7 `SHUTDOWN` | sock → status (FIN after what is committed) | |
 | 8 `CLOSE` | sock → status | |
 | 9 `PING` | v4 addr, seq, give_up_ms → status; result = event | |
-| 10 `IF_INFO` | — → link, mac, addr/prefix, gateway, dns[2] | |
+| 10 `IF_INFO` | — → link, mac, addr/prefix, gateway, dns[2], ntp[2] (the lease's option 42, `0.0.0.0` = none; reply 28 → 36 bytes, amendment 2026-12-16, RFC-0131) | |
 | 11 `RESOLVE` | tag, name → status; result = event `RESOLVED` (amendment 2026-12-14) | |
 | 12 `UDP_JOIN` | sock, v4 group → status (amendment 2026-12-10, RFC-0128) | |
 | 15 `KICK` | — (fire-and-forget, no capability, no reply) | |

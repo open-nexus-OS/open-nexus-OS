@@ -25,7 +25,7 @@ use crate::markers::{emit_byte, emit_bytes, emit_hex_u64, emit_line};
 use crate::os_lite::context::PhaseCtx;
 use crate::os_lite::ipc::routing::{route_slots_from_responder, route_with_retry};
 use crate::os_lite::{
-    clipboard, ime_ranking, imed, imed_osk, probes, services, settings_watch, timed,
+    clipboard, ime_ranking, imed, imed_osk, probes, services, settings_watch, timed, walltime,
 };
 
 pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
@@ -174,11 +174,24 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     } else {
         emit_line(crate::markers::M_SELFTEST_IME_RANKING_FAIL);
     }
-    // RFC-0076 wall clock: RTC-anchored UTC, plausible and monotonic-consistent.
-    if timed::walltime_probe().is_ok() {
-        emit_line(crate::markers::M_SELFTEST_WALLTIME_RTC_OK);
+    // RFC-0131: on QEMU, time-syncd asks the lane's server (`nx lab sntp`) first — set before
+    // the lease, so the server leads the candidates when the network comes up. Never on the
+    // board: its time comes from the lease's server or the default.
+    if !ctx.board && walltime::point_at_lab_server().is_err() {
+        emit_line(crate::markers::M_SELFTEST_WALLTIME_NET_FAIL);
+    }
+    // RFC-0076 wall clock: RTC-anchored UTC, plausible and monotonic-consistent (awaited:
+    // time-syncd reads the RTC after this harness started).
+    match walltime::walltime_probe() {
+        Ok(walltime::RtcVerdict::Anchored) => emit_line(crate::markers::M_SELFTEST_WALLTIME_RTC_OK),
+        Ok(walltime::RtcVerdict::Unset) => emit_line(crate::markers::M_SELFTEST_WALLTIME_RTC_UNSET),
+        Err(()) => emit_line(crate::markers::M_SELFTEST_WALLTIME_RTC_FAIL),
+    }
+    // RFC-0131: only a holder of `time.set` may set the clock; the harness holds none.
+    if walltime::set_denied_probe().is_ok() {
+        emit_line(crate::markers::M_SELFTEST_TIME_SET_DENIED_OK);
     } else {
-        emit_line(crate::markers::M_SELFTEST_WALLTIME_RTC_FAIL);
+        emit_line(crate::markers::M_SELFTEST_TIME_SET_DENIED_FAIL);
     }
     // RFC-0076: tz-lite civil conversion (fixed epoch, two zones).
     if settings_watch::clock_tz_probe().is_ok() {

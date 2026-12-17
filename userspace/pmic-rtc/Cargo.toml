@@ -1,0 +1,15 @@
+[package]
+name = "pmic-rtc"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Open Nexus OS Contributors"]
+
+# The board power chip's RTC function (TASK-0299 P2, RFC-0131): its register map and the
+# codec between its six time registers and Unix seconds. Pure, no_std, no allocation. i2cd
+# takes the map for the function's windows, time-syncd the codec.
+[dependencies]
+tz-lite = { path = "../tz-lite" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

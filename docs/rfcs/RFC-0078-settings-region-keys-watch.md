@@ -95,6 +95,7 @@ changes live.
 | `input.keymap` | `de` | `us\|de\|jp\|kr\|zh` (= `keymaps::LayoutId` names) | inputd (`Keymap` swap, live) |
 | `time.zone` | `Europe/Berlin` | membership in the tz-lite zone table (RFC-0076 SSOT; const mirror + pin test until tz-lite lands) | app-host clock via windowd relay |
 | `time.format` | `24h` | `24h\|12h` | app-host clock |
+| `time.server` | `` (empty) | empty, or one address or name with an optional `:port` (RFC-0131's parser) | time-syncd (empty = the lease's server, else the built-in default) |
 | `ime.personalization` | `on` | `on\|off` | imed (TASK-0204) |
 
 `input.keymap` defaults to `de` — the shipped QEMU profile is a German

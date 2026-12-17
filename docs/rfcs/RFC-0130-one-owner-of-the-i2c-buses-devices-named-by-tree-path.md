@@ -35,7 +35,7 @@ chip on the board.
 - **Owns:** the process `i2cd` (one owner of every enabled I2C controller in the tree), its wire
   (`READ`/`WRITE` by tree path), its authority rule, its bounds, and the per-bus transfer machine.
 - **Does not own:** clocks, resets and pads (socd, RFC-0106, class `soc.glue.i2c`); what a device's
-  bytes mean (the consumer: the `nvmem` library for the EEPROM, timed for the RTC); PMIC functions
+  bytes mean (the consumer: the `nvmem` library for the EEPROM, time-syncd with the `p1-rtc` codec for the RTC — amendment 2026-12-16, RFC-0131); PMIC functions
   and regulators (their table comes with TASK-0299 P2 and later tasks); device interrupts.
 
 ## Contract (normative)
@@ -65,8 +65,32 @@ chip on the board.
   recovery clock pulses. A bus that stays stuck answers `IO` and is named once per occurrence.
 - **Consumers named here.** emacd reads the `mac-address` nvmem cell its node names
   (`nvmem-cells`, ONIE TLV layout in the tree). It parses the cell with `userspace/nvmem` (TLV
-  container: magic, version, length, CRC; base address + index < count). timed reads the PMIC's RTC
-  child (TASK-0299 P2).
+  container: magic, version, length, CRC; base address + index < count). time-syncd reads and
+  writes the PMIC's RTC function child (TASK-0299 P2, class `i2c.rtc`).
+- **Amendment 2026-12-16 (RFC-0131, TASK-0299 P2).** i2cd drives EVERY enabled controller (one
+  window, line and engine per bus; v1 drove the first only, so a second controller is not "one
+  more enabled node" without this change). A device may be a function child node: chip = the
+  function's parent, controller = the chip's parent, address = the chip's `reg`; an access is
+  admitted only inside one of the function's register windows from its compatible table (RTC:
+  `0x0d..=0x12`, `0x1d`), the class asked of policyd is the function's. A write is admitted only
+  for a class whose table allows it (the EEPROM's never).
+- **Function children and windows (as built, TASK-0299 P2 step 9).** A node whose parent is a
+  bound controller is a device, looked up in the device table only; otherwise it is a function
+  when its parent (the chip, `reg` = the 7-bit address) has a bound controller as its parent, and
+  it is looked up in the function table only. Node, chip and controller must each be enabled. The
+  chip's compatible is in neither table, so a path to the chip, a function without a table row, a
+  function compatible directly on a controller or a device compatible under a chip answer
+  `NOT_FOUND`. A table row carries the class (`i2c.<class>`, the function's, never the chip's), the
+  offset width and the register windows `(first, count)`; a `READ` or `WRITE` is admitted only if
+  `[offset, offset + count)` lies inside ONE window (u32 arithmetic: no straddling, no overflow),
+  else `MALFORMED`. EEPROM = `atmel,24c02`, one window `(0, 256)`; RTC = `pmic_rtc::COMPATIBLES`
+  with `pmic_rtc::WINDOWS` (`(0x0d, 6)`, `(0x1d, 1)`), class `i2c.rtc` — i2cd copies neither. Writes
+  are refused by `read-only` (on the node, or for a function also on its chip), checked before the
+  windows; there is no per-class write flag, so "the EEPROM's never" holds through the board
+  EEPROM's `read-only` property. Tests: `a_function_child_resolves_to_its_chip_and_controller`,
+  `test_reject_i2c_function_outside_window`, `test_reject_i2c_function_chip_disabled`,
+  `test_reject_i2c_chip_node_is_not_a_device`, `test_reject_i2c_rtc_without_capability`, the RTC
+  time burst's bus bytes as a golden, and a pin that every `pmic_rtc` register lies in the windows.
 
 ## Invariants
 

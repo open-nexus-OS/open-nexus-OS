@@ -1,62 +1,23 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Clock synchronization system for external time sources
+//! CONTEXT: the network-time core of time-syncd (RFC-0131): the SNTP client subset (the request,
+//! the reply's checks, the sample as a pair of UTC and a monotonic instant with its
+//! uncertainty), the schedule (whom to ask when, one deadline, backoff and kiss-of-death), and
+//! the `time.server` setting's parser. Pure, no_std, no allocation, no clock of its own: every
+//! instant is an input. time-syncd owns the sockets and the sources; timed owns the clock and
+//! its bounds (ADR-0110).
 //! OWNERS: @runtime
-//! STATUS: Functional
-//! API_STABILITY: Stable
-//! TEST_COVERAGE: 1 unit test
-//!
-//! PUBLIC API:
-//!   - help() -> &'static str: CLI usage string
-//!   - execute(args: &[&str]) -> String: CLI execution
-//!   - run(): Daemon entry point
-//!
-//! DEPENDENCIES:
-//!   - std::env::args: CLI argument processing
-//!
-//! ADR: docs/adr/0012-time-sync-architecture.md
+//! STATUS: Experimental (TASK-0299 P1)
+//! API_STABILITY: Internal
+//! TEST_COVERAGE: tests/sntp.rs (goldens, `test_reject_sntp_*`), tests/schedule.rs (generated
+//!   event sequences), tests/server.rs (`test_reject_time_server_malformed`)
+//! ADR: docs/adr/0110-timed-is-the-clock-time-syncd-is-every-source.md
 
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-#[cfg(all(nexus_env = "host", nexus_env = "os"))]
-compile_error!("nexus_env: both 'host' and 'os' set");
-
-#[cfg(not(any(nexus_env = "host", nexus_env = "os")))]
-compile_error!("nexus_env: missing. Set RUSTFLAGS='--cfg nexus_env=\"host\"' or '...\"os\"'");
-
-/// Returns the CLI usage string.
-pub fn help() -> &'static str {
-    "time-sync aligns clocks. Usage: time-sync [--help] offset"
-}
-
-/// Executes the CLI logic and returns a descriptive message.
-pub fn execute(args: &[&str]) -> String {
-    if args.contains(&"--help") {
-        return help().to_string();
-    }
-    if let Some(offset) = args.first() {
-        if let Ok(delta) = offset.parse::<i64>() {
-            return format!("time sync applying offset {delta} ppm");
-        }
-    }
-    "time-sync awaiting offset".to_string()
-}
-
-/// Entry point used by the daemon to process CLI invocations.
-pub fn run() {
-    let owned: Vec<String> = std::env::args().skip(1).collect();
-    let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
-    println!("{}", execute(&refs));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::execute;
-
-    #[test]
-    fn parses_offset() {
-        let msg = execute(&["-12"]);
-        assert!(msg.contains("-12"));
-    }
-}
+pub mod candidates;
+pub mod schedule;
+pub mod server;
+pub mod sntp;

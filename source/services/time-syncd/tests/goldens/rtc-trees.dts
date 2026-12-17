@@ -1,0 +1,59 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Synthetic trees for time-syncd's RTC choice (TASK-0299 P2): the power chip's RTC function
+// child under an I2C controller, and the cases that must name none (a disabled function, a
+// disabled chip, a disabled controller). Compiled with
+//   dtc -I dts -O dtb -o rtc-trees.dtb rtc-trees.dts
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "test,rtc-trees";
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		// A disabled controller: its chip's function is nobody's.
+		i2c@1000 {
+			compatible = "spacemit,k1-i2c";
+			reg = <0x0 0x1000 0x0 0x38>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+			pmic@41 {
+				compatible = "spacemit,p1";
+				reg = <0x41>;
+				rtc { compatible = "spacemit,p1-rtc"; };
+			};
+		};
+
+		i2c@2000 {
+			compatible = "spacemit,k1-i2c";
+			reg = <0x0 0x2000 0x0 0x38>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			// A disabled chip.
+			pmic@40 {
+				compatible = "spacemit,p1";
+				reg = <0x40>;
+				status = "disabled";
+				rtc { compatible = "spacemit,p1-rtc"; };
+			};
+			// A disabled function.
+			pmic@42 {
+				compatible = "spacemit,p1";
+				reg = <0x42>;
+				rtc { compatible = "spacemit,p1-rtc"; status = "disabled"; };
+			};
+			// The one that counts.
+			pmic@41 {
+				compatible = "spacemit,p1";
+				reg = <0x41>;
+				rtc { compatible = "spacemit,p1-rtc"; };
+			};
+		};
+	};
+};

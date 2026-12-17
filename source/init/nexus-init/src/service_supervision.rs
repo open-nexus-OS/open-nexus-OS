@@ -111,6 +111,8 @@ pub const SUPERVISION: &[(ServiceId, Criticality, RestartPolicy)] = &[
     // holds no DMA; it follows the input-class owners and comes back.
     (ServiceId::Emacd, Criticality::Standard, RestartPolicy::Never),
     (ServiceId::I2cd, Criticality::Standard, RestartPolicy::OnFailure),
+    // RFC-0131 (TASK-0299): the time sources; timed keeps its last anchor meanwhile.
+    (ServiceId::TimeSyncd, Criticality::Standard, RestartPolicy::OnFailure),
     // RFC-0092 / TASK-0052: the inbound gateway follows the stack it fronts.
     (ServiceId::Ingressd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Dsoftbusd, Criticality::Standard, RestartPolicy::OnFailure),

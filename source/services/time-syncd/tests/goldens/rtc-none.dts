@@ -1,0 +1,25 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// A synthetic tree whose I2C controller holds no RTC function (TASK-0299 P2): time-syncd names
+// no I2C RTC. Compiled with
+//   dtc -I dts -O dtb -o rtc-none.dtb rtc-none.dts
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "test,rtc-none";
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		i2c@2000 {
+			compatible = "spacemit,k1-i2c";
+			reg = <0x0 0x2000 0x0 0x38>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			eeprom@50 { compatible = "atmel,24c02"; reg = <0x50>; };
+		};
+	};
+};

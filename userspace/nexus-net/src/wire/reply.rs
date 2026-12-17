@@ -10,7 +10,7 @@
 //! | `TCP_CONNECT`, `UDP_BIND` | `sock:u32` | the socket object |
 //! | `TCP_LISTEN` | `listener:u32` | — |
 //! | `TCP_ACCEPT` | `sock:u32`, peer address (20 bytes) | the socket object |
-//! | `IF_INFO` | `link:u32` (bit0 up), `mac[6]`, `prefix:u8`, `flags:u8` (1 configured, 2 leased, 4 gateway), `addr[4]`, `gateway[4]`, `dns0[4]`, `dns1[4]` | — |
+//! | `IF_INFO` | `link:u32` (bit0 up), `mac[6]`, `prefix:u8`, `flags:u8` (1 configured, 2 leased, 4 gateway), `addr[4]`, `gateway[4]`, `dns0[4]`, `dns1[4]`, `ntp0[4]`, `ntp1[4]` (the lease's time servers, option 42; RFC-0131) | — |
 //! | `UDP_JOIN`, every other op, every failure | — | — |
 //!
 //! Decoders take exactly their length (a longer or shorter body is `None`).
@@ -26,7 +26,7 @@ pub const SOCK_REPLY_LEN: usize = 4;
 /// Bytes of `TCP_ACCEPT`'s reply body.
 pub const ACCEPT_REPLY_LEN: usize = 4 + ADDR_LEN;
 /// Bytes of `IF_INFO`'s reply body.
-pub const IF_INFO_REPLY_LEN: usize = 28;
+pub const IF_INFO_REPLY_LEN: usize = 36;
 /// `IF_INFO` flags.
 pub const IF_CONFIGURED: u8 = 1;
 pub const IF_LEASED: u8 = 2;
@@ -68,6 +68,8 @@ pub struct IfInfo {
     pub addr: [u8; 4],
     pub gateway: [u8; 4],
     pub dns: [[u8; 4]; 2],
+    /// The lease's time servers (option 42; zero = none).
+    pub ntp: [[u8; 4]; 2],
 }
 
 impl IfInfo {
@@ -91,7 +93,14 @@ impl IfInfo {
         out[16..20].copy_from_slice(&self.gateway);
         out[20..24].copy_from_slice(&self.dns[0]);
         out[24..28].copy_from_slice(&self.dns[1]);
+        out[28..32].copy_from_slice(&self.ntp[0]);
+        out[32..36].copy_from_slice(&self.ntp[1]);
         out
+    }
+
+    /// The first time server that is set.
+    pub fn time_server(&self) -> Option<[u8; 4]> {
+        self.ntp.iter().copied().find(|d| *d != [0; 4])
     }
 
     pub fn decode(body: &[u8]) -> Option<Self> {
@@ -105,6 +114,7 @@ impl IfInfo {
             addr: word(12),
             gateway: word(16),
             dns: [word(20), word(24)],
+            ntp: [word(28), word(32)],
         })
     }
 }
@@ -129,11 +139,15 @@ mod tests {
             addr: [10, 0, 2, 15],
             gateway: [10, 0, 2, 2],
             dns: [[0; 4], [10, 0, 2, 3]],
+            ntp: [[10, 0, 2, 2], [0; 4]],
         };
         let back = IfInfo::decode(&info.encode()).expect("decode");
         assert_eq!(back, info);
         assert_eq!(back.configured(), Some([10, 0, 2, 15]));
         assert_eq!(back.dns_server(), Some([10, 0, 2, 3]));
+        assert_eq!(back.time_server(), Some([10, 0, 2, 2]));
+        // The golden of the grown body: the time servers follow the name servers.
+        assert_eq!(&info.encode()[28..36], &[10, 0, 2, 2, 0, 0, 0, 0]);
     }
 
     #[test]

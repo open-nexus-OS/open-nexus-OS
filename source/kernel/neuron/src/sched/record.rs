@@ -289,7 +289,8 @@ impl Record {
         self.affinity.store(set.bits(), Ordering::Release);
     }
 
-    /// The thread's wait state and wake inputs, under its lock.
+    /// The thread's wait state and wake inputs, under its lock. The caller is the take site.
+    #[track_caller]
     pub fn thread(&self) -> RankedGuard<'_, Thread> {
         self.thread.lock()
     }
@@ -395,8 +396,7 @@ impl Record {
     /// has no floating-point context there; the frame rule still names a real breach).
     pub fn fp_if_held(&self) -> Option<&Held> {
         let hart = crate::smp::cpu_current_id().as_index() as u16;
-        let held = Owner::decode(self.owner.load(Ordering::Acquire))
-            .is_some_and(|owner| owner.may_touch(hart));
+        let held = self.owner().is_some_and(|owner| owner.may_touch(hart));
         // SAFETY: the holder rule, as for `frame` — checked just above.
         held.then(|| unsafe { &*self.fp.get() })
     }
@@ -413,6 +413,12 @@ impl Record {
     /// The scheduler hands the record on (under the queue lock of the hart concerned).
     pub fn set_owner(&self, owner: Owner) {
         self.owner.store(owner.encode(), Ordering::Release);
+    }
+
+    /// Who holds the record now (`None`: a word no `Owner` wrote). It names a hart for certain
+    /// only as read under that hart's queue lock (`run_queue::owner`).
+    pub fn owner(&self) -> Option<Owner> {
+        Owner::decode(self.owner.load(Ordering::Acquire))
     }
 
     /// Whether no queue and no hart holds the record (a blocked, a new, a parked thread's). Read

@@ -131,6 +131,8 @@ pub(crate) fn locks_proof() {
 // ——— a reply inbox belongs to one thread ———
 
 const PINGS: usize = 64;
+/// The threads the proof starts beside the first.
+const STARTED: usize = 2;
 const REPLY: SlotPair = nexus_service_topology::slots::selftest_client::REPLY;
 
 static NONCE: AtomicU64 = AtomicU64::new(0x7EA0_0000);
@@ -153,11 +155,27 @@ fn own_answers(sam_send: u32) -> bool {
     })
 }
 
+/// How many started threads hold a reply channel of their own right now, and its wake.
+type Minted = (Mutex<usize>, Condvar);
+
 /// A started thread's part: its answers are its own, its reply channel is its own, and the
-/// process's declared inbox is refused it. Returns that channel.
-fn caller(sam_send: u32) -> Option<SlotPair> {
+/// process's declared inbox is refused it. Returns that channel — and only once the other
+/// started thread holds one too: a thread's end closes its channel and frees its slots, so two
+/// threads that ran one after the other would be handed the same numbers and "different from
+/// each other" would be decided by the schedule (smp1--2026-12-17T13-13-59: the first ended
+/// before the second's first exchange, both read the same pair).
+fn caller(sam_send: u32, minted: &Minted) -> Option<SlotPair> {
     let answered = own_answers(sam_send);
-    let (send, recv) = nexus_abi::thread::current().reply()?;
+    let own = nexus_abi::thread::current().reply();
+    // Counted whether or not it has one: the other thread is never left waiting.
+    let mut held = minted.0.lock();
+    *held += 1;
+    minted.1.notify_all();
+    while *held < STARTED {
+        held = minted.1.wait(held);
+    }
+    drop(held);
+    let (send, recv) = own?;
     let own = SlotPair::new(send, recv);
     let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
     let shared_refused =
@@ -170,8 +188,17 @@ pub(crate) fn reply_inbox_proof() {
         emit_line(markers::M_SELFTEST_THREAD_REPLY_INBOX_FAIL_ROUTE);
         return;
     };
-    let threads =
-        [thread::spawn(move || caller(sam_send)), thread::spawn(move || caller(sam_send))];
+    let minted: Arc<Minted> = Arc::new((Mutex::new(0), Condvar::new()));
+    let threads: [_; STARTED] = core::array::from_fn(|_| {
+        let minted = minted.clone();
+        thread::spawn(move || caller(sam_send, &minted))
+    });
+    // A thread that did not start is counted here: the other never waits for it.
+    let unstarted = threads.iter().filter(|started| started.is_err()).count();
+    if unstarted > 0 {
+        *minted.0.lock() += unstarted;
+        minted.1.notify_all();
+    }
     // The first thread calls on the declared inbox while the two call on theirs.
     let mine = own_answers(sam_send) && exchange::reply_of(REPLY) == Ok(REPLY);
     let [first, second] = threads.map(|started| started.and_then(thread::JoinHandle::join));

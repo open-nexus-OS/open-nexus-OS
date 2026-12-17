@@ -25,7 +25,7 @@ fn mint_pair() -> Option<(u32, u32)> {
     }
 }
 
-fn set_key(client: &nexus_ipc::KernelClient, key: &str, value: &str) -> Result<(), ()> {
+pub(crate) fn set_key(client: &nexus_ipc::KernelClient, key: &str, value: &str) -> Result<(), ()> {
     let mut req = [0u8; 300];
     let n = wire::encode_set_req(key, value, &mut req).ok_or(())?;
     client.send(&req[..n], IpcWait::Blocking).map_err(|_| ())?;

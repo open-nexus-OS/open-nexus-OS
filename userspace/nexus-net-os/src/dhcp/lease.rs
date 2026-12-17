@@ -30,6 +30,8 @@ const COOKIE: [u8; 4] = [99, 130, 83, 99];
 const YOUR_IP_AT: usize = 16;
 
 const OPT_PAD: u8 = 0;
+/// Option 42: the network's time servers (RFC 2132 §8.3), four bytes each.
+pub const OPT_NTP: u8 = 42;
 const OPT_LEASE: u8 = 51;
 const OPT_TYPE: u8 = 53;
 const OPT_SERVER: u8 = 54;
@@ -52,6 +54,9 @@ pub struct Acked {
     pub t2_s: Option<u32>,
     /// Option 54.
     pub server: Option<[u8; 4]>,
+    /// Option 42: up to two time servers (zero = none). A malformed list (a length that is
+    /// no multiple of four, or zero) is ignored, never a reason to drop the lease's times.
+    pub ntp: [[u8; 4]; 2],
 }
 
 /// Why a packet's options were refused.
@@ -71,6 +76,20 @@ pub enum OptionError {
 
 fn word(kind: u8, data: &[u8]) -> Result<[u8; 4], OptionError> {
     <[u8; 4]>::try_from(data).map_err(|_| OptionError::Length(kind))
+}
+
+/// The first two addresses of an option-42 list (bounded by the option's own length); a list
+/// of no address or a broken length names none.
+fn time_servers(data: &[u8]) -> [[u8; 4]; 2] {
+    let mut out = [[0u8; 4]; 2];
+    if data.is_empty() || data.len() % 4 != 0 {
+        return out;
+    }
+    let (addresses, _) = data.as_chunks::<4>();
+    for (slot, address) in out.iter_mut().zip(addresses) {
+        *slot = *address;
+    }
+    out
 }
 
 /// Reads the lease facts of `packet` (a DHCP message from its `op` byte on). The first
@@ -106,6 +125,7 @@ pub fn parse(packet: &[u8]) -> Result<Acked, OptionError> {
                     OPT_T1 => seconds(&mut out.t1_s)?,
                     OPT_T2 => seconds(&mut out.t2_s)?,
                     OPT_SERVER if out.server.is_none() => out.server = Some(word(kind, data)?),
+                    OPT_NTP if out.ntp == [[0; 4]; 2] => out.ntp = time_servers(data),
                     OPT_TYPE if out.message_type == 0 => match data {
                         [t] => out.message_type = *t,
                         _ => return Err(OptionError::Length(kind)),

@@ -128,7 +128,8 @@ fn the_driver_attaches_in_three_frames_and_the_declared_address_comes_up() {
     // `IF_INFO` reads the same levels.
     let info = late.call(&mut stack, 0, wire::OP_IF_INFO, &[]);
     assert_eq!(info.status, status::OK);
-    assert_eq!(info.body.len(), 28);
+    assert_eq!(info.body.len(), wire::IF_INFO_REPLY_LEN);
+    assert_eq!(info.body[28..36], [0; 8], "a declared address names no time server");
     assert_eq!(info.body[0..4], 1u32.to_le_bytes(), "link up");
     assert_eq!(info.body[4..10], NODE_A);
     assert_eq!(

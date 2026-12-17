@@ -60,6 +60,13 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             } else {
                 emit_line(crate::markers::M_SELFTEST_NET_UDP_DNS_FAIL);
             }
+            // RFC-0131: the clock comes to run on network time (the lane's server, named by
+            // `time.server` in bringup).
+            if crate::os_lite::walltime::walltime_net_probe().is_ok() {
+                emit_line(crate::markers::M_SELFTEST_WALLTIME_NET_OK);
+            } else {
+                emit_line(crate::markers::M_SELFTEST_WALLTIME_NET_FAIL);
+            }
         }
         Some(_) => {}
         None if !ctx.os2vm => {
@@ -76,6 +83,7 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
                 crate::markers::M_SELFTEST_NET_BULK_TCP_FAIL,
                 crate::markers::M_SELFTEST_ICMP_PING_FAIL,
                 crate::markers::M_SELFTEST_NET_UDP_DNS_FAIL,
+                crate::markers::M_SELFTEST_WALLTIME_NET_FAIL,
             ] {
                 emit_line(m);
             }
@@ -103,6 +111,13 @@ fn board(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
         crate::markers::M_SELFTEST_NET_RESOLVE_OK
     } else {
         crate::markers::M_SELFTEST_NET_RESOLVE_FAIL
+    });
+    // RFC-0131 (TASK-0299 P2): the clock comes to run on network time from the lease's server
+    // or the default (no lab server on the board).
+    emit_line(if crate::os_lite::walltime::walltime_net_probe().is_ok() {
+        crate::markers::M_SELFTEST_WALLTIME_NET_OK
+    } else {
+        crate::markers::M_SELFTEST_WALLTIME_NET_FAIL
     });
     if let Some(n) = session {
         n.finish();

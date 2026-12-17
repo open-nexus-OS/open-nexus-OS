@@ -282,7 +282,7 @@ ladder_headless=(
   # its address from the identity EEPROM, the MAC programmed after its own reset, the stack
   # attached, the link up, a lease from the desk's router. (The idle gate is judged on the
   # `emacd: stats (` line, the TCP rates by the operator's host-side measurement.)
-  "i2cd: ready (bus=0x"
+  "i2cd: ready (buses="
   "emacd: device bound (irq="
   "emacd: mac from eeprom"
   "emacd: ready"
@@ -296,6 +296,21 @@ ladder_headless=(
   "rngd: ready"
   "SELFTEST: rng entropy ok"
   "SELFTEST: device key persist ok"
+  # TASK-0299 P2 (RFC-0131, ADR-0110): time-syncd reads the power chip's RTC through i2cd — after
+  # a reset it carries the time (`rtc read (source=i2c)`, `walltime rtc ok`), after a power loss
+  # it holds its reset value and is reported, never taken (`rtc unset`, `walltime rtc unset`);
+  # network time from the lease's server (or the default) anchors or refines timed, and the RTC
+  # is written once after it. `A||B` = either rung. The power chip's bus is the second one
+  # (`i2cd: ready (buses=2)`, judged with the offsets in 3c).
+  "time-syncd: ready"
+  "timesync: rtc read (source=i2c)||timesync: rtc unset"
+  "timed: walltime anchored"
+  "timesync: anchored (sntp)"
+  "timesync: check offset_us="
+  "timesync: rtc written (readback ok)"
+  "SELFTEST: walltime net ok"
+  "SELFTEST: walltime rtc ok||SELFTEST: walltime rtc unset"
+  "SELFTEST: time set denied ok"
 )
 # Block 1's desktop (TASK-0251 P2a step 2): windowd granted the controller's framebuffer, the
 # reveal switched the controller from the splash to it, windowd heard the reveal ack. Block 2's
@@ -397,8 +412,12 @@ grep -q "nxboot: platform=" "$LOG" || fail "no loader banner in the trace — th
 # ---- 2. the manifest's mirror check + surprise/forbidden lines --------------------------------
 cli="$(pm_cli)" || { err "building nexus-proof-manifest failed"; exit 2; }
 declared="$("$cli" list-markers --profile="$PROFILE" --manifest="$MANIFEST" --format=lines)"
+# A rung `A||B` is present when either alternative is; each alternative must be declared.
+rung_alternatives() { printf '%s\n' "${1//||/$'\n'}"; }
 for m in "${ladder[@]}"; do
-  grep -qF -- "$m" <<<"$declared" || fail "ladder literal not declared in the manifest for $PROFILE: '$m'"
+  while IFS= read -r alt; do
+    grep -qF -- "$alt" <<<"$declared" || fail "ladder literal not declared in the manifest for $PROFILE: '$alt'"
+  done < <(rung_alternatives "$m")
 done
 set +e
 verify_out="$("$cli" verify-uart --profile="$PROFILE" --manifest="$MANIFEST" --uart="$LOG" 2>&1)"
@@ -439,11 +458,26 @@ pos=0
 prev="(start)"
 for m in "${ladder[@]}"; do
   pos=$((pos + 1))
-  grep -aFq -- "$m" "$LOG" || fail "rung missing: '$m' (rung $pos of ${#ladder[@]}, last present: '$prev')"
+  grep -aFq -f <(rung_alternatives "$m") "$LOG" || fail "rung missing: '$m' (rung $pos of ${#ladder[@]}, last present: '$prev')"
   prev=$m
 done
 log "ladder complete: ${#ladder[@]} rungs present"
 [ "$chain_rc" -eq 0 ] || fail "net-lease chain not complete (exit $chain_rc; the hop report above names the first divergence)"
+
+# ---- 3c. time (TASK-0299 P2): the power chip's bus up, which boot this was, the offsets -------
+# The board's tree enables two controllers (the EEPROM's and the power chip's); a bus that
+# failed is named `i2cd: bus 0x… FAIL (step=…)` and is not counted. The offsets are a target
+# (|offset| < 100 ms, best effort): reported, never a FAIL.
+grep -aFq "i2cd: ready (buses=2)" "$LOG" \
+  || fail "i2cd drives fewer than the tree's two controllers: $(grep -aE '^i2cd: (ready|bus )' "$LOG" | tr '\n' ' ')"
+if grep -aFq "timesync: rtc unset" "$LOG"; then
+  log "time: boot A — the RTC held its reset value (power loss), network time anchored timed"
+else
+  log "time: boot B — the RTC carried the time across the reset"
+fi
+offsets="$(grep -aoE 'timesync: check offset_us=-?[0-9]+' "$LOG" | sed 's/.*=//' | tr '\n' ' ')"
+worst="$(for n in $offsets; do echo "${n#-}"; done | sort -n | tail -1)"
+log "time: offsets_us=[${offsets% }] worst=${worst:-none} (target < 100000, best effort)"
 
 # ---- 5. operator-acked markers (board-visible) ---------------------------------------------------
 for name in "${acks[@]}"; do

@@ -38,7 +38,12 @@ logd = ["ipc.core", "statefs.read", "statefs.write"]
 metricsd = ["ipc.core", "statefs.write"]
 # timed routes to metricsd to report timer metrics — surfaced by the new
 # !route-deny marker as a previously-silent denial (it lacked ipc.core).
-timed = ["ipc.core", "device.mmio.rtc"]
+timed = ["ipc.core", "policy.delegate"]
+# RFC-0131 (ADR-0110, TASK-0299): timed holds no hardware; it asks policyd (`policy.delegate`)
+# whether a setter holds `time.set`. time-syncd owns every source: the RTC window init grants
+# (`device.mmio.rtc`), a board's RTC function through i2cd (`i2c.rtc`), SNTP through the stack
+# (its `abi_profile` below) — and is the one holder of `time.set`.
+"time-syncd" = ["ipc.core", "device.mmio.rtc", "time.set", "i2c.rtc"]
 # imed routes to windowd to push composed text for the focused surface
 # (RFC-0075); without ipc.core the name-route is !route-deny'd. statefs
 # read/write (TASK-0204): imed persists its adaptive-ranking personalization
@@ -233,6 +238,24 @@ ports = ["37020"]
 action = "allow"
 cidr = "10.42.0.0/24"
 ports = ["34567"]
+
+# RFC-0131 (TASK-0299): time-syncd's client socket (an ephemeral port, which asks nothing)
+# sends SNTP to the servers of its list — the `time.server` setting, the lease's option 42,
+# the public default `pool.ntp.org` (operator 2026-12-16: any address, port 123 only) — and
+# resolves names through the stack, which asks the lease's name servers (port 53, wherever the
+# lease puts them). The dhcp lane's responder answers on the user-net gateway, port 12300.
+[abi_profile."time-syncd"]
+epoch = 1
+
+[[abi_profile."time-syncd".net.connect]]
+action = "allow"
+cidr = "0.0.0.0/0"
+ports = ["53", "123"]
+
+[[abi_profile."time-syncd".net.connect]]
+action = "allow"
+cidr = "10.0.2.2/32"
+ports = ["12300"]
 
 # RFC-0092 / ADR-0061: the inbound gateway, a NIC-facing front (the grammar's
 # `NIC_FACING_SUBJECTS`; `AnyBindNeedsGateway` refuses everyone else an

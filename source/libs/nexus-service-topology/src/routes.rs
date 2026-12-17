@@ -170,6 +170,13 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::I2cd, ServiceId::Socd),
     // TASK-0194 P1 (ADR-0108): rngd has socd bring the SoC TRNG's node up.
     (ServiceId::Rngd, ServiceId::Socd),
+    // RFC-0131 (TASK-0299): timed asks policyd whether a setter holds `time.set`; time-syncd
+    // speaks to the stack, timed, settingsd and (for a board's RTC function) i2cd.
+    (ServiceId::Timed, ServiceId::Policyd),
+    (ServiceId::TimeSyncd, ServiceId::Netstackd),
+    (ServiceId::TimeSyncd, ServiceId::Timed),
+    (ServiceId::TimeSyncd, ServiceId::Settingsd),
+    (ServiceId::TimeSyncd, ServiceId::I2cd),
 ];
 
 /// How a service receives the target's replies on a declared route (RFC-0069).

@@ -18,7 +18,7 @@ use crate::bootstrap::core_plane::{
 };
 use crate::bootstrap::device_tree::VirtioDevices;
 use crate::bootstrap::diag::iw;
-use crate::bootstrap::route_provision::grant_rtc_mmio_to_timed;
+use crate::bootstrap::route_provision::grant_rtc_mmio_to_time_syncd;
 use crate::os_payload::*;
 use crate::service_topology::ServiceId;
 
@@ -31,7 +31,8 @@ pub(crate) struct PlaneOwners {
     /// The I2C controller's owner (RFC-0130), when the image carries it.
     pub i2cd: Option<u32>,
     pub rngd: u32,
-    pub timed: u32,
+    /// Every time source (RFC-0131): the RTC window and the tree, when the image carries it.
+    pub time_syncd: Option<u32>,
     pub gpud: u32,
     pub hidrawd: u32,
     pub xhcid: u32,
@@ -49,7 +50,7 @@ impl PlaneOwners {
             emacd: find_pid(ctrls, "emacd"),
             i2cd: find_pid(ctrls, "i2cd"),
             rngd: pid("rngd")?,
-            timed: pid("timed")?,
+            time_syncd: find_pid(ctrls, "time-syncd"),
             gpud: pid("gpud")?,
             hidrawd: pid("hidrawd")?,
             xhcid: pid("xhcid")?,
@@ -80,27 +81,33 @@ pub(crate) fn grant_device_planes(
         None => debug_write_bytes(b"init: net plane none (no device in the tree)\n"),
     }
     // TASK-0138: the board's MAC to emacd (the same class: the tree binds one net driver per
-    // device), its I2C controller to i2cd (RFC-0130). A device whose driver the image lacks is
-    // nobody's.
-    for (window, owner, name, class) in [
-        (devices.emac, o.emacd, "emacd", "device.mmio.net"),
-        (devices.i2c, o.i2cd, "i2cd", "device.mmio.i2c"),
-    ] {
+    // device), every I2C controller to i2cd (RFC-0130; TASK-0299 P2: the n-th enabled one into
+    // its n-th declared window slot, each grant carrying its own line). A device whose driver
+    // the image lacks is nobody's, named once per driver.
+    let i2c_slots = crate::service_topology::slots::i2cd::MMIO;
+    let windows = [(devices.emac, o.emacd, "emacd", "device.mmio.net", DEVICE_MMIO_CAP_SLOT)]
+        .into_iter()
+        .chain(
+            devices
+                .i2c
+                .into_iter()
+                .zip(i2c_slots)
+                .map(|(window, slot)| (window, o.i2cd, "i2cd", "device.mmio.i2c", slot)),
+        );
+    let mut named_absent = "";
+    for (window, owner, name, class, slot) in windows {
         match (window, owner) {
-            (Some(window), Some(pid)) => grant_mmio_with_wait(
-                stats,
-                pol_route,
-                pid,
-                name,
-                class,
-                window,
-                DEVICE_MMIO_CAP_SLOT,
-            )?,
-            (Some(_), None) => crate::bootstrap::diag::emit_marker_atomic(
-                &[b"init: ", name.as_bytes(), b" not in the image (its device stays unused)"],
-                None,
-            ),
-            (None, _) => {}
+            (Some(window), Some(pid)) => {
+                grant_mmio_with_wait(stats, pol_route, pid, name, class, window, slot)?
+            }
+            (Some(_), None) if named_absent != name => {
+                named_absent = name;
+                crate::bootstrap::diag::emit_marker_atomic(
+                    &[b"init: ", name.as_bytes(), b" not in the image (its device stays unused)"],
+                    None,
+                );
+            }
+            _ => {}
         }
     }
     match devices.rng {
@@ -115,7 +122,10 @@ pub(crate) fn grant_device_planes(
         )?,
         None => debug_write_bytes(b"init: rng plane none (no device in the tree)\n"),
     }
-    grant_rtc_mmio_to_timed(o.timed, pol_route.0, pol_route.1)?;
+    match o.time_syncd {
+        Some(pid) => grant_rtc_mmio_to_time_syncd(pid, pol_route.0, pol_route.1)?,
+        None => debug_write_bytes(b"init: time-syncd not in the image (rtc unused)\n"),
+    }
     match devices.gpu {
         Some(gpu) => grant_mmio_with_wait(
             stats,
@@ -145,6 +155,8 @@ pub(crate) fn grant_device_planes(
         // TASK-0138: the MAC's node, its PHY and MAC cell; the I2C controller and its devices.
         board(o.emacd, ServiceId::Emacd, "init:emacd"),
         board(o.i2cd, ServiceId::I2cd, "init:i2cd"),
+        // RFC-0131: which RTC this machine has (an MMIO window or a power chip's function).
+        board(o.time_syncd, ServiceId::TimeSyncd, "init:time-syncd"),
     ]
     .into_iter()
     .flatten()

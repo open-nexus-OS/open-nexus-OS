@@ -220,3 +220,36 @@ so the old word turns the device suite red (`test_reject_a_mitigation_word_that_
 The earlier reason for mitigation off (a DHCP offer waited ~10 s) came from the cycles before the
 cache fix and does not stand. Unexplained: one earlier run (2026-12-15, before the cache fix)
 wrote 0 and showed no stuck bit.
+
+## Follow-up 2026-12-17: our own system on the PMIC RTC, three boots (TASK-0299 P2)
+
+**Question.** Does our system read and write the PMIC RTC as the stock one does — the time
+carried across a reset, the reset value after a power loss reported and never taken — and how far
+is the RTC-anchored clock from network time?
+
+**Instrument.** The board lane (`scripts/board-test.sh --profile=board-headless`), time-syncd's
+lines and `timesync: check offset_us=` (the offset timed applied for an admitted SNTP sample from
+the lease's server). Logs: `build/logs/board--2026-12-17T{11-12-47,14-07-54,14-26-12,15-07-48}`.
+
+**Results.**
+
+| Boot | RTC before | time-syncd | First offset | Later offsets |
+|---|---|---|---|---|
+| cycle 1 (11-12-47) | — | `rtc unavailable`: socd's bring-up of `i2c@d401d800` failed, `step=read-back reg=apbc+0x20 val=0x0` | — | 0 … 6.7 ms |
+| the RTC not yet written by us — set by the stock system, as far as the order of boots says (14-07-54) | a valid time | `rtc read (source=i2c)`, then `rtc written (readback ok)` | 352 ms | 0.3 … 3.8 ms |
+| after a reset, the RTC written by us (14-26-12) | our time | `rtc read (source=i2c)`, `rtc written (readback ok)` | −73.8 ms | −1.5, −0.3 ms |
+| after every supply was removed, USB included (15-07-48) | the reset value | `rtc unset`, network time anchors, `rtc written (readback ok)` | 0 (the anchor) | −1.9 … 0.9 ms |
+
+- The bus's clock and reset word (`apbc+0x20`) reads as zero whatever it holds, on our system as
+  in the stock kernel's own note: a bring-up that checks its write by reading fails there. socd
+  writes that word unread (RFC-0106, amendment 2026-12-17) — 2 writes, both gates on.
+- The boot at 14-07-54 was meant to follow a power loss and read a valid time; which cables were
+  out was not recorded. It read the reset value only after every cable was out, USB included.
+  Inferred, not measured: the RTC keeps its time while any supply is connected.
+- The RTC counts whole seconds; written at a second's boundary it came back 74 ms from network
+  time one reset later — inside the 100 ms target. Set by the stock system it was 352 ms off.
+
+**Verdict.** The RTC path is the stock system's and behaves as measured on 2026-12-14: carried
+across a reset, the reset value after a full power loss, written once network time is known. The
+board's proof needs both boots (`rtc read (source=i2c)` or `rtc unset`), which the ladder takes as
+alternatives.

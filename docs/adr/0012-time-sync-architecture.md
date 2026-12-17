@@ -1,7 +1,7 @@
 # ADR-0012: Time Sync Architecture
 
 ## Status
-Accepted
+Superseded by ADR-0110 (2026-12-16): timed is the clock, time-syncd is every source.
 
 ## Context
 The time synchronization system provides clock synchronization with external time sources for Open Nexus OS. It handles time offset correction, clock drift compensation, and synchronization with network time servers.

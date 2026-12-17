@@ -22,13 +22,6 @@ windowd: ux input FAIL
 # copy) and the DSL apps' first frame by stage.
 apphost: ux launch FAIL
 #
-# The board's RTC (`rtc@d4010000`, `spacemit,k1-rtc`) has no driver yet, so the wall-clock
-# proof has no source. Found by tasks/TASK-0327B P4 (H0), measured 2026-09-29
-# (board--2026-09-29T18-26-58 — whole once the console was line-atomic; torn and invisible to
-# the gate before). Tracked: the board's RTC as timed's second source, step N4 in
-# tasks/milestones/hardware-network.md.
-SELFTEST: walltime rtc FAIL
-#
 # The kernel lock's budget: red on every board boot that printed the verdict (26 archived
 # traces, max_wait 22.6–25.8 ms, max_hold 22–23 ms, 91–139 waits above 10 ms) and invisible to
 # this gate until 2026-10-10 — the kernel prints the marker behind its logger prefix, the gate

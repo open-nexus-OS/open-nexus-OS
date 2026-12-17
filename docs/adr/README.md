@@ -21,7 +21,7 @@ Note: **ADR-0019 was never filed; the number is retired to keep history stable.*
 - [ADR-0009: Bundle Manager Architecture](0009-bundle-manager-architecture.md) — Accepted (updated 2026-01-22 for manifest.nxb unification)
 - [ADR-0010: Search Architecture](0010-search-architecture.md) — Accepted
 - [ADR-0011: Settings Architecture](0011-settings-architecture.md) — Accepted
-- [ADR-0012: Time Sync Architecture](0012-time-sync-architecture.md) — Accepted
+- [ADR-0012: Time Sync Architecture](0012-time-sync-architecture.md) — Superseded by ADR-0110
 - [ADR-0013: Notification Architecture](0013-notification-architecture.md) — Accepted
 - [ADR-0014: Policy Architecture](0014-policy-architecture.md) — Accepted (original recipe-directory baseline superseded by Policy as Code v1 — RFC-0045 / TASK-0047)
 - [ADR-0015: Resource Manager Architecture](0015-resource-manager-architecture.md) — Accepted
@@ -112,3 +112,4 @@ Note: **ADR-0019 was never filed; the number is retired to keep history stable.*
 - [ADR-0102: A thread blocks in two steps and a waker never waits — IPC leaves the kernel lock on state at fixed addresses](0102-a-thread-blocks-in-two-steps-and-a-waker-never-waits-ipc-leaves-the-kernel-lock.md) — Proposed (2026-11-24, TASK-0330 P2)
 - [ADR-0103: A fault holds its own address space and nothing else — a shootdown reaches the harts that hold the space](0103-a-fault-holds-its-own-address-space-and-nothing-else-a-shootdown-reaches-the-harts-that-hold-the-space.md) — Proposed (2026-11-24, TASK-0330 P3)
 - [ADR-0104: A task is its record, the process lock is the lifecycle's gate — one syscall entry and no kernel lock](0104-a-task-is-its-record-the-process-lock-is-the-lifecycle-s-gate-one-syscall-entry-and-no-kernel-lock.md) — Proposed (2026-12-05, TASK-0330 P10): a task's state lives in its record and a trap reaches it through the record its hart runs; a pid names one task for the life of the kernel; a process is claimed for its exit once under its process lock and nothing is given to it after; an order is one atomic bit run at the task's next entry; every user `ecall` goes through one entry on its objects' ranked locks; `KERNEL_LOCK` and `KernelGuard` are deleted
+- [ADR-0110: timed is the clock, time-syncd is every source; time enters through `time.set`](0110-timed-is-the-clock-time-syncd-is-every-source.md) — Proposed (TASK-0299)

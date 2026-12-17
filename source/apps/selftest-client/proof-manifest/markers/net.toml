@@ -71,6 +71,15 @@ proves = "a UDP socket of the selftest sent a DNS query record to the name serve
 [marker."SELFTEST: net udp dns FAIL"]
 phase = "net"
 
+# RFC-0131 (TASK-0299 P1): `time.server` names the lane's server (`nx lab sntp`, 10.0.2.2:12300);
+# time-syncd's SNTP exchange through the stack moves timed onto network time.
+[marker."SELFTEST: walltime net ok"]
+phase = "net"
+proves = "timed came to run on network time: time-syncd queried an SNTP server through netstackd and timed admitted the sample (awaited with OP_AWAIT_WALLTIME want=network)"
+
+[marker."SELFTEST: walltime net FAIL"]
+phase = "net"
+
 [marker."dsoftbusd: entry"]
 phase = "net"
 

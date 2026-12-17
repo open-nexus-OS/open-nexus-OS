@@ -75,7 +75,7 @@ pub struct Civil {
 
 /// Days-from-epoch → (year, month, day). Howard Hinnant's algorithm
 /// (proleptic Gregorian; exact for the supported range).
-const fn civil_from_days(z: i64) -> (i32, u8, u8) {
+pub const fn civil_from_days(z: i64) -> (i32, u8, u8) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097; // [0, 146096]
@@ -89,7 +89,7 @@ const fn civil_from_days(z: i64) -> (i32, u8, u8) {
 }
 
 /// Days-from-epoch for a civil date (inverse of `civil_from_days`).
-const fn days_from_civil(y: i32, m: u8, d: u8) -> i64 {
+pub const fn days_from_civil(y: i32, m: u8, d: u8) -> i64 {
     let y = (y as i64) - if m <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;

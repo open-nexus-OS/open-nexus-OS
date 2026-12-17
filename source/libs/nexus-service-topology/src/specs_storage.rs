@@ -241,11 +241,12 @@ pub(crate) const UPDATED: ServiceSpec = ServiceSpec {
     extra_slots: &[],
 };
 
-/// The declaration of `i2cd` (RFC-0130, TASK-0138 P2): the I2C controller's one owner, an I2c
-/// plane driver (resumed only when the tree names an enabled controller). Its window is the
-/// fleet-wide `DEVICE_MMIO_SLOT` (`device.mmio.i2c`); its loop waits on its server endpoint, the
-/// controller's line and a one-shot. Outbound on one inbox: policyd (the requester's
-/// `i2c.<class>`) and socd (the controller node, RFC-0106).
+/// The declaration of `i2cd` (RFC-0130, TASK-0138 P2, TASK-0299 P2): the I2C controllers' one
+/// owner, an I2c plane driver (resumed only when the tree names an enabled controller). Its
+/// windows are `slots::i2cd::MMIO` (one `device.mmio.i2c` grant per controller, the first the
+/// fleet-wide `DEVICE_MMIO_SLOT`); its loop waits on its server endpoint, one notify endpoint for
+/// every controller's line and a one-shot. Outbound on one inbox: policyd (the requester's
+/// `i2c.<class>`) and socd (each controller node, RFC-0106).
 pub(crate) const I2CD: ServiceSpec = ServiceSpec {
     id: ServiceId::I2cd,
     stage: Stage::Platform,
@@ -263,5 +264,58 @@ pub(crate) const I2CD: ServiceSpec = ServiceSpec {
         NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::i2cd::TIMER.recv },
         NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::i2cd::TIMER.send },
         NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::i2cd::DEVICE_TREE },
+    ],
+};
+
+/// The declaration of `time-syncd` (RFC-0131, ADR-0110, TASK-0299): every time source. It
+/// reads the RTC the tree names (an MMIO window granted by init, or a function through i2cd)
+/// and asks SNTP servers over one netstackd session; time enters timed only through it. Not a
+/// plane driver: it runs where the machine has no network too (the RTC alone).
+pub(crate) const TIME_SYNCD: ServiceSpec = ServiceSpec {
+    id: ServiceId::TimeSyncd,
+    stage: Stage::Platform,
+    exposes_server: true,
+    reply_inbox: true,
+    routes_to: &[
+        Route {
+            to: ServiceId::Netstackd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::time_syncd::NETSTACKD,
+        },
+        Route {
+            to: ServiceId::Timed,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::time_syncd::TIMED,
+        },
+        Route {
+            to: ServiceId::Settingsd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::time_syncd::SETTINGSD,
+        },
+        Route { to: ServiceId::I2cd, kind: RouteKind::ReplyInbox, slots: slots::time_syncd::I2CD },
+    ],
+    announce: false,
+    server_slots: slots::time_syncd::SERVER,
+    reply_slots: slots::time_syncd::REPLY,
+    extra_slots: &[
+        NamedSlotBinding {
+            name: NamedSlot::NetEventsRecv,
+            slot: slots::time_syncd::NET_EVENTS.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetEventsSend,
+            slot: slots::time_syncd::NET_EVENTS.send,
+        },
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::time_syncd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::time_syncd::TIMER.send },
+        NamedSlotBinding {
+            name: NamedSlot::SettingsWatchRecv,
+            slot: slots::time_syncd::WATCH_RECV,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::SettingsWatchSend,
+            slot: slots::time_syncd::WATCH_SEND,
+        },
+        NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::time_syncd::DEVICE_TREE },
     ],
 };

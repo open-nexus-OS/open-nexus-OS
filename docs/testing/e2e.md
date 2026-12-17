@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tests/e2e, tests/e2e_policy, tests/logd_e2e, tests/remote_e2e, tests/vfs_e2e]
 contracts: [RFC-0014, RFC-0010, RFC-0011, RFC-0031]
-verified: 2026-12-10
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -56,6 +56,7 @@ only a migration note and is never an authority.
 | DSoftBus discovery + Noise session | `userspace/dsoftbus/tests/` | `remote_e2e` | `just ci-os-quic` | `just ci-os-os2vm` |
 | Remote proxy / remote packagefs | `dsoftbusd` tests | `remote_e2e` | — | `just ci-os-os2vm` |
 | Real network (virtio-net, smoltcp) | `nexus-net-os` | — | `just ci-os-dhcp` | `just ci-os-os2vm` |
+| Wall time (RFC-0131): SNTP subset, query schedule (the 15 s gap across lists), candidate order, `time.server`, the lease's time servers (option 42 → `IF_INFO`) | `userspace/time_sync/tests/` (SNTP subset, schedule, server, candidates), `source/services/time-syncd/tests/sync.rs` (the machine: strays and forged kisses ignored), `source/services/time-syncd/tests/rtc.rs` (which RTC the tree names, the write's next second, the readback), `userspace/pmic-rtc/tests/codec.rs` (the power chip's RTC registers: the reset value, out-of-range dates, the latch rule; `test_reject_rtc_reset_value` against the floor in `timed/tests/wall.rs`), `source/drivers/i2c/i2cd/tests/host/buses.rs` (several controllers, one notify endpoint), `source/services/timed/tests/wall.rs` (bounds, step, slew, `time.set`), `settingsd`, `nexus-net-os` (`through/link.rs`), `netstackd` (`contract/link.rs`) | — | every lane: `time-syncd: ready`, `timesync: rtc read (source=mmio)`, `timed: walltime anchored`, `SELFTEST: walltime rtc ok`, `SELFTEST: time set denied ok`; `just ci-os-dhcp`: `SELFTEST: walltime net ok` from the lane's `nx lab sntp` (`lab-sntp.json` answered ≥ 1); board (`scripts/board-test.sh`): `i2cd: ready (buses=2)`, `timesync: rtc read (source=i2c)` or `timesync: rtc unset` (after a power loss), `timesync: anchored (sntp)`, `timesync: rtc written (readback ok)`, `SELFTEST: walltime net ok`, `SELFTEST: walltime rtc ok` or `unset`; the offsets reported against < 100 ms, best effort | — |
 
 ## When to use which
 

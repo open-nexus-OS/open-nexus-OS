@@ -43,14 +43,18 @@ pub enum Step {
         status: usize,
         on: u32,
     },
+    /// `write_only`: the register reads as zero whatever it holds (`table::write_only`) — the
+    /// executor writes the step from the word this run has written and reads nothing back.
     ReleaseReset {
         addr: usize,
         mask: u32,
         assert_sets: bool,
+        write_only: bool,
     },
     GateOn {
         addr: usize,
         mask: u32,
+        write_only: bool,
     },
     /// Select the parent and divider that make the rate the binding demands
     /// (`assigned-clock-rates`) and trigger the frequency change.
@@ -223,7 +227,11 @@ fn push_gates(node: Node<'_>, providers: &Providers, p: &mut Plan) -> Result<(),
         let id = spec.arg(0).unwrap_or(u32::MAX);
         let entry = table::clock(kind, id).ok_or(PlanError::IdUnknown(kind, id))?;
         if entry.gate != 0 {
-            p.push(Step::GateOn { addr: base + entry.reg as usize, mask: entry.gate })?;
+            p.push(Step::GateOn {
+                addr: base + entry.reg as usize,
+                mask: entry.gate,
+                write_only: table::write_only(kind, entry.reg),
+            })?;
         }
     }
     Ok(())
@@ -281,6 +289,7 @@ pub fn plan(node: Node<'_>, providers: &Providers) -> Result<Plan, PlanError> {
             addr: base + entry.reg as usize,
             mask: entry.mask,
             assert_sets: entry.assert_sets,
+            write_only: table::write_only(kind, entry.reg),
         })?;
     }
     if !clock_before_reset {

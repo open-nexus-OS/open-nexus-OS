@@ -104,15 +104,18 @@ pub enum ServiceId {
     /// The I2C controller owner (RFC-0130 / TASK-0138 P2): devices named by tree path, each
     /// request admitted by the device's class.
     I2cd = 38,
+    /// Every time source (RFC-0131 / ADR-0110 / TASK-0299): the RTC the tree names and SNTP over
+    /// the stack; time enters timed only through it (`time.set`).
+    TimeSyncd = 39,
 }
 
 impl ServiceId {
     /// Number of entries needed to index a per-service array by `id as usize`
-    /// (discriminants are `1..=38`, so the array spans `0..=38`; index 0 is unused).
-    pub const COUNT: usize = 39;
+    /// (discriminants are `1..=39`, so the array spans `0..=39`; index 0 is unused).
+    pub const COUNT: usize = 40;
 
     /// Every service identifier, for iterating a per-service routing array.
-    pub const ALL: [ServiceId; 38] = [
+    pub const ALL: [ServiceId; 39] = [
         Self::Vfsd,
         Self::Packagefsd,
         Self::Policyd,
@@ -151,6 +154,7 @@ impl ServiceId {
         Self::Virtionetd,
         Self::Emacd,
         Self::I2cd,
+        Self::TimeSyncd,
     ];
 
     /// Look up a service by its canonical name. Returns None for unknown names.
@@ -194,6 +198,7 @@ impl ServiceId {
             b"virtionetd" => Self::Virtionetd,
             b"emacd" => Self::Emacd,
             b"i2cd" => Self::I2cd,
+            b"time-syncd" => Self::TimeSyncd,
             _ => return None,
         })
     }
@@ -239,6 +244,7 @@ impl ServiceId {
             Self::Virtionetd => "virtionetd",
             Self::Emacd => "emacd",
             Self::I2cd => "i2cd",
+            Self::TimeSyncd => "time-syncd",
         }
     }
 }

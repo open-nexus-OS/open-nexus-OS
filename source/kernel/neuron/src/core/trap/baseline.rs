@@ -72,17 +72,38 @@ pub fn log_smp_baseline() {
     if over {
         log_error!(target: "smp", "KINIT: lock budgets FAIL (w={})", w);
     }
-    // TASK-0330 P10: the holds above their class's budget since the last window, by whom and what
-    // for (`lock_budget`; the first twelve).
+    // TASK-0330 P10/P11: the holds and the waits above their class's budget since the last
+    // window, by whom, what for and where the lock was taken (`lock_budget`; the first twelve
+    // holds, then the first four waits: a burst of holds never hides a wait). A wait names
+    // its spin too: `us` far above a plain turn times `turns` was not spent spinning — with
+    // `answered` above 0 it served shootdowns, else it was taken from the hart.
     for breach in lock_budget::drain() {
-        log_info!(
-            target: "smp",
-            "KINIT: lock long hold class={} us={} cpu={} by={}",
-            breach.class.name(),
-            breach.ticks / tpu.max(1),
-            breach.cpu,
-            breach.by
-        );
+        let (class, us) = (breach.class.name(), breach.ticks / tpu.max(1));
+        let at = lock_budget::At(breach.site);
+        match breach.kind {
+            lock_budget::Kind::Hold => log_info!(
+                target: "smp",
+                "KINIT: lock long hold class={} us={} cpu={} by={} at={}",
+                class,
+                us,
+                breach.cpu,
+                breach.by,
+                at
+            ),
+            lock_budget::Kind::Wait { turns, answered, holder_cpu, holder_by } => log_info!(
+                target: "smp",
+                "KINIT: lock long wait class={} us={} cpu={} by={} turns={} answered={} holder={}:{} at={}",
+                class,
+                us,
+                breach.cpu,
+                breach.by,
+                turns,
+                answered,
+                holder_cpu,
+                holder_by,
+                at
+            ),
+        }
     }
     // TASK-0330 P3: single frames the harts took from their magazines against the refills that
     // asked the pool, and what a dry pool took back.

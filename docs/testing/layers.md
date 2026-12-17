@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [userspace, source/services, source/kernel/neuron/src/lib.rs, tests, scripts/qemu-test.sh, tools/os2vm.sh]
 contracts: [RFC-0014, ADR-0025]
-verified: 2026-12-16
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -123,6 +123,6 @@ Two QEMU nodes running the one OS image, joined by the host relay `nx lab link`:
 The same marker vocabulary on the reference board: the image is flashed, the boot trace pulled
 from eMMC (`just board-log`) and judged by `verify-uart`, the FAIL gate
 (`config/fail-marker-allow.txt` + `config/fail-marker-allow-board.txt`) and the runner's required
-ladder. `board-visible` adds operator-acknowledged `board-visual:` rungs (`just board-ack`).
+ladder (a rung `A||B` is present when either alternative is — the RTC after a reset or after a power loss; a time block reports the boot kind and the SNTP offsets, never a FAIL on them). `board-visible` adds operator-acknowledged `board-visual:` rungs (`just board-ack`).
 Without a board, an archived capture is judged with
 `scripts/board-test.sh --profile=board-headless --log=<uart.log>`. See `docs/board/bpi-f3.md`.

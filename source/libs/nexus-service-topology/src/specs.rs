@@ -53,6 +53,7 @@ pub const SERVICE_SPECS: &[ServiceSpec] = &[
     crate::specs_security::VIRTIONETD,
     crate::specs_security::EMACD,
     crate::specs_storage::I2CD,
+    crate::specs_storage::TIME_SYNCD,
     crate::specs_security::DSOFTBUSD,
     crate::specs_storage::UPDATED,
     crate::specs_app::EXECD,

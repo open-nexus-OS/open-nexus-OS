@@ -38,6 +38,8 @@ pub(crate) struct LabArgs {
 pub(crate) enum LabAction {
     /// Relay Ethernet frames between two QEMU `-netdev dgram` endpoints.
     Link(LinkArgs),
+    /// Answer SNTP queries with the host's clock (the QEMU lane's time server).
+    Sntp(crate::lab_sntp::SntpArgs),
 }
 
 #[derive(Args, Debug)]
@@ -129,7 +131,10 @@ fn summary_json(ab: &Dir, ba: &Dir, every: u64) -> String {
 }
 
 pub(crate) fn handle_lab(args: LabArgs) -> ExecResult {
-    let LabAction::Link(link) = args.action;
+    let link = match args.action {
+        LabAction::Link(link) => link,
+        LabAction::Sntp(sntp) => return crate::lab_sntp::handle_sntp(sntp),
+    };
     let bind = |addr: SocketAddr| {
         UdpSocket::bind(addr)
             .map_err(|e| NxError::new(ExitClass::Usage, format!("cannot bind {addr}: {e}")))

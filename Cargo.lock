@@ -1640,6 +1640,7 @@ dependencies = [
  "nexus-service-entry",
  "nexus-service-topology",
  "nexus-wire",
+ "pmic-rtc",
 ]
 
 [[package]]
@@ -3702,6 +3703,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pmic-rtc"
+version = "0.1.0"
+dependencies = [
+ "tz-lite",
+]
+
+[[package]]
 name = "png"
 version = "0.17.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4556,6 +4564,7 @@ dependencies = [
  "sha2",
  "statefs",
  "systemui",
+ "timed",
  "touch",
  "touchd",
  "tz-lite",
@@ -4660,6 +4669,7 @@ dependencies = [
  "nexus-wire",
  "settings",
  "statefs",
+ "time-sync",
  "tz-lite",
 ]
 
@@ -5028,7 +5038,17 @@ version = "0.1.0"
 name = "time-syncd"
 version = "0.1.0"
 dependencies = [
+ "nexus-abi",
+ "nexus-fdt",
+ "nexus-ipc",
+ "nexus-net",
+ "nexus-service-entry",
+ "nexus-service-topology",
+ "nexus-wire",
+ "pmic-rtc",
+ "rtc-goldfish",
  "time-sync",
+ "timed",
 ]
 
 [[package]]
@@ -5040,7 +5060,7 @@ dependencies = [
  "nexus-metrics",
  "nexus-service-entry",
  "nexus-service-topology",
- "rtc-goldfish",
+ "pmic-rtc",
 ]
 
 [[package]]

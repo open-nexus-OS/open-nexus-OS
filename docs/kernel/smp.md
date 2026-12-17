@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/core/smp, source/kernel/neuron/src/sync, source/kernel/neuron/src/core/cpu_main.rs, source/kernel/neuron/src/core/trap/baseline.rs]
 contracts: [RFC-0021, RFC-0118, RFC-0102, ADR-0052]
-verified: 2026-12-10
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -57,7 +57,7 @@ stay 0.
 
 | primitive | use |
 |---|---|
-| `RankedLock` (`source/kernel/neuron/src/sync/ranked.rs`) | the kernel's one lock type: a class (`sync/lock_rank.rs`), SIE cleared before the take and restored on drop, the rank rule asked on every take, hold and wait measured; a waiter reads before it takes (RFC-0102) |
+| `RankedLock` (`source/kernel/neuron/src/sync/ranked.rs`) | the kernel's one lock type: a class (`sync/lock_rank.rs`), SIE cleared before the take and restored on drop, the rank rule asked on every take, hold and wait measured; a take draws a ticket and waits by reading, so waiters take in the order they arrived, and `try_lock` / `lock_within` never join the line (RFC-0102) |
 | `IrqOffGuard` (`source/kernel/neuron/src/sync/spin_irq.rs`) | a scope with the hart's interrupts masked, no lock |
 | `PerCpu` (`source/kernel/neuron/src/sync/percpu.rs`) | a slot reachable only from its own CPU, IRQs masked; host-tested, not yet used by a subsystem |
 | atomics | online/idle masks, resched flags, TLB mailboxes — leaf level |

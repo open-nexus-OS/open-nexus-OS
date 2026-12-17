@@ -26,24 +26,27 @@ fn pick(q: &mut HartQueues) -> Option<u32> {
 }
 
 /// A machine of harts whose queues are cells; `offline` harts hold nothing to steal.
-struct Cells {
-    harts: Vec<RefCell<HartQueues>>,
+pub(super) struct Cells {
+    pub(super) harts: Vec<RefCell<HartQueues>>,
     offline: Vec<usize>,
+    /// What the steals reported: the task, the hart it left, its record's new owner.
+    pub(super) seen: RefCell<Vec<(u32, usize, Owner)>>,
 }
 
 impl Cells {
-    fn new(harts: usize) -> Self {
+    pub(super) fn new(harts: usize) -> Self {
         Self {
             harts: (0..harts).map(|_| RefCell::new(HartQueues::new())).collect(),
             offline: vec![],
+            seen: RefCell::new(vec![]),
         }
     }
 
-    fn push(&self, cpu: usize, id: u32, qos: QosClass) {
+    pub(super) fn push(&self, cpu: usize, id: u32, qos: QosClass) {
         push(&mut self.harts[cpu].borrow_mut(), id, qos).expect("room");
     }
 
-    fn len(&self, cpu: usize, qos: QosClass) -> usize {
+    pub(super) fn len(&self, cpu: usize, qos: QosClass) -> usize {
         self.harts[cpu].borrow().len(qos)
     }
 }
@@ -63,14 +66,20 @@ impl Harts for Cells {
 }
 
 /// A steal for hart `thief`, its own queues held as the kernel's thief holds them.
-fn steal_to(
+pub(super) fn steal_to(
     m: &Cells,
     thief: usize,
     ceiling: QosClass,
     allow: impl FnMut(u32) -> bool,
     home_of: impl FnMut(u32) -> usize,
 ) -> Option<Stolen> {
-    steal(m, thief, &mut m.harts[thief].borrow_mut(), ceiling, allow, home_of)
+    // Every report is made in the hold it speaks of: the victim's, and the queues it names.
+    let held = |cpu: usize| m.harts[cpu].try_borrow().is_err();
+    let moved = |id, victim, to: Owner| {
+        assert!(held(victim) && to.hart().is_some_and(|h| held(h.into())), "{id}: {to:?}");
+        m.seen.borrow_mut().push((id, victim, to));
+    };
+    steal(m, thief, &mut m.harts[thief].borrow_mut(), ceiling, allow, home_of, moved)
 }
 
 fn taken(stolen: Option<Stolen>) -> Option<u32> {
@@ -93,30 +102,6 @@ fn qos_ordering() {
     );
     assert_eq!(pick(&mut q), None);
     assert_eq!(q.current(), None, "nothing queued: the hart runs nothing");
-}
-
-#[test]
-fn an_owner_word_round_trips_and_names_who_may_touch_the_frame() {
-    for owner in
-        [Owner::Free, Owner::Queued(0), Owner::Queued(7), Owner::Running(0), Owner::Running(65_535)]
-    {
-        assert_eq!(Owner::decode(owner.encode()), Some(owner));
-    }
-    assert!(Owner::Free.may_touch(3), "a free task's frame is its holder's by protocol");
-    assert!(Owner::Running(3).may_touch(3), "the hart that runs it");
-    assert!(!Owner::Running(3).may_touch(4), "another hart never");
-}
-
-#[test]
-fn test_reject_a_queued_frame_and_a_word_no_owner_wrote() {
-    // Queued on a hart: written before the enqueue, read after the pick — by nobody between,
-    // not even the hart whose queue holds it (a thief may take it at any moment).
-    for hart in [0, 1, 7] {
-        assert!(!Owner::Queued(1).may_touch(hart));
-    }
-    for raw in [3 << 16, 0xffff_0000, 0x0000_0005, u32::MAX] {
-        assert_eq!(Owner::decode(raw), None, "{raw:#x}");
-    }
 }
 
 #[test]

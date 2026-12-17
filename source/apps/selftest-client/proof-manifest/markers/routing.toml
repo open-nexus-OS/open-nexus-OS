@@ -72,7 +72,12 @@ proves = "settingsd OP_WATCH pushes applied changes (RFC-0078 spine)"
 
 [marker."SELFTEST: walltime rtc ok"]
 phase = "routing"
-proves = "timed serves RTC-anchored UTC walltime (RFC-0076; plausible + monotonic-consistent)"
+proves = "timed serves RTC-anchored UTC walltime (RFC-0076; plausible + monotonic-consistent), awaited with OP_AWAIT_WALLTIME until time-syncd's RTC reading anchored it (RFC-0131)"
+
+# RFC-0131 (TASK-0299 P1): time enters timed through one door, guarded by policyd's time.set.
+[marker."SELFTEST: time set denied ok"]
+phase = "routing"
+proves = "a wall-time set from a process without time.set is refused DENIED by timed (policyd check_cap_on)"
 
 [marker."SELFTEST: clock tz ok"]
 phase = "routing"

@@ -35,6 +35,8 @@ nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default
 nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
 # The controllers it binds (`slots::i2cd::COMPATIBLES`, shared with init) and its declared slots.
 nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+# The power chip's RTC function: its compatibles and register windows (the function table).
+pmic-rtc = { path = "../../../../userspace/pmic-rtc" }
 
 [[bin]]
 name = "i2cd"

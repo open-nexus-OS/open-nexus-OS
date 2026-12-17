@@ -569,7 +569,21 @@
 			clock-frequency = <100000>;
 			pinctrl-names = "default";
 			pinctrl-0 = <&i2c8_cfg>;
-			status = "disabled";
+			status = "okay";
+
+			// The power chip (TASK-0299 P2, RFC-0130 function children): regulators, power key,
+			// ADC and an RTC behind one address. Only the RTC function is named, so i2cd admits
+			// only its register windows (`pmic_rtc::WINDOWS`), under time-syncd's `i2c.rtc`; the
+			// chip node is never a device by itself. No backup cell: after a power loss the RTC
+			// holds its reset value (2000-01-01), reported unset.
+			pmic@41 {
+				compatible = "spacemit,p1";
+				reg = <0x41>;
+
+				rtc {
+					compatible = "spacemit,p1-rtc";
+				};
+			};
 		};
 
 		// The TRNG (TASK-0194 P1, ADR-0108): no interrupt; its clock is the crypto block's,

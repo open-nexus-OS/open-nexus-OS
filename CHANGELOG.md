@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-17 (network time and the board's RTC — TASK-0299 P1/P2, TASK-0330 P11, RFC-0131, ADR-0110)
+
+- **`time-syncd` owns every time source, `timed` holds no hardware** (ADR-0110): the RTC read once
+  at boot (QEMU's MMIO RTC, the board's power-chip RTC over i2cd), then SNTP through netstackd's
+  socket contract. Server order: the `time.server` setting, the lease's time servers (option 42),
+  then `pool.ntp.org`; the retry is a declared protocol deadline. The RTC is written once after
+  the first network time, at the next whole second, and read back.
+- **One door into the clock** (RFC-0131): `timed`'s `OP_SET_WALLTIME` behind policyd's `time.set`,
+  bounded step and slew, a floor that rejects an RTC's reset value; `OP_CLOCK_STATE`, and
+  `OP_AWAIT_WALLTIME` so a reader waits for the anchor instead of polling.
+- **`i2cd` drives every enabled controller** on one notify endpoint (the kernel's frame names the
+  line), and a chip's function child (the power chip's RTC) is admitted only inside its register
+  windows under its own class (`i2c.rtc`). `pmic-rtc` is the pure codec of the power chip's RTC.
+- **Lanes**: `nx lab sntp` answers the QEMU lanes' SNTP (`SELFTEST: walltime net ok`); the board
+  requires the RTC read or its reported reset value, network time and the RTC write.
+- **Lock sites** (TASK-0330 P11): a lock held or waited on past its class's budget names where it
+  was taken (`at=<file>:<line>`).
+
+### Fixed - 2026-12-17 (the sites the board named — TASK-0330 P11, RFC-0102/0106)
+
+- **A wake takes one run-queue lock, not one per hart**: `Scheduler::purge` follows the task
+  record's owner word to the hart that holds the task; a steal reports its move inside the locks
+  of the move, so the word is true where it is read. Board: thread hold 153 → 18–69 us, the timer
+  table's hold 259 → 33–115 us, the wake's enqueue 5.3 → 0.8 us mean.
+- **The kernel's lock takes in arrival order**: `RankedLock` is a ticket lock (one atomic add, a
+  wait that only reads); `try_lock` and the bounded take never join the line. Board: a waiter for
+  an address space was passed for 275 us while the longest hold was 47 us; now 21–25 us.
+- **socd and a register that reads zero**: the power chip's I2C bus word reads as zero whatever
+  it holds, so its bring-up failed its own read-back. The table lists such a word as write-only;
+  every other register keeps its read-back.
+- **A selftest that depended on the schedule**: the reply-inbox probe compared two threads'
+  channels although one could end, and free its slots, before the other began; both now hold
+  theirs at once.
+- The board's allow-list no longer carries `SELFTEST: walltime rtc FAIL`.
+
 ### Added - 2026-12-14 (the board's Ethernet and entropy — TASK-0138 P1/P2, TASK-0194 P1, RFC-0105/0130, ADR-0108)
 
 - **`emacd`**: the board's Ethernet MAC as a driver process beside virtionetd: MMIO, IRQ, DMA rings,

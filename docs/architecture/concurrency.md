@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src/sync, source/kernel/neuron/src/core/trap/ipc_entry.rs, source/kernel/neuron/src/core/trap/budgets.rs, source/kernel/neuron/src/core/smp, source/libs/nexus-sync]
 contracts: [RFC-0021, RFC-0102, ADR-0102, ADR-0104]
-verified: 2026-12-10
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -61,7 +61,7 @@ Rules:
 
 - Ascending rank; two of one class in the class's order (IPC objects by address, processes
   by pid, a second run queue by try-lock).
-- SIE is cleared before a take. A waiter reads before it takes; hot words own a cache line
+- SIE is cleared before a take. Waiters take in arrival order; hot words own a cache line
   (`sync/cache_line.rs`, `just cache-lines`).
 - No lock past a syscall (`ranked::holds_none()`) or across a context switch: a blocking call
   prepares, looks, then commits under the thread's lock (ADR-0102).

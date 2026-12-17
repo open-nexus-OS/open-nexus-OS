@@ -3,7 +3,58 @@ name = "time-syncd"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+description = "Every time source (RFC-0131): the RTC the tree names and SNTP over the stack, carried into timed through its one door"
+
+[features]
+default = []
+os-lite = [
+    "dep:timed",
+    "dep:nexus-abi",
+    "dep:nexus-ipc",
+    "dep:nexus-net",
+    "dep:nexus-service-entry",
+    "dep:nexus-wire",
+    "dep:rtc-goldfish",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 8
+features = ["os-lite"]
 
 [dependencies]
-"time-sync" = { path = "../../../userspace/time_sync" }
+# RFC-0131: the SNTP subset, the schedule and the candidate order.
+time-sync = { path = "../../../userspace/time_sync" }
+# The board power chip's RTC function: its compatibles, codec and latch rule (TASK-0299 P2).
+pmic-rtc = { path = "../../../userspace/pmic-rtc" }
+# The read-only device tree: which RTC function the board names.
+nexus-fdt = { path = "../../libs/nexus-fdt" }
+# timed's door: the `OP_SET_WALLTIME` / `OP_CLOCK_STATE` codec and the wall-clock floor (lib
+# only, no service).
+timed = { path = "../timed", default-features = false, optional = true }
+nexus-abi = { path = "../../libs/nexus-abi", optional = true }
+nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
+# THE socket client library (socket contract v2, RFC-0105 §2).
+nexus-net = { path = "../../../userspace/nexus-net", optional = true }
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+# The slot numbers and i2cd's controller list (the RTC choice reads it on the host too).
+nexus-service-topology = { path = "../../libs/nexus-service-topology" }
+# settingsd's watch and event frames.
+nexus-wire = { path = "../../libs/nexus-wire", optional = true }
+# The MMIO RTC (QEMU virt).
+rtc-goldfish = { path = "../../drivers/rtc/goldfish-rtc", optional = true }
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "time-syncd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

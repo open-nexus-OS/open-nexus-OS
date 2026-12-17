@@ -123,6 +123,7 @@ vfsd = { path = "../../../source/services/vfsd", optional = true }
 execd = { path = "../../../source/services/execd", optional = true }
 nxra = { path = "../../../userspace/nxra", default-features = false }
 tz-lite = { path = "../../../userspace/tz-lite" }
+timed = { path = "../../../source/services/timed", default-features = false }
 nexus-init = { path = "../../../source/init/nexus-init", features = ["os-lite"], optional = true }
 
 [target.'cfg(nexus_env = "host")'.dependencies]

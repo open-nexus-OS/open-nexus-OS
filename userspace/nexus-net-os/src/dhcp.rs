@@ -66,6 +66,8 @@ pub struct AddrState {
     pub gateway: Option<[u8; 4]>,
     /// Up to two name servers (zero = none).
     pub dns: [[u8; 4]; 2],
+    /// Up to two time servers of the lease, option 42 (zero = none; RFC-0131).
+    pub ntp: [[u8; 4]; 2],
     /// From DHCP (`false` = the static profile).
     pub leased: bool,
 }
@@ -124,11 +126,16 @@ pub struct Dhcp {
 /// `lo`'s first address.
 pub const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
+/// The options the client asks for: subnet mask, router and name servers (the library's own
+/// list) and the network's time servers (option 42, RFC-0131).
+const PARAMETERS: &[u8] = &[1, 3, 6, lease::OPT_NTP];
+
 /// The library's socket with a buffer for the packet it accepted last (the lease times are
 /// read from it). The buffer lives as long as the socket's type demands — the process; the
 /// socket is made once per engine and kept through every park.
 fn new_socket() -> dhcpv4::Socket<'static> {
     let mut socket = dhcpv4::Socket::new();
+    socket.set_parameter_request_list(PARAMETERS);
     socket.set_receive_packet_buffer(Box::leak(vec![0u8; PACKET_MAX].into_boxed_slice()));
     socket
 }
@@ -265,19 +272,26 @@ impl Dhcp {
                 for (slot, server) in dns.iter_mut().zip(cfg.dns_servers.iter()) {
                     *slot = server.octets();
                 }
-                let state = AddrState {
-                    addr: cfg.address.address().octets(),
-                    prefix: cfg.address.prefix_len(),
-                    gateway: cfg.router.map(|r| r.octets()),
-                    dns,
-                    leased: true,
-                };
+                let addr = cfg.address.address().octets();
                 // The buffer holds the packet accepted LAST: it counts only if it is this
                 // address's acknowledgement.
                 let acked = cfg
                     .packet
                     .and_then(|p| lease::parse(p.into_inner()).ok())
-                    .filter(|a| a.message_type == lease::ACK && a.your_ip == state.addr);
+                    .filter(|a| a.message_type == lease::ACK && a.your_ip == addr);
+                // The time servers come from the acknowledgement; not read, the ones this
+                // address had stay (a renewal whose packet was not kept names no new list).
+                let ntp = acked.map(|a| a.ntp).unwrap_or_else(|| {
+                    self.lease.filter(|l| l.state.addr == addr).map_or([[0; 4]; 2], |l| l.state.ntp)
+                });
+                let state = AddrState {
+                    addr,
+                    prefix: cfg.address.prefix_len(),
+                    gateway: cfg.router.map(|r| r.octets()),
+                    dns,
+                    ntp,
+                    leased: true,
+                };
                 // The library counts from the turn's clock in microseconds.
                 let base = now_ns / 1000 * 1000;
                 let expires_ns = match acked {

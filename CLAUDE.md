@@ -109,7 +109,9 @@ Never log secrets/keys. Never commit, log or write into docs, tests, goldens, me
 or agent notes what identifies a person or a device: passwords, tokens, keys, MAC addresses,
 serial numbers, EEPROM/fuse contents, Wi-Fi names and their keys, public IP addresses —
 measurements record the source and the format ("TLV 0x24, 6 bytes"), never the value; tests
-use synthetic values; a stock-system dump is redacted before it lands. Identity = `sender_service_id` from kernel IPC, never
+use synthetic values; a stock-system dump is redacted before it lands. A value of the project's
+own developer board already in the history needs no history rewrite or force push (operator
+2026-12-16); new commits still carry none. Identity = `sender_service_id` from kernel IPC, never
 payload strings. Bound input sizes before parsing. Sensitive ops → `policyd`
 (deny-by-default). MMIO = USER|RW only, never exec. No `unwrap`/`expect` on
 untrusted input. Security changes need `test_reject_*` tests + hardening markers.

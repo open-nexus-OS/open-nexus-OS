@@ -172,6 +172,8 @@ pub(crate) struct FacadePairs {
     pub emacd: Option<(u32, u32)>,
     /// The I2C controller's owner (RFC-0130): emacd's MAC-cell leg clones this pair.
     pub i2cd: Option<(u32, u32)>,
+    /// Every time source (RFC-0131): its loop serves the pair (it serves no time).
+    pub time_syncd: Option<(u32, u32)>,
 }
 
 /// Pre-mints every facade's pair and the network driver's (one body per service would grow the
@@ -187,6 +189,7 @@ pub(crate) fn mint_facade_pairs(
         virtionetd: pair("virtionetd")?,
         emacd: pair("emacd")?,
         i2cd: pair("i2cd")?,
+        time_syncd: pair("time-syncd")?,
     })
 }
 
@@ -258,6 +261,7 @@ impl Endpoints {
             // The board's net and I2C drivers (TASK-0138): emacd's leg to i2cd clones i2cd's pair.
             ServiceId::Emacd => self.facades.emacd,
             ServiceId::I2cd => self.facades.i2cd,
+            ServiceId::TimeSyncd => self.facades.time_syncd,
             _ => None,
         }
     }

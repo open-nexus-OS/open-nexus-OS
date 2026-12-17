@@ -7,10 +7,13 @@
 //! every timer fire and every child exit ends here.
 //!
 //! The measured part is `timed_wake_enqueue`: the purge + enqueue that D3's
-//! direct handoff proposed to remove. It costs 0.40 µs (peak 0.9), which is
+//! direct handoff proposed to remove. On one hart it cost 0.40 µs (peak 0.9), which is
 //! 0.41 % of an exchange, against the 5.6–7.7 % that merging the two traps
 //! already bought — which is why the handoff was withdrawn rather than built
-//! (RFC-0096 §Amendment 2026-09-17).
+//! (RFC-0096 §Amendment 2026-09-17). On the eight-hart board the purge walked every hart's
+//! queue lock and the section held the thread lock for up to 131 µs; since TASK-0330 P11 the
+//! purge follows the record's owner word (`sched::purge`): a blocked task's record is free,
+//! so the purge takes no lock and the section is the one enqueue.
 //!
 //! TASK-0330 P2 (ADR-0102): a block is two steps on the thread's wait word, and both steps and
 //! the wake decide under the thread's lock in the scheduling record — not by this table. A
@@ -209,7 +212,9 @@ pub fn wake(pid: Pid, scheduler: &mut Scheduler) -> WakeOutcome {
         None => placement(home_cpu, affinity.intersection(online), qos),
     };
     // No duplicates, then enqueue with the stored QoS. MEASURED: the runqueue half of a
-    // wake, what D3's handoff would have removed (TASK-0054C P4c-2).
+    // wake, what D3's handoff would have removed (TASK-0054C P4c-2). The purge goes by the
+    // record's owner word (TASK-0330 P11): a blocked task's is free — no queue lock; the
+    // enqueue takes the target hart's.
     if crate::trap::budgets::timed_wake_enqueue(|| {
         scheduler.purge(pid);
         matches!(scheduler.enqueue_on_cpu(target, pid, qos), EnqueueOutcome::Rejected(_))

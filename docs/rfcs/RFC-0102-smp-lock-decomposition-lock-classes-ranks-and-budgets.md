@@ -188,8 +188,16 @@ eight harts' compare-and-swap on the kernel lock took that line on every turn: t
 held the kernel lock waited for the table, and the board hung (inferred from the spin tags and
 the layout; QEMU's emulation does not show it). Three rules follow:
 
-- A waiter spins by reading. The first attempt takes; after a miss it reads the word and tries
-  the take only when it reads free (`RankedLock`).
+- A waiter spins by reading, and takes in the order it arrived (amendment 2026-12-17, TASK-0330
+  P11). A take draws a ticket by one atomic add and waits by reading the ticket being served; a
+  release advances it. The lock path has no compare-and-swap loop at all. `try_lock` is one
+  compare-and-swap attempt that succeeds only when nobody holds the lock and nobody waits for it;
+  `lock_within` repeats that attempt a bounded number of times and never joins the line — a
+  ticket once drawn is served, none is given up (`RankedLock`; `waiters_take_in_the_order_they_arrived`,
+  `test_reject_a_try_while_another_waits`, `test_reject_a_bounded_take_that_would_queue`). The
+  take it replaces let a hart that arrived fresh take ahead of a waiter that was reading: on the
+  board eight harts faulting in one address space passed a waiter for 275 us while the longest
+  hold was 47 us.
 - A sequence word another hart may spin near changes by one atomic instruction (`fetch_or`,
   `fetch_add`), never by a compare-and-swap loop (`noted_bound::Walks`).
 - The hottest statics own their cache line (`sync::CacheLine`, 64 bytes, asserted; `#[used]`, or
@@ -216,6 +224,29 @@ console's hold line (`KSELFTEST: console off lock ok`, its class judged here) we
 the lock, in the same change as their entries in `qemu-test.sh`, the marker lists and the docs.
 A multi-hart QEMU lane times a hold by the wall clock of a host thread, so the verdict is the
 one-hart lanes' and the board's; the line is owed on every lane.
+A breach names its take site: every hold above its class's budget prints `KINIT: lock long hold
+… at=<file>:<line>` (the take functions are `#[track_caller]`, so the line is the caller's), and a
+take that waited above its wait budget prints `KINIT: lock long wait … turns= answered= holder=`
+(TASK-0330 P11, 2026-12-16). The uncontended take pays one constant pointer for it; the verdict
+and its maxima do not pass through the breach record.
+
+The first sites the board named (2026-12-17) were not the leaf class: a thread hold of 153 us at the
+wake's take and an ipc hold of 259 us at the timer table's delivery around it. The hold was
+`Scheduler::purge`, which took every hart's run-queue lock in turn — work that grows with the hart
+count inside a hold, which the staging rule above forbids. The purge now follows the task record's
+owner word to the one hart that holds the task and takes that queue lock alone (none for a free
+record: a wake's); the word stops naming a hart only inside a hold of that hart's queue lock, and
+a steal reports its move inside the holds of the move (`sched/owner.rs`, `sched/purge.rs`;
+`test_reject_a_purge_on_a_stale_owner`). The timer table's delivery keeps its send inside the
+table's hold: an endpoint's id is given out again after its death, so a send after the release
+could reach the id's next tenant.
+
+A wait has a bound since the take is by ticket: at most the holds of the harts that arrived
+before — (harts − 1) holds of that one lock. With eight harts and the hold budgets as they are
+that sum is not below the wait budgets by arithmetic, so the wait budgets stay measured gates;
+what the order adds is that a wait cannot grow with the arrivals behind it. Its cost is a waiter
+that is next in line and not running: on the board that is firmware time, on a multi-hart QEMU
+lane a descheduled host thread — judged by `stalls=0` and the lane's wall time.
 
 ### The end
 

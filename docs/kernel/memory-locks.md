@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/mm/populate.rs, source/kernel/neuron/src/core/trap/fault_entry.rs, source/kernel/neuron/src/mm/frames/magazine.rs, source/kernel/neuron/src/mm/space_regions.rs, source/kernel/neuron/src/mm/vmo/mapping.rs, source/kernel/neuron/src/cap/space_maps.rs, source/kernel/neuron/src/mm/hart_spaces.rs, source/kernel/neuron/src/core/smp/tlb.rs, source/kernel/neuron/src/syscall/api/vm_map.rs, source/kernel/neuron/src/syscall/api/vmo_runs.rs, source/kernel/neuron/src/syscall/api/vmo_copy.rs, source/kernel/neuron/src/syscall/api/pinned.rs, source/kernel/neuron/src/mm/reclaim.rs]
 contracts: [ADR-0103, RFC-0102, RFC-0100]
-verified: 2026-12-16
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -93,4 +93,10 @@ The boot-end fence's lines (twice: the boot window, the steady window):
 | `KINIT: tlb shootdowns (all= space= reached=)` | shootdowns of every hart, for one space, and the harts the latter reached |
 | `KINIT: tlb slow ack hart= … sent= soft_traps= in_loop= activity=` | a shootdown's round (100 ms) ended without that hart's acknowledgement (the first few) |
 | `KINIT: long call <us> cpu<n> nr=<syscall>` | a syscall ran above 10 ms from its entry to its end (the first few) |
-| `SELFTEST: fault scale (threads= pages= one_us= all_us= x10=)` | fresh pages touched by one thread, then by one per CPU; `x10` the rates' factor in tenths — the board's number (gate: ≥ 60 with eight), an emulation shares host cores |
+| `SELFTEST: fault scale (threads= pages= one_us= all_us= x10=)` | fresh pages touched by one thread, then by one per CPU; `x10` the rates' factor in tenths — the board's number (gate: ≥ 0.9 × the zero-fill scale of the same boot; the board reads 12–13, the path is bound by memory), an emulation shares host cores |
+
+A `KINIT: lock stall … act=[…]` line names the first eight CPUs' activity tags. A tag is hex, the
+low byte the class, above it the detail: `1` in a trap (syscall number or cause), `2`/`3` a
+create's zero or copy, `4` idle, `6` spinning for a lock (detail: its address without the top
+byte), `7` waiting for shootdown acks (epoch), `a` arming the timer, `b` an unmap (1 clear,
+shootdown and forget, 3 reclaim), `c` holding the timer table (detail: its operation).

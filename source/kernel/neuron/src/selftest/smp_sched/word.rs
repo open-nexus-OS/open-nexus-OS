@@ -78,14 +78,14 @@ pub(super) fn run(ctx: &mut Context<'_>, boot: CpuId) {
         let _ = ctx.tasks.wake(Pid::from_raw(id), ctx.scheduler);
     });
     abort_block(waiter);
-    ctx.scheduler.purge(waiter);
+    ctx.scheduler.selftest_purge(waiter);
     let by_wake = took == 1 && marked(waiter) && !loan::borrows(owner);
     let taken = reserve::counts().0;
     let _ = drive(ctx, boot, BUDGETS as u64 * ns_to_ticks(PERIOD_NS) / 2, || false);
     let after = reserve::counts().0 - taken;
     ctx.scheduler.selftest_reset_cpu(boot);
-    ctx.scheduler.purge(owner);
-    ctx.scheduler.purge(crowd);
+    ctx.scheduler.selftest_purge(owner);
+    ctx.scheduler.selftest_purge(crowd);
     let ran = ready && lent && budgets >= BUDGETS && ran_us + 1 >= budgets as u64 * budget_us;
 
     // R2 and R3: the owner borrows from the waiter that came first; its wake of one takes the

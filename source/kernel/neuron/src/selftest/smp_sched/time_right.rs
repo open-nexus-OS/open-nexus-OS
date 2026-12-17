@@ -109,8 +109,8 @@ fn run_fair(ctx: &mut Context<'_>, boot: CpuId) {
         && queued(ctx, boot, heavy, QosClass::Interactive);
     let seen = drive(ctx, boot, RUN_US * ticks_per_us(), || false);
     ctx.scheduler.selftest_reset_cpu(boot);
-    ctx.scheduler.purge(light);
-    ctx.scheduler.purge(heavy);
+    ctx.scheduler.selftest_purge(light);
+    ctx.scheduler.selftest_purge(heavy);
     let (light_ns, heavy_ns) = (meter::runtime_ns(light), meter::runtime_ns(heavy));
     let fifth = (light_ns + heavy_ns) / 5;
     let off = light_ns.abs_diff(fifth);
@@ -163,8 +163,8 @@ fn run_reservation(ctx: &mut Context<'_>, boot: CpuId) {
     let limit = 4 * PERIODS as u64 * ns_to_ticks(PERIOD_NS);
     let seen = drive(ctx, boot, limit, || reserve::counts().0 - overruns0 >= PERIODS);
     ctx.scheduler.selftest_reset_cpu(boot);
-    ctx.scheduler.purge(holder);
-    ctx.scheduler.purge(crowd);
+    ctx.scheduler.selftest_purge(holder);
+    ctx.scheduler.selftest_purge(crowd);
     let (overruns, misses) = reserve::counts();
     let (overruns, misses) = (overruns - overruns0, misses - misses0);
     let ran_us = meter::runtime_ns(holder) / 1_000;

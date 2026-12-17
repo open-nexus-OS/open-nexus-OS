@@ -1035,6 +1035,9 @@ expected_sequence=(
   "execd: ready"
   "${INPUT_STARTUP_MARKERS[@]}"
   "timed: ready"
+  # RFC-0131 (TASK-0299 P1): timed holds no hardware — time-syncd reads the RTC and offers it.
+  "time-syncd: ready"
+  "timesync: rtc read (source=mmio)"
   "timed: walltime anchored"
   "imed: ready"
   "netstackd: ready"
@@ -1086,6 +1089,7 @@ expected_sequence=(
   "SELFTEST: settings watch ok"
   "SELFTEST: i18n switch ok"
   "SELFTEST: walltime rtc ok"
+  "SELFTEST: time set denied ok"
   "SELFTEST: clock tz ok"
   "rngd: mmio window mapped ok"
   "SELFTEST: rng entropy ok"
@@ -1734,6 +1738,7 @@ case "${PROFILE:-full}" in
       "SELFTEST: settings watch ok"
       "SELFTEST: i18n switch ok"
       "SELFTEST: walltime rtc ok"
+      "SELFTEST: time set denied ok"
       "SELFTEST: clock tz ok"
       "rngd: mmio window mapped ok"
       "SELFTEST: ipc routing samgrd ok"
@@ -2062,6 +2067,26 @@ fi
 agent_debug_log "$RUN_ID" "H2" "scripts/qemu-test.sh:artifact-state" "kernel/init-lite artifact state before qemu launch" \
   "{\"target_root\":\"$target_root\",\"kernel_exists\":$kernel_exists,\"kernel_size\":$kernel_size,\"kernel_mtime\":$kernel_mtime,\"init_exists\":$init_exists,\"init_size\":$init_size,\"init_mtime\":$init_mtime,\"netstackd_exists\":$netstackd_exists,\"netstackd_size\":$netstackd_size,\"netstackd_mtime\":$netstackd_mtime}"
 # #endregion
+# RFC-0131 (TASK-0299 P1): the lane's time server. User-mode networking maps the guest's
+# 10.0.2.2 to the host's loopback, so the selftest's `time.server=10.0.2.2:12300` reaches this
+# process and no outside server is asked. Its answer count lands next to the UART log.
+LAB_SNTP_PID=""
+lab_sntp_stop() {
+  if [[ -n "$LAB_SNTP_PID" ]]; then
+    kill "$LAB_SNTP_PID" 2>/dev/null || true
+    wait "$LAB_SNTP_PID" 2>/dev/null || true
+    LAB_SNTP_PID=""
+  fi
+}
+if [[ "${QEMU_NETDEV:--netdev user,id=n0}" == *"user"* ]]; then
+  if [[ -x "$ROOT/target/debug/nx" ]]; then
+    "$ROOT/target/debug/nx" lab sntp --listen 127.0.0.1:12300 \
+      --summary "$(dirname "$UART_LOG")/lab-sntp.json" 2>>"$(dirname "$UART_LOG")/lab-sntp.log" &
+    LAB_SNTP_PID=$!
+  else
+    echo "[warn] qemu-test: target/debug/nx missing — no lab time server (SELFTEST: walltime net FAIL expected)" >&2
+  fi
+fi
 agent_debug_log "$RUN_ID" "A" "scripts/qemu-test.sh:pre-run" "qemu smoke start" \
   "{\"run_timeout\":\"$RUN_TIMEOUT\",\"run_phase\":\"${RUN_PHASE:-}\",\"run_until_marker\":\"$RUN_UNTIL_MARKER\",\"require_smp\":\"${REQUIRE_SMP:-0}\",\"require_dhcp\":\"${REQUIRE_QEMU_DHCP:-0}\",\"require_dhcp_strict\":\"${REQUIRE_QEMU_DHCP_STRICT:-0}\",\"require_dsoftbus\":\"${REQUIRE_DSOFTBUS:-0}\",\"qemu_session_mode\":\"${QEMU_SESSION_MODE:-proof}\",\"qemu_marker_level\":\"${QEMU_MARKER_LEVEL:-proof}\",\"guest_selftest_mode\":\"${NEXUS_SELFTEST_MODE:-}\",\"guest_selftest_profile\":\"${NEXUS_SELFTEST_PROFILE:-}\",\"qemu_icount_args\":\"${QEMU_ICOUNT_ARGS:-}\"}"
 QEMU_SESSION_MODE="${QEMU_SESSION_MODE:-proof}" \
@@ -2081,6 +2106,7 @@ NEXUS_SELFTEST_MODE="${NEXUS_SELFTEST_MODE:-}" \
 NEXUS_SELFTEST_PROFILE="${NEXUS_SELFTEST_PROFILE:-}" \
 "$ROOT/scripts/qemu-launcher.sh" "${QEMU_EXTRA_ARGS[@]}"
 qemu_status=$?
+lab_sntp_stop
 set -e
 
 # #region agent log (hypothesis J/K/L: run-qemu result + artifact presence)
@@ -2484,7 +2510,8 @@ if [[ "$REQUIRE_QEMU_DHCP" == "1" ]]; then
     fi
      for m in \
        "SELFTEST: net ping ok" \
-       "SELFTEST: net udp dns ok"; do
+       "SELFTEST: net udp dns ok" \
+       "SELFTEST: walltime net ok"; do
        if ! grep -aFq "$m" "$UART_LOG"; then
          echo "[error] first_failed_phase=mmio missing_marker='$m'" >&2
          echo "[error] Missing UART marker (REQUIRE_QEMU_DHCP=1): $m" >&2
@@ -2492,6 +2519,13 @@ if [[ "$REQUIRE_QEMU_DHCP" == "1" ]]; then
          exit 1
        fi
      done
+     # RFC-0131: network time came from the lane's own server, not from the internet.
+     lab_answered=$(grep -o '"answered":[0-9]*' "$(dirname "$UART_LOG")/lab-sntp.json" 2>/dev/null | cut -d: -f2)
+     if [[ "${lab_answered:-0}" -lt 1 ]]; then
+       echo "[error] first_failed_phase=net missing_marker='lab sntp answered'" >&2
+       echo "[error] SELFTEST: walltime net ok without an answer from nx lab sntp (lab-sntp.json)" >&2
+       exit 1
+     fi
      # ICMP ping is only mandatory under strict DHCP (slirp+icount can drop ICMP)
      if [[ "$REQUIRE_QEMU_DHCP_STRICT" == "1" ]]; then
        if ! grep -aFq "SELFTEST: icmp ping ok" "$UART_LOG"; then

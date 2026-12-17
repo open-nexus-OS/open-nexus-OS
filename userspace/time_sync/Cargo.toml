@@ -4,3 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Open Nexus OS Contributors"]
+
+# The network-time core of time-syncd (RFC-0131): SNTP codec and checks, the schedule, the
+# `time.server` parser. Pure, no_std, no allocation.
+[dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

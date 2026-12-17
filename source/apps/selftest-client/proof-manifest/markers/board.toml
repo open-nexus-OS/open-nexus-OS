@@ -592,9 +592,9 @@ emit_when = { profile = "board-headless" }
 # controller's owner up, the MAC's driver bound with its address read from the identity EEPROM
 # (the line names the source, never the address), the MAC programmed after its own soft reset,
 # the stack attached, the link up over MDIO, a lease from the desk's router.
-[marker."i2cd: ready (bus=0x"]
+[marker."i2cd: ready (buses="]
 phase = "bringup"
-proves = "TASK-0138 P2: the I2C controller's one owner found its node by the granted window, socd brought it up, its line is bound and the unit was reset with the stock timing words (RFC-0130)"
+proves = "TASK-0138 P2, TASK-0299 P2: the I2C controllers' one owner found the node of every granted window, socd brought each up, each line is bound to the one notify endpoint and each unit was reset with the stock timing words; the count is the buses it drives (a controller whose bring-up failed is named `i2cd: bus 0x… FAIL (step=…)` and not counted) (RFC-0130)"
 emit_when = { profile = "board-headless" }
 
 [marker."emacd: device bound (irq="]

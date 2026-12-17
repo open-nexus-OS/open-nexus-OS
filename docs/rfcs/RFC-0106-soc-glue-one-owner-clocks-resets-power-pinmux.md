@@ -66,6 +66,11 @@ one address space; we have services.
   `pinctrl-0` with `#…-cells`), so a node is self-describing and QEMU virt (no providers) needs
   no cfg: `socd` answers "nothing to do".
 - Every step is read back; every self-clearing bit is polled with a bound; nothing is assumed on.
+  One exception, by table (amendment 2026-12-17, TASK-0299 P2): a register that reads as zero
+  whatever it holds (`table::write_only` — the power chip's I2C bus word) has nothing to read back.
+  Its gate and reset steps are written from the word the same bring-up has written so far, every
+  bring-up writes them again, and every other register keeps its read-back
+  (`test_reject_a_write_that_does_not_read_back_on_a_register_not_listed_write_only`).
 
 ## Non-Goals
 

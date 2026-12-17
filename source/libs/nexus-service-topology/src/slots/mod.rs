@@ -481,6 +481,8 @@ pub mod memd;
 pub mod emacd;
 pub mod i2cd;
 pub mod netdriver;
+/// Every time source (RFC-0131).
+pub mod time_syncd;
 pub mod virtionetd;
 
 /// sessiond (TASK-0324 P4f-1a). A pure server.
@@ -527,12 +529,18 @@ pub mod statefsd {
     pub const LOGD: SlotPair = SlotPair::new(crate::LATE_GRANT_BASE, REPLY.recv);
 }
 
-/// timed (TASK-0324 P4f-1a). A pure server.
+/// timed (TASK-0324 P4f-1a): the wall clock and the fleet's sleeps. Since RFC-0131 (TASK-0299)
+/// it holds no hardware; its one outbound leg asks policyd whether the sender of a
+/// `OP_SET_WALLTIME` holds `time.set`.
 pub mod timed {
     use super::SlotPair;
 
     /// timed's own server endpoint.
     pub const SERVER: SlotPair = crate::SERVER_SLOTS;
+    /// The CAP_MOVE reply inbox of its policyd check.
+    pub const REPLY: SlotPair = SlotPair::new(6, 5);
+    /// Delegated policy checks: does the sender hold `time.set` (RFC-0131)?
+    pub const POLICYD: SlotPair = SlotPair::new(8, REPLY.recv);
     /// The one-shot a sleeper's wake is spent on (TASK-0370 P0): `OP_SLEEP_UNTIL` is answered
     /// when the service loop's deadline fires, never from a spin on the clock.
     pub const TIMER: SlotPair = SlotPair::new(0x69, 0x68);

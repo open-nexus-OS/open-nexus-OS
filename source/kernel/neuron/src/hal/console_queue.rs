@@ -189,6 +189,7 @@ fn thre_off(base: usize) {
 }
 
 /// The line's lock, waited for up to the bound; `None` when a hart holds it past that.
+#[track_caller]
 fn lock_bounded() -> Option<RankedGuard<'static, Line>> {
     LINE.lock_within(TX_LOCK_TRIES)
 }

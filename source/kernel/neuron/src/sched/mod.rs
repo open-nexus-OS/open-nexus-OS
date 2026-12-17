@@ -172,6 +172,18 @@ fn hand(id: u32, owner: Owner) {
     }
 }
 
+/// A steal moved task `id` off hart `victim`, told in the holds of the move (`run_queue::steal`):
+/// a taken task's record is the thief's; a parked one's passes from the victim's queue to its
+/// home's — if the scheduler queued it there (a selftest's helper queues without the word, and
+/// that word stays as it is).
+fn moved(id: u32, victim: usize, to: Owner) {
+    let Some(record) = record::get(Pid::from_raw(id)) else { return };
+    match to {
+        Owner::Queued(_) => drop(record.pass(Owner::Queued(victim as u16), to)),
+        _ => record.set_owner(to),
+    }
+}
+
 /// The task hart `cpu` ran leaves it without a requeue (it blocked, it exited): its record is
 /// free — if the hart still held it (a requeued task's is its queue's).
 fn leave(id: u32, cpu: usize) {
@@ -404,33 +416,28 @@ impl Scheduler {
     /// (`TaskTable::park`).
     pub fn withdraw(&mut self, id: TaskId) -> Withdrawn {
         for cpu in 0..RUN_QUEUES.len() {
-            match with(cpu, |q| q.withdraw(id.as_raw())) {
+            // The record is free in the hold that took the task off its queue (`owner`'s rule).
+            let found = with(cpu, |q| {
+                let found = q.withdraw(id.as_raw());
+                if found == run_queue::Withdraw::Removed {
+                    hand(id.as_raw(), Owner::Free);
+                }
+                found
+            });
+            match found {
                 Some(run_queue::Withdraw::Running) => {
                     return Withdrawn::Running(CpuId::from_raw(cpu as u16));
                 }
-                Some(run_queue::Withdraw::Removed) => {
-                    hand(id.as_raw(), Owner::Free);
-                    return Withdrawn::Removed;
-                }
+                Some(run_queue::Withdraw::Removed) => return Withdrawn::Removed,
                 _ => {}
             }
         }
         Withdrawn::Absent
     }
 
-    /// Removes all queued references to `id` and clears it if currently running.
-    pub fn purge(&mut self, id: TaskId) {
-        for cpu in 0..RUN_QUEUES.len() {
-            let _ = meter::metered(cpu, |q| q.purge(id.as_raw()));
-        }
-        if let Some(record) = record::get(id) {
-            record.set_owner(Owner::Free);
-        }
-    }
-
     /// One steal for hart `local` (`run_queue::steal`) under its own queue lock, the hart
     /// charged to now first: the task taken is its running task and its record the hart's
-    /// when the lock is dropped. Counted as the pop it replaces was.
+    /// before its old hart's lock is dropped (`moved`). Counted as the pop it replaces was.
     fn steal_for(
         local: usize,
         max_qos: QosClass,
@@ -438,11 +445,7 @@ impl Scheduler {
         home_of: impl FnMut(u32) -> usize,
     ) -> Option<Task> {
         let stolen = meter::metered(local, |own| {
-            let stolen = run_queue::steal(&Machine, local, own, max_qos, allow, home_of);
-            if let Some(Stolen::Taken(task)) = stolen {
-                hand(task.id, Owner::Running(local as u16));
-            }
-            stolen
+            run_queue::steal(&Machine, local, own, max_qos, allow, home_of, moved)
         })??;
         crate::smp::record_work_steal();
         match stolen {
@@ -584,6 +587,7 @@ impl Default for Scheduler {
 pub(crate) mod class;
 pub mod loan;
 pub mod meter;
+mod purge;
 pub(crate) mod ready;
 pub mod record;
 pub mod reserve;

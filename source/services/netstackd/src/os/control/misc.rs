@@ -48,7 +48,7 @@ impl<K: Sys> Stack<K> {
         Reply::status(OP, status::OK)
     }
 
-    /// `IF_INFO`: link, MAC, address/prefix, gateway, two name servers.
+    /// `IF_INFO`: link, MAC, address/prefix, gateway, two name servers, two time servers.
     pub(super) fn if_info(&mut self, _now: u64, _si: usize, body: &[u8]) -> Reply {
         const OP: u8 = wire::OP_IF_INFO;
         if !body.is_empty() {
@@ -69,6 +69,8 @@ impl<K: Sys> Stack<K> {
             out[16..20].copy_from_slice(&addr.gateway.unwrap_or([0; 4]));
             out[20..24].copy_from_slice(&addr.dns[0]);
             out[24..28].copy_from_slice(&addr.dns[1]);
+            out[28..32].copy_from_slice(&addr.ntp[0]);
+            out[32..36].copy_from_slice(&addr.ntp[1]);
         }
         Reply::with_body(OP, status::OK, &out)
     }

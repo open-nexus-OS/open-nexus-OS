@@ -23,6 +23,8 @@ blkd
 execd
 abilitymgr
 timed
+# RFC-0131 (ADR-0110, TASK-0299): every time source — the RTC and SNTP — into timed.
+time-syncd
 metricsd
 hidrawd
 xhcid

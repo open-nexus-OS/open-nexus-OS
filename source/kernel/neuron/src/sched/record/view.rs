@@ -170,6 +170,7 @@ impl Record {
     }
 
     /// The thread's state if nobody holds its lock now (a diagnostic never waits).
+    #[track_caller]
     pub fn try_thread(&self) -> Option<RankedGuard<'_, Thread>> {
         self.thread.try_lock()
     }
@@ -178,12 +179,14 @@ impl Record {
 /// The process lock, and short holds of it.
 impl Record {
     /// The process lock, held: the table, the lifecycle and the estate of one look. Never
-    /// across a block, and a second process's only in ascending pid.
+    /// across a block, and a second process's only in ascending pid. The caller is the take site.
+    #[track_caller]
     pub fn process(&self) -> RankedGuard<'_, Process> {
         self.process.lock()
     }
 
     /// The process lock if nobody holds it now (a diagnostic never waits).
+    #[track_caller]
     pub fn try_process(&self) -> Option<RankedGuard<'_, Process>> {
         self.process.try_lock()
     }

@@ -77,6 +77,7 @@ pub fn stamp(seq: u64) {
 }
 
 /// The ring's lock, waited for up to the bound; `None` when a hart holds it past that.
+#[track_caller]
 fn lock_bounded() -> Option<RankedGuard<'static, ()>> {
     LOCK.lock_within(LOCK_TRIES)
 }

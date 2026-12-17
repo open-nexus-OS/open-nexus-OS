@@ -409,6 +409,13 @@ pub static RESETS: &[ResetEntry] = &[
     apmu_reset(RESET_AES, "aes", APMU_AES_CLK_RES_CTRL, BIT4),
 ];
 
+/// Registers that read as zero whatever they hold: a gate or reset step on one cannot be
+/// checked by reading, so the executor writes it from the word this bring-up has written so
+/// far and reads nothing back. TWSI8's word (mainline ccu-k1: "reading always results in
+/// zero"; board 2026-12-17: the read-back of its gates read 0 and the power chip's bus stayed
+/// down).
+pub static WRITE_ONLY: &[(crate::provider::ProviderKind, u16)] = &[(Apbc, APBC_TWSI8_CLK_RST)];
+
 /// The register offset of pad `pin` (the binding's pin number — the GPIO number) inside the
 /// pinctrl window: the pads are not laid out in pin order. Measured 2026-10-03 on the stock system
 /// (`docs/board/measurements/2026-10-03-first-light/`): its GPIO controller's `gpio-ranges` (GPIO

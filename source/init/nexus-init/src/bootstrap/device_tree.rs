@@ -78,8 +78,9 @@ pub(crate) struct VirtioDevices {
     pub input: [Option<DeviceWindow>; 3],
     /// The board's Ethernet MAC (`slots::emacd::COMPATIBLES`, first enabled): emacd's window.
     pub emac: Option<DeviceWindow>,
-    /// The board's I2C controller (`slots::i2cd::COMPATIBLES`, first enabled): i2cd's window.
-    pub i2c: Option<DeviceWindow>,
+    /// The board's I2C controllers (`slots::i2cd::COMPATIBLES`, every enabled one in tree order,
+    /// filled from the front, at most `BUS_MAX`): i2cd's windows, the n-th in its n-th slot.
+    pub i2c: [Option<DeviceWindow>; crate::service_topology::slots::i2cd::BUS_MAX],
     /// Transports seen (for the marker).
     pub transports: usize,
 }
@@ -94,7 +95,7 @@ impl VirtioDevices {
         [
             (self.net, ServiceId::Virtionetd),
             (self.emac, ServiceId::Emacd),
-            (self.i2c, ServiceId::I2cd),
+            (self.i2c[0], ServiceId::I2cd),
         ]
         .into_iter()
         .filter(|(window, _)| window.is_some())
@@ -248,7 +249,25 @@ pub(crate) fn discover_virtio() -> Result<VirtioDevices> {
         fdt.find_compatible(compatibles).filter(|n| n.is_enabled()).find_map(window_of)
     };
     found.emac = first(crate::service_topology::slots::emacd::COMPATIBLES);
-    found.i2c = first(crate::service_topology::slots::i2cd::COMPATIBLES);
+    // Every enabled I2C controller, in tree order (RFC-0130; TASK-0299 P2: the EEPROM's bus and
+    // the power chip's). One beyond what i2cd drives stays unused, named once.
+    let mut beyond: Option<DeviceWindow> = None;
+    for window in fdt
+        .find_compatible(crate::service_topology::slots::i2cd::COMPATIBLES)
+        .filter(|n| n.is_enabled())
+        .filter_map(window_of)
+    {
+        match found.i2c.iter_mut().find(|slot| slot.is_none()) {
+            Some(free) => *free = Some(window),
+            None => beyond = beyond.or(Some(window)),
+        }
+    }
+    if let Some(window) = beyond {
+        crate::bootstrap::diag::emit_marker_atomic(
+            &[b"init: i2c controllers beyond i2cd's bound stay unused, first=0x"],
+            Some(window.base as u64),
+        );
+    }
     if found.rng.is_none() {
         found.rng = first(crate::service_topology::slots::rngd::TRNG_COMPATIBLES);
     }
@@ -340,11 +359,12 @@ pub(crate) fn usb_plane() -> Option<crate::bootstrap::core_plane::UsbPlane> {
     Some(crate::bootstrap::core_plane::UsbPlane { window, pci: None, phy, ss_phy })
 }
 
-/// The real-time clock by compatible (QEMU virt: `google,goldfish-rtc`; the
-/// board's RTC arrives with TASK-0245B).
+/// The MMIO real-time clock by compatible (`slots::time_syncd::MMIO_RTC_COMPATIBLES`, one list
+/// for init and time-syncd); a board's power-chip RTC is an I2C function, not a window.
 pub(crate) fn rtc() -> Option<DeviceWindow> {
     let fdt = tree()?;
-    fdt.find_compatible(&["google,goldfish-rtc"]).find_map(window_of)
+    let compatibles = crate::service_topology::slots::time_syncd::MMIO_RTC_COMPATIBLES;
+    fdt.find_compatible(compatibles).find_map(window_of)
 }
 
 /// The discovery marker: what init found and where the disk's line is — the

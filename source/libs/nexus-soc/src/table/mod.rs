@@ -120,6 +120,12 @@ pub fn reset(provider: ProviderKind, id: u32) -> Option<&'static ResetEntry> {
     k1::RESETS.iter().find(|r| r.provider == provider && r.id == id)
 }
 
+/// Whether the register at `reg` of `provider` reads as zero whatever it holds (`k1::WRITE_ONLY`):
+/// a step on it is written without a read-back.
+pub fn write_only(provider: ProviderKind, reg: u16) -> bool {
+    k1::WRITE_ONLY.iter().any(|&(p, r)| p == provider && r == reg)
+}
+
 /// Look a power domain up by provider and id.
 pub fn domain(provider: ProviderKind, id: u32) -> Option<&'static DomainEntry> {
     k1::DOMAINS.iter().find(|d| d.provider == provider && d.id == id)

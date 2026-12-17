@@ -5,7 +5,7 @@ role: reference
 subsystem: kernel
 sources: [source/kernel/neuron/src/sched, source/kernel/neuron/src/task/wake.rs, source/kernel/neuron/src/core/trap/baseline.rs, source/libs/nexus-sched/src/time_right.rs]
 contracts: [RFC-0120, RFC-0124, RFC-0021, ADR-0052, ADR-0096, ADR-0101]
-verified: 2026-12-10
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -113,8 +113,8 @@ the kernel lock is gone (`KSELFTEST: lock budgets`), the guarantee's own proof i
 
 A task's frame, floating-point state and address space live in its scheduling record
 (`sched/record.rs`, fixed address): the hart whose queue holds it, or the hart that runs it, owns
-it (`run_queue::Owner`); a breach prints `KINIT: FAIL frame owner`. The dispatch takes no kernel
-lock.
+it (`sched/owner.rs`); a breach prints `KINIT: FAIL frame owner`. The dispatch takes no kernel
+lock. A purge follows it to one hart's lock (`sched/purge.rs`).
 
 ## Placement and steal
 

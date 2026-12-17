@@ -120,8 +120,13 @@ fn the_display_pipeline_names_what_the_stock_tree_names() {
                     status: PWR_STATUS,
                     on: 1 << 15
                 },
-                Step::ReleaseReset { addr: HDMI_CLK_RES, mask: 1 << 9, assert_sets: false },
-                Step::GateOn { addr: HDMI_CLK_RES, mask: 1 << 0 },
+                Step::ReleaseReset {
+                    addr: HDMI_CLK_RES,
+                    mask: 1 << 9,
+                    assert_sets: false,
+                    write_only: false
+                },
+                Step::GateOn { addr: HDMI_CLK_RES, mask: 1 << 0, write_only: false },
                 // 491.52 MHz = pll1_d5 (mux 1) / 1 (divider 0).
                 Step::SetRate { clock: hmclk, window: APMU_BASE, mux: 1, div: 0 },
             ],

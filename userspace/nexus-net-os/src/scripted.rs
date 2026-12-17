@@ -55,6 +55,9 @@ pub struct DhcpScript {
     pub t2_s: Option<u32>,
     /// Option 6: the server names itself the lease's name server.
     pub name_server: bool,
+    /// Option 42: the server names itself the lease's time server — only when the client's
+    /// parameter request list asks for it (RFC 2132 §9.8, RFC-0131).
+    pub time_server: bool,
 }
 
 /// The server of another network: it leases [`OTHER_LEASED`].
@@ -73,6 +76,7 @@ impl DhcpScript {
             t1_s: None,
             t2_s: None,
             name_server,
+            time_server: false,
         }
     }
 
@@ -117,6 +121,10 @@ fn dhcp_reply_of(frame: &[u8], script: &DhcpScript) -> Option<Vec<u8>> {
     let mut extra = Vec::new();
     if script.name_server && !nak {
         extra.push(DhcpOption { kind: 6, data: &script.server });
+    }
+    let asked_time = req.parameter_request_list.is_some_and(|l| l.contains(&42));
+    if script.time_server && asked_time && !nak {
+        extra.push(DhcpOption { kind: 42, data: &script.server });
     }
     for (kind, time) in [58u8, 59].into_iter().zip(times.iter()) {
         if let (false, Some(data)) = (nak, time) {

@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-16
+verified: 2026-12-17
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -91,17 +91,18 @@ Generated from `policies/base.toml [allow]`.
 | `device.mmio.mmc` | blkd |
 | `device.mmio.net` | emacd, virtionetd |
 | `device.mmio.rng` | rngd |
-| `device.mmio.rtc` | timed |
+| `device.mmio.rtc` | time-syncd |
 | `device.mmio.syscon` | socd |
 | `device.mmio.usb` | xhcid |
 | `device.pubkey.read` | selftest-client |
 | `fs.read` | bundlemgrd, execd, init-lite, nexus-init, packagefsd |
 | `fs.verify` | bundlemgrd |
 | `i2c.eeprom` | emacd |
-| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, timed, updated, vfsd, virtionetd, windowd, xhcid |
+| `i2c.rtc` | time-syncd |
+| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, windowd, xhcid |
 | `net.expose` | selftest-client |
 | `policy.abi_mode` | selftest-client |
-| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, socd, statefsd, updated, xhcid |
+| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, socd, statefsd, timed, updated, xhcid |
 | `proc.spawn` | abilitymgr, execd, init-lite, nexus-init, selftest-client |
 | `rng.entropy` | keystored, selftest-client |
 | `session.query` | abilitymgr, windowd |
@@ -120,6 +121,7 @@ Generated from `policies/base.toml [allow]`.
 | `statefs.read` | dsoftbusd, imed, init-lite, logd, memd, nexus-init, selftest-client, settingsd |
 | `statefs.write` | dsoftbusd, imed, init-lite, logd, memd, metricsd, nexus-init, selftest-client, settingsd |
 | `time.read` | samgrd |
+| `time.set` | time-syncd |
 | `updates.manage` | selftest-client |
 | `usb.hid` | hidrawd |
 <!-- /gen:capabilities -->

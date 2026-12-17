@@ -85,10 +85,15 @@ time behind them. QEMU `virt` ships a goldfish RTC at MMIO `0x101000`
   existing app-host event-loop pacing (no threads, no VSYNC coupling).
 - **Security floor**: MMIO USER|RW never exec; rtcd answers only timed
   (`sender_service_id`); no IPC op accepts externally supplied time in v1.
+  *Superseded 2026-12-16 by RFC-0131:* time enters timed through `OP_SET_WALLTIME` from a holder
+  of `time.set`; timed reads no RTC, time-syncd owns every source.
 
 ## Proposed design
 
 ### Authority model (normative)
+
+> Superseded 2026-12-16 by RFC-0131 (ADR-0110): the diagram below is the v1 history; timed holds no
+> hardware, time-syncd reads the RTC and speaks SNTP.
 
 ```
 goldfish RTC (MMIO 0x101000, policy-gated grant device.mmio.rtc) ──read──> timed

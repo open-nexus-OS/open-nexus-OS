@@ -54,9 +54,14 @@ fn the_gpu_node_plans_the_domain_the_clock_first_then_the_reset_then_the_rate() 
                 status: PWR_STATUS,
                 on: 1 << 0,
             },
-            Step::GateOn { addr: GPU_CLK_RES, mask: 1 << 4 },
+            Step::GateOn { addr: GPU_CLK_RES, mask: 1 << 4, write_only: false },
             Step::SettleUs { us: 1 },
-            Step::ReleaseReset { addr: GPU_CLK_RES, mask: 1 << 1, assert_sets: false },
+            Step::ReleaseReset {
+                addr: GPU_CLK_RES,
+                mask: 1 << 1,
+                assert_sets: false,
+                write_only: false
+            },
             // 614.4 MHz = pll1_d4 (mux 0) / 1 (divider 0): the stock word's selection.
             Step::SetRate { clock: gpu_clk, window: APMU_BASE, mux: 0, div: 0 },
         ],

@@ -20,42 +20,37 @@ use nexus_ipc::service_loop::{DeadlineKind, DeadlineSource, Request, Responder, 
 use nexus_ipc::ReplyCap;
 use nexus_ipc::{KernelServer, Server as _, Wait};
 use nexus_metrics::client::MetricsClient;
-use nexus_service_topology::SlotPair;
+use nexus_service_topology::{slots, SlotPair};
 
+use crate::awaiters::{Awaiters, Verdict};
 use crate::protocol::*;
 use crate::sleepers::Sleepers;
-use crate::{coalesced_deadline, RegisterReject, TimerRegistry};
+use crate::wall::{AppliedKind, SetError, Source, WallClock};
+use crate::{coalesced_deadline, ClockStateRsp, RegisterReject, SetWalltimeRsp, TimerRegistry};
 
-/// RFC-0076 wall-clock anchor: `epoch_at_anchor + (mono_now − mono_at_anchor)`.
-/// `None` until the goldfish RTC was read successfully (honest unavailability).
-struct WallclockAnchor {
-    epoch_ns: u64,
-    mono_ns: u64,
+/// The most `timed: set refused` lines of one boot; further refusals are counted, not printed.
+const MAX_REFUSED_LINES: u32 = 16;
+
+/// The wall clock and what its lines already said (RFC-0131). timed holds no hardware: time
+/// enters through `OP_SET_WALLTIME` only.
+struct Clock {
+    wall: WallClock,
+    /// Refused sets this boot (saturating); the first `MAX_REFUSED_LINES` print a line.
+    refused: u32,
+    denied_line: bool,
 }
 
-/// Policy-gated `device.mmio.rtc` grant lands here (init, fixed slot — the
-/// same deterministic slot every MMIO owner uses).
-const RTC_MMIO_CAP_SLOT: u32 = nexus_service_topology::DEVICE_MMIO_SLOT;
-/// Per-process VA for the RTC window (4 KiB, USER|RW, never exec).
-
-fn try_anchor(anchor: &mut Option<WallclockAnchor>) {
-    if anchor.is_some() {
-        return;
-    }
-    let Ok(epoch_ns) = rtc_goldfish::read_epoch_ns(RTC_MMIO_CAP_SLOT) else {
-        return;
-    };
-    let Ok(mono_ns) = nsec() else {
-        return;
-    };
-    *anchor = Some(WallclockAnchor { epoch_ns, mono_ns });
-    emit_line("timed: walltime anchored");
-}
-
-fn walltime_now(anchor: &Option<WallclockAnchor>) -> Option<u64> {
-    let a = anchor.as_ref()?;
-    let now = nsec().ok()?;
-    Some(a.epoch_ns.saturating_add(now.saturating_sub(a.mono_ns)))
+/// policyd's verdict on `time.set` for the requester; anything but an allow — including an
+/// unreachable authority — is a denial.
+fn may_set_time(sender_service_id: u64) -> bool {
+    let decision = nexus_ipc::policyd::check_cap_on(
+        slots::timed::POLICYD.send,
+        slots::timed::REPLY.send,
+        slots::timed::REPLY.recv,
+        sender_service_id,
+        b"time.set",
+    );
+    matches!(decision, nexus_ipc::policyd::CapDecision::Allow)
 }
 
 static READY_MARKER_EMITTED: AtomicBool = AtomicBool::new(false);
@@ -72,28 +67,35 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> TimedResult<()> {
         let _ = nexus_service_entry::ready("timed: ready");
     }
     let registry = TimerRegistry::new();
-    // RFC-0076: anchor the wall clock from the goldfish RTC (policy-gated
-    // MMIO grant). Best-effort at start; re-tried on each walltime request
-    // while unanchored — unavailability stays honest, never fatal.
-    let mut wall_anchor: Option<WallclockAnchor> = None;
-    try_anchor(&mut wall_anchor);
+    // RFC-0131: the wall clock starts unset and stays so until a holder of `time.set` sets it.
+    let clock = Clock { wall: WallClock::new(), refused: 0, denied_line: false };
 
     nexus_abi::service_verdict_flush("timed");
     // The loop serves the routed (or declared fallback) pair; a disconnected or defective
     // endpoint ends the service with one line.
     let (recv_slot, send_slot) = server.slots();
-    let mut state = State { server, registry, wall_anchor, sleepers: Sleepers::new() };
+    let mut state =
+        State { server, registry, clock, sleepers: Sleepers::new(), awaiters: Awaiters::new() };
     ServiceLoop::new("timed", SlotPair::new(send_slot, recv_slot), on_request)
         .with_deadlines(
             nexus_service_topology::slots::timed::TIMER,
             // The wake a client asked for (already coalesced by its QoS window): timed's own
             // protocol deadline, run exactly when due.
-            [DeadlineSource {
-                kind: DeadlineKind::Protocol,
-                slack_ns: 0,
-                next: |s: &State| s.sleepers.next_wake(),
-                run: wake_sleepers,
-            }],
+            [
+                DeadlineSource {
+                    kind: DeadlineKind::Protocol,
+                    slack_ns: 0,
+                    next: |s: &State| s.sleepers.next_wake(),
+                    run: wake_sleepers,
+                },
+                // The latest instant an `OP_AWAIT_WALLTIME` caller asked to be answered by.
+                DeadlineSource {
+                    kind: DeadlineKind::Protocol,
+                    slack_ns: 0,
+                    next: |s: &State| s.awaiters.next_deadline(),
+                    run: expire_awaiters,
+                },
+            ],
         )
         .run(&mut state)
 }
@@ -129,9 +131,76 @@ struct State {
     /// The cap-less answer (the bring-up form): sent on the server's SEND half.
     server: KernelServer,
     registry: TimerRegistry,
-    wall_anchor: Option<WallclockAnchor>,
+    clock: Clock,
     /// `OP_SLEEP_UNTIL` callers held until their wake (bounded).
     sleepers: Sleepers<Waiter>,
+    /// `OP_AWAIT_WALLTIME` callers held until the clock has an anchor or their deadline (bounded).
+    awaiters: Awaiters<Waiter>,
+}
+
+/// The state reply under the await's op, with the clock as it is at `now_ns`.
+fn rsp_await(wall: &WallClock, status: u8, nonce: u32, now_ns: u64) -> [u8; CLOCK_STATE_RSP_LEN] {
+    let rsp = ClockStateRsp { status, ..crate::clock_state_rsp(nonce, &wall.state(now_ns)) };
+    crate::encode_await_walltime_rsp(&rsp)
+}
+
+/// `OP_AWAIT_WALLTIME` (RFC-0131): answered at once when the clock is on the wanted source, the
+/// deadline is past or the await is refused; otherwise the caller is held until a set leaves the
+/// clock on that source or its deadline fires. Reads the clock, never changes it.
+fn await_walltime(state: &mut State, frame: &[u8], responder: &mut Responder<'_>) {
+    let now = nsec().ok();
+    let decoded = crate::decode_await_walltime_req(frame);
+    let nonce = decoded.map_or_else(|_| read_u32(frame, 4).unwrap_or(0), |req| req.nonce);
+    let wall = &state.clock.wall;
+    let verdict = match (decoded, now) {
+        (Err(err), _) => Err(err.status()),
+        (Ok(_), None) => Err(STATUS_INTERNAL),
+        (Ok(req), Some(now)) => {
+            let current = wall.state(now).source;
+            match state.awaiters.verdict(current, req.want, req.deadline_mono_ns, now) {
+                Verdict::AtOnce => Err(STATUS_OK),
+                Verdict::Refuse(why) => Err(why.status()),
+                Verdict::Hold => Ok(req),
+            }
+        }
+    };
+    let req = match verdict {
+        Ok(req) => req,
+        Err(status) => {
+            let rsp = rsp_await(wall, status, nonce, now.unwrap_or(0));
+            if !responder.reply(&rsp) {
+                let _ = state.server.send(&rsp, Wait::Blocking);
+            }
+            return;
+        }
+    };
+    let who = responder.take_cap().map_or(Waiter::CapLess, Waiter::Cap);
+    if let Err(who) = state.awaiters.hold(req.deadline_mono_ns, req.want, nonce, who) {
+        let rsp = rsp_await(wall, STATUS_OVER_LIMIT, nonce, now.unwrap_or(0));
+        answer(&state.server, who, &rsp);
+    }
+}
+
+/// The loop's deadline fired: every awaiter whose deadline has come is answered with the state
+/// as it is now (unset, if no set anchored the clock in time).
+fn expire_awaiters(state: &mut State, now_ns: u64) {
+    let (server, wall) = (&state.server, &state.clock.wall);
+    state.awaiters.take_due(now_ns, |nonce, who| {
+        answer(server, who, &rsp_await(wall, STATUS_OK, nonce, now_ns));
+    });
+}
+
+/// After a request: nobody stays held whose wanted source the clock is on. A set is a request,
+/// so the set that leaves the clock on a source answers that source's awaiters in the same pass.
+fn release_awaiters(state: &mut State) {
+    if state.awaiters.is_empty() {
+        return;
+    }
+    let now_ns = nsec().unwrap_or(0);
+    let (server, wall) = (&state.server, &state.clock.wall);
+    state.awaiters.take_satisfied(wall.state(now_ns).source, |nonce, who| {
+        answer(server, who, &rsp_await(wall, STATUS_OK, nonce, now_ns));
+    });
 }
 
 fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responder<'_>) {
@@ -139,20 +208,25 @@ fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responde
         sleep_until(state, request.frame, responder);
         return;
     }
+    if header_ok(request.frame) && request.frame[3] == OP_AWAIT_WALLTIME {
+        await_walltime(state, request.frame, responder);
+        return;
+    }
     let rsp = handle_frame(
         &mut state.registry,
-        &mut state.wall_anchor,
+        &mut state.clock,
         request.sender_service_id,
         request.frame,
     );
     if !responder.reply(&rsp) {
         let _ = state.server.send(&rsp, Wait::Blocking);
     }
+    release_awaiters(state);
 }
 
 fn handle_frame(
     registry: &mut TimerRegistry,
-    wall_anchor: &mut Option<WallclockAnchor>,
+    clock: &mut Clock,
     sender_service_id: u64,
     frame: &[u8],
 ) -> Vec<u8> {
@@ -165,7 +239,9 @@ fn handle_frame(
     match op {
         OP_REGISTER => handle_register(registry, sender_service_id, frame),
         OP_CANCEL => handle_cancel(registry, sender_service_id, frame),
-        OP_GET_WALLTIME => handle_walltime(wall_anchor, frame),
+        OP_GET_WALLTIME => handle_walltime(&clock.wall, frame),
+        OP_SET_WALLTIME => handle_set_walltime(clock, sender_service_id, frame),
+        OP_CLOCK_STATE => handle_clock_state(&clock.wall, frame),
         _ => rsp_status(op, STATUS_MALFORMED, nonce),
     }
 }
@@ -252,17 +328,75 @@ fn sleep_until(state: &mut State, frame: &[u8], responder: &mut Responder<'_>) {
 
 /// `OP_GET_WALLTIME` (RFC-0076): `[T, M, ver, 4, nonce:u32]` →
 /// `[T, M, ver, 4|0x80, status, nonce:u32, epoch_ns:u64]`.
-fn handle_walltime(wall_anchor: &mut Option<WallclockAnchor>, frame: &[u8]) -> Vec<u8> {
+///
+/// Answers from the clock's state alone; `STATUS_UNAVAILABLE` while it is unset (RFC-0131).
+fn handle_walltime(wall: &WallClock, frame: &[u8]) -> Vec<u8> {
     let nonce = read_u32(frame, 4).unwrap_or(0);
     if frame.len() != WALLTIME_REQ_LEN {
         return rsp_walltime(STATUS_MALFORMED, nonce, 0);
     }
-    // Late anchor (RTC grant may land after boot-time first try).
-    try_anchor(wall_anchor);
-    match walltime_now(wall_anchor) {
+    match nsec().ok().and_then(|now| wall.now(now)) {
         Some(epoch_ns) => rsp_walltime(STATUS_OK, nonce, epoch_ns),
         None => rsp_walltime(STATUS_UNAVAILABLE, nonce, 0),
     }
+}
+
+/// `OP_SET_WALLTIME` (RFC-0131): the frame is decoded bounded, policyd is asked whether the
+/// kernel's sender id holds `time.set`, and only an allow reaches the clock. The monotonic side
+/// (registry, sleepers) is not in reach here.
+fn handle_set_walltime(clock: &mut Clock, sender_service_id: u64, frame: &[u8]) -> Vec<u8> {
+    let nonce = read_u32(frame, 4).unwrap_or(0);
+    let refuse = |status| {
+        let rsp = SetWalltimeRsp { status, nonce, applied: APPLIED_NONE, offset_ns: 0 };
+        crate::encode_set_walltime_rsp(&rsp).to_vec()
+    };
+    let req = match crate::decode_set_walltime_req(frame) {
+        Ok(req) => req,
+        Err(err) => return refuse(err.status()),
+    };
+    let allowed = may_set_time(sender_service_id);
+    let Ok(now) = nsec() else {
+        return refuse(if allowed { STATUS_INTERNAL } else { STATUS_DENIED });
+    };
+    let network_before = clock.wall.state(now).network_confirmed;
+    let outcome =
+        clock.wall.admit(allowed, req.source, req.epoch_ns, req.mono_ns, req.uncertainty_ns, now);
+    match outcome {
+        Ok(applied) => {
+            if applied.kind == AppliedKind::Anchored {
+                emit_line("timed: walltime anchored");
+            }
+            if req.source == Source::Network && !network_before {
+                emit_line("timed: walltime refined (source=sntp)");
+            }
+        }
+        Err(SetError::Denied) => {
+            if !core::mem::replace(&mut clock.denied_line, true) {
+                emit_line("timed: set denied");
+            }
+        }
+        Err(SetError::Refused(why)) => {
+            if clock.refused < MAX_REFUSED_LINES {
+                emit_line(&alloc::format!("timed: set refused (reason={})", why.reason()));
+            }
+            clock.refused = clock.refused.saturating_add(1);
+        }
+    }
+    crate::encode_set_walltime_rsp(&crate::set_walltime_rsp(req.nonce, outcome)).to_vec()
+}
+
+/// `OP_CLOCK_STATE` (RFC-0131): read-only, any caller with a timed route.
+fn handle_clock_state(wall: &WallClock, frame: &[u8]) -> Vec<u8> {
+    let nonce = match crate::decode_clock_state_req(frame) {
+        Ok(nonce) => nonce,
+        Err(err) => {
+            return rsp_status(OP_CLOCK_STATE, err.status(), read_u32(frame, 4).unwrap_or(0))
+        }
+    };
+    let Ok(now) = nsec() else {
+        return rsp_status(OP_CLOCK_STATE, STATUS_INTERNAL, nonce);
+    };
+    crate::encode_clock_state_rsp(&crate::clock_state_rsp(nonce, &wall.state(now))).to_vec()
 }
 
 fn rsp_walltime(status: u8, nonce: u32, epoch_ns: u64) -> Vec<u8> {

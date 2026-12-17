@@ -45,6 +45,7 @@ mod settings_watch;
 mod timed;
 mod updated;
 mod vfs;
+mod walltime;
 
 pub fn run() -> core::result::Result<(), ()> {
     dispatch::run()

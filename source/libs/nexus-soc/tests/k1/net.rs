@@ -21,6 +21,7 @@ use super::{board_providers, MockBus, Pauses, APMU_BASE, GPIO_BANK3, SOC_REJECTS
 const EMAC0: &str = "/soc/network-bus/ethernet@cac80000";
 const PHY0: &str = "/soc/network-bus/ethernet@cac80000/mdio/ethernet-phy@1";
 const I2C2: &str = "/soc/i2c@d4012000";
+const I2C8: &str = "/soc/i2c@d401d800";
 const RNG: &str = "/soc/rng@f0703800";
 const APBC_BASE: usize = 0xd401_5000;
 
@@ -104,6 +105,72 @@ fn the_eeprom_bus_comes_up_on_its_rows_and_is_left_alone_on_the_stock_board() {
     stock.seed(pinctrl + 0x158, 0xd044);
     Executor::new(&stock).execute(&plan).unwrap();
     assert!(stock.writes().is_empty(), "{:x?}", stock.writes());
+}
+
+/// A register file in which one word reads as zero whatever was written to it.
+struct ReadsZero<'a>(&'a MockBus, usize);
+
+impl Bus for ReadsZero<'_> {
+    fn read(&self, addr: usize) -> u32 {
+        if addr == self.1 {
+            return 0;
+        }
+        self.0.read(addr)
+    }
+    fn write(&self, addr: usize, value: u32) {
+        self.0.write(addr, value);
+    }
+}
+
+/// The power chip's bus (TASK-0299 P2): its clock and reset word reads as zero whatever it
+/// holds (board 2026-12-17: the read-back of its gates read 0 and the bring-up failed). The
+/// table lists the word as write-only, so the bring-up writes it unread — the reset released,
+/// then both gates, the stock 0x3 — reads nothing back, and its two gate rows of one mask are
+/// one write. A second bring-up writes it again: nothing can be read to skip it.
+#[test]
+fn the_power_chips_bus_comes_up_on_a_word_that_reads_zero() {
+    let (fdt, providers) = board_providers();
+    let plan = plan(fdt.node_at_path(I2C8).unwrap(), &providers).unwrap();
+    let word = APBC_BASE + 0x20;
+    let flagged = plan.steps().filter(|s| {
+        matches!(
+            s,
+            Step::GateOn { write_only: true, .. } | Step::ReleaseReset { write_only: true, .. }
+        )
+    });
+    assert_eq!(flagged.count(), 3, "the reset and the two gates of the one word");
+    let regs = MockBus::cold();
+    let bus = ReadsZero(&regs, word);
+    for run in 0..2 {
+        let before = regs.writes().len();
+        let report = Executor::new(&bus).execute(&plan).unwrap();
+        let wrote: Vec<u32> =
+            regs.writes()[before..].iter().filter(|(a, _)| *a == word).map(|w| w.1).collect();
+        assert_eq!(wrote, [0x0, 0x3], "run {run}: released, then gated on");
+        assert_eq!((report.resets_released, report.clocks_on), (1, 2));
+    }
+    assert_eq!(regs.read(word), 0x3, "what the hardware holds: the stock word");
+}
+
+/// The exception is the table's list and nothing wider: the EEPROM's bus word is not on it,
+/// so a write to it that does not read back is the fault it always was — and no other step
+/// of the power chip's bus lost its read-back (a pad that reads zero faults).
+#[test]
+fn test_reject_a_write_that_does_not_read_back_on_a_register_not_listed_write_only() {
+    let (fdt, providers) = board_providers();
+    assert!(nexus_soc::table::write_only(ProviderKind::Apbc, 0x20));
+    assert!(!nexus_soc::table::write_only(ProviderKind::Apbc, 0x38));
+    assert!(!nexus_soc::table::write_only(ProviderKind::Apmu, 0x20), "the provider counts");
+    let word = APBC_BASE + 0x38;
+    let regs = MockBus::cold();
+    let i2c2 = plan(fdt.node_at_path(I2C2).unwrap(), &providers).unwrap();
+    let fault = Executor::new(&ReadsZero(&regs, word)).execute(&i2c2).unwrap_err();
+    assert_eq!(fault, nexus_soc::Fault::ReadBack { addr: word, value: 0 });
+    let pad = providers.get(ProviderKind::Pinctrl).unwrap().base + 0x1d4;
+    let regs = MockBus::cold();
+    let i2c8 = plan(fdt.node_at_path(I2C8).unwrap(), &providers).unwrap();
+    let fault = Executor::new(&ReadsZero(&regs, pad)).execute(&i2c8).unwrap_err();
+    assert_eq!(fault, nexus_soc::Fault::ReadBack { addr: pad, value: 0 });
 }
 
 /// The TRNG on the crypto block's word: from cold its reset released (bit 4 SET) and its gate
