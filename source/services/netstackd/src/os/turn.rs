@@ -90,6 +90,7 @@ impl<K: Sys> Stack<K> {
         if !was_bound && self.iface_state() == super::address::IfaceState::Bound {
             self.sys.line(&alloc::format!("netstackd: chain N6 bound t_us={}", now / 1000));
         }
+        self.publish_level(now);
         self.flush_events(now);
         // A socket reset in this turn sends its RST with the next turn's poll.
         progress.any() || acted || self.lingering.iter().any(|l| l.aborted)

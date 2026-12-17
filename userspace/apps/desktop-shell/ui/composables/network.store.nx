@@ -1,0 +1,24 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the network stack says about its interfaces (TASK-0139, ADR-0111) — the one part of
+// the connection dropdown that is NOT demo state.
+//
+// The host raises `NetEvent::Changed` from the shell's own session with the stack
+// (`nexus.permission.NETWORK`) when the link or the lease changed what a screen shows, and
+// once at start. Nothing here asks and nothing re-reads on a timer. The record's fields are
+// listed in the Settings app's `network.store.nx` and in docs/dev/dsl/runtime.md; the panel
+// reads `medium`, `status` and `link` (the cable is in).
+
+Store NetStore {
+    // [] until the first event: a machine without the interface shows no row.
+    netIfaces: List<NetIface> = [],
+}
+
+Event NetEvent {
+    Changed(List<NetIface>),
+}
+
+reduce NetEvent {
+    Changed(rows) => state.netIfaces = rows,
+}

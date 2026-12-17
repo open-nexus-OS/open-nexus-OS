@@ -72,3 +72,7 @@ pub const RECVWAKE_IMAGE: u32 = 32;
 /// child (`app_child::PINCHED`), like the windowd route. The broker answers on the event
 /// channel a client names, so the route has no response half of its own.
 pub const PINCHED: SlotPair = SlotPair::new(33, REPLY.recv);
+/// The network stack (ADR-0111). execd never calls it: it clones the SEND into an app child
+/// that holds `NETWORK` (`nexus-sdk-routes`' `net` row); the stack answers on the pair that
+/// child's session names.
+pub const NETSTACKD: SlotPair = SlotPair::new(34, REPLY.recv);

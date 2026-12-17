@@ -27,3 +27,9 @@ pub const TIMER: SlotPair = SlotPair::new(9, 8);
 /// signals `rx_done`, `tx_done` and a link change here; the SEND half is moved once to the
 /// plane's driver in the answer to its `ATTACH`.
 pub const DEVICE_NOTIFY: SlotPair = SlotPair::new(0x0B, 0x0A);
+/// settingsd: the `WATCH` of the interface's switch (`net.ethernet`, RFC-0105 amendment
+/// 2026-12-17). Nothing is answered on this leg: the values arrive on [`WATCH`].
+pub const SETTINGSD: SlotPair = SlotPair::new(0x0C, REPLY.recv);
+/// settingsd's watch channel: RECV is a waitset member, the SEND half moves to settingsd with
+/// the `WATCH`.
+pub const WATCH: SlotPair = SlotPair::new(0x0E, 0x0D);

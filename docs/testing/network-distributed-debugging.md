@@ -40,6 +40,13 @@ Every lane requires `net: smoltcp iface up`. Profiles add:
 | `dhcp-strict` | + `REQUIRE_QEMU_DHCP_STRICT=1` | DHCP bound, ping and DNS proof; DNS fail markers rejected |
 | `os2vm` | `OS2VM_DROP_SESSION_EVERY=13` | runs under `tools/os2vm.sh` (below), not this script |
 
+No lease? Read the stack's own account first: `nx net status <uart.log>` prints the switch, the link
+and the state each interface ended in. `switch held` = the settings never said `net.ethernet`
+(`net: admin held (settings)` with no `net: admin up` after it: settingsd did not answer the watch);
+`switch off` = the key is `off`; `link down` = the driver's word. The switch's gate is proven by
+`SELFTEST: net config denied ok`; its line `settingsd: set denied key=net.ethernet policy=<deny|unreachable|unattributed>`
+names why a write was refused.
+
 A bus session needs a peer (RFC-0128): a single VM prints `dsoftbusd: discovery up (group
 239.42.0.1:37020)` and `dsoftbusd: ready` and no session. There is no single-VM DSoftBus probe
 and no DSoftBus entry in `config/fail-marker-allow.txt` any more.

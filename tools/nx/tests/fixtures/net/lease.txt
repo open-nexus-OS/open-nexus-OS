@@ -1,0 +1,11 @@
+netstackd: ready
+net: admin held (settings)
+net: state if=0 medium=- admin=held link=down mbit=0 state=absent addr=none prefix=0 gw=0 dns=0 ntp=0 lease_s=-
+settingsd: watch registered (sync 1/1)
+net: admin up
+net: state if=0 medium=eth admin=on link=down mbit=0 state=down addr=none prefix=0 gw=0 dns=0 ntp=0 lease_s=-
+netstackd: chain N1 link up t_us=1200000
+net: state if=0 medium=eth admin=on link=up mbit=1000 state=acquiring addr=none prefix=0 gw=0 dns=0 ntp=0 lease_s=-
+SELFTEST: net iface ok
+[ 3.214] net: state if=0 medium=eth admin=on link=up mbit=1000 state=bound addr=dhcp prefix=24 gw=1 dns=2 ntp=1 lease_s=86399
+windowd: ready

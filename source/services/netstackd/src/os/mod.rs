@@ -18,6 +18,7 @@ pub mod control;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none", feature = "os-lite"))]
 pub mod entry;
 pub(crate) mod events;
+mod level;
 pub mod observability;
 pub mod state;
 pub mod turn;

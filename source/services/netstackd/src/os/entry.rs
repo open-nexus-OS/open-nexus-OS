@@ -20,6 +20,7 @@
 
 use alloc::boxed::Box;
 
+use nexus_abi::settingsd as swire;
 use nexus_ipc::exchange;
 use nexus_ipc::policyd::{abi_eval_on, PolicySlots};
 use nexus_ipc::service_loop::{
@@ -176,6 +177,32 @@ fn on_request(state: &mut Stack<Os>, request: &Request<'_>, responder: &mut Resp
 /// The device's notify carries no data: the hook reads the rings.
 fn on_device(_state: &mut Stack<Os>, _hdr: &nexus_abi::MsgHeader, _frame: &[u8]) {}
 
+/// The settings key of the wired interface's switch (RFC-0105 amendment 2026-12-17).
+const SWITCH_KEY: &str = "net.ethernet";
+
+/// Subscribes the switch's key: the SEND half of the declared watch channel moves to
+/// settingsd, whose registration burst is the start value. `false` = this system has no
+/// settings to follow.
+fn watch_switch() -> bool {
+    let mut req = [0u8; 72];
+    let Some(n) = swire::encode_watch_req(SWITCH_KEY, &mut req) else { return false };
+    let Ok(cap) = nexus_abi::cap_clone(slots::netstackd::WATCH.send) else { return false };
+    let sent = exchange::send_with_cap(slots::netstackd::SETTINGSD.send, &req[..n], cap).is_ok();
+    if !sent {
+        let _ = nexus_abi::cap_close(cap);
+    }
+    sent
+}
+
+/// A settingsd event on the watch channel (only settingsd holds its SEND half): the switch.
+/// The turn that follows this wake acts on it.
+fn on_setting(state: &mut Stack<Os>, _hdr: &nexus_abi::MsgHeader, frame: &[u8]) {
+    let Some((_flags, key, value)) = swire::decode_event(frame) else { return };
+    if key == SWITCH_KEY {
+        state.admin_set(value);
+    }
+}
+
 fn on_drained(state: &mut Stack<Os>, now: u64) -> nexus_ipc::service_loop::AfterDrain {
     state.sys_mut().now = now;
     turn::drained(state, now)
@@ -196,11 +223,13 @@ pub fn service_main() -> core::result::Result<(), ()> {
     // The boot-proof witness that `net.connect` / `net.bind` are enforced from here on: every
     // op below passes `authz` (RFC-0091).
     state.sys_mut().witness("net-egress: enforced (netstackd policy seam on)");
+    // The interface's switch: held until the settings say its value, on where there are none.
+    state.admin_start(watch_switch());
     ServiceLoop::new("netstackd", slots::netstackd::SERVER, on_request)
-        .with_notifies([NotifySource {
-            recv_slot: slots::netstackd::DEVICE_NOTIFY.recv,
-            on_frame: on_device,
-        }])
+        .with_notifies([
+            NotifySource { recv_slot: slots::netstackd::DEVICE_NOTIFY.recv, on_frame: on_device },
+            NotifySource { recv_slot: slots::netstackd::WATCH.recv, on_frame: on_setting },
+        ])
         .with_deadlines(
             slots::netstackd::TIMER,
             [DeadlineSource {

@@ -66,13 +66,24 @@ pub mod event {
     pub const CLOSED: u8 = 5;
     /// `a` = the status.
     pub const ERROR: u8 = 6;
-    /// `a` = v4 address, `b` = prefix | up << 8, `flags` = the cause ([`super::addr_cause`]).
+    /// `a` = v4 address, `b` = prefix | up << 8 | interface index << 16, `flags` = the cause
+    /// ([`super::addr_cause`]).
     pub const ADDR: u8 = 7;
     /// `a` = sequence, `b` = round trip in µs or [`super::PING_LOST`].
     pub const PING: u8 = 8;
     /// A `RESOLVE`'s answer: `flags` = 0 or the status, `a` = the tag, `b` = the v4 address
     /// (`u32::from_le_bytes` of its four bytes, as `ADDR`'s `a`).
     pub const RESOLVED: u8 = 9;
+    /// A link edge the stack acted on (an up it resumed on, a down, the driver gone, the user's
+    /// switch): `flags` = the interface state after it (`wire::if_state`), `a` = the link word,
+    /// `b` = the interface index. Raised beside `ADDR` cause 5, never in its place; the level is
+    /// `IF_INFO`'s (amendment 2026-12-17).
+    pub const LINK: u8 = 10;
+}
+
+/// The interface index in an `ADDR` event's `b` (zero while the stack has one interface).
+pub const fn addr_ifindex(b: u32) -> u8 {
+    (b >> 16) as u8
 }
 
 /// Why an `ADDR` event was raised: its `flags` (RFC-0105 §2 "events and ops"). The event is an
@@ -116,7 +127,7 @@ impl Event {
 
     /// `None` for an unknown kind or non-zero reserved bytes (the client counts and skips it).
     pub fn decode(b: &[u8; EVENT_BYTES]) -> Option<Self> {
-        if !(event::READABLE..=event::RESOLVED).contains(&b[0]) || b[2..4] != [0, 0] {
+        if !(event::READABLE..=event::LINK).contains(&b[0]) || b[2..4] != [0, 0] {
             return None;
         }
         Some(Self {
@@ -297,12 +308,17 @@ mod tests {
             b: 24 | 1 << 8,
         };
         assert_eq!(Event::decode(&e.encode()), Some(e));
+        assert_eq!(addr_ifindex(e.b), 0);
+        assert_eq!(addr_ifindex(24 | 1 << 8 | 1 << 16), 1);
+        // A link edge: the state after it, the link word, the interface.
+        let link = Event { kind: event::LINK, flags: 1, sock: SESSION_SOCK, a: 0, b: 0 };
+        assert_eq!(Event::decode(&link.encode()), Some(link));
     }
 
     #[test]
     fn test_reject_event_of_unknown_kind_or_dirty_reserved() {
         let mut b = Event { kind: event::READABLE, flags: 0, sock: 1, a: 0, b: 0 }.encode();
-        b[0] = event::RESOLVED + 1;
+        b[0] = event::LINK + 1;
         assert_eq!(Event::decode(&b), None);
         b[0] = 0;
         assert_eq!(Event::decode(&b), None);

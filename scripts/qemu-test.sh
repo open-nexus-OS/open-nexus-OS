@@ -1090,6 +1090,9 @@ expected_sequence=(
   "SELFTEST: i18n switch ok"
   "SELFTEST: walltime rtc ok"
   "SELFTEST: time set denied ok"
+  # RFC-0078 amendment 2026-12-17 (TASK-0139): settingsd refuses the interface's switch to a
+  # sender without `net.configure` (it asked policyd about the kernel's sender id).
+  "SELFTEST: net config denied ok"
   "SELFTEST: clock tz ok"
   "rngd: mmio window mapped ok"
   "SELFTEST: rng entropy ok"
@@ -1739,6 +1742,7 @@ case "${PROFILE:-full}" in
       "SELFTEST: i18n switch ok"
       "SELFTEST: walltime rtc ok"
       "SELFTEST: time set denied ok"
+      "SELFTEST: net config denied ok"
       "SELFTEST: clock tz ok"
       "rngd: mmio window mapped ok"
       "SELFTEST: ipc routing samgrd ok"
@@ -3779,6 +3783,13 @@ if [[ "${MARKER_CONTRACT:-1}" == "1" ]]; then
   lease_rc=0
   bash "$ROOT/scripts/check-net-lease-chain.sh" --log "$UART_LOG" || lease_rc=$?
   if [[ $lease_rc -eq 1 ]]; then exit 1; fi
+  # TASK-0139: the network's state as the stack last said it (`nx net status` over the stack's
+  # `net: state` lines — the switch, the link, the state, where the address came from). Printed
+  # for every boot that ran the stack; a state line the tool cannot parse fails the lane (the
+  # stack and its one decoder drifted, or the console cut the line).
+  if [[ -x "$ROOT/target/debug/nx" ]] && grep -aFq "net: state " "$UART_LOG"; then
+    "$ROOT/target/debug/nx" net status "$UART_LOG" --check || exit 1
+  fi
 fi
 
 # TASK-0348 Phase 6 (RFC-0112): the many-windows lane's restart. The ladder is a presence check;

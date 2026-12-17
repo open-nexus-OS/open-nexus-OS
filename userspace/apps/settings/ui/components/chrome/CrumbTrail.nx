@@ -7,6 +7,8 @@
 Component CrumbTrail {
         if $state.mode == "overview" {
             CrumbBar { section: "", sub: "" }
+        } else if $state.section == "connections" && $state.subPage == "ethernet" {
+            CrumbBar { section: @t("sec.connections"), sub: @t("con.eth") }
         } else if $state.section == "connections" {
             CrumbBar { section: @t("sec.connections"), sub: "" }
         } else if $state.section == "devices" {

@@ -27,6 +27,14 @@
 //! | another lease | — | 2, TCP sockets on the old address get `ERROR` | `net: lease ended (changed)`, the bound lines |
 //! | NAK, expiry | — | 4 | `net: address lost`, `net: lease ended (nak\|expired)` |
 //!
+//! Every input of the first three rows, and an attach, also raises `LINK` for every session
+//! (`level::push_link`, amendment 2026-12-17): the edge a client hears when no address is held.
+//!
+//! The interface's switch ([`Admin`], the settings key `net.ethernet`, amendment 2026-12-17):
+//! while it is not `On` the link word reads as down — the down row above, said as `net: admin
+//! down` — and the device is closed for traffic (`PhyRing::set_closed`). `Held` is the start
+//! of a stack whose settings watch is registered: it sends nothing before the key's first value.
+//!
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable (the marker strings are contracts)
@@ -41,7 +49,10 @@
 //!   (`Engine::lease`), this role otherwise ([`Stack::lease_deadline`], folded into the stack's
 //!   own give-ups — the one `Protocol` deadline). Link down and nothing held = no deadline.
 //! - The address is removed by expiry, NAK or another lease — never by a flap, a park, a
-//!   resume or the driver's death.
+//!   resume, the driver's death or the switch.
+//! - The switch is the SAME down path: off while up is that ONE park, off with the cable out
+//!   none, and no resume while it is not `On`. While not `On` the library is handed no frame
+//!   and none of its frames reaches the ring.
 
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::netring::LINK_UP;
@@ -100,6 +111,16 @@ impl IfaceState {
     }
 }
 
+/// The interface's switch as the settings say it (`net.ethernet`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Admin {
+    /// The settings watch is registered and has not said a value yet: off until it does.
+    Held,
+    #[default]
+    On,
+    Off,
+}
+
 /// The address the interface holds.
 #[derive(Clone, Copy)]
 struct Held {
@@ -123,6 +144,11 @@ pub(crate) struct Role {
     doubted: bool,
     /// Sockets were reset here: their RST leaves with one more turn.
     again: bool,
+    admin: Admin,
+    /// The switch moved and no session heard a `LINK` for it yet.
+    admin_edge: bool,
+    /// Values of the key that were neither `on` nor `off`.
+    admin_refused: u32,
 }
 
 impl<K: Sys> Stack<K> {
@@ -140,13 +166,66 @@ impl<K: Sys> Stack<K> {
         }
     }
 
+    /// The interface's switch now.
+    pub fn admin(&self) -> Admin {
+        self.iface.admin
+    }
+
+    /// Values of the switch's key that were refused (neither `on` nor `off`).
+    pub fn admin_refused(&self) -> u32 {
+        self.iface.admin_refused
+    }
+
+    /// The service's start: with the settings watch registered the interface is held until
+    /// the key's first value (a switched-off interface sends no DISCOVER at boot); without
+    /// settings it is on.
+    pub fn admin_start(&mut self, watched: bool) {
+        if watched {
+            self.iface.admin = Admin::Held;
+            self.sys.line("net: admin held (settings)");
+        } else {
+            self.iface.admin = Admin::On;
+            self.sys.line("net: admin up (no settings)");
+        }
+    }
+
+    /// A value of the settings key. The next turn's [`Self::watch_link`] acts on it: off is
+    /// the down path, on the next up — ONE resume whatever the generation says.
+    pub fn admin_set(&mut self, value: &str) {
+        let to = match value {
+            "on" => Admin::On,
+            "off" => Admin::Off,
+            _ => {
+                self.iface.admin_refused = self.iface.admin_refused.saturating_add(1);
+                self.sys.line("net: admin value refused");
+                return;
+            }
+        };
+        if core::mem::replace(&mut self.iface.admin, to) == to {
+            return;
+        }
+        self.iface.admin_edge = true;
+        if to == Admin::On {
+            self.iface.acted = None;
+            self.sys.line("net: admin up");
+        } else {
+            self.sys.line("net: admin down");
+        }
+    }
+
     /// `ATTACH` took a device object with `profile`: its link word is a new baseline.
     pub(crate) fn iface_attached(&mut self, profile: AddrProfile) {
         self.iface.profile = Some(profile);
         self.iface.acted = None;
         if self.iface.state == IfaceState::Absent {
             self.iface.state = IfaceState::Down;
+            self.push_link();
         }
+    }
+
+    /// When a held lease ends on the boot clock (`None` = nothing held, or a declared address).
+    pub(crate) fn held_expiry(&self) -> Option<u64> {
+        self.iface.held?.expires_ns
     }
 
     /// The device is gone (the doorbell failed, a new object replaces it): `Absent`, the unit
@@ -165,14 +244,18 @@ impl<K: Sys> Stack<K> {
         }
     }
 
-    /// Leaves the up states: ONE park of the unit, cause 5 for a held address. `true` = the
-    /// link was up.
+    /// Leaves the up states: ONE park of the unit, cause 5 for a held address, and `LINK` for
+    /// the state that changed. `true` = the link was up.
     fn iface_stop(&mut self, to: IfaceState) -> bool {
         let was_up = self.iface.state.up();
+        let moved = self.iface.state != to;
         self.iface.state = to;
         if was_up {
             self.engine.dhcp_park();
             self.doubt();
+        }
+        if moved {
+            self.push_link();
         }
         was_up
     }
@@ -183,10 +266,24 @@ impl<K: Sys> Stack<K> {
         if !self.device.attached {
             return;
         }
-        let Some(link) = self.engine.device().map(|d| d.link()) else { return };
-        if link & LINK_UP == 0 {
-            if self.iface_stop(IfaceState::Down) {
+        let on = self.iface.admin == Admin::On;
+        let Some(link) = self.engine.device().map(|d| {
+            d.set_closed(!on);
+            d.link()
+        }) else {
+            return;
+        };
+        // The switch moved: every session hears ONE `LINK` for it, the state's own if the
+        // state moves with it.
+        let edge = core::mem::take(&mut self.iface.admin_edge);
+        if link & LINK_UP == 0 || !on {
+            let stays = self.iface.state == IfaceState::Down;
+            // Switched off says its own line (`admin_set`); the path is the cable's.
+            if self.iface_stop(IfaceState::Down) && on {
                 self.sys.line("net: link down");
+            }
+            if edge && stays {
+                self.push_link();
             }
             return;
         }
@@ -217,6 +314,7 @@ impl<K: Sys> Stack<K> {
                 self.push_addr(&held.state, true, addr_cause::REFRESHED);
             }
         }
+        self.push_link();
     }
 
     /// A held address is no longer confirmed: cause 5, once.

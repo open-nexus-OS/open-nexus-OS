@@ -631,6 +631,20 @@ emit_when = { profile = "board-headless" }
 phase = "bringup"
 proves = "TASK-0138 P2 on the board (the QEMU DHCP lanes print it too): the stack holds a lease — address, prefix and gateway from a real DHCP server"
 
+# TASK-0139 (ADR-0111): the interface's switch is a settings key the stack follows, and an app
+# hears the stack through its own session. The QEMU lanes print these lines too.
+[marker."net: admin up"]
+phase = "bringup"
+proves = "TASK-0139: the stack registered its settings watch, held the interface (no frame, no DISCOVER) until settingsd said net.ethernet, and the value was on — or the user switched it on again"
+
+[marker."execd: app events pair granted svc=net"]
+phase = "bringup"
+proves = "TASK-0139: an app granted nexus.permission.NETWORK got the endpoint pair its route's row names (nexus-sdk-routes events column), minted by execd"
+
+[marker."apphost: net applied"]
+phase = "bringup"
+proves = "TASK-0139: app-host's stack session answered and the first NetEvent::Changed record reached the app's store (once per app process) — the page and the dropdown are written by this event alone"
+
 # TASK-0194 P1 (ADR-0108): rngd draws from the SoC's TRNG — the startup test over 1024 bytes
 # passed before any byte was used; `rngd: ready` follows only once the generator is seeded.
 [marker."rngd: trng up (startup ok)"]

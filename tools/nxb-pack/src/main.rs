@@ -375,8 +375,10 @@ fn compile_toml_to_manifest_nxb(input: &str) -> Result<Vec<u8>, Box<dyn std::err
             // center writes ui.theme.*/ui.shell.mode through settingsd — the
             // single authority — instead of a windowd side door every
             // windowed app used to hold). SCREENCAP (TASK-0068, RFC-0095): the
-            // shell's screenshot UI and settings — no app may read the screen.
-            "nexus.permission.SETTINGS" | "nexus.permission.SCREENCAP" => {
+            // shell's screenshot UI and settings. NETWORK (ADR-0111): the level names the MAC.
+            "nexus.permission.SETTINGS"
+            | "nexus.permission.SCREENCAP"
+            | "nexus.permission.NETWORK" => {
                 if bundle_type != mf::BundleType::Settings && bundle_type != mf::BundleType::Shell {
                     return Err(format!(
                         "manifest.toml capability `{cap}` requires bundle_type = \"settings\" \

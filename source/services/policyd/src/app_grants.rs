@@ -64,6 +64,9 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
     "nexus.permission.CLIPBOARD",
     // Reach screencapd (TASK-0068 / RFC-0095): shell- and settings-type only (nxb-pack).
     "nexus.permission.SCREENCAP",
+    // The network stack's link and lease events (TASK-0139, ADR-0111): shell- and
+    // settings-type only (nxb-pack).
+    "nexus.permission.NETWORK",
     // Not frozen for being hidden (RFC-0111 §4): `background = [...]` in the manifest.
     BACKGROUND,
 ];

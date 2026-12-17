@@ -35,6 +35,11 @@ pub(super) const PINCHED_SEND_SLOT: u32 = nexus_service_topology::slots::app_chi
 /// answers there.
 pub(super) const JOBS: nexus_service_topology::SlotPair =
     nexus_service_topology::slots::app_child::JOBS;
+/// The app's network pair (ADR-0111, minted by execd only beside a granted `net` route): its
+/// stack session answers and wakes on RECV — a waitset member only once the session is asked
+/// for (`probe/net.rs`); SEND is cloned to the stack.
+pub(super) const NET: nexus_service_topology::SlotPair =
+    nexus_service_topology::slots::app_child::NET;
 
 /// The loop's ONE waitset: the event channel, the timer-notify endpoint, the jobs endpoint (a
 /// picture's answers) and the `@reply` inbox (a service's replies). The first two are the

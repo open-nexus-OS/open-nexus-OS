@@ -16,6 +16,8 @@ Component SectionView {
         AppearanceView { }
     } else if $state.section == "info" && $state.subPage == "updates" {
         UpdatesView { }
+    } else if $state.section == "connections" && $state.subPage == "ethernet" {
+        EthernetView { }
     } else if $state.section == "connections" {
         SecConnections { }
     } else if $state.section == "devices" {

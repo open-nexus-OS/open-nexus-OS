@@ -193,6 +193,12 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     } else {
         emit_line(crate::markers::M_SELFTEST_TIME_SET_DENIED_FAIL);
     }
+    // RFC-0078 amendment 2026-12-17: only a holder of `net.configure` may switch the network.
+    if settings_watch::net_config_denied_probe().is_ok() {
+        emit_line(crate::markers::M_SELFTEST_NET_CONFIG_DENIED_OK);
+    } else {
+        emit_line(crate::markers::M_SELFTEST_NET_CONFIG_DENIED_FAIL);
+    }
     // RFC-0076: tz-lite civil conversion (fixed epoch, two zones).
     if settings_watch::clock_tz_probe().is_ok() {
         emit_line(crate::markers::M_SELFTEST_CLOCK_TZ_OK);

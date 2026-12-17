@@ -10,7 +10,9 @@
 // That is two branches rather than one computed opacity because `.opacity`
 // takes a static Int — a modifier argument is never an expression in this DSL.
 //
-// The networks are DEMO DATA (no radio service): tapping one moves the check
+// The "Ethernet" row is real: it follows the stack's link and lease events (TASK-0139).
+//
+// The WLAN networks are DEMO DATA (no radio service): tapping one moves the check
 // and nothing else. Names are deliberately generic — no real product names in
 // shipped strings.
 
@@ -47,6 +49,31 @@ Component WifiPanel {
         .padding(12)
         .rounded(16)
         .material(card)
+        // The wired interface — the stack's own state (`NetStore`, pushed by its link and
+        // lease events), drawn only once an Ethernet interface reported itself. The check
+        // marks the connection in use (an address is held); the subtitle is the cable.
+        List($state.netIfaces) { e in
+            Stack {
+                if e.medium == "ethernet" && e.status != "absent" {
+                    Stack {
+                        GroupLabel { label: @t("wifi.wired") }
+                        Stack {
+                            if e.link {
+                                RadioRow { label: @t("wifi.ethernet"), sub: @t("wifi.cableOn"), icon: "cable", bars: 0, locked: false, active: e.status == "bound" }
+                            } else {
+                                RadioRow { label: @t("wifi.ethernet"), sub: @t("wifi.cableOff"), icon: "cable", bars: 0, locked: false, active: false }
+                            }
+                        }
+                        .padding(4)
+                        .rounded(16)
+                        .material(card)
+                    }
+                    .gap(8)
+                }
+            }
+            .key("eth")
+            .gap(0)
+        }
         GroupLabel { label: @t("wifi.available") }
         if $state.wifiOn && $state.wiredOnly == false {
             Stack {

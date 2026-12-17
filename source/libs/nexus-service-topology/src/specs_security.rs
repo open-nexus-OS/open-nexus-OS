@@ -121,15 +121,26 @@ pub(crate) const NETSTACKD: ServiceSpec = ServiceSpec {
     stage: Stage::Platform,
     exposes_server: true,
     reply_inbox: true,
-    routes_to: &[Route {
-        to: ServiceId::Policyd,
-        kind: RouteKind::ReplyInbox,
-        slots: slots::netstackd::POLICYD,
-    }],
+    routes_to: &[
+        Route {
+            to: ServiceId::Policyd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::netstackd::POLICYD,
+        },
+        Route {
+            to: ServiceId::Settingsd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::netstackd::SETTINGSD,
+        },
+    ],
     announce: true,
     server_slots: slots::netstackd::SERVER,
     reply_slots: slots::netstackd::REPLY,
     extra_slots: &[
+        // RFC-0105 amendment 2026-12-17: the interface's switch is a settings key the stack
+        // follows by a watch.
+        NamedSlotBinding { name: NamedSlot::SettingsWatchRecv, slot: slots::netstackd::WATCH.recv },
+        NamedSlotBinding { name: NamedSlot::SettingsWatchSend, slot: slots::netstackd::WATCH.send },
         NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::netstackd::TIMER.recv },
         NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::netstackd::TIMER.send },
         // RFC-0105 §1: the device ring's notify endpoint (the SEND half moved to the plane's

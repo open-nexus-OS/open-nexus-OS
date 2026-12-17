@@ -46,7 +46,9 @@ Examples in the code: keystored checks `crypto.sign`, `device.keygen`, `device.p
 | Services, drivers, init, selftest | `policies/base.toml` → `[allow] "<service>" = ["cap", …]`, compiled into policyd at build time | lowercase `<domain>.<verb>` or `<domain>.<resource>.<verb>`; trimmed and lowercased before evaluation |
 | Apps | the app manifest's `caps = [...]` (e.g. `userspace/apps/calculator/manifest.toml`) → verified volume sidecar → bundlemgrd publishes → policyd's app-grant table ([ADR-0084](../adr/0084-one-permission-authority-policyd-holds-every-app-grant-published-by-the-bundle-manager-asked-by-the-launchers.md)) | `nexus.permission.<NAME>` from `KNOWN_PERMISSIONS`, or app-owned `app.<bundle>.<CAP>`; case is kept |
 
-Derived app grants never appear in `caps`: `background = [...]` becomes `nexus.permission.BACKGROUND`, `restorable = true` becomes `nexus.permission.STATE`. An unknown name rejects the whole app at publish. execd turns an app's routable grants into SDK service routes (`source/libs/nexus-sdk-routes/`).
+Derived app grants never appear in `caps`: `background = [...]` becomes `nexus.permission.BACKGROUND`, `restorable = true` becomes `nexus.permission.STATE`. An unknown name rejects the whole app at publish. execd turns an app's routable grants into SDK service routes (`source/libs/nexus-sdk-routes/`); a route whose row names an `events` pair (`nexus.permission.NETWORK`: the stack's link and lease events, packer ceiling `settings` and `shell`) also gets that endpoint pair.
+
+An app process is a policy subject of its own, `app:<bundle>` (execd's name for it). `"app:settings" = ["net.configure"]` is the first: settingsd asks policyd about the kernel's sender id before it sets a key that names a write capability (`net.ethernet`, RFC-0078) and answers `STATUS_DENIED` to anyone else.
 
 Argument-level limits on a capability (which statefs prefix, which CIDR) are RFC-0091 profiles, not capability names — see [abi-filters.md](abi-filters.md).
 
@@ -100,9 +102,10 @@ Generated from `policies/base.toml [allow]`.
 | `i2c.eeprom` | emacd |
 | `i2c.rtc` | time-syncd |
 | `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, windowd, xhcid |
+| `net.configure` | app:settings |
 | `net.expose` | selftest-client |
 | `policy.abi_mode` | selftest-client |
-| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, socd, statefsd, timed, updated, xhcid |
+| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, settingsd, socd, statefsd, timed, updated, xhcid |
 | `proc.spawn` | abilitymgr, execd, init-lite, nexus-init, selftest-client |
 | `rng.entropy` | keystored, selftest-client |
 | `session.query` | abilitymgr, windowd |

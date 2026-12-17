@@ -165,7 +165,13 @@ fn a_nic_nobody_declared_asks_for_a_lease_and_gets_no_fallback() {
         }
     }
     assert!(stack.sys().has_line(IFACE_OK), "the link is up without an address");
-    assert_eq!(stack.sys().lines_starting("net: "), 0);
+    // The only `net:` lines are the level's: it asks, and says it has no address.
+    assert_eq!(
+        stack.sys().lines_starting("net: "),
+        stack.sys().lines_starting(wire::STATE_LINE_PREFIX)
+    );
+    assert!(stack.sys().lines.iter().all(|l| !l.contains("state=bound")));
+    assert!(stack.sys().lines.iter().any(|l| l.contains("state=acquiring addr=none")));
     assert!(stack.engine().addr().is_none());
     assert_eq!(stack.sys().settled, 0);
 }

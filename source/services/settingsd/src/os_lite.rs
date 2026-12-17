@@ -100,7 +100,7 @@ pub fn service_main_loop() -> SettingsdResult<()> {
         let wait = if waitset.is_some() { Wait::NonBlocking } else { Wait::Blocking };
         for _ in 0..IPC_BATCH_LIMIT {
             match server.recv_request_with_header_into(wait, &mut recv_frame) {
-                Ok((_hdr, frame_len, _sender_service_id, reply)) => {
+                Ok((_hdr, frame_len, sender_service_id, reply)) => {
                     let frame = &recv_frame[..frame_len];
                     // OP_WATCH (RFC-0078/0083): the moved cap IS the subscription's
                     // push channel — keep it, never reply_and_close it. A fresh
@@ -136,6 +136,7 @@ pub fn service_main_loop() -> SettingsdResult<()> {
                     }
                     let len = handle_request(
                         frame,
+                        sender_service_id,
                         &mut registry,
                         &mut rsp,
                         &mut watchers,
@@ -259,6 +260,7 @@ fn close_channel(chan: u32) {
 /// asynchronously with coalescing and backoff.
 fn handle_request(
     frame: &[u8],
+    sender: u64,
     registry: &mut SettingsRegistry,
     rsp: &mut [u8; 300],
     watchers: &mut WatchTable,
@@ -273,31 +275,65 @@ fn handle_request(
             Some(v) => encode(op, wire::STATUS_OK, v, rsp),
             None => encode(op, wire::STATUS_UNKNOWN_KEY, "", rsp),
         },
-        wire::OP_SET => match registry.set(key, value) {
-            Ok(changed) => {
-                if changed {
-                    let mut line = String::new();
-                    let _ = write!(line, "settingsd: set key={key} value={value}");
-                    let _ = nexus_abi::debug_println(&line);
-                    // RFC-0078/0083: notify subscribers of the APPLIED change;
-                    // a resync-flagged watcher is healed with its full
-                    // matching state instead of only the changed key.
-                    let current = current_values(registry);
-                    watchers.notify(key, value, &current, send_event);
-                    watchers.release(close_channel);
-                    persister.mark_dirty();
-                }
-                // Echo the now-current value (the validated new one).
-                let current = registry.get(key).unwrap_or(value);
-                encode(op, wire::STATUS_OK, current, rsp)
+        // RFC-0078 amendment 2026-12-17: a key with a write capability is set only by a sender
+        // policyd allows it for — decided BEFORE anything changes (`gate.rs`).
+        wire::OP_SET => {
+            // RFC-0078 amendment 2026-12-17: a key with a write capability is set only by a
+            // sender policyd allows it for — decided BEFORE anything changes (`gate.rs`). The
+            // line names the cause: a deny, a policyd that could not be asked, no sender.
+            if let Err(why) = may_write(key, sender, persister) {
+                let mut line = String::new();
+                let _ = write!(
+                    line,
+                    "settingsd: set denied key={key} policy={} sender=0x{sender:016x}",
+                    why.word()
+                );
+                let _ = nexus_abi::debug_println(&line);
+                return encode(op, wire::STATUS_DENIED, "", rsp);
             }
-            Err(SetError::UnknownKey) => encode(op, wire::STATUS_UNKNOWN_KEY, "", rsp),
-            Err(SetError::InvalidValue) => encode(op, wire::STATUS_INVALID_VALUE, "", rsp),
-        },
+            match registry.set(key, value) {
+                Ok(changed) => {
+                    if changed {
+                        let mut line = String::new();
+                        let _ = write!(line, "settingsd: set key={key} value={value}");
+                        let _ = nexus_abi::debug_println(&line);
+                        // RFC-0078/0083: notify subscribers of the APPLIED change;
+                        // a resync-flagged watcher is healed with its full
+                        // matching state instead of only the changed key.
+                        let current = current_values(registry);
+                        watchers.notify(key, value, &current, send_event);
+                        watchers.release(close_channel);
+                        persister.mark_dirty();
+                    }
+                    // Echo the now-current value (the validated new one).
+                    let current = registry.get(key).unwrap_or(value);
+                    encode(op, wire::STATUS_OK, current, rsp)
+                }
+                Err(SetError::UnknownKey) => encode(op, wire::STATUS_UNKNOWN_KEY, "", rsp),
+                Err(SetError::InvalidValue) => encode(op, wire::STATUS_INVALID_VALUE, "", rsp),
+            }
+        }
         // Unknown op: honest unsupported (reuse INVALID_VALUE's slot is wrong;
         // answer a malformed header so clients don't mistake it for a value).
         _ => encode(op, wire::STATUS_MALFORMED, "", rsp),
     }
+}
+
+/// The write gate for `key`: policyd is asked only for a key that names a capability. A prefs
+/// PUT answer read while waiting for policyd is the persister's.
+fn may_write(
+    key: &str,
+    sender: u64,
+    persister: &mut Persister,
+) -> Result<(), crate::gate::Refusal> {
+    let mut put_reply = None;
+    let allowed = crate::gate::may_set(SettingsRegistry::write_cap(key), sender, |who, cap| {
+        crate::policy_os::ask(who, cap, &mut put_reply)
+    });
+    if let Some(ok) = put_reply {
+        persister.on_reply(ok, nexus_abi::nsec().unwrap_or(0));
+    }
+    allowed
 }
 
 /// Encode a settingsd response into `rsp`, returning its length. Values that

@@ -258,20 +258,7 @@ impl super::DslApp {
         let mut hm = [0u8; 8];
         let n = tz_lite::format_hm(&civil, self.clock_hour24, &mut hm);
         let time = alloc::string::String::from(core::str::from_utf8(&hm[..n]).unwrap_or("--:--"));
-        let cal = calendar_for(&self.locale_tag);
-        let weekday = cal.weekdays[usize::from(civil.weekday.min(6))];
-        let month = cal.months[usize::from(civil.month.saturating_sub(1).min(11))];
-        let date = match cal.format {
-            DateFormat::WeekdayMonthDay => {
-                alloc::format!("{weekday}, {month} {}", civil.day)
-            }
-            DateFormat::WeekdayDayMonth => {
-                alloc::format!("{weekday}, {}. {month}", civil.day)
-            }
-            DateFormat::MonthDayWeekday => {
-                alloc::format!("{month}{}日 {weekday}", civil.day)
-            }
-        };
+        let date = date_text(&self.locale_tag, &civil);
         // The next tick: just past the minute boundary (the timer's absolute deadline).
         let sec_in_min = (epoch_ns / 1_000_000_000) % 60;
         self.clock_deadline_ns =
@@ -309,6 +296,18 @@ impl super::DslApp {
             }
         }
         changed
+    }
+}
+
+/// A civil day as the clock writes it in `locale`'s calendar (weekday, day, month).
+pub(super) fn date_text(locale: &str, civil: &tz_lite::Civil) -> alloc::string::String {
+    let cal = calendar_for(locale);
+    let weekday = cal.weekdays[usize::from(civil.weekday.min(6))];
+    let month = cal.months[usize::from(civil.month.saturating_sub(1).min(11))];
+    match cal.format {
+        DateFormat::WeekdayMonthDay => alloc::format!("{weekday}, {month} {}", civil.day),
+        DateFormat::WeekdayDayMonth => alloc::format!("{weekday}, {}. {month}", civil.day),
+        DateFormat::MonthDayWeekday => alloc::format!("{month}{}日 {weekday}", civil.day),
     }
 }
 

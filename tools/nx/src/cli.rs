@@ -119,6 +119,9 @@ impl Cli {
             Commands::App(args) => match &args.action {
                 AppAction::Compile(a) => a.json,
             },
+            Commands::Net(args) => match &args.action {
+                crate::cli_net::NetAction::Status(a) => a.json,
+            },
             Commands::Ledger(_) | Commands::Hops(_) | Commands::Lab(_) => false,
         }
     }
@@ -150,6 +153,8 @@ pub(crate) enum Commands {
     Hops(crate::hops::HopsArgs),
     /// Lab tooling for the QEMU lanes: the 2-VM lane's relay link (TASK-0331 P0).
     Lab(crate::lab_link::LabArgs),
+    /// The network as a run log shows it: `nx net status` (TASK-0139).
+    Net(crate::cli_net::NetArgs),
 }
 
 /// `nx diagnose` — ONE deterministic diagnostic bundle from a statefs

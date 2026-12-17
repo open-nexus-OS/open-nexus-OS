@@ -84,6 +84,10 @@ pub mod app_child {
     /// is a waitset member next to the event channel. Its own endpoint, never the event
     /// channel: that one's only sender is the compositor, so its death reads as EOF (RFC-0112).
     pub const JOBS: SlotPair = SlotPair::new(28, 27);
+    /// The network pair (ADR-0111; minted by execd only for an app granted the `net` route,
+    /// `nexus-sdk-routes`): the app-host's stack session answers and wakes here — SEND is what
+    /// it moves to the stack, RECV a waitset member. Slot 29 is the route itself.
+    pub const NET: SlotPair = SlotPair::new(31, 30);
     /// statefs route of the `demo.minidump` payload. Numerically the same slots as
     /// `PAYLOAD_VMO`/`EVENTS_RECV`, which is safe because those are only granted to
     /// app-host children and this pair only to the exit42 test image. `.recv` is the payload's
@@ -493,24 +497,8 @@ pub mod sessiond {
     pub const SERVER: SlotPair = crate::SERVER_SLOTS;
 }
 
-/// settingsd (TASK-0324 P4f-1a).
-pub mod settingsd {
-    use super::SlotPair;
-
-    /// settingsd's own server endpoint.
-    pub const SERVER: SlotPair = crate::SERVER_SLOTS;
-    /// The shared CAP_MOVE reply inbox.
-    pub const REPLY: SlotPair = SlotPair::new(6, 5);
-    /// Preference persistence.
-    pub const STATEFSD: SlotPair = SlotPair::new(7, REPLY.recv);
-    /// Timer-notify endpoint (TASK-0324 P7-d): RECV half, a waitset member (the persist
-    /// floor + backoff are paced by a kernel one-shot timer, not by a recv timeout).
-    pub const TIMER_RECV: u32 = 0x20;
-    /// Timer-notify endpoint: SEND half the kernel timer cap is bound to.
-    pub const TIMER_SEND: u32 = 0x21;
-    /// The pair as one value (`nexus_ipc::timer::NotifyTimer::bind`).
-    pub const TIMER: SlotPair = SlotPair::new(TIMER_SEND, TIMER_RECV);
-}
+/// settingsd (TASK-0324 P4f-1a; its table is `slots/settingsd.rs`).
+pub mod settingsd;
 
 /// statefsd (TASK-0324 P4f-1a). The policy leg is the one `nexus_ipc::policyd::check_cap_on`
 /// used to receive as the literal arguments `(0x07, 0x06, 0x05)`.

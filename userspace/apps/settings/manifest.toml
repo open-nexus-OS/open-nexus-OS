@@ -18,7 +18,9 @@ icon = "gearshape|#a3aab6|#525a68"
 icon_svg = "assets/icon.svg"
 payload_kind = "ui-program"
 abilities = ["settings.MainAbility"]
-caps = ["nexus.permission.WINDOW", "nexus.permission.SETTINGS", "nexus.permission.UPDATES"]
+# NETWORK (ADR-0111): the Ethernet page hears the stack's link and lease events; TIME names the
+# lease's end in the user's zone.
+caps = ["nexus.permission.WINDOW", "nexus.permission.SETTINGS", "nexus.permission.UPDATES", "nexus.permission.NETWORK", "nexus.permission.TIME"]
 # TASK-0333 6e-1 (RFC-0100 §6, ADR-0086): the navigation state is `@persist` — the app keeps its
 # own statefs record and comes back where it was after a kill (derives `nexus.permission.STATE`).
 restorable = true

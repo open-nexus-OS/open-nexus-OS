@@ -1,0 +1,4 @@
+net: admin held (settings)
+net: state if=0 medium=eth admin=held link=up mbit=1000 state=down addr=none prefix=0 gw=0 dns=0 ntp=0 lease_s=-
+net: admin down
+net: state if=0 medium=eth admin=off link=up mbit=1000 state=down addr=none prefix=0 gw=0 dns=0 ntp=0 lease_s=-

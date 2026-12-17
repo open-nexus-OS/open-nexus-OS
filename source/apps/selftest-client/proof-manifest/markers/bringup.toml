@@ -1661,6 +1661,9 @@ phase = "bringup"
 [marker."SELFTEST: time set denied FAIL"]
 phase = "bringup"
 
+[marker."SELFTEST: net config denied FAIL"]
+phase = "bringup"
+
 # TASK-0299 P2: no RTC reading anchored the clock — network time did, and the probe says so,
 # neither ok nor FAIL. Which case (a reset value after a power loss, or no RTC reachable) is
 # time-syncd's line: `timesync: rtc unset` or `timesync: rtc unavailable`.

@@ -79,6 +79,11 @@ proves = "timed serves RTC-anchored UTC walltime (RFC-0076; plausible + monotoni
 phase = "routing"
 proves = "a wall-time set from a process without time.set is refused DENIED by timed (policyd check_cap_on)"
 
+# RFC-0078 amendment 2026-12-17 (TASK-0139): a settings key with a write capability.
+[marker."SELFTEST: net config denied ok"]
+phase = "routing"
+proves = "a SET of net.ethernet from a process without net.configure is refused DENIED by settingsd, which asked policyd about the kernel's sender id (its line: settingsd: set denied key=net.ethernet policy=deny)"
+
 [marker."SELFTEST: clock tz ok"]
 phase = "routing"
 proves = "tz-lite civil conversion correct in the OS build (RFC-0076)"

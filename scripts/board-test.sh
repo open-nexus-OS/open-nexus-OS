@@ -311,6 +311,14 @@ ladder_headless=(
   "SELFTEST: walltime net ok"
   "SELFTEST: walltime rtc ok||SELFTEST: walltime rtc unset"
   "SELFTEST: time set denied ok"
+  # TASK-0139 (ADR-0111): the interface's switch is a settings key the stack follows — held
+  # until the key's first value, then up; settingsd refuses the key to a sender without
+  # `net.configure`; the shell got its event pair and heard the stack's first record (the
+  # dropdown's "cable connected" and Settings' page are written by that event alone).
+  "net: admin up"
+  "SELFTEST: net config denied ok"
+  "execd: app events pair granted svc=net"
+  "apphost: net applied"
 )
 # Block 1's desktop (TASK-0251 P2a step 2): windowd granted the controller's framebuffer, the
 # reveal switched the controller from the splash to it, windowd heard the reveal ack. Block 2's
@@ -463,6 +471,17 @@ for m in "${ladder[@]}"; do
 done
 log "ladder complete: ${#ladder[@]} rungs present"
 [ "$chain_rc" -eq 0 ] || fail "net-lease chain not complete (exit $chain_rc; the hop report above names the first divergence)"
+
+# ---- 3b'. the network's state as the stack last said it (TASK-0139): `nx net status` over the
+# stack's `net: state` lines. The board ends bound, switched on; a line the tool cannot parse is
+# a drift between the stack and its one decoder. NET_EXPECT overrides the state for a cycle that
+# ends with the switch off or the cable out (`NET_EXPECT=down`).
+if [ -x "$ROOT/target/debug/nx" ]; then
+  "$ROOT/target/debug/nx" net status "$LOG" --check --expect "${NET_EXPECT:-bound}" \
+    || fail "nx net status: the stack's last state is not '${NET_EXPECT:-bound}' (or a state line does not parse)"
+else
+  log "nx net status skipped: target/debug/nx is not built"
+fi
 
 # ---- 3c. time (TASK-0299 P2): the power chip's bus up, which boot this was, the offsets -------
 # The board's tree enables two controllers (the EEPROM's and the power chip's); a bus that

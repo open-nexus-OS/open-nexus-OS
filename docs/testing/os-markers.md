@@ -35,10 +35,10 @@ verified: 2026-12-17
 <!-- gen:markers -->
 | # | phase | markers | declared in |
 |---|---|---|---|
-| 1 | `bringup` | 699 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
+| 1 | `bringup` | 703 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
 | 2 | `ipc_kernel` | 29 | ipc_kernel.toml |
 | 3 | `mmio` | 17 | mmio.toml |
-| 4 | `routing` | 55 | routing.toml |
+| 4 | `routing` | 56 | routing.toml |
 | 5 | `ota` | 73 | ota.toml |
 | 6 | `policy` | 54 | policy.toml |
 | 7 | `exec` | 79 | exec.toml |
@@ -48,7 +48,7 @@ verified: 2026-12-17
 | 11 | `remote` | 51 | remote.toml |
 | 12 | `end` | 218 | board.toml, end.toml, ui.toml, usb.toml |
 
-1409 markers in 15 files.
+1414 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker
@@ -87,6 +87,7 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 | FAIL gate | `scripts/qemu-test.sh` | any `SELFTEST:`/`KSELFTEST:` `FAIL` line not in `config/fail-marker-allow.txt` (a lane with more than one hart also reads `config/fail-marker-allow-mttcg.txt`) | `FAIL_MARKER_GATE=0` |
 | Chain contract | `scripts/check-chain-markers.sh` | a chain group of `tools/nx/chains/markers.txt` the lane covers is missing | `MARKER_CONTRACT=0` |
 | Net-lease chain | `scripts/check-net-lease-chain.sh` (QEMU lanes and `scripts/board-test.sh`) | a link up's segment reaches no address, a server answer reads `xid=other`, `bad≠none` or `repeat=yes`, a DHCP frame the driver never resolved, or stack and driver sums of one frame differ (order and budgets: `tools/nx/chains/net-lease.txt`; an exceeded budget is a WARN) | `MARKER_CONTRACT=0` |
+| Network state | `nx net status <uart.log> --check` (QEMU lanes whose log has a `net: state` line; `scripts/board-test.sh` adds `--expect bound`, `NET_EXPECT=<state>` for a cycle that ends otherwise) | a `net: state` line the stack's own codec cannot parse, or (board) no interface ends in the expected state | `MARKER_CONTRACT=0` |
 | Trace contract | `scripts/qemu-test.sh` (RFC-0107) | the boot disk's kept trace differs from the UART | — |
 | Pixel proof | `tools/pixel_proof_judge.py` (`visible*` lanes) | the desktop or settled frame is black, has an unpainted band, or equals the splash | — |
 | Evidence seal | `scripts/qemu-test.sh` post-pass | assemble/seal fails when sealing is required ([evidence-bundle.md](evidence-bundle.md)) | `NEXUS_EVIDENCE_DISABLE=1` (rejected under `CI=1`) |
@@ -94,6 +95,8 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 Check a chain group against any log: `just check-markers build/logs/<run>/uart.log` or
 `bash scripts/check-chain-markers.sh --log <uart.log> --groups input-live`. The lease path, hop by hop with
 times and the first divergence: `scripts/check-net-lease-chain.sh --log <uart.log>` (`--self-test` proves the checker).
+What the stack last said of each interface — switch, link, state, where the address came from, the states
+it went through — with no value that identifies the device or its network: `nx net status [<uart.log>]`.
 
 ## Kinds of lines
 

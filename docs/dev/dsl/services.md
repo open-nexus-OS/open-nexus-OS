@@ -290,6 +290,11 @@ pointer, stem)` saves the screen or the focused window without a UI. The stem is
 words only — the host appends the local time. A refusal (the greeter, a capture already
 running) is `ERR_SVC_DENIED`.
 
+`svc.settings.set(key, value)` of a key with a write capability (RFC-0078: `net.ethernet` needs
+`net.configure`, held by Settings) answers `Err(4)` (`ERR_SVC_DENIED`) to an app without it and
+changes nothing. The network itself has no `svc.*` namespace: its state arrives as the host
+event `NetEvent` ([runtime.md](runtime.md)).
+
 ## The shortcut registry (`svc.shortcuts`, RFC-0113 §7)
 
 `list(category, locale)` → `List<ShortcutRow>` (`id: Str`, `keys: Str`, `alt: Str`,

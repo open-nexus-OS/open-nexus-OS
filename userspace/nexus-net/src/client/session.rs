@@ -150,14 +150,44 @@ impl Session {
         events: SlotPair,
         number: u32,
     ) -> Result<Self, CallError> {
+        Self::open_send(net, events.send, number)?;
+        Self::open_take(net, reply, events.recv, number, 0)?.ok_or(CallError::Transport)
+    }
+
+    /// `OPEN`'s request alone, for a client whose loop waits on the event endpoint itself and
+    /// must not wait for a stack that may not run (an app's host): `events_send` moves, the
+    /// answer is taken with [`Self::open_answer`] once that endpoint reads ready.
+    pub fn open_send(net: u32, events_send: u32, number: u32) -> Result<(), CallError> {
         let mut frame = [0u8; HEADER_LEN];
         wire::encode_header(&mut frame, wire::OP_OPEN, number);
-        exchange::send_with_cap(net, &frame, events.send).map_err(|_| CallError::Transport)?;
+        exchange::send_with_cap(net, &frame, events_send).map_err(|_| CallError::Transport)
+    }
+
+    /// The answer to [`Self::open_send`] if it has arrived (never waits): `None` = not yet.
+    pub fn open_answer(
+        net: u32,
+        reply: SlotPair,
+        events_recv: u32,
+        number: u32,
+    ) -> Result<Option<Self>, CallError> {
+        Self::open_take(net, reply, events_recv, number, nexus_abi::IPC_SYS_NONBLOCK)
+    }
+
+    fn open_take(
+        net: u32,
+        reply: SlotPair,
+        events_recv: u32,
+        number: u32,
+        wait: u32,
+    ) -> Result<Option<Self>, CallError> {
         let mut hdr = MsgHeader::new(0, 0, 0, 0, 0);
         let mut buf = [0u8; OPEN_ANSWER_LEN + 2];
-        let flags = nexus_abi::IPC_SYS_TRUNCATE | nexus_abi::IPC_SYS_EOF;
-        let n =
-            nexus_abi::ipc_recv_v1(events.recv, &mut hdr, &mut buf, flags, 0).map_err(map_ipc)?;
+        let flags = nexus_abi::IPC_SYS_TRUNCATE | nexus_abi::IPC_SYS_EOF | wait;
+        let n = match nexus_abi::ipc_recv_v1(events_recv, &mut hdr, &mut buf, flags, 0) {
+            Ok(n) => n,
+            Err(IpcError::QueueEmpty) if wait != 0 => return Ok(None),
+            Err(e) => return Err(map_ipc(e)),
+        };
         let cap = ((hdr.flags & nexus_abi::ipc_hdr::CAP_MOVE) != 0).then_some(hdr.src);
         let answer = buf.get(..n).and_then(OpenAnswer::decode).filter(|a| a.session == number);
         let (answer, object) = match (answer, cap) {
@@ -174,7 +204,7 @@ impl Session {
         let mem = MappedMem::map(object, SESSION_BYTES).map_err(|_| CallError::Memory)?;
         let events_ring =
             Events::attach(Rc::new(mem), answer.slots).map_err(|_| CallError::Protocol)?;
-        Ok(Self { net, reply, events_recv: events.recv, number, events: events_ring })
+        Ok(Some(Self { net, reply, events_recv, number, events: events_ring }))
     }
 
     /// The number this session was opened with.

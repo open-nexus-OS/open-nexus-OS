@@ -24,7 +24,7 @@ verified: 2026-12-17
 | Question | Wire op (`source/libs/nexus-wire/src/policyd.rs`) | Asked by |
 |---|---|---|
 | Does the sender hold capability `c`? | `OP_CHECK_CAP` (4) | any service, about itself |
-| Does subject `s` hold `c`? | `OP_CHECK_CAP_DELEGATED` (5) | enforcement points holding `policy.delegate` (keystored, statefsd, updated, bootctld, netstackd, ingressd, …) |
+| Does subject `s` hold `c`? | `OP_CHECK_CAP_DELEGATED` (5) | enforcement points holding `policy.delegate` (keystored, statefsd, updated, bootctld, netstackd, ingressd, settingsd for a key's write capability, …) |
 | May `a` route to `b`? | `OP_ROUTE` (2) — `ipc.core`; target `execd` needs `route.execd` | init, on every name-route request |
 | May `a` spawn? | `OP_EXEC` (3) — `proc.spawn` | init, forwarding execd's exec check |
 | RFC-0091 argument profile / evaluation / mode | `OP_ABI_PROFILE_GET` (6), `OP_SET_ABI_MODE` (7), `OP_ABI_EVAL` (8), `OP_ABI_LEARN_STATS` (9) | seams — see [abi-filters.md](abi-filters.md) |

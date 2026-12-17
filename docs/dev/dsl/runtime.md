@@ -130,6 +130,7 @@ dispatch, no relayout).
 | `ClockEvent` | `Tick(time, date)` — two formatted `Str`s | the wall-clock minute changed, or the locale or timezone did |
 | `ImeStripEvent` | `Preedit(text)`, `Cands(…)` — eight candidate `Str`s | the composition strip changed (RFC-0075) |
 | `MemoryPressure` | `Normal`, `Warn`, `Critical`, `Emergency` — no payload | the memory authority's level reached the window (RFC-0100 §3) |
+| `NetEvent` | `Changed(rows)` — a `List<NetIface>`, one record per interface | the network stack's link or lease changed what a screen shows, and once at start (ADR-0111) |
 
 `MemoryPressure` comes from the kernel through memd and the compositor on the window's own
 event channel. At `Warn` a program drops what it can rebuild (a decoded image, a long
@@ -137,6 +138,21 @@ list's off-screen rows); at `Critical`, everything but what the user sees — th
 may end a hidden process next. The host logs each arrival
 (`apphost: mem pressure (level= handled=)`); `handled=1` means the program declared the
 case and its dispatch changed the view.
+
+`NetEvent` needs `nexus.permission.NETWORK` (bundle types `settings` and `shell` only): the
+host then holds the app's own session with the stack and dispatches from its link and lease
+events — there is no `svc.net.*` and nothing to poll. A `NetIface` is formatted by the host:
+`index`, `medium` (`"ethernet"`, `"wlan"`, `""`), `enabled`, `status` (`"absent"`, `"off"`,
+`"down"`, `"acquiring"`, `"unverified"`, `"bound"`), `link` (the cable is in), and the texts
+`speed`, `address` (`a.b.c.d/p`), `gateway`, `dns`, `source` (`"dhcp"`, `"declared"`),
+`leaseUntil` (needs `nexus.permission.TIME`) and `mac` — an empty text means nothing to show.
+A stack that is gone is one record with `status: "absent"`.
+
+```nx
+Store NetworkStore { netIfaces: List<NetIface> = [] }
+Event NetEvent { Changed(List<NetIface>) }
+reduce NetEvent { Changed(rows) => state.netIfaces = rows }
+```
 
 ## Memory over a session: the frame arena (ADR-0065)
 

@@ -183,6 +183,40 @@ fn test_reject_screencap_cap_outside_shell_and_settings() {
 }
 
 #[test]
+fn test_reject_network_cap_outside_shell_and_settings() {
+    // Privilege ceiling (TASK-0139, ADR-0111): the interface's level names the MAC — Settings'
+    // page and the shell's connection dropdown read it, no other bundle type.
+    for bundle_type in ["app", "filemanager", "greeter"] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let toml = tmp.path().join("manifest.toml");
+        std::fs::write(
+            &toml,
+            format!(
+                "name = \"rogue\"\nversion = \"0.1.0\"\nmin_sdk = \"1.0.0\"\n\
+                 bundle_type = \"{bundle_type}\"\nabilities = [\"rogue.MainAbility\"]\n\
+                 caps = [\"nexus.permission.NETWORK\"]\n"
+            ),
+        )
+        .expect("write manifest");
+        let payload = tmp.path().join("placeholder.elf");
+        std::fs::write(
+            &payload,
+            &exec_image::tiny::build_elf(&exec_image::tiny::print_and_exit(0, b"x\0")),
+        )
+        .expect("write payload");
+        let out = tmp.path().join("rogue.nxb");
+        let status = Command::new(env!("CARGO_BIN_EXE_nxb-pack"))
+            .arg("--toml")
+            .arg(&toml)
+            .arg(&payload)
+            .arg(&out)
+            .status()
+            .expect("run nxb-pack");
+        assert!(!status.success(), "NETWORK on bundle_type={bundle_type} must fail the pack");
+    }
+}
+
+#[test]
 fn test_reject_stream_class_without_a_grant() {
     // RFC-0113 §8: the `stream` input class is declared and refused for every bundle type until
     // its phase lands — no manifest can ship it.

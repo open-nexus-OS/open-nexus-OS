@@ -23,11 +23,14 @@ pub enum SetError {
     InvalidValue,
 }
 
-/// One registered key: its dotted name, boot default, and validator.
+/// One registered key: its dotted name, boot default, validator — and, for a key whose change
+/// is more than a preference, the capability its writer must hold (RFC-0078 amendment
+/// 2026-12-17; `gate.rs` decides, policyd is asked).
 struct KeySpec {
     key: &'static str,
     default: &'static str,
     validate: fn(&str) -> bool,
+    write_cap: Option<&'static str>,
 }
 
 fn is_theme_mode(v: &str) -> bool {
@@ -116,26 +119,45 @@ fn is_personalization(v: &str) -> bool {
 /// NON-SECRET CHARTER (RFC-0078): nothing sensitive may be added without a
 /// policyd write gate.
 const SPECS: &[KeySpec] = &[
-    KeySpec { key: "ui.theme.mode", default: "dark", validate: is_theme_mode },
-    KeySpec { key: "ui.theme.accent", default: "default", validate: is_theme_accent },
-    KeySpec { key: "ui.shell.mode", default: "tablet", validate: is_shell_mode },
-    KeySpec { key: "ui.font.family", default: "inter", validate: is_font_family },
-    KeySpec { key: "ui.locale", default: "de-DE", validate: is_locale },
+    KeySpec { key: "ui.theme.mode", default: "dark", validate: is_theme_mode, write_cap: None },
+    KeySpec {
+        key: "ui.theme.accent",
+        default: "default",
+        validate: is_theme_accent,
+        write_cap: None,
+    },
+    KeySpec { key: "ui.shell.mode", default: "tablet", validate: is_shell_mode, write_cap: None },
+    KeySpec { key: "ui.font.family", default: "inter", validate: is_font_family, write_cap: None },
+    KeySpec { key: "ui.locale", default: "de-DE", validate: is_locale, write_cap: None },
     // RFC-0078 General-management keys (TASK-0298).
-    KeySpec { key: "region.country", default: "DE", validate: is_country },
-    KeySpec { key: "input.keymap", default: "de", validate: is_keymap },
-    KeySpec { key: "time.zone", default: "Europe/Berlin", validate: is_time_zone },
-    KeySpec { key: "time.format", default: "24h", validate: is_time_format },
+    KeySpec { key: "region.country", default: "DE", validate: is_country, write_cap: None },
+    KeySpec { key: "input.keymap", default: "de", validate: is_keymap, write_cap: None },
+    KeySpec { key: "time.zone", default: "Europe/Berlin", validate: is_time_zone, write_cap: None },
+    KeySpec { key: "time.format", default: "24h", validate: is_time_format, write_cap: None },
     // RFC-0131 (TASK-0299): the time server; empty = the lease's, else the default.
-    KeySpec { key: "time.server", default: "", validate: is_time_server },
-    KeySpec { key: "ime.personalization", default: "on", validate: is_personalization },
+    KeySpec { key: "time.server", default: "", validate: is_time_server, write_cap: None },
+    KeySpec {
+        key: "ime.personalization",
+        default: "on",
+        validate: is_personalization,
+        write_cap: None,
+    },
     // TASK-0066 window tiling (Settings → Personalisierung → Fenster); windowd applies them.
-    KeySpec { key: "ui.tile.edges", default: "on", validate: is_on_off },
-    KeySpec { key: "ui.tile.margin", default: "0", validate: is_tile_margin },
-    KeySpec { key: "ui.tile.chords", default: "on", validate: is_on_off },
+    KeySpec { key: "ui.tile.edges", default: "on", validate: is_on_off, write_cap: None },
+    KeySpec { key: "ui.tile.margin", default: "0", validate: is_tile_margin, write_cap: None },
+    KeySpec { key: "ui.tile.chords", default: "on", validate: is_on_off, write_cap: None },
     // TASK-0337 materials (Settings → Personalisierung → Darstellung, "Transparenz
     // reduzieren"): `solid` paints every material at its tint's full opacity, blurs nothing.
-    KeySpec { key: "ui.material", default: "glass", validate: is_material },
+    KeySpec { key: "ui.material", default: "glass", validate: is_material, write_cap: None },
+    // TASK-0139 (RFC-0105 amendment 2026-12-17): the wired interface's switch. The stack
+    // follows it by a watch and sends no frame while it is off; writing it needs
+    // `net.configure`.
+    KeySpec {
+        key: "net.ethernet",
+        default: "on",
+        validate: is_on_off,
+        write_cap: Some("net.configure"),
+    },
 ];
 
 /// `ui.material`: glass (translucent, blurred) or solid (reduce transparency).
@@ -218,6 +240,12 @@ impl SettingsRegistry {
             }
         }
         applied
+    }
+
+    /// The capability a sender must hold to SET `key`; `None` for an ungated or unknown key.
+    #[must_use]
+    pub fn write_cap(key: &str) -> Option<&'static str> {
+        SPECS[Self::index(key)?].write_cap
     }
 
     /// Every registered key (for LIST-style consumers and tests).

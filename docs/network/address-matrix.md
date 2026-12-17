@@ -27,6 +27,10 @@ verified: 2026-12-16
 | `board-lan-dhcp` | the board on a real LAN (TASK-0138 P2) | the LAN's DHCP server, via emacd | lease-provided (a private range) | lease-provided | the name servers the lease names — the selftest may reach port 53 in `192.168.0.0/16` and `172.16.0.0/12` only (`policies/base.toml`) | the selftest's board net step (lease + `RESOLVE`) |
 | `os2vm-static` | 2-VM socket/mcast harness | DECLARED table MAC → address in netstackd (`net: static address <ip>/<prefix> (profile os2vm)`) | `10.42.0.<lsb-or-1>/24` | none | n/a | `netstackd` (os2vm path) |
 
+The interface's switch (`net.ethernet`, default `on`) is above every profile: while the stack holds
+it off — or still waits for its first value — the role reads the link as down, the DHCP unit is
+parked once and a held address stays applied (`source/services/netstackd/tests/contract/link/admin.rs`).
+
 ## Validation Rules
 
 1. No new subnet/range may be introduced without updating:

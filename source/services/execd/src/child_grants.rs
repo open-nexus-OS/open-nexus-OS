@@ -171,6 +171,27 @@ pub(crate) fn grant_pinched_route(child_pid: u32) {
         let _ = nexus_abi::debug_println("execd: FAIL app jobs channel grant (minted)");
     }
 }
+/// ADR-0111: the endpoint pair a pushing route's service answers and wakes on — a fresh private
+/// pair, both halves to the child (mint→grant→close, like the jobs pair), minted only after the
+/// route itself was granted. A failed mint leaves the route: the app-host opens no session
+/// without the pair.
+pub(crate) fn grant_events_pair(child_pid: u32, svc: &str, pair: nexus_service_topology::SlotPair) {
+    use nexus_abi::DebugLine;
+    let Some((send_slot, recv_slot)) = route_ctrl(b"@mint-pair") else {
+        DebugLine::new().put(b"execd: FAIL app events pair mint svc=").str(svc).emit();
+        return;
+    };
+    let recv_ok = grant_clone(child_pid, recv_slot, nexus_abi::Rights::RECV, pair.recv);
+    let send_ok = grant_clone(child_pid, send_slot, nexus_abi::Rights::SEND, pair.send);
+    let _ = nexus_abi::cap_close(send_slot);
+    let _ = nexus_abi::cap_close(recv_slot);
+    let head: &[u8] = if recv_ok && send_ok {
+        b"execd: app events pair granted svc="
+    } else {
+        b"execd: FAIL app events pair grant svc="
+    };
+    DebugLine::new().put(head).str(svc).emit();
+}
 /// TASK-0049 reanimation: grants the statefsd route into a `demo.minidump`
 /// child (payload SSOT `source/apps/demo-exit0/build.rs`) so the payload
 /// can PUT its own dump before `exit(42)`.

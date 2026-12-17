@@ -53,6 +53,7 @@ nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-fe
 # record over `svc.state`; no engine, no std, no ipc-client (app-host rides its own reply inbox).
 # RFC-0123 §4: pictures from files — the app's picture store (what the painter reads) and the
 # compute broker's wire (the decode jobs; protocol only, no broker code runs here).
+# ADR-0111: the stack's client library — the app's own session for `NetEvent::Changed`.
 # Scroll-Track S4: the IN-PROCESS query engine (no_std+alloc) behind
 # `EffectHost::query()` — the same engine queryd will host once its capnp
 # glue is no_std; keyset paging feeds the DSL's lazy-loading window.
@@ -73,6 +74,7 @@ nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-fe
 # pass of `pass_plan_tests.rs` paints real glyphs from the embedded atlas.
 [dev-dependencies]
 picture-store = { path = "../../../userspace/picture-store" }
+nexus-net = { path = "../../../userspace/nexus-net" }
 nexus-theme-tokens = { path = "../../../userspace/ui/theme-tokens" }
 nexus-paint-kernels = { path = "../../../userspace/ui/paint-kernels" }
 nexus-layout-types = { path = "../../../userspace/ui/layout-types" }
@@ -110,6 +112,7 @@ nexus-sdk-routes = { path = "../../libs/nexus-sdk-routes" }
 statefs = { path = "../../../userspace/statefs", default-features = false }
 nexus-vfs-types = { path = "../../../userspace/vfs-types" }
 pinched = { path = "../pinched", default-features = false }
+nexus-net = { path = "../../../userspace/nexus-net" }
 nexus-query = { path = "../../libs/nexus-query", default-features = false }
 nexus-dsl-runtime = { path = "../../../userspace/dsl/runtime", default-features = false }
 nexus-scene-raster = { path = "../../../userspace/ui/scene_raster", default-features = false }

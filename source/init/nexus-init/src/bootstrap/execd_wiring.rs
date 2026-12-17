@@ -370,6 +370,25 @@ pub(crate) fn provision_execd_named_routes(
             }
         }
     }
+    // ADR-0111: the network stack's request endpoint. execd never calls it — it clones the SEND
+    // into an app child that holds NETWORK (`nexus-sdk-routes`' `net` row); the stack answers
+    // each session on the pair that child names.
+    if let Some((net_req, _)) = eps.server_pair(ServiceId::Netstackd) {
+        if let Some(s) = crate::bootstrap::declared_slots::pin_route_send(
+            pid,
+            ServiceId::Execd,
+            ServiceId::Netstackd,
+            net_req,
+        ) {
+            chan.set_send(ServiceId::Netstackd, s);
+            chan.set_recv(ServiceId::Netstackd, reply_recv_slot);
+            if iw(init_wire, init_fold, "init:execd") {
+                if crate::bootstrap::diag::raw_or_expanded("execd") {
+                    debug_write_bytes(b"init: execd route->netstackd ok\n");
+                }
+            }
+        }
+    }
     // RFC-0122: the compute broker's request endpoint. execd never calls it — it clones the
     // SEND into every app child (`app_child::PINCHED`); the broker answers each client on the
     // endpoint that client names when it opens its session.

@@ -17,6 +17,8 @@
 mod attach;
 #[path = "contract/common.rs"]
 mod common;
+#[path = "contract/level.rs"]
+mod level;
 #[path = "contract/link.rs"]
 mod link;
 #[path = "contract/multicast.rs"]

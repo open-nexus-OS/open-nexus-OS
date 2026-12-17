@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-17 (the network on screen and its switch — TASK-0139, ADR-0111, RFC-0105/RFC-0078 amendments)
+
+- **An app hears the network through its own stack session** (ADR-0111): the routing table's
+  `events` column names an endpoint pair execd mints for an app granted `nexus.permission.NETWORK`
+  (bundle types `settings` and `shell`); app-host holds the session and raises
+  `NetEvent::Changed(List<NetIface>)` at mount and after every link or lease edge that changed
+  the record. No `svc.net.*`, no poll.
+- **Settings › Connections › Ethernet** shows state, address, router, name servers, addressing
+  and lease end, speed and hardware address from that event; **the shell's connection dropdown**
+  says "cable connected" from the same event.
+- **The interface's switch is a settings key with a write capability**: `net.ethernet`
+  (`on|off`), set only by a sender policyd allows `net.configure` for (`STATUS_DENIED` otherwise;
+  the app sees `Err(4)`). The stack follows the key by a watch — held until its first value —
+  and enforces off itself: one park of the DHCP unit, the address kept, no frame in or out.
+- **The stack's level**: `IF_INFO` v2, the `LINK` event, and one `net: state …` line per level
+  it can tell apart (classes and counts, no address); **`nx net status [<uart.log>]`** decodes
+  them with the stack's own codec, and the lanes and the board check run it.
+- **Proof**: `SELFTEST: net config denied ok` in the ladders; the board ladder requires
+  `net: admin up`, the shell's event pair and `apphost: net applied`.
+
 ### Added - 2026-12-17 (network time and the board's RTC — TASK-0299 P1/P2, TASK-0330 P11, RFC-0131, ADR-0110)
 
 - **`time-syncd` owns every time source, `timed` holds no hardware** (ADR-0110): the RTC read once

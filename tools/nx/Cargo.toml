@@ -19,6 +19,8 @@ nxsym = { path = "../nxsym" }
 nexus-config = { path = "../../userspace/config" }
 nexus_policy = { package = "policy", path = "../../userspace/policy" }
 statefs = { path = "../../userspace/statefs" }
+# TASK-0139: `nx net status` decodes the stack's `net: state` lines with the stack's own codec.
+nexus-net = { path = "../../userspace/nexus-net" }
 storage = { path = "../../userspace/storage" }
 logd = { path = "../../source/services/logd" }
 bootctld = { path = "../../source/services/bootctld" }

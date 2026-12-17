@@ -189,6 +189,9 @@ pub(super) struct DslApp {
     /// Pictures from files (`Image { file }`, `probe/pictures.rs`): what the layout shows of
     /// them, what is on its way, what the page was told.
     pub(super) pictures: super::pictures::Pictures,
+    /// The app's stack session (`probe/net.rs`): only an app that declares `NetEvent::Changed`
+    /// and holds the network pair has one.
+    pub(super) net: Option<super::net::Net>,
     /// The held press began on the focused text field: a drag selects (TASK-0346 P2).
     pub(super) text_press: bool,
     /// The caret windowd was last told of (RFC-0113 §5; hidden = none).

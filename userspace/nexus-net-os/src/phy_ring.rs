@@ -56,6 +56,10 @@ pub struct PhyCounters {
     pub rx_dropped: u32,
     /// The ring was busy when a token needed it (a re-entrancy the library never does).
     pub conflicts: u32,
+    /// Frames from the driver given back unread while the device was closed (`set_closed`).
+    pub rx_closed: u32,
+    /// Frames the library built while the device was closed: none reached the ring.
+    pub tx_closed: u32,
 }
 
 /// The library's device over one attached device object.
@@ -72,6 +76,9 @@ pub struct PhyRing {
     rx_left: Cell<u32>,
     notify: Cell<bool>,
     broken: Cell<bool>,
+    /// The interface is switched off (RFC-0105 amendment 2026-12-17): nothing is handed to
+    /// the library and nothing it builds reaches the ring.
+    closed: Cell<bool>,
     mtu: usize,
     rx_target: u32,
 }
@@ -98,6 +105,7 @@ impl PhyRing {
             rx_left: Cell::new(RX_PER_ROUND),
             notify: Cell::new(false),
             broken: Cell::new(false),
+            closed: Cell::new(false),
             mtu,
             rx_target: u32::from(geo.buf_count / 2),
         })
@@ -123,6 +131,28 @@ impl PhyRing {
     pub fn set_state(&self, state: u32) {
         if let Ok(r) = self.ring.try_borrow() {
             r.side().set_state(state);
+        }
+    }
+
+    /// Closes or opens the device for traffic (the interface's switch; the role sets it once
+    /// per turn, before the library's). Closed: a received frame goes back to the pool unread
+    /// and counted, and a frame the library builds is written into scratch memory and counted
+    /// — to the library the same as a pulled cable, so its timers back off as they do there.
+    /// The rings stay served (sent buffers come back, receive buffers stay lent).
+    pub fn set_closed(&self, closed: bool) {
+        self.closed.set(closed);
+    }
+
+    /// Whether the device is closed for traffic.
+    pub fn closed(&self) -> bool {
+        self.closed.get()
+    }
+
+    /// Closed: every frame that waits goes back unread (bounded by the ring).
+    fn discard_received(&self) {
+        while let Some(frame) = self.with_ring(|r| r.rx_peek()).flatten() {
+            self.with_ring(|r| r.rx_release(frame.buffer));
+            self.count(|c| c.rx_closed = c.rx_closed.saturating_add(1));
         }
     }
 
@@ -241,12 +271,19 @@ impl Device for PhyRing {
         if self.rx_left.get() == 0 || self.broken.get() {
             return None;
         }
+        if self.closed.get() {
+            self.discard_received();
+            return None;
+        }
         let frame = self.with_ring(|r| r.rx_peek()).flatten()?;
         self.rx_left.set(self.rx_left.get() - 1);
         Some((Rx { phy: self, frame: Some(frame) }, Tx { phy: self }))
     }
 
     fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
+        if self.closed.get() {
+            return (!self.broken.get()).then_some(Tx { phy: self });
+        }
         let free = self.ring.try_borrow().is_ok_and(|r| r.side().free_buffers() > 0);
         (free && !self.broken.get()).then_some(Tx { phy: self })
     }
@@ -320,6 +357,10 @@ impl Tx<'_> {
 impl phy::TxToken for Tx<'_> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
         let phy = self.phy;
+        if phy.closed.get() {
+            phy.count(|c| c.tx_closed = c.tx_closed.saturating_add(1));
+            return f(&mut vec![0u8; len]);
+        }
         let slot = match phy.ring.try_borrow_mut() {
             Ok(mut ring) => ring.tx_reserve(),
             Err(_) => {

@@ -20,7 +20,7 @@ extern crate alloc;
 
 pub mod os;
 
-pub use os::address::IfaceState;
+pub use os::address::{Admin, IfaceState};
 pub use os::control::{Incoming, Moved, Outcome, Reply};
 pub use os::state::{Cap, Counters, SockHandle, Stack, Sys};
 pub use os::turn::drained;

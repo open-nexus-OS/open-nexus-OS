@@ -1,0 +1,25 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// An interface's state as the right-aligned value of its row: the ONE place the stack's
+// state words (`NetIface.status`) become localized text. An absent interface has no word —
+// its row is not drawn in the first place.
+
+Component NetStateValue {
+    props: {
+        status: Str,
+    }
+    if $props.status == "bound" {
+        SetValue { value: @t("con.ethBound") }
+    } else if $props.status == "acquiring" {
+        SetValue { value: @t("con.ethAcquiring") }
+    } else if $props.status == "unverified" {
+        SetValue { value: @t("con.ethUnverified") }
+    } else if $props.status == "off" {
+        SetValue { value: @t("set.off") }
+    } else if $props.status == "down" {
+        SetValue { value: @t("con.ethDown") }
+    } else {
+        SetValue { value: "" }
+    }
+}

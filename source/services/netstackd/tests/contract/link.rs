@@ -12,7 +12,7 @@
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: 8 tests, 1 of them a reject
+//! TEST_COVERAGE: 8 tests, 1 of them a reject; `link/admin.rs`: the interface's switch
 
 use std::rc::Rc;
 
@@ -432,7 +432,9 @@ fn no_cable_no_wakes() {
     assert_eq!(lan.stack.next_deadline(), None, "nothing to wait for without a cable");
     assert!(lan.asked.is_empty() && !lan.stack.engine().dhcp_running());
     assert_eq!(lan.stack.engine().dhcp_runs().resumes, 0);
-    assert_eq!(lan.lines("net: "), 0);
+    // One line, the level's: down, no address.
+    assert_eq!(lan.lines("net: "), 1);
+    assert_eq!(lan.lines("net: state if=0 medium=eth admin=on link=down"), 1);
 }
 
 #[test]
@@ -585,3 +587,7 @@ fn driver_restart_keeps_sockets_and_lease() {
     let mut old = old;
     assert!(old.sent().is_empty() && old.side.rx_take().ok().flatten().is_none());
 }
+
+/// The interface's switch (the settings key `net.ethernet`) on this wire.
+#[path = "link/admin.rs"]
+mod admin;

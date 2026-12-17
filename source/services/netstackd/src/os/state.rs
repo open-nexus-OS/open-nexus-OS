@@ -405,6 +405,8 @@ pub struct Stack<K: Sys> {
     pub(crate) device: Device,
     /// The interface's configuration role (`address`): its state, the held address.
     pub(crate) iface: Role,
+    /// What the stack last reported of the interface (`level`): the counter, the line said.
+    pub(crate) level: super::level::Level,
     pub(crate) admitted: AdmitCache,
     /// Where the next client socket's port search starts (`EPHEMERAL_FIRST + cursor`).
     pub(crate) udp_cursor: u16,
@@ -439,6 +441,7 @@ impl<K: Sys> Stack<K> {
             owners: Owners::default(),
             device: Device { drivers, bound: 0, attached: false, doorbell: None },
             iface: Role::default(),
+            level: super::level::Level::default(),
             admitted: AdmitCache::new(),
             udp_cursor: (seed % u64::from(EPHEMERAL_PORTS)) as u16,
             pings: Vec::new(),

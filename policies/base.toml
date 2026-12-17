@@ -118,7 +118,12 @@ memd = ["ipc.core", "statefs.read", "statefs.write"]
 # TASK-0072 Phase 8: settingsd persists the typed prefs registry via statefsd
 # (state:/prefs) — needs ipc.core to route + statefs read/write to load at boot
 # and store on change.
-settingsd = ["ipc.core", "statefs.read", "statefs.write"]
+# TASK-0139 (RFC-0078 amendment 2026-12-17): `policy.delegate` — a key with a write capability
+# (`net.ethernet` → `net.configure`) is set only by a sender policyd allows it for.
+settingsd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate"]
+# The Settings app (execd names an app process `app:<bundle>`): the one holder of
+# `net.configure` — the wired interface's switch. No other app, and not the shell.
+"app:settings" = ["net.configure"]
 # pinched (system-internal compute broker): routes only to resolve its own
 # server endpoint at boot; it calls no other service.
 pinched = ["ipc.core"]

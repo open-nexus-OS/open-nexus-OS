@@ -41,6 +41,8 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Execd, ServiceId::Windowd),
     // RFC-0122: delegated the same way — every app process submits what runs beside its frame.
     (ServiceId::Execd, ServiceId::Pinched),
+    // ADR-0111: delegated to an app child that holds NETWORK — its app-host watches the level.
+    (ServiceId::Execd, ServiceId::Netstackd),
     (ServiceId::Windowd, ServiceId::Bundlemgrd), // dynamic Apps menu (OP_LIST_APPS)
     (ServiceId::Windowd, ServiceId::Sessiond),   // greeter/login relay (TASK-0065B)
     (ServiceId::Windowd, ServiceId::Settingsd),  // theme GET/SET persistence (TASK-0072 P10)
@@ -76,6 +78,7 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Statefsd, ServiceId::Policyd), // policy checks via CAP_MOVE
     (ServiceId::Statefsd, ServiceId::Logd),   // audit trail (TASK-0324 P4f-6)
     (ServiceId::Settingsd, ServiceId::Statefsd), // persist prefs (TASK-0072 Phase 8)
+    (ServiceId::Settingsd, ServiceId::Policyd), // a key's write capability (RFC-0078, TASK-0139)
     (ServiceId::Logd, ServiceId::Statefsd),   // evidence spill (TASK-0049C, RFC-0087 §5)
     // TASK-0324 P4f-1b: bootctld's legs are DECLARED routes on fixed slots. bootctld never
     // resolves them (init's boot-attempt handshake runs before the responder serves) — a
@@ -144,6 +147,7 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     // connect/relay); the selftest registers its exposure intents.
     // TASK-0324 P4f-4: the network edge and telemetry, off their bespoke arms.
     (ServiceId::Netstackd, ServiceId::Policyd), // RFC-0091 seam
+    (ServiceId::Netstackd, ServiceId::Settingsd), // the interface's switch (WATCH, TASK-0139)
     (ServiceId::Dsoftbusd, ServiceId::Netstackd), // facade client
     (ServiceId::Dsoftbusd, ServiceId::Samgrd),  // registry lookups
     (ServiceId::Dsoftbusd, ServiceId::Bundlemgrd), // bundle queries

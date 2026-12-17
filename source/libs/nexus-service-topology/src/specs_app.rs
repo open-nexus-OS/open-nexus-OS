@@ -122,6 +122,12 @@ pub(crate) const EXECD: ServiceSpec = ServiceSpec {
         Route { to: ServiceId::Policyd, kind: RouteKind::ReplyInbox, slots: slots::execd::POLICYD },
         // RFC-0122: delegated to every app child, never called by execd itself.
         Route { to: ServiceId::Pinched, kind: RouteKind::ReplyInbox, slots: slots::execd::PINCHED },
+        // ADR-0111: delegated to an app child that holds NETWORK, never called by execd itself.
+        Route {
+            to: ServiceId::Netstackd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::execd::NETSTACKD,
+        },
     ],
     announce: true,
     server_slots: slots::execd::SERVER,
@@ -281,11 +287,18 @@ pub(crate) const SETTINGSD: ServiceSpec = ServiceSpec {
     stage: Stage::Platform,
     exposes_server: true,
     reply_inbox: true,
-    routes_to: &[Route {
-        to: ServiceId::Statefsd,
-        kind: RouteKind::ReplyInbox,
-        slots: slots::settingsd::STATEFSD,
-    }],
+    routes_to: &[
+        Route {
+            to: ServiceId::Statefsd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::settingsd::STATEFSD,
+        },
+        Route {
+            to: ServiceId::Policyd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::settingsd::POLICYD,
+        },
+    ],
     announce: false,
     server_slots: slots::settingsd::SERVER,
     reply_slots: slots::settingsd::REPLY,

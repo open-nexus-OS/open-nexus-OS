@@ -40,6 +40,11 @@ pub struct ServiceRoute {
     /// regardless of which subset of routes an app was granted; an ungranted
     /// slot is simply empty and the runtime presence-probes it.
     pub child_slot: u32,
+    /// The child's endpoint pair this route's service PUSHES on (ADR-0111): execd mints it
+    /// only for an app that was granted the route, both halves to the child. The app-host owns
+    /// it — the service's answers and wakes for this route arrive there and nowhere else, never
+    /// on the shared `svc.*` reply inbox. `None` = a request/reply route.
+    pub events: Option<nexus_service_topology::SlotPair>,
 }
 
 /// The child's shared reply inbox (RECV) — every service reply lands here;
@@ -58,18 +63,21 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "bundlemgrd",
         permission: "nexus.permission.ENUMERATE",
         child_slot: 11,
+        events: None,
     },
     ServiceRoute {
         svc: "ability",
         route: "abilitymgr",
         permission: "nexus.permission.LAUNCH",
         child_slot: 12,
+        events: None,
     },
     ServiceRoute {
         svc: "session",
         route: "sessiond",
         permission: "nexus.permission.SESSION",
         child_slot: 13,
+        events: None,
     },
     // Slot 14 is the app-host's EVENTS_SEND_CLONE_SLOT — routes skip it.
     ServiceRoute {
@@ -77,6 +85,7 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "settingsd",
         permission: "nexus.permission.SETTINGS",
         child_slot: 15,
+        events: None,
     },
     // File surface (RFC-0073): routed directly to vfsd — per-app mediation is
     // vfsd's namespace layer (RFC-0042). FILES is ceiling-gated to the
@@ -86,6 +95,7 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "vfsd",
         permission: "nexus.permission.FILES",
         child_slot: 16,
+        events: None,
     },
     // Wall-clock reads (RFC-0076): the app-host queries `timed`'s
     // OP_GET_WALLTIME to drive the minute clock tick; DSL-facing `svc.time.*`
@@ -95,6 +105,7 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "timed",
         permission: "nexus.permission.TIME",
         child_slot: 17,
+        events: None,
     },
     // OSK key injection (RFC-0075 Phase 2): the route resolves imed's
     // DEDICATED osk endpoint (`imed-osk`, not the main endpoint) —
@@ -105,6 +116,7 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "imed-osk",
         permission: "nexus.permission.IME",
         child_slot: 18,
+        events: None,
     },
     // OTA status/actions (RFC-0089 §8, TASK-0140): routed to `updated` —
     // reads (status/feed/check) are open, mutating ops are gated INSIDE
@@ -120,6 +132,7 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "updated",
         permission: "nexus.permission.UPDATES",
         child_slot: 22,
+        events: None,
     },
     // Clipboard (TASK-0067, RFC-0094): text items in a bounded history. Holding the route
     // is the WRITE capability; reads are gated INSIDE clipboardd by the focus truth windowd
@@ -129,6 +142,7 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "clipboardd",
         permission: "nexus.permission.CLIPBOARD",
         child_slot: 23,
+        events: None,
     },
     // Screen capture (TASK-0068, RFC-0095): freeze, crop, save to the Pictures folder. The route
     // IS the capability — SCREENCAP is ceiling-gated to the `shell` and `settings` bundle types
@@ -142,12 +156,26 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
         route: "statefsd",
         permission: "nexus.permission.STATE",
         child_slot: 25,
+        events: None,
     },
     ServiceRoute {
         svc: "screencap",
         route: "screencapd",
         permission: "nexus.permission.SCREENCAP",
         child_slot: 24,
+        events: None,
+    },
+    // The network's level (TASK-0139, ADR-0111, RFC-0105 amendment 2026-12-17): the app-host
+    // holds ONE stack session on the `events` pair and dispatches `NetEvent::Changed` to an app
+    // that declares it. No `svc.net.*` method exists — the route carries the session only. The
+    // level names the MAC and asks no policy, so NETWORK is ceiling-gated to the `settings` and
+    // `shell` bundle types at pack time (nxb-pack).
+    ServiceRoute {
+        svc: "net",
+        route: "netstackd",
+        permission: "nexus.permission.NETWORK",
+        child_slot: 29,
+        events: Some(nexus_service_topology::slots::app_child::NET),
     },
 ];
 
@@ -263,5 +291,28 @@ mod topology_agreement {
             assert!(!seen.contains(&row.child_slot), "child slot {} claimed twice", row.child_slot);
             seen.push(row.child_slot);
         }
+        // An events pair is two more fixed child slots: neither reserved, nor a route's, nor
+        // another pair's.
+        for row in SERVICE_ROUTES {
+            let Some(pair) = row.events else { continue };
+            for slot in [pair.send, pair.recv] {
+                assert!(
+                    slot >= CHILD_SVC_SLOT_BASE && !reserved.contains(&slot),
+                    "svc.{}'s events pair collides with a fixed app-child slot ({slot})",
+                    row.svc
+                );
+                assert!(!seen.contains(&slot), "child slot {slot} claimed twice (events pair)");
+                seen.push(slot);
+            }
+        }
+    }
+
+    /// The one pushing route today is the network's, on the pair the app-child table names.
+    #[test]
+    fn the_network_route_names_its_events_pair() {
+        use nexus_service_topology::slots::app_child;
+        let net = route_for_permission("nexus.permission.NETWORK").expect("the net row");
+        assert_eq!((net.svc, net.route, net.events), ("net", "netstackd", Some(app_child::NET)));
+        assert_eq!(SERVICE_ROUTES.iter().filter(|r| r.events.is_some()).count(), 1);
     }
 }

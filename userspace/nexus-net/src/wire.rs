@@ -19,12 +19,14 @@
 
 mod reply;
 mod resolve;
+mod state_line;
 
 pub use reply::{
-    decode_sock_reply, AcceptReply, IfInfo, ACCEPT_REPLY_LEN, IF_CONFIGURED, IF_GATEWAY,
-    IF_INFO_REPLY_LEN, IF_LEASED, SOCK_REPLY_LEN,
+    decode_sock_reply, if_state, medium, AcceptReply, IfInfo, ACCEPT_REPLY_LEN, IF_ADMIN_DOWN,
+    IF_CONFIGURED, IF_GATEWAY, IF_INFO_REPLY_LEN, IF_LEASED, NO_TIME, SOCK_REPLY_LEN,
 };
 pub use resolve::{valid_name, NameError, ResolveBody, LABEL_MAX, NAME_MAX, RESOLVE_HEAD_LEN};
+pub use state_line::{medium_name, state_name, AddrSource, Admin, StateLine, STATE_LINE_PREFIX};
 
 /// Frame magic and version.
 pub const MAGIC: [u8; 2] = *b"NS";
@@ -56,7 +58,7 @@ pub const OP_SHUTDOWN: u8 = 7;
 pub const OP_CLOSE: u8 = 8;
 /// ICMP echo; the result is a `PING` event.
 pub const OP_PING: u8 = 9;
-/// The interface: link, MAC, address/prefix, gateway, two DNS servers.
+/// The interface's level ([`IfInfo`]): body empty (interface 0) or `{ifindex:u8}`.
 pub const OP_IF_INFO: u8 = 10;
 /// Name resolution of one A record (`ResolveBody`); the result is a `RESOLVED` event.
 pub const OP_RESOLVE: u8 = 11;

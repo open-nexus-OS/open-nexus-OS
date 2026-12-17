@@ -424,7 +424,14 @@ impl AppEffectHost {
             raw_marker("apphost: dsl svc settings.set FAIL (settingsd unreachable)");
             return Err(ERR_SVC_UNAVAILABLE);
         };
-        let ok = matches!(sw::decode_response(sw::OP_SET, &resp[..len]), Some((sw::STATUS_OK, _)));
+        let status = sw::decode_response(sw::OP_SET, &resp[..len]).map(|(status, _)| status);
+        // A key with a write capability the app does not hold (RFC-0078 amendment 2026-12-17):
+        // its own outcome, so a page can say so instead of showing a failure.
+        if status == Some(sw::STATUS_DENIED) {
+            raw_marker("apphost: dsl svc settings.set denied");
+            return Err(ERR_SVC_DENIED);
+        }
+        let ok = status == Some(sw::STATUS_OK);
         raw_marker(if ok {
             "apphost: dsl svc settings.set ok"
         } else {

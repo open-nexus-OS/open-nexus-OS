@@ -169,6 +169,10 @@ mod svc_call;
 mod svc_calls;
 #[cfg(test)]
 mod svc_calls_tests;
+// The network interface as an app's `NetEvent::Changed` record (ADR-0111) — the same one-cfg
+// shape: `probe/net.rs` holds the session, the record is tested on the host.
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod net_record;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod time_client;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]

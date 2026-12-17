@@ -17,9 +17,9 @@ use nexus_net::wire::{self, status, PingBody, ResolveBody, WireAddr};
 use nexus_net_os::dns::{ResolveError, MAX_QUERIES};
 use nexus_net_os::icmp::MAX_PINGS;
 
-use super::{Reply, IF_CONFIGURED, IF_GATEWAY, IF_INFO_REPLY_LEN, IF_LEASED};
+use super::Reply;
 use crate::os::authz;
-use crate::os::state::{Outstanding, Stack, Sys};
+use crate::os::state::{Outstanding, Stack, Sys, MAX_IFACES};
 
 impl<K: Sys> Stack<K> {
     /// `PING`: `net.connect` to the address (echo = port 0, which only a rule naming `echo`
@@ -48,31 +48,18 @@ impl<K: Sys> Stack<K> {
         Reply::status(OP, status::OK)
     }
 
-    /// `IF_INFO`: link, MAC, address/prefix, gateway, two name servers, two time servers.
-    pub(super) fn if_info(&mut self, _now: u64, _si: usize, body: &[u8]) -> Reply {
+    /// `IF_INFO`: one interface's level (`level::if_info_now`), body empty or `{ifindex}`.
+    pub(super) fn if_info(&mut self, now: u64, _si: usize, body: &[u8]) -> Reply {
         const OP: u8 = wire::OP_IF_INFO;
-        if !body.is_empty() {
-            return self.malformed(OP, status::MALFORMED);
+        let index = match body {
+            [] => 0,
+            [index] => *index,
+            _ => return self.malformed(OP, status::MALFORMED),
+        };
+        if usize::from(index) >= MAX_IFACES {
+            return Reply::status(OP, status::NOT_FOUND);
         }
-        let device = self.engine.device();
-        let link = u32::from(device.is_some_and(|d| d.link_up()));
-        let mac = device.map_or([0; 6], |d| d.mac());
-        let mut out = [0u8; IF_INFO_REPLY_LEN];
-        out[0..4].copy_from_slice(&link.to_le_bytes());
-        out[4..10].copy_from_slice(&mac);
-        if let Some(addr) = self.engine.addr() {
-            out[10] = addr.prefix;
-            out[11] = IF_CONFIGURED
-                | if addr.leased { IF_LEASED } else { 0 }
-                | if addr.gateway.is_some() { IF_GATEWAY } else { 0 };
-            out[12..16].copy_from_slice(&addr.addr);
-            out[16..20].copy_from_slice(&addr.gateway.unwrap_or([0; 4]));
-            out[20..24].copy_from_slice(&addr.dns[0]);
-            out[24..28].copy_from_slice(&addr.dns[1]);
-            out[28..32].copy_from_slice(&addr.ntp[0]);
-            out[32..36].copy_from_slice(&addr.ntp[1]);
-        }
-        Reply::with_body(OP, status::OK, &out)
+        Reply::with_body(OP, status::OK, &self.if_info_now(now).encode())
     }
 
     /// `RESOLVE`: one A record of a checked name from the lease's name servers.

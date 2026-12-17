@@ -64,6 +64,11 @@ broker's events and a loaded file's bytes arrive there (RFC-0122, RFC-0123 §4).
 pair is not fatal — `execd: FAIL apphost pinched route grant` / `FAIL app jobs channel …`, and
 the app's pictures show their refusal.
 
+A granted route whose `nexus-sdk-routes` row names an `events` pair gets that pair too, minted
+the same way (`execd: app events pair granted svc=net`): the stack's link and lease events
+reach an app with `nexus.permission.NETWORK` on `app_child::NET` (ADR-0111). Without the pair
+the app shows no network row — `execd: FAIL app events pair mint|grant svc=<svc>`.
+
 ## Wire (`[E, X, ver, op, …]`)
 
 | Op | Name | Sender | Effect |

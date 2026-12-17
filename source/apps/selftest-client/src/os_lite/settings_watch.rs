@@ -38,6 +38,21 @@ pub(crate) fn set_key(client: &nexus_ipc::KernelClient, key: &str, value: &str) 
     }
 }
 
+/// A write of the interface's switch from a process without `net.configure` is refused by name
+/// (RFC-0078 amendment 2026-12-17: settingsd asks policyd about the kernel's sender id). The
+/// value sent is the key's default, so a gate that failed open would still switch nothing off.
+pub(crate) fn net_config_denied_probe() -> Result<(), ()> {
+    let client = route_with_retry("settingsd").map_err(|_| ())?;
+    let mut req = [0u8; 300];
+    let n = wire::encode_set_req("net.ethernet", "on", &mut req).ok_or(())?;
+    client.send(&req[..n], IpcWait::Blocking).map_err(|_| ())?;
+    let rsp = client.recv(IpcWait::Blocking).map_err(|_| ())?;
+    match wire::decode_response(wire::OP_SET, &rsp) {
+        Some((wire::STATUS_DENIED, _)) => Ok(()),
+        _ => Err(()),
+    }
+}
+
 /// The harness's timer on its declared notify pair (TASK-0054C P2-b): the FAIL witness for
 /// an event that must arrive, and the settle before a verdict. Never a receive deadline. The
 /// ONE bind site of the harness's probes (the net probes borrow it, `net::Net`).

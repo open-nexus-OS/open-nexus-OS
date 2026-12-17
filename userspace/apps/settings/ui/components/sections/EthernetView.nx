@@ -1,0 +1,131 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Ethernet (TASK-0139) — the Connections section's sub-page, on the appearance pattern
+// (`Connections › Ethernet` swaps the row list for this view; `SectionView` owns the swap).
+//
+// Every value on screen is the STACK'S truth, pushed: `NetworkStore.netIfaces` is written by
+// `NetEvent::Changed` only (link up/down, a lease, its loss). The page reads no service and
+// keeps no timer, so it cannot show a state the stack does not hold. A row whose text is
+// empty is not drawn — no placeholder that could read as a value — and the hardware address
+// is on screen only: nothing writes it to a log.
+//
+// The first row is the interface's switch. It SHOWS `enabled` from the stack's record and its
+// tap writes the settings key `net.ethernet` (`network.store.nx`); the stack follows the key
+// and its next event moves the switch. A refused write (this app lacks `net.configure`) is
+// said below the row.
+
+Component EthernetView {
+    Stack {
+        List($state.netIfaces) { e in
+            Stack {
+                SetGroup { label: "", note: "" } {
+                    rows {
+                        if e.enabled {
+                            Stack {
+                                SetRow { title: @t("con.eth"), subtitle: @t("con.ethSub"), icon: "cable", showChevron: false } {
+                                    trailing { Toggle { checked: true, label: @t("con.eth") } }
+                                }
+                            }
+                            on Tap -> dispatch(SetEthernet("off"))
+                        } else {
+                            Stack {
+                                SetRow { title: @t("con.eth"), subtitle: @t("con.ethSub"), icon: "cable", showChevron: false } {
+                                    trailing { Toggle { checked: false, label: @t("con.eth") } }
+                                }
+                            }
+                            on Tap -> dispatch(SetEthernet("on"))
+                        }
+                    }
+                }
+                if $state.netError == 4 {
+                    Text(@t("con.ethDenied")).textStyle(caption).fg(danger)
+                } else if $state.netError != 0 {
+                    Text(@t("set.applyFailed")).textStyle(caption).fg(danger)
+                } else {
+                    Stack { }
+                }
+                SetGroup { label: @t("con.ethGDetails"), note: "" } {
+                    rows {
+                        SetRow { title: @t("con.ethStatus"), subtitle: "", icon: "", showChevron: false } {
+                            trailing { NetStateValue { status: e.status } }
+                        }
+                        if e.address != "" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethAddress"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: e.address } }
+                                }
+                            }
+                            .gap(0)
+                        }
+                        if e.gateway != "" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethGateway"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: e.gateway } }
+                                }
+                            }
+                            .gap(0)
+                        }
+                        if e.dns != "" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethDns"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: e.dns } }
+                                }
+                            }
+                            .gap(0)
+                        }
+                        if e.source == "dhcp" && e.leaseUntil != "" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: @t("con.ethDhcpUntil") + " " + e.leaseUntil } }
+                                }
+                            }
+                            .gap(0)
+                        } else if e.source == "dhcp" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: @t("con.ethDhcp") } }
+                                }
+                            }
+                            .gap(0)
+                        } else if e.source == "declared" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: @t("con.ethDeclared") } }
+                                }
+                            }
+                            .gap(0)
+                        }
+                        if e.speed != "" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethSpeed"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: e.speed } }
+                                }
+                            }
+                            .gap(0)
+                        }
+                        if e.mac != "" {
+                            Stack {
+                                SetHairline { }
+                                SetRow { title: @t("con.ethMac"), subtitle: "", icon: "", showChevron: false } {
+                                    trailing { SetValue { value: e.mac } }
+                                }
+                            }
+                            .gap(0)
+                        }
+                    }
+                }
+            }
+            .key("eth")
+            .gap(24)
+        }
+    }
+    .gap(24)
+}

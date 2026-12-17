@@ -20,6 +20,7 @@ extern crate alloc;
 /// validation + prefs-blob (de)serialization — the core the service loop and
 /// the statefsd persistence wrap.
 /// RFC-0083 async persistence decision core (pure, host-tested).
+pub mod gate;
 pub mod persist;
 pub mod registry;
 pub mod watch;
@@ -28,6 +29,8 @@ pub mod watch;
 /// serves GET/SET (validate → persist → apply). Boot service (RFC-0069).
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 pub mod os_lite;
+#[cfg(all(nexus_env = "os", feature = "os-lite"))]
+mod policy_os;
 
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 pub use os_lite::{service_main_loop, SettingsdError, SettingsdResult};

@@ -1108,7 +1108,7 @@ pub(crate) fn route_ctrl(name: &[u8]) -> Option<(u32, u32)> {
 /// FRESH `@reply` inbox for the child (RECV → slot 9, SEND → slot 10) so the child can move a
 /// reply cap per request without sharing execd's own inbox. An app with no routable grant is
 /// a no-op; an unresolvable route is skipped with a marker and the child presence-probes the
-/// empty slot.
+/// empty slot. A granted route whose row names an `events` pair gets that pair minted (ADR-0111).
 fn provision_app_service_routes(child_pid: u32, app_grants: Option<&[String]>) {
     let Some(caps) = app_grants else {
         return;
@@ -1180,6 +1180,11 @@ fn provision_app_service_routes(child_pid: u32, app_grants: Option<&[String]>) {
                     b"execd: FAIL app route grant svc="
                 };
                 DebugLine::new().put(head).str(route.svc).emit();
+                // A route whose service pushes (ADR-0111): its pair exists only beside a
+                // granted route — the app-host probes the pair, never the route.
+                if let (true, Some(pair)) = (ok, route.events) {
+                    crate::child_grants::grant_events_pair(child_pid, route.svc, pair);
+                }
             }
             None => {
                 DebugLine::new().put(b"execd: FAIL app route resolve svc=").str(route.svc).emit();

@@ -321,6 +321,69 @@ of a lease it holds) and DNS retransmits/give-up. The role owns exactly one more
 of a HELD lease while the unit does not possess it (parked or re-running). Boot clock only.
 
 
+## Amendment 2026-12-17 (TASK-0139: the interface's level and its edges for a UI, the user's switch)
+
+Builds what the 2026-12-14 amendment reserved. The ring and the objects are unchanged. Decision:
+`build/agents/result-architect-task0139-network-page-2026-12-17.md`, ADR-0111.
+
+**§2 — `LINK` (kind 10), built.** Raised for every session on every link edge the configuration
+role acts on — an up it resumes on, a down, the driver gone, the user's switch off and on:
+`flags` = the interface state after the edge (0 absent, 1 down, 2 acquiring, 3 unverified,
+4 bound), `a` = the link word, `b` = the interface index. It is raised beside `ADDR` cause 5, not
+in its place. No level event at `OPEN`: `IF_INFO` is the level. `ADDR` gains no cause.
+
+**§2 — `IF_INFO` v2, built.** Request empty (interface 0) or `{ifindex:u8}`; any other length is
+`MALFORMED`, an index ≥ `MAX_IFACES` is `NOT_FOUND`. Reply 56 bytes, the first 36 at the offsets of
+the 2026-12-16 form:
+
+| off | field |
+|---|---|
+| 0 | `link:u32` — the whole link word (bit0 up, bits 1..=7 generation, bits 8.. Mbit/s) |
+| 4 | `mac[6]` · 10 `prefix:u8` · 11 `flags:u8` (1 configured, 2 leased, 4 gateway, 8 admin-down) |
+| 12 | `addr[4]` · 16 `gateway[4]` · 20 `dns0[4]` · 24 `dns1[4]` · 28 `ntp0[4]` · 32 `ntp1[4]` |
+| 36 | `state:u8` (0..=4 as `LINK`'s flags) · 37 `ifindex:u8` · 38 `ifaces:u8` · 39 `medium:u8` (0 not said, 1 Ethernet, 2 WLAN) |
+| 40 | `config:u32` — moves with every change of what the reply reports, the two countdowns excepted |
+| 44 | `lease_server[4]` (zero = none) |
+| 48 | `t1_s:u32` · 52 `expiry_s:u32` — seconds from now; `0xFFFF_FFFF` = none |
+
+One encoder and one decoder (`nexus_net::wire::IfInfo`); the stack writes no reply byte by hand.
+`medium` is what the attached driver's declared row says. `IF_INFO` still asks no policy: it
+returns the MAC to whoever holds a route to the stack, so the app permission that carries the
+route is ceiling-gated at pack time (ADR-0111).
+
+**§2 — `ADDR`'s `b`** = `prefix | up << 8 | ifindex << 16`; the index bits are zero while
+`MAX_IFACES` is 1. The index is on the wire now because one interface is not the end state; the
+multi-interface RFC still comes before a second interface on one machine.
+
+**§2 — a client that only watches (app-host for an app).** A session may be opened on an endpoint
+pair that carries both its replies and its wakes: a wake frame that precedes a reply is a stray the
+call skips, and no reply is outstanding when wakes are drained, because calls are synchronous.
+The pair is the client's own (a shared reply inbox loses frames: the client drops what is not its
+answer).
+
+**§2 — the state line.** Whenever `config` moves the stack prints one line per interface:
+`net: state if=<i> medium=<eth|wlan|-> admin=<on|off|held> link=<up|down> mbit=<n>
+state=<absent|down|acquiring|unverified|bound> addr=<dhcp|declared|none> prefix=<n> gw=<0|1>
+dns=<0..2> ntp=<0..2> lease_s=<n|->` — classes and counts, never an address, a MAC or a server.
+Writer and parser live once (`IfInfo::state_line`, `StateLine::parse`); `nx net status <log>`
+renders the last line per interface, the same record the Settings page shows.
+
+**§2 — the user's switch (admin state).** The stack follows the settings key `net.ethernet`
+(`on` | `off`, RFC-0078 amendment 2026-12-17) by a watch and keeps `admin: Held | On | Off` per
+medium. While not `On`, the role's link input reads 0 — ONE park through the existing down path,
+`ADDR` 5 for a held address, `LINK` — the engine is handed no frame and emits none (a received
+frame is dropped and counted), and `flags` bit 8 is set. `On` is ONE resume at the next up. The
+start is `Held` when the watch was registered (the first value releases it: an interface switched
+off sends no DISCOVER at boot) and `On` in a profile without the settings route. An address is
+still removed only by expiry, NAK or another lease, never by the switch. Lines: `net: admin down`,
+`net: admin up`, `net: admin held (settings)`, `net: admin up (no settings)`. Rejects:
+`test_reject_frames_while_admin_down`, `test_reject_admin_value_that_is_not_on_or_off`.
+
+**§1 — `stack_state` bit1 stays reserved and moves to TASK-0249.** "No traffic while off" must not
+depend on a driver, so the stack enforces it; what a driver adds on bit1 is power (PHY or radio),
+and its first consumer is the radio. No driver changes with this amendment.
+
+
 ## Proof
 
 The gates of TASK-0375 P1–P3 and TASK-0370 P1 (`build/agents/arch-net-package-2026-12-09.md`

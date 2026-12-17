@@ -54,6 +54,10 @@ pub const STATUS_INVALID_VALUE: u8 = 3;
 /// → apply, in-memory value did NOT change on persist failure" — that never
 /// matched the implementation.
 pub const STATUS_PERSIST_FAIL: u8 = 4;
+/// A SET of a key with a write capability (RFC-0078 amendment 2026-12-17) by a sender policyd
+/// does not allow it for — or by one the kernel did not attribute, or while policyd cannot be
+/// asked (fail closed). Nothing changed.
+pub const STATUS_DENIED: u8 = 5;
 
 /// Value type tags. v1 carries every value as UTF-8 TEXT with a tag that
 /// names the key's semantic type — enums (`dark`/`light`) and identifiers

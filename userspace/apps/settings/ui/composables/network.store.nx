@@ -1,0 +1,56 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// NETWORK domain (TASK-0139, ADR-0111) — what the network stack says about its interfaces.
+//
+// Nothing here asks: the host raises `NetEvent::Changed` when the stack's link or lease
+// changed what a screen shows (and once when the app starts), from this app's own session with
+// the stack (`nexus.permission.NETWORK`). There is no `svc.net.*` to call and no timer to
+// re-read with — one mechanism, the push.
+//
+// One `NetIface` record per interface (one today): `index`, `medium` ("ethernet" | "wlan" |
+// ""), `enabled`, `status` ("absent" | "off" | "down" | "acquiring" | "unverified" | "bound"),
+// `link` (the cable is in), `speed`, `address` ("a.b.c.d/p"), `gateway`, `dns`, `source`
+// ("dhcp" | "declared" | ""), `leaseUntil`, `mac`. Every text is formatted by the host; an
+// empty one means "nothing to show" and its row is not drawn.
+
+//
+// The ONE thing this app changes is the interface's switch — the settings key `net.ethernet`
+// ("on" | "off"), which the stack follows. Writing it needs the capability `net.configure`
+// (settingsd asks the policy service about this app): a refusal is the host's `Err(4)` and
+// the page says so. The switch on screen is never set here: it shows `enabled` from the
+// stack's next event, so it cannot show a state the stack does not hold.
+
+Store NetworkStore {
+    // [] until the first event: a machine without the interface shows no row at all.
+    netIfaces: List<NetIface> = [],
+    // 0 = fine; 4 = this app may not change the network; else the write failed.
+    netError: Int = 0,
+}
+
+Event NetEvent {
+    Changed(List<NetIface>),
+}
+
+Event EthEvent {
+    SetEthernet(Str),
+    EthApplied(Bool),
+    EthFailed(Int),
+}
+
+reduce NetEvent {
+    Changed(rows) => state.netIfaces = rows,
+}
+
+reduce EthEvent {
+    SetEthernet(v) => state.netError = 0,
+    EthApplied(ok) => state.netError = 0,
+    EthFailed(code) => state.netError = code,
+}
+
+@effect on SetEthernet(v) {
+    match svc.settings.set("net.ethernet", v) {
+        Ok(ok) => dispatch(EthApplied(ok)),
+        Err(e) => dispatch(EthFailed(e)),
+    }
+}

@@ -22,7 +22,6 @@ mod marker;
 pub(crate) use marker::raw_marker;
 use nexus_display_proto::client_surface as wire;
 use nexus_display_proto::surface_text;
-
 use nexus_ipc::{Client as _, KernelClient, Wait};
 
 mod anim;
@@ -41,6 +40,7 @@ mod layers;
 mod locale;
 mod motion_layers;
 mod mount;
+mod net;
 mod overlay;
 mod paint;
 mod persist;
@@ -64,7 +64,6 @@ use state::DslApp;
 // The child's fixed slots and payload budgets (`probe/slots.rs`, re-sourced from the topology).
 mod slots;
 use slots::*;
-
 mod boot_env;
 use boot_env::{map_atlas_base, nsec_now, payload_addr};
 
@@ -181,6 +180,7 @@ pub(super) fn run() -> Result<(), &'static str> {
     boot_env::mark_stage(0, start_ns);
     if let Some(dsl) = app.as_mut() {
         dsl.apply_safe_area_top(safe_top);
+        dsl.net_start(waitset); // the stack's link and lease events, if declared (ADR-0111)
     }
     // Drain the still-queued attach-burst REGION frame before the first
     // render (see `boot::drain_region` — the launched-chat "English
@@ -321,7 +321,7 @@ pub(super) fn run() -> Result<(), &'static str> {
             }
             // A call an effect asked goes out before the loop sleeps: the wait is skipped, the
             // recv finds nothing and the wake path below sends it (`probe/calls.rs`).
-            let owed = app.as_ref().is_some_and(|dsl| dsl.calls_owed());
+            let owed = app.as_mut().is_some_and(|dsl| dsl.calls_owed() | dsl.net_owed());
             let wait = match waitset {
                 Some(ws) => {
                     if !owed {

@@ -177,6 +177,27 @@ cd /home/jenning/open-nexus-OS && RUN_UNTIL_MARKER=1 RUN_TIMEOUT=190s just test-
   recv, never a yield spin: spinning suppressed the kernel
   `KSELFTEST: runtime timer budget ok` proof).
 
+## Amendment 2026-12-17 (TASK-0139: a key may name the capability its writer must hold)
+
+The registry's charter says nothing sensitive is added without a policyd write gate. This is the
+gate. Decision: `build/agents/result-architect-task0139-network-page-2026-12-17.md`, ADR-0111.
+
+- A key's spec may name a **write capability** (`write_cap`). `OP_SET` on such a key asks policyd
+  whether the kernel-attributed sender (`sender_service_id`, never a payload field) holds it, by
+  the delegated capability check. Sender 0, a deny and an unreachable policyd all answer the new
+  status **`STATUS_DENIED` (5)**, before validation and before any state changes; no watcher hears
+  of it. A key without a capability takes the path it took before and asks nobody.
+- app-host maps `STATUS_DENIED` to the effect error `ERR_SVC_DENIED` (4) in `svc.settings.set`.
+- The first such key: **`net.ethernet`** (`on` | `off`, default `on`, `write_cap = net.configure`):
+  the user's preference for the wired interface, per medium (a medium is stable across boots, an
+  interface index is not). The stack follows it by a watch (RFC-0105 amendment 2026-12-17).
+  Settings' subject holds `net.configure`; settingsd holds `policy.delegate`.
+- Rejects: `test_reject_unprivileged_net_config` (value unchanged, no watcher event),
+  `test_reject_net_config_when_policyd_is_unreachable`,
+  `test_reject_net_config_from_unattributed_sender` (never asks).
+- Not changed here: `time.server` stays without a write capability (which capability, and who
+  holds it, is an open decision).
+
 ## Alternatives considered
 
 - **Polling consumers** (status quo) — rejected: N pollers × cadence beats

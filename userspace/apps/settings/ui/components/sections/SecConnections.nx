@@ -6,6 +6,9 @@
 // switches are `DemoStore` fields with the DSL's automatic two-way binding,
 // so they flip on screen and change nothing below the UI.
 //
+// One row is NOT demo data: "Ethernet" at the head of the network group is the stack's own
+// state (TASK-0139, `network.store.nx`) and opens a real sub-page.
+//
 // The design's four `n` (chevron) rows are rendered here as VALUE rows: the
 // sub-pages land in Phase 2, and a chevron that pushes nothing would promise
 // a screen that does not exist. Flipping them back is `showChevron: true`
@@ -41,6 +44,33 @@ Component SecConnections {
         }
         SetGroup { label: @t("con.gNetwork"), note: "" } {
             rows {
+                // TASK-0139: the one live row of this section — written by the stack's own
+                // events (`NetworkStore`), drawn only once an Ethernet interface reported
+                // itself, and it pushes the Ethernet sub-page.
+                List($state.netIfaces) { e in
+                    Stack {
+                        if e.medium == "ethernet" && e.status != "absent" {
+                            Stack {
+                                Stack {
+                                    SetRow { title: @t("con.eth"), subtitle: @t("con.ethSub"), icon: "cable", showChevron: true } {
+                                        trailing {
+                                            if e.status == "bound" {
+                                                SetValue { value: e.address }
+                                            } else {
+                                                NetStateValue { status: e.status }
+                                            }
+                                        }
+                                    }
+                                }
+                                on Tap -> dispatch(OpenSub("ethernet"))
+                                SetHairline { }
+                            }
+                            .gap(0)
+                        }
+                    }
+                    .key("eth")
+                    .gap(0)
+                }
                 SetRow { title: @t("con.data"), subtitle: @t("con.dataSub"), icon: "cylinder", showChevron: false } {
                     trailing { SetValue { value: @t("con.dataV") } }
                 }
