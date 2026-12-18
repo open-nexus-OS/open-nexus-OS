@@ -199,7 +199,8 @@ steps:
   - key: B3.9
     section: B3
     story: "the distributed family below 0080 closes on two QEMU machines: discovery, QUIC reliability, discovery hardening, cross-node tracing, remote observability"
-    state: active
+    state: done
+    done: 2026-12-18
     tasks: [TASK-0331, TASK-0024, TASK-0030, TASK-0038, TASK-0040]
     gate: "the four ledgers done on the 2-VM lane; just ci-os-os2vm, ci-os-quic and ci-network green on QEMU"
   - key: L0

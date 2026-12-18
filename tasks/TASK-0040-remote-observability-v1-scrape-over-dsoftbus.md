@@ -2,15 +2,16 @@
 schema: 1
 id: TASK-0040
 title: "Remote observability v1: scrape logs/metrics over DSoftBus (host-first, OS-gated; VMO backfill deferred) (rebased 2026-08-14 onto shipped logd/metricsd/dsoftbus)"
-status: in_progress
+status: done
 owner: ["@runtime"]
 created: 2025-12-22
-updated: 2026-12-11
+updated: 2026-12-18
 subsystem: distributed
 kind: service
 novelty: first
 estimate: 3
 started: 2026-12-11
+done: 2026-12-18
 active_days: 2
 dates_source: recorded
 variance_note: "built as one package with TASK-0024 (see its variance note): 2 active days for the family"

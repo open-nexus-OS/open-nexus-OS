@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed - 2026-12-18 (the lock screen as the design artifacts draw it, RFC-0109 amendment)
+
+- **No dark band over the greeter**: windowd composites the desktop's top strip over the windows
+  only while a session's shell owns the desktop; the greeter's strip was drawn twice (its tint
+  doubled).
+- **The keyboard covers the login**: the greeter lifts nothing above the windows (`Lift::Nothing`,
+  one rule for the paint and the pointer); its field and power buttons no longer sit over the
+  keyboard band.
+- **The clock and the login enter on screen**: the new transition tokens `dropIn` (the clock, from
+  10 px above on the glide curve) and `riseIn` (the login, from 14 px below and 0.985 on the
+  spring); the desktop's motions start with the first frame after the reveal ack
+  (`STATUS_REVEALED`), never behind the boot splash.
+- **The clock sits where the artifact puts it** (64 px from the top on a 1080-row screen), under a
+  status bar that is a mockup without function: the bell, the cable, the speaker, the battery —
+  the status-only right behind it is TASK-0139 P3.
+
 ### Added - 2026-12-18 (the bus on a real link — TASK-0331 P1, ADR-0107/RFC-0128/RFC-0105 amendments)
 
 - **`nx lab peer`** (`just lab-peer pin|init|env|run|judge`): a second bus device as a process on

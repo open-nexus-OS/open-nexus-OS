@@ -2,21 +2,25 @@
 schema: 1
 id: TASK-0193
 title: "TLS on the host first: chain validation, pinning, the trust store and a small fetch client library"
-status: in_progress
+status: done
 owner: ["@networking"]
 created: 2025-12-27
-updated: 2026-12-14
+updated: 2026-12-18
 subsystem: networking
 kind: protocol
 novelty: first
 estimate: 2
 started: 2026-12-14
+done: 2026-12-18
+active_days: 1
 dates_source: recorded
+variance_note: "1 active day against 2: a pure-Rust provider existed; the work was the trust store, pinning and the named rejects"
 goal:
   metric: "TLS certificate validation in our own library"
   baseline: "no TLS client library of our own"
   target: "chains, names, dates and pins validated against a trust store; a small fetch client; every reject named"
   instrument: "host suites + dep-gate"
+  result: "chains, names, dates and pins validated against a trust store: 106 tests, 15 named rejects, 12 handshakes against an independent TLS 1.3 server; fetch client 23 tests; dep-gate green"
 consumer: TASK-0194
 links:
   - label: Vision

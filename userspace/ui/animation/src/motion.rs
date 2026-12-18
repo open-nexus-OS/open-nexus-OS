@@ -73,6 +73,12 @@ pub enum MotionToken {
     /// 28 px on the side it travels from, invisible, and glides to rest in the `base` step
     /// (design artifacts: the calendar's month slide — a later month comes from the trailing side).
     SwapInline = 12,
+    /// A hero element comes down into place: it fades in from 10 px above on the glide curve in the
+    /// `slow` step (design artifacts: the lock screen's clock).
+    DropIn = 13,
+    /// A hero block rises into place: it fades in from 14 px below while it grows from 0.985, on
+    /// the spring in the `slow` step (design artifacts: the lock screen's login).
+    RiseIn = 14,
 }
 
 /// The point a token's scale grows from.
@@ -88,7 +94,7 @@ pub enum MotionOrigin {
 
 impl MotionToken {
     /// Every token, in id order (checker + docs iterate this).
-    pub const ALL: [MotionToken; 13] = [
+    pub const ALL: [MotionToken; 15] = [
         MotionToken::Snappy,
         MotionToken::Smooth,
         MotionToken::Emphasized,
@@ -102,6 +108,8 @@ impl MotionToken {
         MotionToken::MenuIn,
         MotionToken::Pop,
         MotionToken::SwapInline,
+        MotionToken::DropIn,
+        MotionToken::RiseIn,
     ];
 
     /// Canonical `.nx` token name.
@@ -121,6 +129,8 @@ impl MotionToken {
             MotionToken::MenuIn => "menuIn",
             MotionToken::Pop => "pop",
             MotionToken::SwapInline => "swapInline",
+            MotionToken::DropIn => "dropIn",
+            MotionToken::RiseIn => "riseIn",
         }
     }
 
@@ -155,7 +165,9 @@ impl MotionToken {
             | MotionToken::SlideDown
             | MotionToken::FadeScale
             | MotionToken::PushInline
-            | MotionToken::MenuIn => MotionCategory::Transition,
+            | MotionToken::MenuIn
+            | MotionToken::DropIn
+            | MotionToken::RiseIn => MotionCategory::Transition,
             MotionToken::Wiggle | MotionToken::Pulse | MotionToken::SwapInline => {
                 MotionCategory::Effect
             }
@@ -180,6 +192,8 @@ impl MotionToken {
             MotionToken::Emphasized
             | MotionToken::FadeScale
             | MotionToken::PushInline
+            | MotionToken::DropIn
+            | MotionToken::RiseIn
             | MotionToken::Wiggle => MotionDurationToken::Slow,
         }
     }
@@ -193,10 +207,11 @@ impl MotionToken {
             MotionToken::Emphasized
             | MotionToken::FadeScale
             | MotionToken::PushInline
-            | MotionToken::MenuIn => MotionCurveToken::Spring,
+            | MotionToken::MenuIn
+            | MotionToken::RiseIn => MotionCurveToken::Spring,
             MotionToken::SlideUp | MotionToken::SlideDown => MotionCurveToken::Enter,
             MotionToken::Pop => MotionCurveToken::SpringIcon,
-            MotionToken::SwapInline => MotionCurveToken::Glide,
+            MotionToken::SwapInline | MotionToken::DropIn => MotionCurveToken::Glide,
             MotionToken::Smooth | MotionToken::Fade | MotionToken::Wiggle | MotionToken::Pulse => {
                 MotionCurveToken::Smooth
             }
@@ -219,9 +234,11 @@ impl MotionToken {
     #[must_use]
     pub const fn primary_prop(self) -> AnimProp {
         match self {
-            MotionToken::SlideUp | MotionToken::SlideDown | MotionToken::FadeScale => {
-                AnimProp::TranslateY
-            }
+            MotionToken::SlideUp
+            | MotionToken::SlideDown
+            | MotionToken::FadeScale
+            | MotionToken::DropIn
+            | MotionToken::RiseIn => AnimProp::TranslateY,
             MotionToken::Wiggle | MotionToken::PushInline | MotionToken::SwapInline => {
                 AnimProp::TranslateX
             }
@@ -242,6 +259,7 @@ impl MotionToken {
             | MotionToken::SlideDown
             | MotionToken::PushInline
             | MotionToken::MenuIn
+            | MotionToken::RiseIn
             | MotionToken::Pop => Some(AnimProp::ScaleX),
             _ => None,
         }
@@ -292,6 +310,8 @@ impl MotionToken {
                 MotionToken::SlideDown => SLIDE_DOWN_PX,
                 MotionToken::FadeScale => DIALOG_RISE_PX,
                 MotionToken::SlideUp => SLIDE_PX,
+                MotionToken::DropIn => DROP_IN_PX,
+                MotionToken::RiseIn => RISE_IN_PX,
                 _ => 0.0,
             },
             AnimProp::TranslateX => match self {
@@ -305,6 +325,7 @@ impl MotionToken {
                 MotionToken::SlideDown | MotionToken::PushInline => SLIDE_DOWN_SCALE,
                 MotionToken::MenuIn => MENU_IN_FROM,
                 MotionToken::Pop => POP_FROM,
+                MotionToken::RiseIn => RISE_IN_FROM,
                 _ => 1.0,
             },
             _ => prop.identity(),
@@ -337,6 +358,12 @@ pub const MENU_IN_FROM: f32 = 0.92;
 pub const POP_FROM: f32 = 0.60;
 /// `swapInline`'s travel (px): the content comes in from 28 px on the side it travels from.
 pub const SWAP_INLINE_PX: f32 = 28.0;
+/// `dropIn`'s travel (px): the lock screen's clock comes down from 10 px above.
+pub const DROP_IN_PX: f32 = -10.0;
+/// `riseIn`'s travel (px): the lock screen's login rises from 14 px below.
+pub const RISE_IN_PX: f32 = 14.0;
+/// `riseIn`'s absent-state scale: the login grows in from 0.985.
+pub const RISE_IN_FROM: f32 = 0.985;
 
 /// Where `swapInline` holds the node at progress `t` (`0..=1`), in px along the reading axis:
 /// from `SWAP_INLINE_PX` on the side of travel (`dir` > 0: a later value, from the trailing side;

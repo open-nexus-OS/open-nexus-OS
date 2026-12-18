@@ -1,0 +1,41 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The lock screen's status bar (operator, 2026-12-18) — a MOCKUP without function: the shell's
+// bar reduced to what a lock screen may show. Left, the notifications as status only (the bell;
+// the locked user's count with its content hidden comes with TASK-0125 P1); right, the cable,
+// the speaker and the battery, without a drop-down. Nothing here reads a service yet and
+// nothing opens: the cable will come from a status-only right (TASK-0139 P3 — the process that
+// takes the password never holds the network), the speaker and the battery from their services
+// once they exist. The shell bar's geometry: 36 tall, 12 in from the edges, each group a
+// 28-tall capsule with 8 inside, the glyphs 13 in `label`.
+Component LockBar {
+    Stack {
+        Stack {
+            Icon { symbol: "bell", size: 13 }
+                .fg(label)
+        }
+        .direction(row)
+        .align(center)
+        .paddingX(8)
+        .height(28)
+        Spacer
+        Stack {
+            Icon { symbol: "cable", size: 13 }
+                .fg(label)
+            Icon { symbol: "speaker.wave", size: 13 }
+                .fg(label)
+            Icon { symbol: "battery.75", size: 13 }
+                .fg(label)
+        }
+        .direction(row)
+        .align(center)
+        .gap(8)
+        .paddingX(8)
+        .height(28)
+    }
+    .direction(row)
+    .align(center)
+    .height(36)
+    .paddingX(12)
+}

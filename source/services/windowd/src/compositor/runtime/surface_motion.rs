@@ -135,11 +135,17 @@ fn push(
 
 impl DisplayServerRuntime {
     /// Every surface's motion layers drawn for the first time start with this frame, shown at
-    /// `at` and redrawing `rects` (each with its origin's key); flips turn, ends are said.
+    /// `at` and redrawing `rects` (each with its origin's key); flips turn, ends are said. The
+    /// desktop's start only once the display shows the desktop — with the first frame after the
+    /// reveal frame's ack (`STATUS_REVEALED`): the splash holds every frame before it (RFC-0093
+    /// §5), and an entrance played behind it is never seen. Until then they stand where they
+    /// start and owe no frame.
     pub(super) fn stamp_motions(&mut self, at: u64, rects: &[(DamageRect, u32)]) {
         let (_, cadence, period) = self.frame_pace();
         let timing = (u64::from(period), cadence > 1);
-        stamp(&mut self.desktop_layers, DESKTOP_OWNER, at, timing, rects);
+        if self.reveal_gate.shown() {
+            stamp(&mut self.desktop_layers, DESKTOP_OWNER, at, timing, rects);
+        }
         for idx in 0..self.apps.len() {
             let key = self.window_key(idx);
             stamp(&mut self.apps[idx].layers, key, at, timing, rects);
@@ -163,7 +169,7 @@ impl DisplayServerRuntime {
     /// Whether a motion layer owes a frame: not drawn yet, or still moving in the last frame drawn
     /// — until a frame draws it at rest (`motion_geometry::frame_owed`).
     pub(crate) fn motions_owed(&self) -> bool {
-        self.desktop_layers.motion_frame_owed()
+        (self.reveal_gate.shown() && self.desktop_layers.motion_frame_owed())
             || self.apps.iter().any(|a| a.layers.motion_frame_owed())
     }
 }

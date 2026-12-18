@@ -67,9 +67,9 @@ impl DisplayServerRuntime {
         // The glass drawn above the windows is the shell's — the paint's one rule
         // (`motion_geometry::above_the_windows`): the pointer follows the paint.
         let tree = &self.desktop_layers.tree;
-        let dock_above = self.windows.fullscreen_active().is_none();
+        let lift = self.desktop_lift();
         for (i, l) in tree.regions().iter().enumerate() {
-            if crate::motion_geometry::above_the_windows(tree, i, l, dock_above) {
+            if crate::motion_geometry::above_the_windows(tree, i, l, lift) {
                 panels[n] = (i32::from(l.x), i32::from(l.y), u32::from(l.w), u32::from(l.h));
                 n += 1;
             }
@@ -79,13 +79,9 @@ impl DisplayServerRuntime {
             panels.get_mut(n..).unwrap_or(&mut []),
         );
         n += front;
-        crate::shell_band::shell_owns_point(
-            x,
-            y,
-            super::SHELL_TOPBAR_H,
-            &panels[..n],
-            self.desktop_modal || scrim,
-        )
+        // The greeter has no bar (scene pass 2b draws no strip over the windows then).
+        let bar_h = if self.greeter_active() { 0 } else { super::SHELL_TOPBAR_H };
+        crate::shell_band::shell_owns_point(x, y, bar_h, &panels[..n], self.desktop_modal || scrim)
     }
 
     /// Resolve the surface under the pointer with the SAME z-order/press

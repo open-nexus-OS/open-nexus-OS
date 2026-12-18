@@ -160,19 +160,36 @@ pub(crate) fn region_owner(tree: &SurfaceTree, k: usize) -> Option<usize> {
     tree.motions().iter().position(|m| m.claims_region(k))
 }
 
+/// What of the desktop's glass is lifted above the windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lift {
+    /// Nothing: the greeter owns the desktop, and a window over it — the keyboard band under its
+    /// login — covers its field and its buttons like any window covers the desktop.
+    Nothing,
+    /// The panels and the overlays a motion layer claims: a window is fullscreen and keeps the
+    /// rest of the screen.
+    Panels,
+    /// The panels, the claimed overlays, the dock and the taskbar (a window moved down never
+    /// covers them — operator, 2026-11-23).
+    PanelsAndDock,
+}
+
 /// Whether desktop glass region `i` is drawn above the windows — the one rule the paint
-/// (`surface_layers_encode`) and the pointer (`input_hover::shell_owns_point`) follow: a
-/// panel-level glass; the dock and the taskbar while no window is fullscreen (`dock_above`: a
-/// window moved down never covers them — operator, 2026-11-23 — and a fullscreen app keeps the
-/// screen); a glass a motion layer claims (a shell overlay: a panel, the launcher, a menu).
+/// (`surface_layers_encode`) and the pointer (`input_hover::shell_owns_point`) follow: under
+/// `lift`, a panel-level glass, a glass a motion layer claims (a shell overlay: a panel, the
+/// launcher, a menu) and the dock and the taskbar.
 pub(crate) fn above_the_windows(
     tree: &nexus_display_proto::surface_layers::SurfaceTree,
     i: usize,
     l: &nexus_display_proto::client_surface::LayerDesc,
-    dock_above: bool,
+    lift: Lift,
 ) -> bool {
     use nexus_display_proto::client_surface::{GLASS_DOCK, GLASS_PANEL, MATERIAL_GLASS};
-    let level = l.glass_level == GLASS_PANEL || (dock_above && l.glass_level == GLASS_DOCK);
+    let level = match lift {
+        Lift::Nothing => return false,
+        Lift::Panels => l.glass_level == GLASS_PANEL,
+        Lift::PanelsAndDock => l.glass_level == GLASS_PANEL || l.glass_level == GLASS_DOCK,
+    };
     l.material == MATERIAL_GLASS && (level || region_owner(tree, i).is_some())
 }
 
@@ -240,10 +257,35 @@ mod tests {
             ..LayerDesc::default()
         };
         let tree = SurfaceTree::default();
-        assert!(above_the_windows(&tree, 0, &glass(GLASS_DOCK), true));
-        assert!(!above_the_windows(&tree, 0, &glass(GLASS_DOCK), false));
-        assert!(above_the_windows(&tree, 0, &glass(GLASS_PANEL), false));
-        assert!(!above_the_windows(&tree, 0, &glass(GLASS_THIN), true), "a window-level glass");
+        assert!(above_the_windows(&tree, 0, &glass(GLASS_DOCK), Lift::PanelsAndDock));
+        assert!(!above_the_windows(&tree, 0, &glass(GLASS_DOCK), Lift::Panels));
+        assert!(above_the_windows(&tree, 0, &glass(GLASS_PANEL), Lift::Panels));
+        assert!(
+            !above_the_windows(&tree, 0, &glass(GLASS_THIN), Lift::PanelsAndDock),
+            "a window-level glass"
+        );
+    }
+
+    /// The greeter lifts nothing: its panel glass (the password field, the power buttons) and a
+    /// glass its login's motion layer claims stay below a window over it — the keyboard band.
+    #[test]
+    fn test_reject_greeter_glass_above_the_keyboard() {
+        use nexus_display_proto::client_surface::{
+            LayerDesc, GLASS_DOCK, GLASS_PANEL, MATERIAL_GLASS,
+        };
+        let glass = |level| LayerDesc {
+            material: MATERIAL_GLASS,
+            glass_level: level,
+            ..LayerDesc::default()
+        };
+        let mut tree = SurfaceTree::EMPTY;
+        tree.motions[0] = MotionLayerDesc { regions: 0b1, ..sheet() };
+        tree.motion_count = 1;
+        assert_eq!(region_owner(&tree, 0), Some(0), "the login claims its field");
+        for level in [GLASS_PANEL, GLASS_DOCK] {
+            assert!(!above_the_windows(&tree, 0, &glass(level), Lift::Nothing));
+        }
+        assert!(above_the_windows(&tree, 0, &glass(GLASS_PANEL), Lift::Panels), "the shell's");
     }
 
     const MS: u64 = 1_000_000;

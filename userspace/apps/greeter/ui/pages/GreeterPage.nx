@@ -1,10 +1,13 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The lock screen (design artifacts: lock screen) — the greeter's one page: the lock layer
-// (`LockLayer`: the clock at the top, the selected user with the password capsule in the middle,
-// the other users and the power buttons at the bottom, on the wallpaper with its tint) at the
-// artifact's insets for the size class. Authority stays in sessiond: the page
+// The lock screen (design artifacts: lock screen) — the greeter's one page: the status bar
+// (`LockBar`, a mockup without function, operator 2026-12-18) over the lock layer (`LockLayer`:
+// the clock at the top, the selected user with the password capsule in the middle, the other
+// users and the power buttons at the bottom), both on the wallpaper's tint. The clock stays
+// where the artifact puts it — 6 % of the height between 28 and 64 from the screen's top: 64 on
+// a wide screen (a 1080-row display), 48 on a regular one (800 rows) — so the layer's top inset
+// is that less the bar's 36; the foot keeps the artifact's inset. Authority stays in sessiond: the page
 // asks through `SessionStore` (`ui/composables/session.store.nx`) and shows the answer.
 //
 // The desktop band, full screen, never resized: the greeter is the session's first surface.
@@ -17,11 +20,18 @@ Window {
 
 Page GreeterPage {
     Stack {
-        if device.sizeClass == "compact" {
-            LockLayer { insetY: 32, insetX: 16 }
-        } else {
-            LockLayer { insetY: 48, insetX: 48 }
+        Stack {
+            LockBar { }
+            if device.sizeClass == "compact" {
+                LockLayer { insetTop: 8, insetBottom: 32, insetX: 16 }
+            } else if device.sizeClass == "wide" {
+                LockLayer { insetTop: 28, insetBottom: 64, insetX: 48 }
+            } else {
+                LockLayer { insetTop: 12, insetBottom: 48, insetX: 48 }
+            }
         }
+        .grow(1)
+        .bg(wallpaperTint)
     }
     .bgFade(transparent, scrim)
 }

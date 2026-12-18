@@ -76,6 +76,21 @@ impl DisplayServerRuntime {
         self.greeter_login_watch
     }
 
+    /// What of the desktop's glass is drawn above the windows — the paint (scene pass 2b) and
+    /// the pointer (`shell_owns_point`) read it here: nothing while the greeter owns the desktop
+    /// (the keyboard band over its login covers its field and its buttons), the panels alone
+    /// while a window is fullscreen, the dock and the taskbar too otherwise.
+    pub(super) fn desktop_lift(&self) -> crate::motion_geometry::Lift {
+        use crate::motion_geometry::Lift;
+        if self.greeter_active() {
+            Lift::Nothing
+        } else if self.windows.fullscreen_active().is_some() {
+            Lift::Panels
+        } else {
+            Lift::PanelsAndDock
+        }
+    }
+
     /// Shell chrome composites only when the config enables it, the SESSION
     /// DECISION has been made, no login phase owns the display (TASK-0065B),
     /// and no FULLSCREEN window covers it (TASK-0070 Phase 2): the boot order

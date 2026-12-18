@@ -312,6 +312,8 @@ pub const MOTION_TOKENS: &[&str] = &[
     "menuIn",
     "pop",
     "swapInline",
+    "dropIn",
+    "riseIn",
 ];
 
 /// Whether `name` is a valid motion token.

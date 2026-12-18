@@ -210,7 +210,11 @@ wrong one. Three declared forms land in one host table (`app-host/src/probe/anim
 `.rotate(deg)` is a rest rotation in the scene (the painter turns a glyph's own shape, ink cut
 to the box); `.press(kind)` declares the press dip by role (`press_kind::plan`). The tokens
 `pop` (a part that pops in from 60 % on the icon spring) and `swapInline` (content swapped in
-place enters 28 px from the side it travels from) are the two the design added.
+place enters 28 px from the side it travels from) are two the design added; `dropIn` (from 10 px
+above, glide) and `riseIn` (from 14 px below and 0.985, spring) are the lock screen's clock and
+login entrances, both in the `slow` step. The artifact's blur on those entrances and its 0.12 s
+login delay are not drawn: a compositor transition moves, scales and fades a layer, nothing
+more.
 
 ### Widget animation (kit widgets)
 

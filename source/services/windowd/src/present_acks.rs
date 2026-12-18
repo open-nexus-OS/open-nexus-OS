@@ -32,11 +32,12 @@ pub(crate) struct RevealGate {
     display_complete: bool,
     session_content: bool,
     requested: bool,
+    revealed: bool,
 }
 
 impl RevealGate {
     pub(crate) const fn new() -> Self {
-        Self { display_complete: false, session_content: false, requested: false }
+        Self { display_complete: false, session_content: false, requested: false, revealed: false }
     }
 
     /// The desktop is composed and presented (first framebuffer write). `true` = request now.
@@ -49,6 +50,20 @@ impl RevealGate {
     pub(crate) fn session_content(&mut self) -> bool {
         self.session_content = true;
         self.take()
+    }
+
+    /// The frame that revealed the desktop was acked (`STATUS_REVEALED`): it is on the glass.
+    /// Only a requested reveal is ever acked (`PresentWindow::take_reveal`).
+    pub(crate) fn revealed(&mut self) {
+        self.revealed = self.requested;
+    }
+
+    /// The display shows the desktop: its reveal frame is on the glass (the splash held every
+    /// frame before it). The desktop's motions start with the first frame after it — an
+    /// entrance played behind the splash, or while the reveal frame is still on its way, is
+    /// never seen (the greeter's clock and login).
+    pub(crate) const fn shown(&self) -> bool {
+        self.revealed
     }
 
     fn take(&mut self) -> bool {
@@ -380,6 +395,23 @@ mod tests {
         let mut g = RevealGate::new();
         assert!(!g.session_content());
         assert!(g.display_complete(), "either order");
+    }
+
+    /// The desktop's entrance waits for the reveal frame on the glass: not shown while either
+    /// fact is missing, nor while the reveal frame is on its way; shown from its ack on, for good.
+    #[test]
+    fn test_reject_desktop_motion_before_the_reveal() {
+        let mut g = RevealGate::new();
+        g.revealed();
+        assert!(!g.shown(), "an ack nobody asked for shows nothing");
+        assert!(!g.session_content());
+        assert!(!g.shown(), "the greeter presented; the splash still holds");
+        assert!(g.display_complete());
+        assert!(!g.shown(), "the reveal frame is on its way, not on the glass");
+        g.revealed();
+        assert!(g.shown(), "its ack: the desktop is on the glass");
+        assert!(!g.display_complete());
+        assert!(g.shown(), "it stays shown");
     }
 
     /// A `STATUS_REVEALED` that nobody asked for is a violation, and a second one is too.

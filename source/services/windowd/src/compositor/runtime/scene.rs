@@ -206,7 +206,7 @@ impl DisplayServerRuntime {
                     owner: key,
                     layer_id: key,
                     live: super::surface_motion::live(&layers, at),
-                    dock_above: false,
+                    lift: crate::motion_geometry::Lift::Nothing,
                 }),
                 solid: super::solid_surface::SolidSnap::of(&self.apps[idx], fullscreen, shape),
             };
@@ -245,7 +245,7 @@ impl DisplayServerRuntime {
                 owner: super::surface_layers_encode::DESKTOP_OWNER,
                 layer_id: 0,
                 live: super::surface_motion::live(&desktop_layers, at),
-                dock_above: self.windows.fullscreen_active().is_none(),
+                lift: self.desktop_lift(),
             }
         });
         // Back-to-front window order from the z/focus stack (window_scene SSOT):
@@ -303,6 +303,10 @@ impl DisplayServerRuntime {
         // the surface's own last layer, never the caret (`None`: not drawn this frame).
         let caret =
             caret.filter(|c| quotas[c.owner.map_or(desktop_quota, usize::from)].set_aside());
+        // The top bar exists only once a session's shell owns the desktop: while the greeter does,
+        // the desktop surface has no bar to lift over windows, and compositing its strip a second
+        // time over itself doubles whatever it draws translucent there (a darker band).
+        let bar_over_windows = !self.greeter_active();
         // Dock layer params (bar rect is None while inactive/covered).
         self.scene_cb.clear();
         // App windows this frame draws from their own buffers (`windows drawn`, RFC-0114 §7).
@@ -475,23 +479,27 @@ impl DisplayServerRuntime {
             //     re-composite the desktop band's top-bar strip over every
             //     window (per-pixel alpha — only the pills/island pixels
             //     land), then the shell's PANEL-level glass drop-downs so an
-            //     open Control Center overlays fullscreen windows too.
+            //     open Control Center overlays fullscreen windows too. The greeter has
+            //     no bar and lifts nothing (`desktop_lift`): a window over it — the
+            //     keyboard band — covers its login and its buttons.
             if let Some((sh, (w, h))) = desktop_layer {
                 let bar_h = super::SHELL_TOPBAR_H.min(h);
-                let _ = encoder.composite_layer_full(
-                    &Layer {
-                        content_epoch: sh.generation,
-                        source: sh.buffer.source,
-                        slot: sh.slot,
-                        key: super::surface_layers_encode::key(
-                            super::surface_layers_encode::DESKTOP_OWNER,
-                            super::surface_layers_encode::KIND_BAR,
-                            0,
-                        ),
-                        ..Layer::opaque(0, 0, w, bar_h, 0, 0)
-                    },
-                    (mode.width, mode.height),
-                );
+                if bar_over_windows {
+                    let _ = encoder.composite_layer_full(
+                        &Layer {
+                            content_epoch: sh.generation,
+                            source: sh.buffer.source,
+                            slot: sh.slot,
+                            key: super::surface_layers_encode::key(
+                                super::surface_layers_encode::DESKTOP_OWNER,
+                                super::surface_layers_encode::KIND_BAR,
+                                0,
+                            ),
+                            ..Layer::opaque(0, 0, w, bar_h, 0, 0)
+                        },
+                        (mode.width, mode.height),
+                    );
+                }
                 if let Some(l) = desktop_surface {
                     l.encode(
                         &mut encoder,

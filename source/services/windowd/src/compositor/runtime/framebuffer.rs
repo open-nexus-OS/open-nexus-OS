@@ -266,6 +266,9 @@ impl DisplayServerRuntime {
             return;
         }
         let _ = debug_println(&alloc::format!("windowd: desktop revealed (seq={seq})"));
+        // The desktop is on the glass: its motions (the greeter's entrances) start with the next
+        // frame, which this completion owes them (`on_frame_completed`).
+        self.reveal_gate.revealed();
         self.state.systemui_first_frame_visible = true;
         self.refresh_observer_state();
         let _ = debug_println(DISPLAY_FIRST_SCANOUT_MARKER);

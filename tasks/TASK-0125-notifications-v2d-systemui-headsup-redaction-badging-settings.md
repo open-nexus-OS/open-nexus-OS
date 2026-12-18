@@ -5,6 +5,7 @@ title: "Notifications v2d (SystemUI): heads-up + actions/reply UI + lock-screen 
 status: draft
 owner: ["@ui"]
 created: 2025-12-25
+updated: 2026-12-18
 subsystem: ui
 links:
   - label: Vision
@@ -25,6 +26,11 @@ links:
     target: tasks/TASK-0121-systemui-dsl-migration-phase2a-settings-notifs-host.md
   - label: "SystemUI→DSL OS wiring"
     target: tasks/TASK-0122-systemui-dsl-migration-phase2b-os-wiring-postflight-docs.md
+phases:
+  - id: P1
+    story: "the locked user's notifications show on the lock screen as status only (the app and a count, the content hidden by default, a per-user preview setting); opening one needs the login; logged out after a boot shows none"
+    state: planned
+    gate: "test_reject_lock_screen_shows_content + the board shows the count and opens nothing while locked"
 ---
 
 ## Context

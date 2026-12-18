@@ -22,7 +22,9 @@
 use crate::damage_origin::MOTION_KEY_BASE;
 use crate::layer_geometry::{pieces, wash_place, Piece, SurfaceLayers, MAX_PIECES};
 use crate::layer_quota::LayerQuota;
-use crate::motion_geometry::{backdrop_id, layer_id as motion_id, region_owner, scroll_owner};
+use crate::motion_geometry::{
+    backdrop_id, layer_id as motion_id, region_owner, scroll_owner, Lift,
+};
 use crate::surface_regions::SurfaceRegions;
 use nexus_display_proto::client_surface::{
     LayerDesc, GLASS_DOCK, GLASS_THIN, GLASS_ULTRA_THIN, MATERIAL_GLASS, MATERIAL_OPAQUE,
@@ -103,9 +105,10 @@ pub(crate) struct LayerSnap {
     pub(crate) layer_id: u32,
     /// The motion layers moving this frame (bit `k`: layer `k`, `surface_motion::live`).
     pub(crate) live: u8,
-    /// Dock glass is drawn above the windows (the desktop while no window is fullscreen — a
-    /// fullscreen app keeps the screen; `above_the_windows`).
-    pub(crate) dock_above: bool,
+    /// What of the desktop's glass is drawn above the windows (`above_the_windows`): nothing in
+    /// the greeter, the panels while a window is fullscreen, the dock and the taskbar too
+    /// otherwise. A window's own layers are all drawn in its pass.
+    pub(crate) lift: Lift,
 }
 
 type Rect = (u32, u32, u32, u32);
@@ -142,7 +145,7 @@ impl LayerSnap {
     /// whatever blur its material asks (the fullscreen launcher's thick glass was drawn below the
     /// windows while the windowed one's panel glass was above them, board--2026-11-19T09-44-05).
     fn above_windows(&self, i: usize, l: &LayerDesc) -> bool {
-        crate::motion_geometry::above_the_windows(&self.layers.tree, i, l, self.dock_above)
+        crate::motion_geometry::above_the_windows(&self.layers.tree, i, l, self.lift)
     }
 
     /// Whether a rectangle of the surface lies inside one of its glass regions above the windows.
@@ -243,8 +246,8 @@ impl LayerSnap {
 
     /// The regions motion layer `k` claims that `pass`'s frame draws over their back — with the
     /// layer's pixels in the store: their rectangles and corner radii (`own_pieces`). A window
-    /// draws its glass and opaque regions; the desktop its claimed glass above the windows (for a
-    /// layer in front: its glass in front).
+    /// draws its glass and opaque regions; the desktop its claimed glass, below the windows or
+    /// above them as its lift says (for a layer in front: its glass in front).
     fn claimed_drawn(
         &self,
         pass: Pass,
@@ -257,8 +260,7 @@ impl LayerSnap {
             let glass = l.material == MATERIAL_GLASS;
             let drawn = match pass {
                 Pass::Window => glass || l.material == MATERIAL_OPAQUE,
-                Pass::DesktopBelow => self.above_windows(i, l),
-                Pass::DesktopFront => glass,
+                Pass::DesktopBelow | Pass::DesktopFront => glass,
                 Pass::DesktopAbove => false,
             };
             let (x, y) = m.store_of(u32::from(l.x), u32::from(l.y));

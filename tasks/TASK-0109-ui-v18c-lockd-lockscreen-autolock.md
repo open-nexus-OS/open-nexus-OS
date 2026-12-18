@@ -5,6 +5,7 @@ title: "UI v18c: lockd auto-lock + lockscreen UI overlay + notifications redacti
 status: draft
 owner: ["@security"]
 created: 2025-12-23
+updated: 2026-12-18
 subsystem: sessions
 tracks: [TRACK-DSL-V1-DEVX]
 links:
@@ -26,6 +27,11 @@ links:
     target: tasks/TASK-0101-ui-v16c-media-sessions-systemui-controls.md
   - label: "Config broker (idle timeout)"
     target: tasks/TASK-0046-config-v1-configd-schemas-layering-2pc-nx-config.md
+phases:
+  - id: P1
+    story: "three lock states in sessiond: locked (the session runs, its connection stays), standby (the display off, the connection stays; waking shows locked), logged out after a boot or a logout (device level only: the cable comes up by itself, no WLAN); the lock screen's status bar is drawn from the status-only right, never by the process that takes the password"
+    state: planned
+    gate: "test_reject_* for each transition sessiond refuses + the board walks boot → login → lock → standby → wake"
 ---
 
 ## Context

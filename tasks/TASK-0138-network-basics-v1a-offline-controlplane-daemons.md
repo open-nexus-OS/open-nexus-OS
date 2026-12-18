@@ -2,21 +2,25 @@
 schema: 1
 id: TASK-0138
 title: "The board's Ethernet MAC as a network device: a real lease and the resolver in the stack"
-status: in_progress
+status: done
 owner: ["@platform"]
 created: 2025-12-25
-updated: 2026-12-16
+updated: 2026-12-18
 subsystem: networking
 kind: driver
 novelty: first
 estimate: 4
 started: 2026-12-14
+done: 2026-12-18
+active_days: 3
 dates_source: recorded
+variance_note: "3 active days against 4: the stock measurement first (P0) left no register to guess; the I2C controller came with P2 and was reused by the RTC"
 goal:
   metric: "the board on a real network: link, lease, name resolution, idle cost"
   baseline: "no network device on the board (no driver for its Ethernet MAC)"
   target: "link up, a lease from the desk's router, a name resolves, 0 wakeups/s of the driver and the stack on an idle link"
   instrument: "board cycle: net lines + KINIT wake top"
+  result: "link up 1000/full, a lease from the desk's router at the first exchange (answers by irq <= 1 ms), a name resolves, idle: 0 wakeups without a frame (empty delta 0); TCP rate not measured (no load tool on the device, operator 2026-12-16)"
 consumer: TASK-0194
 links:
   - label: Vision

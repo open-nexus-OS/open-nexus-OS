@@ -11,7 +11,9 @@ kind: service
 novelty: first
 estimate: 3
 started: 2026-12-14
+active_days: 2
 dates_source: recorded
+variance_note: "2 active days against 3: P1 (TRNG) rode in the Ethernet package, P2 (fetchd) was one day on TASK-0193's library"
 goal:
   metric: "entropy and TLS on the device"
   baseline: "the board's rng entropy FAIL is allow-listed; no TLS on the device"

@@ -191,7 +191,9 @@ supersedes): `surface_id:u32, scrolls:u8, washes:u8, reserved:u16`, then `scroll
 solid); the material regions; each uncovered scroll layer's slices — the visible window cut at
 strip and ring boundaries, each piece one `CompositeLayer` from its band place to its viewport
 place; the wash layers. The desktop surface draws a scroll layer or a wash in the pass of the
-region holding it (a panel-level region's above the windows). Every layer carries a key unique
+region holding it (a panel-level region's above the windows while a session's shell owns the
+desktop; the greeter lifts nothing — a window over it, the keyboard band, covers its login, amended
+2026-12-18). Every layer carries a key unique
 in the frame (its surface, its kind, its index): the planner matches a layer to its last frame's
 by key, never by its place in the list.
 

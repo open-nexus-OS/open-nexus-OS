@@ -322,7 +322,10 @@ folding rules) and `tests/dsl_apps_conformance/tests/calculator_pixels.rs`
 (`nothing_rests_invisible_over_the_display` — the app-level invariant).
 
 The token argument is validated against the curated motion set (`snappy, smooth, emphasized,
-fade, slideUp, fadeScale, wiggle, pulse, slideDown, pushInline, menuIn, pop, swapInline`).
+fade, slideUp, fadeScale, wiggle, pulse, slideDown, pushInline, menuIn, pop, swapInline, dropIn,
+riseIn`). `dropIn` and `riseIn` are the lock screen's entrances (design artifacts: lock screen): a
+hero element comes down from 10 px above on the glide curve, a hero block rises from 14 px below
+while it grows from 0.985 on the spring — both fade in, both in the `slow` step.
 `pop` (a value token) fades a small part in while it grows from 0.60 on the icon spring in the
 `quick` step and plays back out the same way — a check mark, a radio dot, a PIN dot; reduced
 motion shows or hides it at once. `swapInline` (an effect) slides content swapped in place: on a

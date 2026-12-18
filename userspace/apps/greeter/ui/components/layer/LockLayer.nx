@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The lock layer (design artifacts: lock screen): a column — the clock at the top, the login in
-// the middle, the other users and the power buttons at the foot — spaced apart over the
-// wallpaper's tint, inset from the screen's edges by the artifact's fluid padding
-// (clamp(32, 6vh, 48) × clamp(16, 4vw, 48)): the page passes 48 × 48 on a regular or wide
-// screen and 32 × 16 on a compact one. The login column is 340 wide; its avatar, name and form
+// the middle, the other users and the power buttons at the foot — spaced apart under the status
+// bar, inset by the artifact's fluid padding (clamp(28, 6vh, 64) × clamp(16, 4vw, 48)): the
+// page passes the top inset less the bar above it, and the foot's and the sides' whole. The login column is 340 wide; its avatar, name and form
 // sit 16 apart, the field and its message 8 (the form's own gap), and the form spans the column.
+// The login rises into place (`riseIn`: from 14 px below and 0.985 on the spring — the
+// artifact's login entrance).
 Component LockLayer {
     props: {
-        insetY: Int,
+        insetTop: Int,
+        insetBottom: Int,
         insetX: Int,
     }
     Stack {
@@ -28,7 +30,7 @@ Component LockLayer {
             .width(340)
         }
         .align(center)
-        .transition(slideUp)
+        .transition(riseIn)
         Spacer
         Stack {
             UserSwitcher { }
@@ -40,7 +42,7 @@ Component LockLayer {
         .gap(16)
     }
     .grow(1)
-    .paddingY($props.insetY)
+    .paddingTop($props.insetTop)
+    .paddingBottom($props.insetBottom)
     .paddingX($props.insetX)
-    .bg(wallpaperTint)
 }
