@@ -893,6 +893,12 @@ proves = "timed admitted its first wall-time set through policyd's time.set chec
 phase = "bringup"
 proves = "time-syncd read its RTC once and offered timed the reading before it waits for the network (RFC-0131)"
 
+# ADR-0112 (TASK-0194 P2): fetchd is ready when its loop waits; the stack's session and the trust
+# set are opened at its first accepted request.
+[marker."fetchd: ready"]
+phase = "bringup"
+proves = "fetchd's loop waits on its request endpoint (nothing at its start depends on the stack or the volume)"
+
 [marker."timesync: rtc read (source=mmio)"]
 phase = "bringup"
 proves = "the MMIO RTC held a time past the floor and time-syncd offered it to timed as source=RTC (QEMU's RTC; the board has no MMIO RTC)"

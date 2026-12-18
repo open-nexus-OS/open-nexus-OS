@@ -115,6 +115,9 @@ pub const SUPERVISION: &[(ServiceId, Criticality, RestartPolicy)] = &[
     (ServiceId::TimeSyncd, Criticality::Standard, RestartPolicy::OnFailure),
     // RFC-0092 / TASK-0052: the inbound gateway follows the stack it fronts.
     (ServiceId::Ingressd, Criticality::Standard, RestartPolicy::OnFailure),
+    // ADR-0112 (TASK-0194 P2): a fetch in flight is lost with it (its caller's wait ends with
+    // the reply capability); the next request finds it back.
+    (ServiceId::Fetchd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Dsoftbusd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Metricsd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::Hidrawd, Criticality::Standard, RestartPolicy::OnFailure),

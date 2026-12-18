@@ -5,7 +5,7 @@ title: "TLS is a library in the process that owns the connection: one client for
 status: in_progress
 owners: ["@networking"]
 created: 2026-12-14
-updated: 2026-12-14
+updated: 2026-12-18
 subsystem: networking
 tasks: [TASK-0193, TASK-0194]
 depends_on: [RFC-0105, RFC-0092, RFC-0009]
@@ -143,6 +143,40 @@ hang.
   image's build date) is TASK-0299's to define; handshake time with software RSA/P-384 on the
   board is unmeasured until TASK-0194.
 
+## Hosting on the device (amendment 2026-12-18, TASK-0194 P2, ADR-0112)
+
+- **The seams on the device.** The stream is `nexus_net::client::io::Io` — the stack client's TCP
+  socket behind `nexus_net::TcpStream`, made by `Session::io`; a dead socket never reads as
+  `WouldBlock`. Entropy and time are `userspace/nexus-tls-os`: `RngdEntropy` (one rngd request per
+  chunk of at most 256 bytes; never a partial fill, no retry, no generator of its own) and
+  `TimedClock` (one `OP_GET_WALLTIME` per read; unset, unreachable or an answer of another shape is
+  no trusted time). `nexus-tls` and `fetch` keep no host/OS split.
+- **Locations.** The system set is `pkg:/trust/tls/roots.bin` and `pkg:/trust/tls/pins.bin` (this
+  RFC's `pkg://` is spelled `pkg:/` in the tree): exactly what `build/trust/tls/` holds at image
+  build, or two empty bundles — an image built without a set trusts nothing. **The repository
+  carries no root and no private key.** `nx trust tls bundle|check` writes and checks a set;
+  `nx trust tls lab-init` creates a lab PKI per build tree (keys under `build/`, mode 0600, never
+  packed or printed). The public root set stays the operator's decision; nothing reads or assumes it.
+- **The lab.** A lab endpoint is reached by a synthetic DNS name (`*.lab.test`) with the address
+  beside it, never by an address in the URL: a pin names a host, so an address has no entry.
+  `nx lab tls` serves the lab's hosts on an independent TLS implementation.
+- **fetchd wire v1** (magic `F`,`E`, version 1; the service's contract is ADR-0112). Request
+  `OP_GET = 1`: `[F, E, 1, 1, nonce:u32, via_ip:[u8;4], via_port:u16, url_len:u16, url…]`,
+  `url_len ≤ 512`. `via` all zero: the name is resolved through the stack; otherwise the connection
+  goes there and the name is still validated by TLS and pin. Reply
+  `[F, E, 1, 0x81, status:u8, nonce:u32, reason:u8, http_status:u16, connect_ms:u16,
+  handshake_ms:u16, total_ms:u16, body_len:u32, inline_len:u16, inline…]`; the inline body is at
+  most what one IPC frame carries beyond the head, a longer body is `REFUSED body_over_cap`.
+  Status: `OK 0` (a complete response of any HTTP status; a redirect is returned, never followed),
+  `DENIED 1`, `MALFORMED 2`, `REFUSED 3` (`reason` = this RFC's `Reject` and `FetchError` labels,
+  one byte each), `UNREACHABLE 4`, `TIMEOUT 5`, `BUSY 6`, `UNAVAILABLE 7`.
+- **Order, the device's invariant.** Frame bounds → `net.fetch` on the kernel's sender → the host
+  has a pin entry → timed says the clock is valid → connect; no request byte before chain, name,
+  dates and pin pass; every accepted request gets exactly one answer, at the latest 20 s after it
+  was accepted. No line carries a URL, a name, an address or a time value.
+- **Not here.** Termination at the gateway (RFC-0092 §4) is built with the first exposure that
+  needs it; its design is recorded in TASK-0323.
+
 ## Proof
 
 ```bash
@@ -151,7 +185,10 @@ env -u RUSTFLAGS cargo +nightly-2026-11-07 check -p nexus-tls -p fetch --target 
 just dep-gate
 ```
 
-The QEMU and board proofs are TASK-0194 P2's (a TLS fetch from a host server and over Ethernet).
+On the device (TASK-0194 P2): `cargo test -p nexus-net -p nexus-tls-os -p fetchd -p nx`; the DHCP
+lane with `nx lab tls` — `SELFTEST: tls fetch ecdsa|ed25519|rsa ok`,
+`SELFTEST: tls reject bad_chain|name_mismatch|expired|unpinned ok`, the lab's summary showing
+exactly three requests; the same markers over Ethernet on the board.
 
 ## Alternatives considered
 

@@ -174,6 +174,8 @@ pub(crate) struct FacadePairs {
     pub i2cd: Option<(u32, u32)>,
     /// Every time source (RFC-0131): its loop serves the pair (it serves no time).
     pub time_syncd: Option<(u32, u32)>,
+    /// Outbound HTTPS for holders of `net.fetch` (ADR-0112): the harness holds a leg.
+    pub fetchd: Option<(u32, u32)>,
 }
 
 /// Pre-mints every facade's pair and the network driver's (one body per service would grow the
@@ -190,6 +192,7 @@ pub(crate) fn mint_facade_pairs(
         emacd: pair("emacd")?,
         i2cd: pair("i2cd")?,
         time_syncd: pair("time-syncd")?,
+        fetchd: pair("fetchd")?,
     })
 }
 
@@ -262,6 +265,7 @@ impl Endpoints {
             ServiceId::Emacd => self.facades.emacd,
             ServiceId::I2cd => self.facades.i2cd,
             ServiceId::TimeSyncd => self.facades.time_syncd,
+            ServiceId::Fetchd => self.facades.fetchd,
             _ => None,
         }
     }

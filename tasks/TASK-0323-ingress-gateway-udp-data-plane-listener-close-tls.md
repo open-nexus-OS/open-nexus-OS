@@ -63,8 +63,27 @@ Also noted: the hairpin/loopback pair lives in the single facade process
 - **P3 — listener close**: `OP_LISTENER_CLOSE`, gateway `Event::Closed`
   wiring, `SELFTEST: ingress unexpose ok` (re-expose after unexpose works,
   a peer connect in between is refused).
-- **P4 — TLS slot**: tracked with the network family (HOLD until the joint
-  discussion).
+- **P4 — TLS slot**: not built in TASK-0194 (operator 2026-12-18). It is built in the task
+  that brings the first exposure needing confidentiality, so it is proven against a real
+  consumer; that task takes this as a phase. The design it starts from (decided 2026-12-18 with
+  the client half, RFC-0129; nothing built there blocks it):
+  - Library: rustls's unbuffered server connection works without `std`; `nexus-tls` gains a
+    `ServerContext` and a stream generic over the side, the provider is unchanged. TLS 1.3 only,
+    no tickets, no session storage, no early data.
+  - Placement: accept → peer address → CIDR → token bucket → link slot → handshake → backend
+    connect only after the handshake → proxy. A declared handshake deadline per link and a small
+    pre-handshake input bound. A failed or late handshake closes, `deny (reason=tls)`, counted.
+  - Key custody: a dedicated TLS server key in keystored, never the device identity key. A new
+    keystored operation takes the transcript hash only and builds the TLS 1.3 server
+    CertificateVerify input itself, so its holder (`crypto.sign.tls-server`) obtains signatures of
+    that one shape and the gateway is no general signing oracle. Ed25519 first.
+  - Certificate: v1 self-signed for that key (peers pin the key); an operator-provisioned chain
+    through configd later. `mtls` stays refused by the grammar until a client trust set exists.
+  - Needs an ADR ("ingressd terminates TLS; the key stays in keystored; a signing op bound to one
+    message shape"), the grammar change across `userspace/policy`, policyd's and ingressd's build
+    tables and `nx policy validate`, and an independent TLS client as the proof peer.
+  - Gate (suggested): host interop against an independent TLS client + `test_reject_*`; QEMU
+    `SELFTEST: ingress tls ok` through the gateway; board the same over Ethernet. About 3–4 days.
 
 ## Stop conditions
 

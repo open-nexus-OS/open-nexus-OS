@@ -1,0 +1,58 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "fetchd"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Outbound HTTPS for callers without a connection of their own (ADR-0112): one GET of a pinned host, answered in one frame"
+
+[features]
+default = []
+os-lite = [
+    "dep:nexus-ipc",
+    "dep:nexus-service-entry",
+    "dep:nexus-service-topology",
+    "dep:nexus-tls-os",
+    "dep:nexus-vfs-types",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 32
+features = ["os-lite"]
+
+[dependencies]
+fetch = { path = "../../../userspace/fetch" }
+nexus-abi = { path = "../../libs/nexus-abi" }
+nexus-net = { path = "../../../userspace/nexus-net" }
+nexus-tls = { path = "../../../userspace/nexus-tls" }
+nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+nexus-service-topology = { path = "../../libs/nexus-service-topology", optional = true }
+nexus-tls-os = { path = "../../../userspace/nexus-tls-os", optional = true }
+nexus-vfs-types = { path = "../../../userspace/vfs-types", optional = true, default-features = false }
+
+[dev-dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+# tests/seams.rs: the adapters' frames against the two services' own codecs (a library under
+# `userspace/` links no service, so the pin lives with the service that uses the adapters).
+nexus-tls-os = { path = "../../../userspace/nexus-tls-os" }
+rngd = { path = "../rngd" }
+timed = { path = "../timed", default-features = false }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fetchd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

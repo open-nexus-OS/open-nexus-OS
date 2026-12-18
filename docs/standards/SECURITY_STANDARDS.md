@@ -39,6 +39,9 @@ verified: 2026-12-18
 - Deterministic keys only in bring-up and test code, labelled
   `// SECURITY: bring-up test keys, NOT production custody`, cfg-gated out of production paths and
   named in the task with their migration.
+- The repository holds no trust root and no private key. An image's TLS trust set is a build
+  input (`build/trust/tls/`); a lab's keys are made under `build/` (`nx trust tls lab-init`), are
+  never printed, packed or committed, and are trusted only by an image built from that tree.
 
 ### What the user types
 

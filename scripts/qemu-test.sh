@@ -430,6 +430,10 @@ lane_envelope_reexec() {
 # #region agent log (always-on exit summary; Slice B)
 agent_on_exit() {
   local code=$?
+  # The lane's lab servers end with it on every exit path (a stale one would hold its port
+  # into the next lane).
+  if declare -F lab_sntp_stop >/dev/null; then lab_sntp_stop; fi
+  if declare -F lab_tls_stop >/dev/null; then lab_tls_stop; fi
   local saw_init=false
   local dhcp_bound=false
   local static_profile=false
@@ -1045,6 +1049,9 @@ expected_sequence=(
   # session is open (RFC-0105 §2) — its OPEN is the stack's first: `netstackd: facade up`.
   "netstackd: facade up"
   "ingressd: ready"
+  # ADR-0112 (TASK-0194 P2): fetchd waits on its request endpoint; it opens the stack's session
+  # and reads the trust set at its first accepted request (the dhcp lane's TLS proofs).
+  "fetchd: ready"
   # RFC-0105 §1 (TASK-0375): the NIC's driver process owns the device and attaches its ring.
   "virtionetd: ready"
   "net: virtio-net up"
@@ -2091,6 +2098,31 @@ if [[ "${QEMU_NETDEV:--netdev user,id=n0}" == *"user"* ]]; then
     echo "[warn] qemu-test: target/debug/nx missing — no lab time server (SELFTEST: walltime net FAIL expected)" >&2
   fi
 fi
+# RFC-0129 / ADR-0112 (TASK-0194 P2): the lane's TLS server. `nx trust tls lab-init` makes the
+# lab's keys and the trust set once per build tree (under build/trust/, never in the
+# repository; nothing of them is printed); the image build that follows packs that set as
+# pkg:/trust/tls/, and fetchd reaches this process at the user-net gateway, port 8443. Its
+# handshake and request counts land next to the UART log.
+LAB_TLS_PID=""
+lab_tls_stop() {
+  if [[ -n "$LAB_TLS_PID" ]]; then
+    kill "$LAB_TLS_PID" 2>/dev/null || true
+    wait "$LAB_TLS_PID" 2>/dev/null || true
+    LAB_TLS_PID=""
+  fi
+}
+if [[ "${QEMU_NETDEV:--netdev user,id=n0}" == *"user"* ]]; then
+  lab_tls_log="$(dirname "$UART_LOG")/lab-tls.log"
+  if [[ -x "$ROOT/target/debug/nx" ]] \
+     && "$ROOT/target/debug/nx" trust tls lab-init --dir "$ROOT/build/trust/tls-lab" \
+          --out "$ROOT/build/trust/tls" >>"$lab_tls_log" 2>&1; then
+    "$ROOT/target/debug/nx" lab tls --listen 127.0.0.1:8443 --dir "$ROOT/build/trust/tls-lab" \
+      --summary "$(dirname "$UART_LOG")/lab-tls.json" 2>>"$lab_tls_log" &
+    LAB_TLS_PID=$!
+  else
+    echo "[warn] qemu-test: no lab TLS server (target/debug/nx missing or lab-init failed, see $lab_tls_log) — SELFTEST: tls fetch FAIL expected" >&2
+  fi
+fi
 agent_debug_log "$RUN_ID" "A" "scripts/qemu-test.sh:pre-run" "qemu smoke start" \
   "{\"run_timeout\":\"$RUN_TIMEOUT\",\"run_phase\":\"${RUN_PHASE:-}\",\"run_until_marker\":\"$RUN_UNTIL_MARKER\",\"require_smp\":\"${REQUIRE_SMP:-0}\",\"require_dhcp\":\"${REQUIRE_QEMU_DHCP:-0}\",\"require_dhcp_strict\":\"${REQUIRE_QEMU_DHCP_STRICT:-0}\",\"require_dsoftbus\":\"${REQUIRE_DSOFTBUS:-0}\",\"qemu_session_mode\":\"${QEMU_SESSION_MODE:-proof}\",\"qemu_marker_level\":\"${QEMU_MARKER_LEVEL:-proof}\",\"guest_selftest_mode\":\"${NEXUS_SELFTEST_MODE:-}\",\"guest_selftest_profile\":\"${NEXUS_SELFTEST_PROFILE:-}\",\"qemu_icount_args\":\"${QEMU_ICOUNT_ARGS:-}\"}"
 QEMU_SESSION_MODE="${QEMU_SESSION_MODE:-proof}" \
@@ -2111,6 +2143,7 @@ NEXUS_SELFTEST_PROFILE="${NEXUS_SELFTEST_PROFILE:-}" \
 "$ROOT/scripts/qemu-launcher.sh" "${QEMU_EXTRA_ARGS[@]}"
 qemu_status=$?
 lab_sntp_stop
+lab_tls_stop
 set -e
 
 # #region agent log (hypothesis J/K/L: run-qemu result + artifact presence)
@@ -2528,6 +2561,45 @@ if [[ "$REQUIRE_QEMU_DHCP" == "1" ]]; then
      if [[ "${lab_answered:-0}" -lt 1 ]]; then
        echo "[error] first_failed_phase=net missing_marker='lab sntp answered'" >&2
        echo "[error] SELFTEST: walltime net ok without an answer from nx lab sntp (lab-sntp.json)" >&2
+       exit 1
+     fi
+     # RFC-0129 / ADR-0112 (TASK-0194 P2): fetchd fetched from the lane's lab server once per
+     # leaf key type and refused four certificates, each by its own label; the image carries
+     # the lab's trust set (one root, seven pinned hosts).
+     for m in \
+       "fetchd: trust loaded (roots=1 pins=7)" \
+       "SELFTEST: tls fetch ecdsa ok" \
+       "SELFTEST: tls fetch ed25519 ok" \
+       "SELFTEST: tls fetch rsa ok" \
+       "SELFTEST: tls reject bad_chain ok" \
+       "SELFTEST: tls reject name_mismatch ok" \
+       "SELFTEST: tls reject expired ok" \
+       "SELFTEST: tls reject unpinned ok"; do
+       if ! grep -aFq "$m" "$UART_LOG"; then
+         echo "[error] first_failed_phase=net missing_marker='$m'" >&2
+         echo "[error] Missing UART marker (REQUIRE_QEMU_DHCP=1): $m" >&2
+         grep -aE "^fetchd: |SELFTEST: tls " "$UART_LOG" | tail -20 >&2 || true
+         echo "[error] lab server: $(cat "$(dirname "$UART_LOG")/lab-tls.json" 2>/dev/null || echo 'no lab-tls.json')" >&2
+         exit 1
+       fi
+     done
+     # The server's own count: exactly the three fetches completed a handshake and sent a
+     # request — a refused certificate ends before any request byte, and nothing else asked.
+     lab_tls_json="$(cat "$(dirname "$UART_LOG")/lab-tls.json" 2>/dev/null || true)"
+     lab_tls_requests=$(grep -o '"requests":[0-9]*' <<<"$lab_tls_json" | cut -d: -f2)
+     lab_tls_ok=$(grep -o '"handshakes_ok":[0-9]*' <<<"$lab_tls_json" | cut -d: -f2)
+     if [[ "${lab_tls_requests:-0}" -ne 3 || "${lab_tls_ok:-0}" -ne 3 ]]; then
+       echo "[error] first_failed_phase=net missing_marker='lab tls served exactly the three fetches'" >&2
+       echo "[error] nx lab tls counted requests=${lab_tls_requests:-none} handshakes_ok=${lab_tls_ok:-none}, want 3 and 3 (lab-tls.json: ${lab_tls_json:-missing})" >&2
+       if [[ -z "$lab_tls_json" ]]; then
+         echo "[error] no summary: the lane's lab server never served a connection — another process on port 8443 answered the device (ss -ltn | grep 8443)" >&2
+       fi
+       exit 1
+     fi
+     # No fetchd line names a host, an address or a URL.
+     if grep -aE "^fetchd: " "$UART_LOG" | grep -aEq "lab\.test|https?:|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"; then
+       echo "[error] first_failed_phase=net missing_marker='fetchd lines carry no host, address or URL'" >&2
+       grep -aE "^fetchd: " "$UART_LOG" | grep -aE "lab\.test|https?:|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" | head -3 >&2
        exit 1
      fi
      # ICMP ping is only mandatory under strict DHCP (slirp+icount can drop ICMP)

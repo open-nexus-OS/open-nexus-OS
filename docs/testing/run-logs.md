@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [scripts/qemu-test.sh, scripts/qemu-launcher.sh, scripts/build.sh, scripts/hypothesis-log.sh, tools/os2vm.sh, tools/uart-filter.py]
 contracts: [RFC-0107, ADR-0063]
-verified: 2026-12-17
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -23,13 +23,14 @@ verified: 2026-12-17
 
 ```
 build/logs/
-  latest -> <profile>--<ts>/   may be stale; prefer the newest dir by name/mtime
+  latest -> <profile>--<ts>/   may be stale; prefer the newest dir
   <profile>--<ts>/             one QEMU lane (headless, smp1, visible, manual, …)
     uart.log                   guest serial output
     hypothesis.json            NDJSON triage records (one object per line)
-    qemu.stderr                QEMU's own error stream
+    qemu.stderr                QEMU error stream
+    lab-sntp.json, lab-tls.json   the lab servers' counts (dhcp)
     trace-loader.txt           the loader lines the boot disk kept (RFC-0107)
-    trace-os-<seq>.txt         each boot's kernel console text as the block owner kept it
+    trace-os-<seq>.txt         each boot's kernel console text, as kept
     (pixel-proof PNG/JSON on visible lanes)
   os2vm--<ts>/                 2-VM run: uart-A.txt, uart-B.txt, host-A/B.txt, link.txt + link-summary.json (the host relay), summary.json, …
   board--<ts>/                 a board boot (`just board-serial` or `just board-log`):

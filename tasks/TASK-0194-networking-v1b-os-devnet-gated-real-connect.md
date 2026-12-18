@@ -1,11 +1,11 @@
 ---
 schema: 1
 id: TASK-0194
-title: "TLS in the system services on the device: a pure-Rust crypto provider, entropy from the SoC's TRNG, ingress's TLS slot"
+title: "TLS in the system services on the device: a pure-Rust crypto provider, entropy from the SoC's TRNG, fetchd"
 status: in_progress
 owner: ["@networking"]
 created: 2025-12-27
-updated: 2026-12-16
+updated: 2026-12-18
 subsystem: networking
 kind: service
 novelty: first
@@ -15,8 +15,9 @@ dates_source: recorded
 goal:
   metric: "entropy and TLS on the device"
   baseline: "the board's rng entropy FAIL is allow-listed; no TLS on the device"
-  target: "rngd fed by the SoC's TRNG (no tolerated rng FAIL); a TLS fetch over Ethernet; ingressd's TLS slot filled"
-  instrument: "board cycle + QEMU TLS fetch from a host server"
+  target: "rngd fed by the SoC's TRNG (no tolerated rng FAIL); a TLS fetch over Ethernet by a system service"
+  instrument: "board cycle + QEMU TLS fetch from the lane's lab server"
+  result: "rngd on the SoC's TRNG (P1); fetchd fetches over Ethernet with the image's trust set: 3 key types, handshake 12/11/13 ms on the board (target <= 1000), 4 refusals by label, the lab server counted exactly 3 requests"
 consumer: TASK-0111
 links:
   - label: Vision
@@ -46,91 +47,75 @@ phases:
     done: 2026-12-16
     evidence: "board--2026-12-16T09-00-00: rngd: trng up (startup ok), rngd: ready, SELFTEST: rng entropy ok, SELFTEST: device key persist ok, no allow-list entry; board-test board-headless PASS (112 rungs)"
   - id: P2
-    story: "TLS in the system services with the pure-Rust provider: a fetch over Ethernet, ingressd's TLS slot filled"
-    state: planned
-    gate: "QEMU: a TLS fetch from a host server; board: a TLS fetch over Ethernet; test_reject_* for bad certificates on the device"
+    story: "TLS in the system services with the pure-Rust provider: fetchd, the process that owns outbound HTTPS for callers without a connection of their own, fetches over Ethernet with the image's trust set"
+    state: done
+    gate: "QEMU: a TLS fetch from the lane's lab server per leaf key type (ECDSA, Ed25519, RSA), the lab server counting exactly those requests; board: the same fetch over Ethernet, handshake <= 1000 ms per key type, best effort; test_reject_* for bad certificates and four refusals observed on the device (wrong root, wrong name, expired, pin mismatch)"
+    started: 2026-12-18
+    done: 2026-12-18
+    evidence: "build/logs/dhcp--2026-12-18T11-51-17 (3 fetches, 4 refusals, lab-tls.json requests=3 handshakes_ok=3); build/logs/board--2026-12-18T11-40-50 (the same over Ethernet, handshake 12/11/13 ms ecdsa/ed25519/rsa, the desk lab server counted 3 requests)"
 ---
 
 ## Context
 
-OS/QEMU is offline and deterministic by default. We want an optional devnet mode that enables real outbound
-TCP/TLS only when:
+TLS is a library in the process that owns the connection (RFC-0129): `userspace/nexus-tls` and
+`userspace/fetch` are host-proven (TASK-0193) and have no host/OS split. P1 gave the device real
+entropy (rngd on the SoC's TRNG, ADR-0108); TASK-0299 gave it real time; TASK-0138 a real lease.
+What is missing on the device are the three seams — the stack's stream, entropy, the clock — a
+trust set in the image, and a process that performs a fetch.
 
-- the OS networking stack exists (virtio-net + smoltcp; requires MMIO access work),
-- devnet is explicitly enabled by config/caps,
-- and trust store rules are applied.
+## Goal (P2)
 
-If OS networking is not present, this task must not claim success; it must remain explicit `stub/placeholder`.
+`fetchd` answers one operation, `OP_GET`: an HTTPS GET of a pinned host for a caller holding
+`net.fetch`, answered with the status, the timings and the body up to one IPC frame, within 20 s
+of acceptance. It runs over the three OS seams:
 
-## Goal
+- the stream: `nexus_net::TcpStream` over the stack client (`userspace/nexus-net/src/client/io.rs`),
+- entropy and the clock: `userspace/nexus-tls-os` (rngd per fill, timed per read; an unanchored
+  clock refuses before any packet),
+- the trust set: `pkg:/trust/tls/{roots.bin,pins.bin}` — what `build/trust/tls/` holds at image
+  build; absent, two empty bundles (deny by default). The repository carries no root.
 
-Deliver:
+Proof: against the lane's lab server (`nx lab tls`, an independent TLS implementation) on QEMU and
+over Ethernet on the board — three leaf key types fetched, four certificate refusals observed on
+the device with no request sent.
 
-1. OS devnet gating:
-   - even with caps, real connect is denied unless `network.devnet.enabled=true`
-   - markers:
-     - `net: devnet off deny`
-2. OS `fetchd` real backend enablement (gated):
-   - keep `httpstubd` path as default
-   - enable `http(s)` real backend only when:
-     - `TASK-0003` OS sockets path exists, and
-     - devnet enabled + caps allow
-3. Trust store integration:
-   - use canonical trust roots (`pkg://trust/` + `state:/trust/installed/`) from `TASK-0160`
-   - pinning optional; certificate time validation policy must be explicit
-4. OS selftests (bounded):
-   - with devnet disabled:
-     - attempt `https://...` fetch → denied → `SELFTEST: net dev off deny ok`
-   - with devnet enabled:
-     - only if OS networking exists, fetch a deterministic local endpoint and prove `SELFTEST: net https ok`
-     - otherwise explicit placeholder markers (never “ok”)
-5. Docs:
-   - devnet security model and why it is disabled by default
-   - dependency gates (MMIO + virtio-net + trust store)
+Order of the checks, the invariant of the package: frame bounds → `net.fetch` on the kernel's
+sender → the host has a pin entry → timed says the clock is valid → connect; no request byte before
+chain, name, dates and pin pass; every accepted request gets exactly one answer.
 
-## Non-Goals
+## Not doing here
 
-- Kernel changes in this task (kernel MMIO is `TASK-0010`).
-- Internet connectivity in CI.
+- Termination at the gateway (RFC-0092 §4, `tls`/`mtls`): not in this task. It is built in the
+  task that brings the first exposure needing confidentiality, so it is tested against a real
+  consumer (operator 2026-12-18); its design is recorded in TASK-0323.
+- The public CA set (operator decision); a product caller of fetchd; bodies above one frame,
+  quotas, progress, pause/resume, transfers to storage, per-app URL policy (TASK-0177).
+- Redirects; TLS 1.2, resumption, client certificates, revocation; the installed trust set
+  (TASK-0160); update acquisition over the network (RFC-0089 §9); authenticated time; static host
+  entries in the resolver.
+- Deleted from the earlier plan: devnet flags and markers, httpstubd, a clockless mode.
 
-## Constraints / invariants (hard requirements)
+## Constraints
 
-- No fake success: OS tests must not claim real TLS unless the OS stack truly performed it.
-- Determinism: local fixture endpoints only; no external DNS.
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
+- No root or private key in the repository: the lab's keys live under `build/` and are never
+  packed, printed or committed. No log line carries a URL, a name, an address or a time value.
+- `selftest-client` asks and judges; the fetch is fetchd's.
+- No `nexus_env` in `nexus-tls` or `fetch`; forbidden crates stay out of the OS graph (RFC-0009).
 
-## Red flags / decision points (track explicitly)
+## Stop conditions
 
-- **RED (requires OS networking + MMIO)**:
-  - Real connect requires `TASK-0003` and `TASK-0010`. Without them, OS-side must remain disabled/stubbed.
+- Host: `cargo test -p nexus-net -p nexus-tls-os -p fetchd -p timed -p nx` with the named
+  `test_reject_*`; `just dep-gate` without `os_bound_libs`; `just diag`, `just check`,
+  `just build-os-workspace`.
+- QEMU (the DHCP lane): `fetchd: ready`, `fetchd: trust loaded (roots=1 pins=7)`,
+  `SELFTEST: tls fetch ecdsa|ed25519|rsa ok`, `SELFTEST: tls reject bad_chain|name_mismatch|expired|unpinned ok`;
+  the lab server's summary shows exactly three requests and three handshakes.
+- Board: the same seven markers over Ethernet; handshake ms per key type and fetchd's text bytes
+  recorded, best effort.
 
-- **RED (rustls/no_std viability)**:
-  - If OS userland cannot support rustls in the target environment, we must keep TLS OS-disabled and document it.
-  - Host devnet (TASK-0193) still provides coverage for fetchd integration and policy semantics.
+## Touched paths
 
-## Stop conditions (Definition of Done)
-
-- **Proof (QEMU)**:
-  - `RUN_UNTIL_MARKER=1 RUN_TIMEOUT=200s ./scripts/qemu-test.sh`
-  - Required markers (minimal):
-    - `SELFTEST: net dev off deny ok`
-  - Optional markers (only if unblocked):
-    - `SELFTEST: net https ok`
-
-## Touched paths (allowlist)
-
-- `source/services/fetchd/` (OS backend gating)
-- `source/apps/selftest-client/`
-- `schemas/network.schema.json`
-- `docs/networking/`
-- `scripts/qemu-test.sh`
-
-## Plan (small PRs)
-
-1. Wire config+caps gating and “devnet off deny” selftest
-2. Add OS enablement only when OS networking exists (explicit gate/feature flag)
-3. Docs and marker contract updates
-
-## Acceptance criteria (behavioral)
-
-- In QEMU, devnet is denied by default and proven by selftest markers; enabling devnet only works when the OS network stack exists and is explicitly gated.
+`source/services/fetchd/`, `userspace/nexus-tls-os/`, `userspace/nexus-net/src/client/`,
+`source/services/timed/src/lib.rs`, `tools/nx/` (`trust tls`, `lab tls`),
+`source/libs/nexus-service-topology/`, `source/init/`, `policies/`, `config/os-services.txt`,
+`justfile`, `scripts/{qemu-test,board-test}.sh`, `source/apps/selftest-client/`, `docs/`.

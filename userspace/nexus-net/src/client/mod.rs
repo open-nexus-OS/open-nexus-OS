@@ -5,7 +5,8 @@
 //! netstackd (ingressd, the selftest's net probes, dsoftbusd from step 10) speaks through it,
 //! and no client keeps a private copy of the wire. The pure halves are host-tested over
 //! `HostMem`: the session's event ring and queue (`events`), a TCP socket's window (`stream`),
-//! a UDP socket's record rings (`udp`). The OS half (`session`) opens the session on the
+//! a UDP socket's record rings (`udp`), a TCP socket as the `TcpStream` trait a protocol
+//! library is written against (`io`). The OS half (`session`) opens the session on the
 //! client's declared `NET_EVENTS` pair, runs the control exchanges and parks.
 //!
 //! The client API for a sequential caller (dsoftbusd's procedures, the selftest):
@@ -19,9 +20,10 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: `events`, `stream`, `udp` unit tests (host); QEMU through its clients
+//! TEST_COVERAGE: `events`, `stream`, `udp`, `io` unit tests (host); QEMU through its clients
 
 pub mod events;
+pub mod io;
 pub mod stream;
 pub mod udp;
 
@@ -29,7 +31,7 @@ pub mod udp;
 mod session;
 
 #[cfg(nexus_env = "os")]
-pub use session::{Listener, Session, Tcp, TcpOptions, Udp, Waiter};
+pub use session::{Listener, Session, SessionIo, Tcp, TcpOptions, Udp, Waiter};
 
 use crate::layout::Event;
 

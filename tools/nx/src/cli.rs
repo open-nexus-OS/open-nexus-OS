@@ -122,7 +122,9 @@ impl Cli {
             Commands::Net(args) => match &args.action {
                 crate::cli_net::NetAction::Status(a) => a.json,
             },
-            Commands::Ledger(_) | Commands::Hops(_) | Commands::Lab(_) => false,
+            Commands::Ledger(_) | Commands::Hops(_) | Commands::Lab(_) | Commands::Trust(_) => {
+                false
+            }
         }
     }
 }
@@ -155,6 +157,8 @@ pub(crate) enum Commands {
     Lab(crate::lab_link::LabArgs),
     /// The network as a run log shows it: `nx net status` (TASK-0139).
     Net(crate::cli_net::NetArgs),
+    /// The trust set an image carries: `nx trust tls` (RFC-0129).
+    Trust(crate::trust_tls::TrustArgs),
 }
 
 /// `nx diagnose` — ONE deterministic diagnostic bundle from a statefs

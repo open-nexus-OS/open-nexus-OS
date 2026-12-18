@@ -400,15 +400,7 @@ fn handle_clock_state(wall: &WallClock, frame: &[u8]) -> Vec<u8> {
 }
 
 fn rsp_walltime(status: u8, nonce: u32, epoch_ns: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(17);
-    out.push(MAGIC0);
-    out.push(MAGIC1);
-    out.push(VERSION);
-    out.push(OP_GET_WALLTIME | OP_RESPONSE);
-    out.push(status);
-    out.extend_from_slice(&nonce.to_le_bytes());
-    out.extend_from_slice(&epoch_ns.to_le_bytes());
-    out
+    crate::encode_walltime_rsp(&crate::WalltimeRsp { status, nonce, epoch_ns }).to_vec()
 }
 
 fn route_timed_blocking() -> Option<KernelServer> {

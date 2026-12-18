@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-18 (TLS on the device — TASK-0194 P2, ADR-0112, RFC-0129 amendment)
+
+- **fetchd** (ADR-0112): the process that owns outbound HTTPS for a caller without a connection
+  of its own. One GET per request, answered in one frame (status, HTTP status, connect /
+  handshake / total ms, a body of at most 8168 bytes). The caller is the kernel's sender and
+  needs `net.fetch`; frame, capability, URL, trust set, pin entry and trusted time are checked
+  in that order before any stack operation; one fetch runs, four wait, the next is `BUSY`; an
+  accepted request gets exactly one answer within 20 s.
+- **The device's seams** for `nexus-tls`: `nexus_net::client::SessionIo` (the stack's TCP socket
+  as a stream), `nexus-tls-os` (entropy from rngd, never partial; time from timed, unset is no
+  trusted time; the trust set from `pkg:/trust/tls/`).
+- **The trust set is an image input**: `build/trust/tls/{roots,pins}.bin`, packed as the `trust`
+  bundle (two empty bundles when absent — such an image reaches no host). The repository holds no
+  root and no private key. `nx trust tls bundle|check|lab-init` and `nx lab tls` (a lab PKI with
+  three hosts that verify and four that must be refused, served by an independent TLS
+  implementation that counts handshakes and requests).
+- **Proof**: `just ci-os-dhcp` — `SELFTEST: tls fetch ecdsa|ed25519|rsa ok`,
+  `SELFTEST: tls reject bad_chain|name_mismatch|expired|unpinned ok`, the lab server's count of
+  exactly three requests, no host, address or URL in a `fetchd:` line; the board ladder judges
+  the same markers over Ethernet (`skipped` for an image without a lab endpoint).
+
+### Fixed - 2026-12-18 (the dependency gate saw no nested crate — RFC-0009 amendment)
+
+- `just dep-gate` and `make dep-gate` matched a forbidden crate only at the root of a service's
+  tree: the pattern lacked the tree's `─`. Corrected, read over normal and build edges, and an
+  unresolvable graph fails; a rescan of every listed service found no forbidden crate.
+  `os_bound_libs` is gone (fetchd links the TLS libraries).
+- **A frame keeps the driver's number across a switched-off interface**: the stack's device
+  numbered received frames without those it gave back unread while the switch was off, so the
+  net-lease chain paired every later DHCP frame with another one's driver line (the board check
+  went red after a switch off and on with foreign DHCP broadcasts in between). Pinned by
+  `test_reject_frames_while_admin_down`.
+
 ### Added - 2026-12-17 (the network on screen and its switch — TASK-0139, ADR-0111, RFC-0105/RFC-0078 amendments)
 
 - **An app hears the network through its own stack session** (ADR-0111): the routing table's

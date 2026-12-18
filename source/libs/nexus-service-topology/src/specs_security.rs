@@ -114,6 +114,40 @@ pub(crate) const INGRESSD: ServiceSpec = ServiceSpec {
     ],
 };
 
+/// The declaration of `fetchd` (ADR-0112, RFC-0129, TASK-0194 P2): an HTTPS GET for a holder of
+/// `net.fetch`. Every leg answers on its one CAP_MOVE inbox (it makes one call at a time); the
+/// stack's socket events and one one-shot are members of its loop.
+pub(crate) const FETCHD: ServiceSpec = ServiceSpec {
+    id: ServiceId::Fetchd,
+    stage: Stage::Platform,
+    exposes_server: true,
+    reply_inbox: true,
+    routes_to: &[
+        Route {
+            to: ServiceId::Netstackd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::fetchd::NETSTACKD,
+        },
+        Route { to: ServiceId::Timed, kind: RouteKind::ReplyInbox, slots: slots::fetchd::TIMED },
+        Route { to: ServiceId::Rngd, kind: RouteKind::ReplyInbox, slots: slots::fetchd::RNGD },
+        Route {
+            to: ServiceId::Policyd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::fetchd::POLICYD,
+        },
+        Route { to: ServiceId::Vfsd, kind: RouteKind::ReplyInbox, slots: slots::fetchd::VFSD },
+    ],
+    announce: false,
+    server_slots: slots::fetchd::SERVER,
+    reply_slots: slots::fetchd::REPLY,
+    extra_slots: &[
+        NamedSlotBinding { name: NamedSlot::NetEventsRecv, slot: slots::fetchd::NET_EVENTS.recv },
+        NamedSlotBinding { name: NamedSlot::NetEventsSend, slot: slots::fetchd::NET_EVENTS.send },
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::fetchd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::fetchd::TIMER.send },
+    ],
+};
+
 /// The declaration of `netstackd`.
 // TASK-0324 P4f-4: off its bespoke arm (literal pins 5/6 + 7/8/9, plus a duplicate server pair).
 pub(crate) const NETSTACKD: ServiceSpec = ServiceSpec {

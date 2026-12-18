@@ -88,5 +88,6 @@ pub(crate) fn execute(cli: Cli, cfg: &RuntimeConfig) -> ExecResult {
         Commands::Hops(args) => crate::hops::handle_hops(args),
         Commands::Lab(args) => crate::lab_link::handle_lab(args),
         Commands::Net(args) => crate::cli_net::handle_net(args),
+        Commands::Trust(args) => crate::trust_tls::handle_trust(args),
     }
 }

@@ -442,6 +442,34 @@ EOF_TOML
     cp "$tmp/build.prop" "$dir/build.prop"
   done
   echo "[build] system bundle system@1.0.0 -> $out_root/system (build.prop)" >&2
+  # `trust`: the TLS trust set (pkg:/trust/tls/{roots,pins}.bin; RFC-0129 "Hosting on the
+  # device"): exactly what build/trust/tls holds, else two empty bundles — an image built
+  # without a set trusts nothing. The repository carries no root; `nx trust tls lab-init` makes
+  # a lab set per build tree. The device's own parser reads the set before it is packed (a set
+  # that does not parse fails the build); only the counts are printed.
+  local trust_src="$ROOT/build/trust/tls"
+  if [[ ! -f "$trust_src/roots.bin" || ! -f "$trust_src/pins.bin" ]]; then
+    trust_src="$tmp/trust-tls"
+    "$nx_bin" trust tls bundle --out "$trust_src" >/dev/null
+  fi
+  local trust_counts
+  trust_counts=$("$nx_bin" trust tls check "$trust_src" | sed -n '1s/.*: //p')
+  cat >"$tmp/trust.toml" <<EOF_TOML
+name = "trust"
+version = "1.0.0"
+# The manifest contract needs at least one ability; this bundle publishes the trust set.
+abilities = ["trust.TlsSet"]
+caps = []
+min_sdk = "0.1.0"
+bundle_type = "library"
+EOF_TOML
+  for root in "$out_root" "$next_root"; do
+    local dir="$root/trust"
+    mkdir -p "$dir/tls"
+    "$nxb_pack" --toml "$tmp/trust.toml" "$trust_src/roots.bin" "$dir" >/dev/null
+    cp "$trust_src/roots.bin" "$trust_src/pins.bin" "$dir/tls/"
+  done
+  echo "[build] trust bundle trust@1.0.0 -> $out_root/trust ($trust_counts)" >&2
   rm -rf "$tmp"
 }
 

@@ -3,9 +3,9 @@ schema: 1
 title: "TLS and fetch (nexus-tls, fetch)"
 role: guide
 subsystem: networking
-sources: [userspace/nexus-tls, userspace/fetch]
-contracts: [RFC-0129, RFC-0009, RFC-0105]
-verified: 2026-12-14
+sources: [userspace/nexus-tls, userspace/fetch, userspace/nexus-tls-os, source/services/fetchd, tools/nx/src/trust_tls.rs, tools/nx/src/lab_tls.rs]
+contracts: [RFC-0129, RFC-0009, RFC-0105, ADR-0112]
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -65,12 +65,59 @@ client can tell it apart from the others.
 A close-delimited body counts as complete only after the server's close_notify. A connection that
 drops without one is `truncated`, not a short body.
 
+## On the device
+
+Each seam has one OS implementation; a process links them with its own slots:
+
+| seam | where | what it does |
+|---|---|---|
+| stream | `nexus-net/src/client/io.rs` (`Session::io(tcp)`) | The stack's TCP socket. A dead socket is an error, never `WouldBlock`; `Ok(0)` only after the peer's FIN. |
+| entropy | `nexus-tls-os/src/entropy.rs` | rngd, at most 256 bytes per request. A failure zeroes the buffer: no partial fill, no retry, no generator. |
+| time | `nexus-tls-os/src/clock.rs` | One `OP_GET_WALLTIME` per read; unset is no trusted time. |
+| trust | `nexus-tls-os/src/trust.rs` | `pkg:/trust/tls/roots.bin` and `pins.bin`, bounded before the parse. |
+
+### fetchd
+
+`fetchd` (ADR-0112) performs one HTTPS GET for a holder of `net.fetch` and answers in one IPC
+frame: status, HTTP status, three timings and the body (above `INLINE_BODY_MAX` bytes:
+`REFUSED body_over_cap`). The wire is RFC-0129 "fetchd wire v1" (`fetchd/src/wire.rs`).
+
+The gates run in this order, and a refusal at any of them causes no stack operation: frame bounds
+→ `net.fetch` of the kernel's sender → the URL → the trust set → the host's pin entry → trusted
+time → the queue (one fetch runs, four wait, the next is `BUSY`). An accepted request gets exactly
+one answer within 20 s, and its socket is retired first. `fetchd/src/job.rs` is that machine.
+
+`via` in a request is an address to connect to instead of resolving the host; the name is still
+validated by TLS and pin. fetchd's lines (`fetchd: get ok (…)`, `fetchd: get refused
+(reason=<label>)`) name no host, address or URL.
+
+### The trust set and the lab
+
+The repository holds no root and no private key. An image carries what `build/trust/tls/` held at
+its build, or two empty bundles: then fetchd refuses every host as `unpinned`.
+
+```bash
+nx trust tls bundle --root ca.der --pin host.example=spki.der --out build/trust/tls
+nx trust tls check build/trust/tls        # the device's parser
+nx trust tls lab-init --dir build/trust/tls-lab --out build/trust/tls
+nx lab tls --listen 127.0.0.1:8443 --dir build/trust/tls-lab --summary lab-tls.json
+```
+
+`lab-init` makes a root and seven hosts under `*.lab.test`: `ec`, `ed`, `rsa` verify (one per leaf
+key type); `rogue` (another root), `name` (another name's certificate), `expired` and `pin` (keys
+that are not the host's pin) must be refused. Keys stay under `build/`, mode 0600. `nx lab tls`
+serves them with an independent TLS implementation and counts handshakes and requests.
+
+A QEMU lane runs both before its image build. For a board, run `nx lab tls --listen 0.0.0.0:8443`
+on the desk host and build the image with `NEXUS_LAB_TLS_ADDR=<host address>:8443`; without it the
+board says `tls fetch skipped`.
+
 ## Dependency rules
 
 `ring`, `aws-lc-rs` and `aws-lc-sys` are forbidden in the OS graph (RFC-0009 amendment 2026-12-14).
-`just dep-gate` checks both crates against the OS target (`os_bound_libs` in the justfile), and
-`just diag` compiles them for it. The host tests use a ring-backed rustls server as an independent
-peer. That is a dev-dependency only, so it never enters the OS graph.
+fetchd is in `config/os-services.txt`, so `just dep-gate` scans the libraries through its graph and
+`just diag` compiles them for the OS target. The host tests and `nx` use a ring-backed rustls
+server as an independent peer: a dev-dependency or a host tool, never an edge of the OS graph.
 
 ## Tests
 
@@ -80,5 +127,10 @@ peer. That is a dev-dependency only, so it never enters the OS graph.
 - `nexus-tls/tests/interop.rs`: handshakes against the independent server.
 - `fetch/tests/http.rs`: URL, request and parser.
 - `fetch/tests/over_tls.rs`: the step machine over TLS.
+- `nexus-net/src/client/io.rs` (unit), `nexus-tls-os/tests/adapters.rs`: the device's seams.
+- `fetchd/tests/`: the codec, the gates' order, one answer per request, a GET over TLS 1.3.
+- `tools/nx/tests/trust_tls.rs`: the lab PKI, and the device's client against `nx lab tls`.
+- QEMU `just ci-os-dhcp`, and the board: `SELFTEST: tls fetch ecdsa|ed25519|rsa ok`,
+  `SELFTEST: tls reject bad_chain|name_mismatch|expired|unpinned ok`, three requests at the server.
 
 Fixtures and their generator: `nexus-tls/tests/fixtures/`.

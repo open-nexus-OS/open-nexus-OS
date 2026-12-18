@@ -43,6 +43,7 @@ mod screencap;
 mod services;
 mod settings_watch;
 mod timed;
+mod tls_fetch;
 mod updated;
 mod vfs;
 mod walltime;

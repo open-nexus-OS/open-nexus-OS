@@ -26,6 +26,7 @@ use nexus_ipc::timer::Waitset;
 use nexus_service_topology::SlotPair;
 
 use super::events::Events;
+use super::io::{Io, Kicker};
 use super::stream::{forward, Forward, TcpStream};
 use super::udp::{Datagram, UdpSocket};
 use super::{CallError, Woke};
@@ -42,6 +43,8 @@ use crate::wire::{
 pub type Tcp = TcpStream<MappedMem>;
 /// A UDP socket of a session on the OS.
 pub type Udp = UdpSocket<Rc<MappedMem>>;
+/// A TCP socket of a session on the OS as `crate::TcpStream`.
+pub type SessionIo = Io<MappedMem, Kicker>;
 
 /// Frames on a shared reply inbox that are not this exchange's answer, dropped before the
 /// call gives up (the same bound as `exchange::STRAYS_MAX`).
@@ -400,9 +403,13 @@ impl Session {
 
     /// `KICK` (fire-and-forget): only after `take_kick` or a ring end said the stack sleeps.
     fn kick(&self) {
-        let mut frame = [0u8; HEADER_LEN];
-        wire::encode_header(&mut frame, wire::OP_KICK, self.number);
-        let _ = exchange::send_nonblocking(self.net, &frame);
+        super::io::send_kick(self.net, self.number);
+    }
+
+    /// `tcp` behind `crate::TcpStream` with this session's kick rule (`client::io`), for a
+    /// protocol library. The control exchanges stay here: retire the socket by its handle.
+    pub fn io(&self, tcp: Tcp) -> SessionIo {
+        Io::new(tcp, Kicker::new(self.net, self.number, self.events.words().clone()))
     }
 
     /// A socket word the stack waits for changed: kick when it armed `stack_need_kick`.

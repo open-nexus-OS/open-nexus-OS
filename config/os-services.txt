@@ -13,6 +13,9 @@ i2cd
 rngd
 netstackd
 ingressd
+# ADR-0112 (TASK-0194 P2): the first device consumer of the TLS and fetch libraries — the
+# forbidden-crate scan and the warning gate see them through its graph.
+fetchd
 keystored
 policyd
 samgrd

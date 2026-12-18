@@ -112,6 +112,16 @@ fn test_reject_frames_while_admin_down() {
     // On again: the stream goes on where it stopped.
     lan.stack.admin_set("on");
     lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    // The ack that bound it is the last frame read, and its number in the net-lease chain is
+    // the driver's: the four frames given back unread are counted, not renumbered away.
+    let bound = counters(&lan);
+    let ack = lan.stack.sys().last_line_starting("netstackd: chain N5 rx n=").expect("an ack");
+    let n: u64 = ack["netstackd: chain N5 rx n=".len()..]
+        .split(' ')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .expect("a frame number");
+    assert_eq!(n, bound.rx_frames + u64::from(bound.rx_closed), "{ack}");
     lan.carry(&mut stream, 1_000);
     assert_eq!(lan.peer.as_ref().map(|p| p.got), Some(stream.sent));
     assert!(!lan.ended(&stream), "no ERROR, no CLOSED: {:?}", lan.others);

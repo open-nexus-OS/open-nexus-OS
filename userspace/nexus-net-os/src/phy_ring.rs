@@ -320,7 +320,11 @@ impl phy::RxToken for Rx<'_> {
     fn consume<R, F: FnOnce(&[u8]) -> R>(mut self, f: F) -> R {
         let Some(frame) = self.frame else { return f(&[]) };
         let phy = self.phy;
-        let n = phy.counters().rx_frames + 1;
+        // The frame's number is the driver's: the nth it put into the ring. Frames given back
+        // unread while the device was closed count, or every later frame would carry a number
+        // the driver gave to another (the net-lease chain pairs the two sides by it).
+        let seen = phy.counters();
+        let n = seen.rx_frames + u64::from(seen.rx_closed) + 1;
         let noted = |b: &[u8]| {
             phy.note(Dir::Rx, n, b);
             f(b)

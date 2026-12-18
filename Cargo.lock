@@ -1284,6 +1284,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fetchd"
+version = "0.1.0"
+dependencies = [
+ "fetch",
+ "nexus-abi",
+ "nexus-ipc",
+ "nexus-net",
+ "nexus-service-entry",
+ "nexus-service-topology",
+ "nexus-tls",
+ "nexus-tls-os",
+ "nexus-vfs-types",
+ "rngd",
+ "rustls",
+ "timed",
+]
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2770,6 +2788,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-tls-os"
+version = "0.1.0"
+dependencies = [
+ "nexus-ipc",
+ "nexus-service-topology",
+ "nexus-tls",
+ "zeroize",
+]
+
+[[package]]
 name = "nexus-usb"
 version = "0.1.0"
 
@@ -3316,12 +3344,15 @@ dependencies = [
  "crash",
  "ed25519-dalek",
  "exec-image",
+ "fetch",
  "logd",
  "nexus-bootfs",
  "nexus-config",
  "nexus-dsl-core",
  "nexus-idl-runtime",
  "nexus-net",
+ "nexus-tls",
+ "nexus-tls-os",
  "nxcd",
  "nxdelta",
  "nxfs",
@@ -3329,6 +3360,7 @@ dependencies = [
  "nxsym",
  "object",
  "policy",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -4528,6 +4560,7 @@ dependencies = [
  "ed25519-dalek",
  "exec-payloads",
  "execd",
+ "fetchd",
  "hid",
  "hidrawd",
  "ime-ranker",

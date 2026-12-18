@@ -66,6 +66,8 @@ pub mod protocol {
     pub const SLEEP_REQ_LEN: usize = 18;
     /// `[T, M, ver, OP_GET_WALLTIME, nonce:u32]`.
     pub const WALLTIME_REQ_LEN: usize = 8;
+    /// `[T, M, ver, 0x84, status:u8, nonce:u32, epoch_ns:u64]`; `epoch_ns` is 0 unless `STATUS_OK`.
+    pub const WALLTIME_RSP_LEN: usize = 17;
 
     /// RFC-0131: the one door time enters by. Needs the capability `time.set`.
     pub const OP_SET_WALLTIME: u8 = 5;
@@ -239,6 +241,37 @@ pub fn decode_set_walltime_rsp(frame: &[u8]) -> Option<SetWalltimeRsp> {
         applied: f[9],
         offset_ns: i64::from_le_bytes(u64_at(f, 10).to_le_bytes()),
     })
+}
+
+/// The answer to `OP_GET_WALLTIME` (RFC-0076): UTC nanoseconds since the epoch, meaningful only
+/// under `STATUS_OK`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalltimeRsp {
+    pub status: u8,
+    pub nonce: u32,
+    pub epoch_ns: u64,
+}
+
+pub fn encode_walltime_req(nonce: u32) -> [u8; protocol::WALLTIME_REQ_LEN] {
+    let mut out = header(protocol::OP_GET_WALLTIME);
+    out[4..8].copy_from_slice(&nonce.to_le_bytes());
+    out
+}
+
+pub fn encode_walltime_rsp(rsp: &WalltimeRsp) -> [u8; protocol::WALLTIME_RSP_LEN] {
+    let mut out = header(protocol::OP_GET_WALLTIME | protocol::OP_RESPONSE);
+    out[4] = rsp.status;
+    out[5..9].copy_from_slice(&rsp.nonce.to_le_bytes());
+    out[9..17].copy_from_slice(&rsp.epoch_ns.to_le_bytes());
+    out
+}
+
+/// A reply of exactly the reply's length under the reply's op, or nothing: a caller never reads
+/// a time out of a frame of another shape.
+pub fn decode_walltime_rsp(frame: &[u8]) -> Option<WalltimeRsp> {
+    let op = protocol::OP_GET_WALLTIME | protocol::OP_RESPONSE;
+    let f = framed::<{ protocol::WALLTIME_RSP_LEN }>(frame, op)?;
+    Some(WalltimeRsp { status: f[4], nonce: u32_at(f, 5), epoch_ns: u64_at(f, 9) })
 }
 
 pub fn encode_clock_state_req(nonce: u32) -> [u8; protocol::CLOCK_STATE_REQ_LEN] {

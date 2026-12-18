@@ -31,6 +31,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Legacy fallback: `os_lite::profile` still accepts a compile-time
     // `SELFTEST_PROFILE` when no runtime `/chosen` profile override is present.
     println!("cargo:rerun-if-env-changed=SELFTEST_PROFILE");
+    // TASK-0194 P2: where a board finds the desk's lab TLS server (`nx lab tls`), as
+    // `a.b.c.d:port`. Read with `option_env!` by `os_lite::tls_fetch`; never printed. Absent =
+    // the board's TLS proofs say `skipped (no lab endpoint)`.
+    println!("cargo:rerun-if-env-changed=NEXUS_LAB_TLS_ADDR");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
 

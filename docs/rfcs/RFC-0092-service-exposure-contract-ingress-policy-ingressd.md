@@ -125,6 +125,7 @@ The gateway is a facade client like every other service, so the facade must carr
 #### 4. TLS / mTLS slot (contract only)
 
 - `tls = "tls" | "mtls"` selects termination at the gateway with certificates/keys from `configd`/`keystored`; the accept-side filters (§3) run before the handshake. Until the network track delivers it, the grammar rejects the value and the gateway never claims it — no marker, no `ok`.
+- 2026-12-18: the slot stays reserved. The client side exists on the device (RFC-0129's hosting amendment, ADR-0112); the server side — `nexus_tls::crypto_provider` as rustls's server provider inside ingressd, the key as a keystored handle — is designed in TASK-0323 and is built with its first consumer.
 
 ### Phases / milestones (contract-level)
 

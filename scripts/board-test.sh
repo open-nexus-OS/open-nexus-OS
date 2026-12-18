@@ -311,6 +311,9 @@ ladder_headless=(
   "SELFTEST: walltime net ok"
   "SELFTEST: walltime rtc ok||SELFTEST: walltime rtc unset"
   "SELFTEST: time set denied ok"
+  # ADR-0112 (TASK-0194 P2): fetchd waits on its request endpoint. What it fetched over Ethernet
+  # is judged in 3d (an image built without the desk's lab endpoint says `skipped`).
+  "fetchd: ready"
   # TASK-0139 (ADR-0111): the interface's switch is a settings key the stack follows — held
   # until the key's first value, then up; settingsd refuses the key to a sender without
   # `net.configure`; the shell got its event pair and heard the stack's first record (the
@@ -504,6 +507,32 @@ fi
 offsets="$(grep -aoE 'timesync: check offset_us=-?[0-9]+' "$LOG" | sed 's/.*=//' | tr '\n' ' ')"
 worst="$(for n in $offsets; do echo "${n#-}"; done | sort -n | tail -1)"
 log "time: offsets_us=[${offsets% }] worst=${worst:-none} (target < 100000, best effort)"
+
+# ---- 3d. TLS over Ethernet (TASK-0194 P2, ADR-0112): fetchd against the desk's lab server -------
+# An image built with `NEXUS_LAB_TLS_ADDR` fetches once per leaf key type and must refuse four
+# certificates, each by its label; one built without it says `skipped` and proves nothing here
+# (said, never counted as ok). The handshake times are a target (<= 1000 ms, best effort).
+if grep -aFq "SELFTEST: tls fetch skipped (no lab endpoint)" "$LOG"; then
+  log "tls: skipped — the image carries no lab endpoint (no TLS proof in this cycle)"
+else
+  for m in \
+    "fetchd: trust loaded (roots=1 pins=7)" \
+    "SELFTEST: tls fetch ecdsa ok" \
+    "SELFTEST: tls fetch ed25519 ok" \
+    "SELFTEST: tls fetch rsa ok" \
+    "SELFTEST: tls reject bad_chain ok" \
+    "SELFTEST: tls reject name_mismatch ok" \
+    "SELFTEST: tls reject expired ok" \
+    "SELFTEST: tls reject unpinned ok"; do
+    grep -aFq "$m" "$LOG" \
+      || fail "tls: '$m' missing; fetchd said: $(grep -aE '^fetchd: ' "$LOG" | tr '\n' ';')"
+  done
+  if grep -aE "^fetchd: " "$LOG" | grep -aEq "lab\.test|https?:|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"; then
+    fail "tls: a fetchd line names a host, an address or a URL"
+  fi
+  handshakes="$(grep -aoE 'fetchd: get ok \(.*handshake_ms=[0-9]+' "$LOG" | sed 's/.*=//' | tr '\n' ' ')"
+  log "tls: 3 fetches, 4 refusals; handshake_ms=[${handshakes% }] in the order ecdsa ed25519 rsa (target <= 1000, best effort)"
+fi
 
 # ---- 5. operator-acked markers (board-visible) ---------------------------------------------------
 for name in "${acks[@]}"; do

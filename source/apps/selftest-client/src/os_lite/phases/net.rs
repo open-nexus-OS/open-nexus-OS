@@ -67,6 +67,9 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             } else {
                 emit_line(crate::markers::M_SELFTEST_WALLTIME_NET_FAIL);
             }
+            // ADR-0112 (TASK-0194 P2): fetchd fetches from the lane's lab server over TLS — after
+            // the clock is known, since a certificate's dates are checked against it.
+            crate::os_lite::tls_fetch::tls_proofs(false);
         }
         Some(_) => {}
         None if !ctx.os2vm => {
@@ -87,6 +90,7 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             ] {
                 emit_line(m);
             }
+            crate::os_lite::tls_fetch::fail_all();
         }
         None => {}
     }
@@ -119,6 +123,9 @@ fn board(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     } else {
         crate::markers::M_SELFTEST_WALLTIME_NET_FAIL
     });
+    // TASK-0194 P2: the same fetches over Ethernet, from the desk's lab server (an image built
+    // without its address says `skipped`).
+    crate::os_lite::tls_fetch::tls_proofs(true);
     if let Some(n) = session {
         n.finish();
     }

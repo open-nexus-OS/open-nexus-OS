@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest/markers, source/apps/selftest-client/proof-manifest/phases.toml, tools/nx/chains/markers.txt, tools/nx/chains/net-lease.txt, scripts/qemu-test.sh, scripts/check-chain-markers.sh, scripts/check-net-lease-chain.sh, config/fail-marker-allow.txt, config/fail-marker-allow-mttcg.txt]
 contracts: [RFC-0013, RFC-0014, RFC-0038, RFC-0108]
-verified: 2026-12-17
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -35,7 +35,7 @@ verified: 2026-12-17
 <!-- gen:markers -->
 | # | phase | markers | declared in |
 |---|---|---|---|
-| 1 | `bringup` | 703 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
+| 1 | `bringup` | 704 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
 | 2 | `ipc_kernel` | 29 | ipc_kernel.toml |
 | 3 | `mmio` | 17 | mmio.toml |
 | 4 | `routing` | 56 | routing.toml |
@@ -44,11 +44,11 @@ verified: 2026-12-17
 | 7 | `exec` | 79 | exec.toml |
 | 8 | `logd` | 56 | logd.toml |
 | 9 | `vfs` | 29 | vfs.toml |
-| 10 | `net` | 49 | board.toml, net.toml |
+| 10 | `net` | 69 | board.toml, net.toml |
 | 11 | `remote` | 51 | remote.toml |
 | 12 | `end` | 218 | board.toml, end.toml, ui.toml, usb.toml |
 
-1414 markers in 15 files.
+1435 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker
@@ -88,6 +88,7 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 | Chain contract | `scripts/check-chain-markers.sh` | a chain group of `tools/nx/chains/markers.txt` the lane covers is missing | `MARKER_CONTRACT=0` |
 | Net-lease chain | `scripts/check-net-lease-chain.sh` (QEMU lanes and `scripts/board-test.sh`) | a link up's segment reaches no address, a server answer reads `xid=other`, `bad≠none` or `repeat=yes`, a DHCP frame the driver never resolved, or stack and driver sums of one frame differ (order and budgets: `tools/nx/chains/net-lease.txt`; an exceeded budget is a WARN) | `MARKER_CONTRACT=0` |
 | Network state | `nx net status <uart.log> --check` (QEMU lanes whose log has a `net: state` line; `scripts/board-test.sh` adds `--expect bound`, `NET_EXPECT=<state>` for a cycle that ends otherwise) | a `net: state` line the stack's own codec cannot parse, or (board) no interface ends in the expected state | `MARKER_CONTRACT=0` |
+| TLS fetch | `scripts/qemu-test.sh` under `REQUIRE_QEMU_DHCP=1` (the lane starts `nx lab tls` and writes `lab-tls.json`); `scripts/board-test.sh` section 3d | a `SELFTEST: tls fetch`/`tls reject` marker or `fetchd: trust loaded (roots=1 pins=7)` is missing, the lab server counted other than 3 requests and 3 completed handshakes (QEMU), or a `fetchd:` line names a host, an address or a URL. A board image without a lab endpoint says `SELFTEST: tls fetch skipped (no lab endpoint)`: reported, not a proof | — |
 | Trace contract | `scripts/qemu-test.sh` (RFC-0107) | the boot disk's kept trace differs from the UART | — |
 | Pixel proof | `tools/pixel_proof_judge.py` (`visible*` lanes) | the desktop or settled frame is black, has an unpainted band, or equals the splash | — |
 | Evidence seal | `scripts/qemu-test.sh` post-pass | assemble/seal fails when sealing is required ([evidence-bundle.md](evidence-bundle.md)) | `NEXUS_EVIDENCE_DISABLE=1` (rejected under `CI=1`) |

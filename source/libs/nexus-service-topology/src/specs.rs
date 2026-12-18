@@ -73,6 +73,7 @@ pub const SERVICE_SPECS: &[ServiceSpec] = &[
     crate::specs_app::SAMGRD,
     crate::specs_storage::STATEFSD,
     crate::specs_security::INGRESSD,
+    crate::specs_security::FETCHD,
     crate::specs_storage::BLKD,
     crate::specs_storage::LOGD,
     crate::specs_app::SESSIOND,

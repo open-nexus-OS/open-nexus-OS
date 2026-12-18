@@ -21,6 +21,12 @@ nexus_policy = { package = "policy", path = "../../userspace/policy" }
 statefs = { path = "../../userspace/statefs" }
 # TASK-0139: `nx net status` decodes the stack's `net: state` lines with the stack's own codec.
 nexus-net = { path = "../../userspace/nexus-net" }
+# TASK-0194 P2 (RFC-0129): `nx trust tls` writes and checks the image's trust bundles with the
+# device's own encoders and parser; `nx lab tls` is the lanes' TLS peer on an independent
+# implementation (host graph only — `just dep-gate` walks the OS services).
+nexus-tls = { path = "../../userspace/nexus-tls" }
+nexus-tls-os = { path = "../../userspace/nexus-tls-os" }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 storage = { path = "../../userspace/storage" }
 logd = { path = "../../source/services/logd" }
 bootctld = { path = "../../source/services/bootctld" }
@@ -48,5 +54,7 @@ nexus-dsl-core = { path = "../../userspace/dsl/core" }
 object = { version = "0.36", features = ["write"] }
 
 [dev-dependencies]
+# tests/trust_tls.rs: the device's fetch client against `nx lab tls` over the lab PKI.
+fetch = { path = "../../userspace/fetch" }
 nexus-idl-runtime = { path = "../../userspace/nexus-idl-runtime" }
 tempfile = "3.23.0"

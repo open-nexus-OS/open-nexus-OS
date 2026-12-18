@@ -181,6 +181,15 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::TimeSyncd, ServiceId::Timed),
     (ServiceId::TimeSyncd, ServiceId::Settingsd),
     (ServiceId::TimeSyncd, ServiceId::I2cd),
+    // ADR-0112 (TASK-0194 P2): fetchd speaks to the stack, timed (certificate dates), rngd (the
+    // handshake's entropy), policyd (`net.fetch` of a request's sender) and vfsd (the image's
+    // trust set); the harness is its one caller in the base policy.
+    (ServiceId::Fetchd, ServiceId::Netstackd),
+    (ServiceId::Fetchd, ServiceId::Timed),
+    (ServiceId::Fetchd, ServiceId::Rngd),
+    (ServiceId::Fetchd, ServiceId::Policyd),
+    (ServiceId::Fetchd, ServiceId::Vfsd),
+    (ServiceId::SelftestClient, ServiceId::Fetchd),
 ];
 
 /// How a service receives the target's replies on a declared route (RFC-0069).

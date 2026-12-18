@@ -1,0 +1,21 @@
+[package]
+name = "nexus-tls-os"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Open Nexus OS Contributors"]
+
+# The device's side of nexus-tls's seams (RFC-0129): entropy from rngd, trusted time from timed,
+# the trust set as the image carries it. nexus-tls itself keeps no host/OS split; what talks to
+# a service lives here, over one small `Call` trait a host test fakes.
+[dependencies]
+nexus-tls = { path = "../nexus-tls" }
+zeroize = { version = "1", default-features = false }
+
+# `ipc::Ipc`: `Call` over the caller's reply inbox.
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-ipc = { path = "../nexus-ipc", default-features = false, features = ["os-lite"] }
+nexus-service-topology = { path = "../../source/libs/nexus-service-topology" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

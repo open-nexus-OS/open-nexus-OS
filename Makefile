@@ -161,9 +161,9 @@ dep-gate:
 	found=0; \
 	for svc in $$services; do \
 	  feats=$$(GPU_MODE=virgl QEMU_SESSION_MODE=proof scripts/discover-services.sh --cargo-features "$$svc" 2>/dev/null || echo os-lite); \
-	  tree_output=$$(cargo +$(NIGHTLY) tree -p "$$svc" --target $(RV_TARGET) --no-default-features --features "$$feats" 2>&1 || true); \
+	  tree_output=$$(cargo +$(NIGHTLY) tree -p "$$svc" --target $(RV_TARGET) --no-default-features --features "$$feats" -e normal,build 2>&1) || { echo "[FAIL] cargo tree failed for $$svc"; found=1; }; \
 	  for f in $$forbidden; do \
-	    echo "$$tree_output" | grep -qE "^[│├└ ]*$$f " && echo "[FAIL] $$svc pulled forbidden crate $$f" && found=1; \
+	    echo "$$tree_output" | grep -qE "^[│├└─ ]*$$f v" && echo "[FAIL] $$svc pulled forbidden crate $$f" && found=1; \
 	  done; \
 	done; \
 	test "$$found" -eq 0 && echo "[PASS] RFC-0009 dep-gate" || (echo "[FAIL] RFC-0009 dep-gate" && exit 1)

@@ -483,6 +483,8 @@ pub mod memd;
 
 // The net drivers (RFC-0105 §1) and the I2C owner (RFC-0130): each file's header says more.
 pub mod emacd;
+/// Outbound HTTPS for callers without a connection of their own (ADR-0112).
+pub mod fetchd;
 pub mod i2cd;
 pub mod netdriver;
 /// Every time source (RFC-0131).

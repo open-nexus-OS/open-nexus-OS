@@ -73,6 +73,11 @@ i2cd = ["device.mmio.i2c", "ipc.core", "policy.delegate", "soc.glue.i2c"]
 # (the sender is already kernel-attributed). Its RFC-0091 profile below is the
 # only one the grammar lets bind `address = "any"`.
 ingressd = ["ipc.core", "policy.delegate"]
+# ADR-0112 (TASK-0194 P2): outbound HTTPS for callers without a connection of their own.
+# `policy.delegate` because it asks policyd whether a request's kernel-attributed sender holds
+# `net.fetch`; `rng.entropy` for the handshake (rngd is the one source, ADR-0108). Which hosts it
+# reaches is the image's pin set, which ports and ranges its `abi_profile` below.
+fetchd = ["ipc.core", "policy.delegate", "rng.entropy"]
 # TASK-0246 P4b (ADR-0044/0067): the disk has ONE holder — the block owner, whatever its
 # backend: `device.mmio.blk` for a virtio disk, `device.mmio.mmc` for an SD/MMC host.
 # RFC-0106 per-class floor (TASK-0329 G1): `soc.glue.storage` — the disk's node alone.
@@ -135,7 +140,7 @@ pinched = ["ipc.core"]
 # `statefs.crash` (TASK-0051B): the demo.minidump child's PUT maps to this
 # subject (canonical_policy_subject_for_statefs) and the artifact probe GETs
 # `/state/crash/` — the prefix now has its own capability.
-"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read"]
+"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read", "net.fetch"]
 "demo.testsvc" = []
 
 # RFC-0091 profile v2 (schema SSOT: userspace/policy/src/schema.rs; both
@@ -261,6 +266,33 @@ ports = ["53", "123"]
 action = "allow"
 cidr = "10.0.2.2/32"
 ports = ["12300"]
+
+# ADR-0112 (TASK-0194 P2): fetchd connects to https and resolves names through the stack
+# (which asks the lease's name servers) anywhere — the host is gated by the image's pin set, not
+# by an address — and to the lab port on private ranges only (`nx lab tls`; QEMU's user-net
+# gateway is inside the first). It binds nothing.
+[abi_profile."fetchd"]
+epoch = 1
+
+[[abi_profile."fetchd".net.connect]]
+action = "allow"
+cidr = "0.0.0.0/0"
+ports = ["53", "443"]
+
+[[abi_profile."fetchd".net.connect]]
+action = "allow"
+cidr = "10.0.0.0/8"
+ports = ["8443"]
+
+[[abi_profile."fetchd".net.connect]]
+action = "allow"
+cidr = "172.16.0.0/12"
+ports = ["8443"]
+
+[[abi_profile."fetchd".net.connect]]
+action = "allow"
+cidr = "192.168.0.0/16"
+ports = ["8443"]
 
 # RFC-0092 / ADR-0061: the inbound gateway, a NIC-facing front (the grammar's
 # `NIC_FACING_SUBJECTS`; `AnyBindNeedsGateway` refuses everyone else an

@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [source/services/ingressd, source/services/netstackd/src/os/authz.rs, userspace/nexus-net-os/src/udp.rs, userspace/policy/src/expose.rs, userspace/policy/src/learn_gen.rs, tests/security_v2_host, tests/ingress_host]
 contracts: [RFC-0091, RFC-0092, RFC-0105, ADR-0061, ADR-0106]
-verified: 2026-12-11
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -41,6 +41,21 @@ verified: 2026-12-11
 - **Stack support** the gateway relies on: the `lo` interface (`127/8` never touches the NIC), hairpin connects to the interface's own address, `CLOSED` events on peer close, and the peer address in the `TCP_ACCEPT` reply for accept-side identity (RFC-0105 §2).
 - **Data plane**: per exposure ≤ 16 stream links, 4 KiB windows and a per-turn byte budget; UDP has a peer table.
 - **Grants**: ingressd holds `ipc.core` + `policy.delegate`. Its RFC-0091 profile is the one `any` bind plus `net.connect` to `127.0.0.0/8`.
+
+## Outbound HTTPS for a caller: fetchd
+
+A process that needs one HTTPS answer and owns no connection asks fetchd (ADR-0112;
+[TLS and fetch](../network/tls.md)). Three things gate it, each at its own authority:
+
+- **Who may ask**: `net.fetch`, checked by policyd on the kernel's sender. In the base policy only
+  the selftest holds it.
+- **Which hosts**: the image's pin set (`pkg:/trust/tls/pins.bin`). A host without a pin entry gets
+  no packet; an image without a set reaches nothing.
+- **Which ports and ranges**: fetchd's own `net.connect` profile — ports 53 and 443 anywhere, the
+  lab port 8443 on private ranges. It binds nothing.
+
+Refusals are lines with the library's label: `fetchd: get refused (reason=…)`,
+`fetchd: denied (cap=net.fetch)`.
 
 ## Egress: learn, then enforce
 

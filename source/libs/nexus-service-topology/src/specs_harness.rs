@@ -56,6 +56,7 @@ pub(crate) const SELFTEST_CLIENT: ServiceSpec = ServiceSpec {
         inbox(ServiceId::Clipboardd, slots::selftest_client::CLIPBOARDD),
         inbox(ServiceId::Screencapd, slots::selftest_client::SCREENCAPD),
         inbox(ServiceId::Memd, slots::selftest_client::MEMD),
+        inbox(ServiceId::Fetchd, slots::selftest_client::FETCHD),
         shared(ServiceId::Imed, slots::selftest_client::IMED),
         inbox(ServiceId::ImedOsk, slots::selftest_client::IMED_OSK),
         inbox(ServiceId::Bootctld, slots::selftest_client::BOOTCTLD),

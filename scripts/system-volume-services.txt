@@ -28,6 +28,8 @@ emacd
 i2cd
 netstackd
 ingressd
+# ADR-0112 (TASK-0194 P2): outbound HTTPS for holders of `net.fetch`; follows the stack.
+fetchd
 dsoftbusd
 hidrawd
 xhcid

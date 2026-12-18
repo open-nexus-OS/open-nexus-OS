@@ -948,8 +948,6 @@ diag-os: inputs
     @{{os_cargo}} check {{os_lint_warn}} $(grep -v '^#' config/os-services.txt | sed 's/^/-p /' | tr '\n' ' ') --target {{os_target}} --no-default-features --features os-lite --message-format=short
     @echo "==> os slice: resolved feature sets beyond os-lite (build-truth SSOT: discover-services.sh)"
     @{{os_cargo}} check {{os_lint_warn}} -p gpud --target {{os_target}} --no-default-features --features "$(GPU_MODE=virgl scripts/discover-services.sh --cargo-features gpud)" --message-format=short
-    @echo "==> os-bound libraries (list = os_bound_libs)"
-    @{{os_cargo}} check {{os_lint_warn}} $(printf -- '-p %s ' {{os_bound_libs}}) --target {{os_target}} --no-default-features --message-format=short
 
 # Kernel-only: quickest way to see unused/dead_code in neuron.
 diag-kernel:
@@ -973,7 +971,6 @@ diag-os-strict: inputs
     @{{os_cargo}} check {{os_lint_deny}} -p init-lite --target {{os_target}} --message-format=short
     @{{os_cargo}} check {{os_lint_deny}} $(grep -v '^#' config/os-services.txt | sed 's/^/-p /' | tr '\n' ' ') --target {{os_target}} --no-default-features --features os-lite --message-format=short
     @{{os_cargo}} check {{os_lint_deny}} -p gpud --target {{os_target}} --no-default-features --features "$(GPU_MODE=virgl scripts/discover-services.sh --cargo-features gpud)" --message-format=short
-    @{{os_cargo}} check {{os_lint_deny}} $(printf -- '-p %s ' {{os_bound_libs}}) --target {{os_target}} --no-default-features --message-format=short
 
 diag-kernel-strict:
     @echo "==> diag (kernel, deny warnings)"
@@ -1005,11 +1002,6 @@ arch-gate:
 # See docs/rfcs/RFC-0009-no-std-dependency-hygiene-v1.md for rationale.
 forbidden_crates := "parking_lot parking_lot_core getrandom ring aws-lc-rs aws-lc-sys"
 
-# Libraries bound for the OS that no listed service links yet (RFC-0129: nexus-tls, fetch until
-# TASK-0194 P2 links them). dep-gate and diag-os check them on the OS target, so a library is not
-# vacuously green; an entry leaves this list when a service in config/os-services.txt links it.
-os_bound_libs := "nexus-tls fetch"
-
 # Check OS dependency graph for forbidden crates (RFC-0009 Phase 2 enforcement).
 # Fails with exit code 1 if any forbidden crate is found.
 # Chains arch-gate first so the cheap structural check fails fast (TASK-0023B P3-03).
@@ -1025,29 +1017,21 @@ dep-gate: arch-gate
     found_forbidden=0
     for svc in $services; do
         echo "--- Checking $svc ---"
-        # Get dependency tree for this service with os-lite features
+        # The service's graph as the OS links it: its feature set, normal and build edges (a
+        # test's peer — a host TLS server — is no part of the image). A graph that does not
+        # resolve fails here instead of printing nothing and passing.
         feats=$(GPU_MODE=virgl QEMU_SESSION_MODE=proof scripts/discover-services.sh --cargo-features "$svc" 2>/dev/null || echo os-lite)
-        tree_output=$(cargo +{{toolchain}} tree -p "$svc" --target {{os_target}} --no-default-features --features "$feats" 2>&1 || true)
-        for forbidden in {{forbidden_crates}}; do
-            if echo "$tree_output" | grep -qE "^[│├└ ]*$forbidden "; then
-                echo "[FAIL] Found forbidden crate '$forbidden' in $svc dependency graph!"
-                echo "$tree_output" | grep -E "$forbidden" | head -5
-                found_forbidden=1
-            fi
-        done
-    done
-    for lib in {{os_bound_libs}}; do
-        echo "--- Checking $lib (os-bound library) ---"
-        # Unlike the service loop, an unresolvable graph fails here instead of printing nothing.
-        if ! tree_output=$(cargo +{{toolchain}} tree -p "$lib" --target {{os_target}} --no-default-features -e normal 2>&1); then
-            echo "[FAIL] cargo tree failed for $lib:"
+        if ! tree_output=$(cargo +{{toolchain}} tree -p "$svc" --target {{os_target}} --no-default-features --features "$feats" -e normal,build 2>&1); then
+            echo "[FAIL] cargo tree failed for $svc:"
             echo "$tree_output" | tail -5
             found_forbidden=1
             continue
         fi
         for forbidden in {{forbidden_crates}}; do
-            if echo "$tree_output" | grep -qE "^[│├└ ]*$forbidden "; then
-                echo "[FAIL] Found forbidden crate '$forbidden' in $lib dependency graph!"
+            # The tree's own drawing characters, then the crate's name: `─` is one of them (a
+            # pattern without it matched no nested crate, 2026-12-18).
+            if echo "$tree_output" | grep -qE "^[│├└─ ]*$forbidden v"; then
+                echo "[FAIL] Found forbidden crate '$forbidden' in $svc dependency graph!"
                 echo "$tree_output" | grep -E "$forbidden" | head -5
                 found_forbidden=1
             fi

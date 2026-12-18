@@ -80,6 +80,83 @@ proves = "timed came to run on network time: time-syncd queried an SNTP server t
 [marker."SELFTEST: walltime net FAIL"]
 phase = "net"
 
+# ADR-0112 / RFC-0129 (TASK-0194 P2): fetchd performs an HTTPS GET for the harness (the one
+# holder of `net.fetch` in the base policy). The peer is the lab's server (`nx lab tls`): a lane
+# reaches it at user-net's gateway, a board at the desk host. No line names a host or an address.
+[marker."fetchd: trust loaded (roots="]
+phase = "net"
+proves = "fetchd read pkg:/trust/tls/{roots,pins}.bin from the verified volume at its first request and the device's parser accepted both (followed by roots=<n> pins=<n>)"
+
+[marker."fetchd: trust unavailable (reason="]
+phase = "net"
+
+[marker."fetchd: get ok (http="]
+phase = "net"
+proves = "one GET ran to a complete response: chain, name, dates and pin passed before the request was sent (followed by http= bytes= connect_ms= handshake_ms= total_ms=)"
+
+[marker."fetchd: get refused (reason="]
+phase = "net"
+proves = "hardening: fetchd refused a request or a server, by the library's own label (bad_chain, name_mismatch, expired, unpinned, no_trusted_time, …)"
+
+[marker."fetchd: denied (cap=net.fetch)"]
+phase = "net"
+proves = "hardening: a request from a sender policyd does not grant net.fetch was refused before any stack operation"
+
+[marker."SELFTEST: tls fetch ecdsa ok"]
+phase = "net"
+proves = "fetchd fetched from the lab host with an ECDSA P-256 leaf: status OK, HTTP 200 and the lab's body, over TLS 1.3 with the image's trust set and pin"
+
+[marker."SELFTEST: tls fetch ecdsa FAIL"]
+phase = "net"
+
+[marker."SELFTEST: tls fetch ed25519 ok"]
+phase = "net"
+proves = "the same fetch from the lab host with an Ed25519 leaf"
+
+[marker."SELFTEST: tls fetch ed25519 FAIL"]
+phase = "net"
+
+[marker."SELFTEST: tls fetch rsa ok"]
+phase = "net"
+proves = "the same fetch from the lab host with an RSA-2048 leaf"
+
+[marker."SELFTEST: tls fetch rsa FAIL"]
+phase = "net"
+
+[marker."SELFTEST: tls reject bad_chain ok"]
+phase = "net"
+proves = "a lab host whose chain leads to another root was refused REFUSED reason=bad_chain (the lab server counts no request from it)"
+
+[marker."SELFTEST: tls reject bad_chain FAIL"]
+phase = "net"
+
+[marker."SELFTEST: tls reject name_mismatch ok"]
+phase = "net"
+proves = "a lab host presenting another name's valid certificate was refused REFUSED reason=name_mismatch"
+
+[marker."SELFTEST: tls reject name_mismatch FAIL"]
+phase = "net"
+
+[marker."SELFTEST: tls reject expired ok"]
+phase = "net"
+proves = "a lab host whose leaf is past its notAfter at timed's clock was refused REFUSED reason=expired"
+
+[marker."SELFTEST: tls reject expired FAIL"]
+phase = "net"
+
+[marker."SELFTEST: tls reject unpinned ok"]
+phase = "net"
+proves = "a lab host with a valid chain whose keys are not the host's pin was refused REFUSED reason=unpinned"
+
+[marker."SELFTEST: tls reject unpinned FAIL"]
+phase = "net"
+
+# A board image built without the desk's lab address (`NEXUS_LAB_TLS_ADDR`) fetches nothing.
+[marker."SELFTEST: tls fetch skipped (no lab endpoint)"]
+phase = "net"
+proves = "the board image carries no lab endpoint: the TLS proofs did not run (neither ok nor FAIL)"
+emit_when = { profile = "board-headless" }
+
 [marker."dsoftbusd: entry"]
 phase = "net"
 

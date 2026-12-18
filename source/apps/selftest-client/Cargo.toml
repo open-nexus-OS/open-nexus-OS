@@ -124,6 +124,8 @@ execd = { path = "../../../source/services/execd", optional = true }
 nxra = { path = "../../../userspace/nxra", default-features = false }
 tz-lite = { path = "../../../userspace/tz-lite" }
 timed = { path = "../../../source/services/timed", default-features = false }
+# ADR-0112: fetchd's wire codec (the TLS fetch proofs); the service loop stays behind `os-lite`.
+fetchd = { path = "../../../source/services/fetchd", default-features = false }
 nexus-init = { path = "../../../source/init/nexus-init", features = ["os-lite"], optional = true }
 
 [target.'cfg(nexus_env = "host")'.dependencies]

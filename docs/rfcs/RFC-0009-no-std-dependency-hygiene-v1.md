@@ -201,8 +201,15 @@ cd /home/jenning/open-nexus-OS && just dep-gate
 
 **Amendment 2026-12-14 (RFC-0129, TASK-0193):** the forbidden list grows by `ring`, `aws-lc-rs`
 and `aws-lc-sys` (C/assembly crypto with its own randomness path; the OS's TLS is pure Rust), and
-the gate also walks `os_bound_libs` (justfile): libraries bound for the OS that no listed service
-links yet, so they are not vacuously green. For them an unresolvable graph fails the gate.
+the gate also walked `os_bound_libs` (justfile): libraries bound for the OS that no listed service
+linked yet, so they were not vacuously green.
+
+**Amendment 2026-12-18 (TASK-0194 P2):** `os_bound_libs` is gone — fetchd links `nexus-tls` and
+`fetch` and is in `config/os-services.txt`. The gate reads each service's graph over its normal and
+build edges (a test's peer is no part of the image), and a graph that does not resolve fails it.
+Its pattern matches a crate at any depth of the tree: until this date it lacked the tree's `─`
+character and matched no nested crate, so the gate was green whatever a service pulled in. A rescan
+of every listed service with the corrected pattern found no forbidden crate.
 
 Required properties (verified):
 

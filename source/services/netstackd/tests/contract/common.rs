@@ -127,6 +127,11 @@ impl FakeSys {
     pub fn lines_starting(&self, prefix: &str) -> usize {
         self.lines.iter().filter(|l| l.starts_with(prefix)).count()
     }
+
+    /// The latest line that starts with `prefix`.
+    pub fn last_line_starting(&self, prefix: &str) -> Option<&str> {
+        self.lines.iter().rev().find(|l| l.starts_with(prefix)).map(String::as_str)
+    }
 }
 
 pub fn stack() -> Stack<FakeSys> {

@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-17
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -101,13 +101,14 @@ Generated from `policies/base.toml [allow]`.
 | `fs.verify` | bundlemgrd |
 | `i2c.eeprom` | emacd |
 | `i2c.rtc` | time-syncd |
-| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, windowd, xhcid |
+| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, fetchd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, windowd, xhcid |
 | `net.configure` | app:settings |
 | `net.expose` | selftest-client |
+| `net.fetch` | selftest-client |
 | `policy.abi_mode` | selftest-client |
-| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, settingsd, socd, statefsd, timed, updated, xhcid |
+| `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, fetchd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, settingsd, socd, statefsd, timed, updated, xhcid |
 | `proc.spawn` | abilitymgr, execd, init-lite, nexus-init, selftest-client |
-| `rng.entropy` | keystored, selftest-client |
+| `rng.entropy` | fetchd, keystored, selftest-client |
 | `session.query` | abilitymgr, windowd |
 | `settings.query` | windowd |
 | `soc.glue.display` | gpud, selftest-client |

@@ -40,6 +40,8 @@ pub(crate) enum LabAction {
     Link(LinkArgs),
     /// Answer SNTP queries with the host's clock (the QEMU lane's time server).
     Sntp(crate::lab_sntp::SntpArgs),
+    /// Serve HTTPS from the lab PKI (the lanes' TLS peer).
+    Tls(crate::lab_tls::TlsServeArgs),
 }
 
 #[derive(Args, Debug)]
@@ -134,6 +136,7 @@ pub(crate) fn handle_lab(args: LabArgs) -> ExecResult {
     let link = match args.action {
         LabAction::Link(link) => link,
         LabAction::Sntp(sntp) => return crate::lab_sntp::handle_sntp(sntp),
+        LabAction::Tls(tls) => return crate::lab_tls::handle_tls(tls),
     };
     let bind = |addr: SocketAddr| {
         UdpSocket::bind(addr)

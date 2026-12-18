@@ -21,8 +21,10 @@ mod error;
 mod hops;
 mod lab_link;
 mod lab_sntp;
+mod lab_tls;
 mod output;
 mod runtime;
+mod trust_tls;
 
 pub mod chain;
 

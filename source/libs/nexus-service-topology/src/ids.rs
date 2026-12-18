@@ -107,15 +107,18 @@ pub enum ServiceId {
     /// Every time source (RFC-0131 / ADR-0110 / TASK-0299): the RTC the tree names and SNTP over
     /// the stack; time enters timed only through it (`time.set`).
     TimeSyncd = 39,
+    /// Outbound HTTPS for callers without a connection of their own (ADR-0112 / RFC-0129 /
+    /// TASK-0194 P2): one GET of a pinned host for a holder of `net.fetch`.
+    Fetchd = 40,
 }
 
 impl ServiceId {
     /// Number of entries needed to index a per-service array by `id as usize`
-    /// (discriminants are `1..=39`, so the array spans `0..=39`; index 0 is unused).
-    pub const COUNT: usize = 40;
+    /// (discriminants are `1..=40`, so the array spans `0..=40`; index 0 is unused).
+    pub const COUNT: usize = 41;
 
     /// Every service identifier, for iterating a per-service routing array.
-    pub const ALL: [ServiceId; 39] = [
+    pub const ALL: [ServiceId; 40] = [
         Self::Vfsd,
         Self::Packagefsd,
         Self::Policyd,
@@ -155,6 +158,7 @@ impl ServiceId {
         Self::Emacd,
         Self::I2cd,
         Self::TimeSyncd,
+        Self::Fetchd,
     ];
 
     /// Look up a service by its canonical name. Returns None for unknown names.
@@ -199,6 +203,7 @@ impl ServiceId {
             b"emacd" => Self::Emacd,
             b"i2cd" => Self::I2cd,
             b"time-syncd" => Self::TimeSyncd,
+            b"fetchd" => Self::Fetchd,
             _ => return None,
         })
     }
@@ -245,6 +250,7 @@ impl ServiceId {
             Self::Emacd => "emacd",
             Self::I2cd => "i2cd",
             Self::TimeSyncd => "time-syncd",
+            Self::Fetchd => "fetchd",
         }
     }
 }
