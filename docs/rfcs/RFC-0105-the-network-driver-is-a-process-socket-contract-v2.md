@@ -5,6 +5,7 @@ title: "The network driver is a process and sockets are shared objects: the devi
 status: draft
 owners: ["@runtime"]
 created: 2026-12-09
+updated: 2026-12-18
 subsystem: networking
 tasks: [TASK-0375, TASK-0370, TASK-0138]
 depends_on: [RFC-0125, RFC-0120, RFC-0091, RFC-0006]
@@ -382,6 +383,16 @@ still removed only by expiry, NAK or another lease, never by the switch. Lines: 
 **§1 — `stack_state` bit1 stays reserved and moves to TASK-0249.** "No traffic while off" must not
 depend on a driver, so the stack enforces it; what a driver adds on bit1 is power (PHY or radio),
 and its first consumer is the radio. No driver changes with this amendment.
+
+## Amendment 2026-12-18 (TASK-0331 P1: group frames)
+
+**§1 — a driver delivers the group frames the link carries; membership is the stack's.** A
+clarification, no wire or ABI change: the stack's group table (`UDP_JOIN`, §2) is the filter, and
+it drops a datagram to a group no socket joined (`test_reject_datagram_to_a_group_not_joined`).
+virtio-net already behaves so. The board's MAC driver programs its group filter to pass every
+group frame, never promiscuous mode. A driver whose device filters by exact group needs the
+joined groups from the stack — a new control on this contract, not part of this amendment; its
+first consumer is the radio's driver.
 
 
 ## Proof

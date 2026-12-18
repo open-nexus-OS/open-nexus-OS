@@ -66,9 +66,10 @@ pub enum Profile {
     /// to confirm a binary built with skip semantics actually skips).
     None,
     /// A board without fw_cfg names neither a profile nor a mode in `/chosen`: the whole
-    /// ladder except the phase that writes the boot slots (OTA staging) and the remote phase
-    /// (a second node) — the live disk is never a fixture (TASK-0327B P4 H0b). The net phase
-    /// runs its board step only: the lease and a resolved name (TASK-0138 P2).
+    /// ladder except the phase that writes the boot slots (OTA staging) — the live disk is
+    /// never a fixture (TASK-0327B P4 H0b). The net phase runs its board step only: the lease
+    /// and a resolved name (TASK-0138 P2); the remote phase runs its board step only: the real
+    /// link's ladder against the desk's lab peer, or `skipped` (TASK-0331 P1).
     Board,
 }
 
@@ -125,7 +126,7 @@ impl Profile {
     pub fn includes(self, p: PhaseId) -> bool {
         match self {
             Profile::Full => true,
-            Profile::Board => !matches!(p, PhaseId::Ota | PhaseId::Remote),
+            Profile::Board => !matches!(p, PhaseId::Ota),
             Profile::Bringup | Profile::None => {
                 matches!(p, PhaseId::Bringup | PhaseId::End)
             }
@@ -292,14 +293,16 @@ mod tests {
     #[test]
     fn a_tree_without_profile_or_mode_is_a_board() {
         // No fw_cfg, no build-time choice: the board ladder — everything but the slot-writing
-        // and network phases.
+        // phase.
         let board = Profile::resolve(None, None, None, Profile::Quick, Machine::Board);
         assert_eq!(board, Profile::Board);
         assert!(board.includes(PhaseId::Bringup) && board.includes(PhaseId::Vfs));
         assert!(board.includes(PhaseId::Mmio) && board.includes(PhaseId::End));
         // The net phase runs its board step (lease + resolve, TASK-0138 P2), not the QEMU proofs.
         assert!(!board.includes(PhaseId::Ota) && board.includes(PhaseId::Net));
-        assert!(!board.includes(PhaseId::Remote));
+        // The remote phase runs its board step (the real link's ladder against the desk's lab
+        // peer, TASK-0331 P1), not the 2-VM roles.
+        assert!(board.includes(PhaseId::Remote));
         // A build-time choice still wins when the tree says nothing.
         assert_eq!(
             Profile::resolve(None, None, Some(Profile::Quick), Profile::Full, Machine::Board),

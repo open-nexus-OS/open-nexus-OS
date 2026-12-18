@@ -3,7 +3,7 @@ schema: 1
 title: "DSoftBus (dsoftbusd)"
 role: guide
 subsystem: distributed
-sources: [userspace/dsoftbus, source/services/dsoftbusd, source/libs/nexus-noise-xk, source/libs/nexus-discovery-packet, tools/os2vm.sh, tools/nx/src/lab_link.rs, source/services/policyd/src/remote_eval.rs]
+sources: [userspace/dsoftbus, source/services/dsoftbusd, source/libs/nexus-noise-xk, source/libs/nexus-discovery-packet, tools/os2vm.sh, tools/nx/src/lab_link.rs, tools/nx/src/lab_peer, source/services/policyd/src/remote_eval.rs, policies/overlays]
 contracts: [RFC-0128, ADR-0107, ADR-0005, RFC-0008, RFC-0060, RFC-0105, RFC-0028, RFC-0030]
 verified: 2026-12-18
 ---
@@ -78,7 +78,8 @@ Every remote PUT/DELETE reject prints an audit line (`dsoftbusd: audit remote st
 | Host, full | `just test-dsoftbus-host` (`cargo test -p dsoftbus`) |
 | Host, mux | `just test-dsoftbus-mux` |
 | Host, daemon | `cargo test -p dsoftbusd` (`gateway_admission`, `local_api_contract`, `reject_remote_statefs`, `reject_remote_packagefs`, `reject_transport_validation`, …) |
-| Host, policy | `cargo test -p policy -p policyd` (remote principals, `OP_REMOTE_EVAL` rejects, the os2vm pin sync) |
+| Host, policy | `cargo test -p policy -p policyd` (remote principals, the remote overlay's rejects, `OP_REMOTE_EVAL` rejects, the os2vm row sync) |
 | QEMU, 2-VM | `just ci-os-os2vm` (= `just test-os os2vm`: `tools/os2vm.sh` with the host relay `nx lab link`, every 13th bus-session frame dropped per direction by default — `OS2VM_DROP_SESSION_EVERY`; checks both nodes' marker groups and `link-summary.json`); logs in `build/logs/os2vm--<timestamp>/` |
+| Board ↔ desk | `just lab-peer run` + `scripts/board-test.sh` section 3e — [bus-real-link.md](bus-real-link.md) |
 
 Node A's ladder: `SELFTEST: remote resolve ok`, `remote query ok`, `remote statefs rw ok`, the five `remote pkgfs … ok`, `quic data transfer ok (bytes=262144 kbps=…)`, `quic recovery ok (retransmits=N)`, `quic backpressure ok`, `mux bulk ok`, `bus ping ok (rtt_us=…)`, `trace cross-node ok`, `obs logs read ok`, `obs metrics read ok`, `acl deny ok`, `acl allow ok`, `obs logs rate ok`. Node B: `dsoftbusd: remote statefs served`, `remote packagefs served`, `SELFTEST: obs scrape denied ok`, `SELFTEST: intruder sent`; node A then shows `dsoftbusd: peer refused (acl)`, `rate-limit active (discovery)`, `msg1 refused (unadmitted)`.

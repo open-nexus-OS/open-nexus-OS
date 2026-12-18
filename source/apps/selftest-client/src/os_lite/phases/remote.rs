@@ -17,11 +17,20 @@
 //! `SELFTEST: mux pri control ok` is not proven here: the local API is synchronous (one call
 //! outstanding), so no control call can be answered while a bulk transfer of the same caller
 //! runs.
+//!
+//! On the board (TASK-0331 P1) the phase runs ONE step, the real link's ladder: the peer is the
+//! desk's lab node (`nx lab peer`), known by the id the image was built with
+//! (`NEXUS_LAB_BUS_PEER`, never printed). The selftest awaits it in `PEERS`, sends the same
+//! 256 KiB diag transfer and pings — the rungs whose asker is the device. Everything the desk
+//! asks (bulk down, the resolve with its trace, a refused right, the stranger) is dsoftbusd's
+//! to answer and the desk's summary to show; the selftest stays an observer of this node. An
+//! image built without the id says `skipped` — neither ok nor FAIL.
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: QEMU 2-VM ladder (`just test-os os2vm`, `tools/os2vm.sh`, both nodes);
-//!   single-VM profiles skip this phase (no 10.42.0.0/24 address).
+//!   single-VM profiles skip this phase (no 10.42.0.0/24 address); the board step is judged
+//!   with the desk's summary by `scripts/board-test.sh` section 3e.
 //!
 //! ADR: docs/adr/0027-selftest-client-two-axis-architecture.md
 
@@ -65,6 +74,10 @@ const SCAN_MS: u64 = 15_000;
 const SCAN_STEP_MS: u64 = 300;
 
 pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
+    if ctx.board {
+        real_link();
+        return Ok(());
+    }
     if !ctx.os2vm {
         return Ok(());
     }
@@ -84,6 +97,38 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
         node_b_steps(pace);
     }
     Ok(())
+}
+
+/// The desk's lab peer this image admits: its id, given at build time. Anything that is not a
+/// well-formed id is no peer.
+fn lab_peer() -> Option<&'static [u8]> {
+    let id = option_env!("NEXUS_LAB_BUS_PEER")?.as_bytes();
+    (id.len() == 32 && id.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))).then_some(id)
+}
+
+/// The board's step: the device's rungs of the real link's ladder against the lab peer.
+fn real_link() {
+    let Some(id) = lab_peer() else {
+        emit_line(m::M_SELFTEST_BUS_REAL_LINK_SKIPPED_NO_LAB_PEER);
+        return;
+    };
+    let Some(mut pace) = Pace::bind() else {
+        emit_line(m::M_SELFTEST_BUS_PEER_FAIL);
+        return;
+    };
+    // The lab peer is found by the group and admitted by the image's row; the desk dials.
+    let Some(peer) = await_peer(&mut pace, id) else {
+        emit_line(m::M_SELFTEST_BUS_PEER_FAIL);
+        pace.close();
+        return;
+    };
+    // The transfer waits for the session; PING answers only over an up one.
+    transfer(peer);
+    match bus::ping(peer) {
+        Ok(rtt) if rtt > 0 => emit_line(&format!("{}{})", m::M_SELFTEST_BUS_PING_OK_RTT_US, rtt)),
+        _ => emit_line(m::M_SELFTEST_BUS_PING_FAIL),
+    }
+    pace.close();
 }
 
 /// The `peer` index of the admitted peer `id`, re-asking `PEERS` until it is there.

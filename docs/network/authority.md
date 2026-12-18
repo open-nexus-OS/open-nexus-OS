@@ -3,9 +3,9 @@ schema: 1
 title: "Networking authority"
 role: guide
 subsystem: networking
-sources: [source/drivers/net/virtionetd, source/drivers/net/emacd, source/drivers/i2c/i2cd, source/services/time-syncd, source/services/netstackd, source/services/dsoftbusd, source/services/ingressd, source/apps/selftest-client/proof-manifest/profiles/harness.toml, tools/os2vm.sh]
+sources: [source/drivers/net/virtionetd, source/drivers/net/emacd, source/drivers/i2c/i2cd, source/services/time-syncd, source/services/netstackd, source/services/dsoftbusd, source/services/ingressd, source/services/fetchd, source/apps/selftest-client/proof-manifest/profiles/harness.toml, tools/os2vm.sh]
 contracts: [RFC-0006, RFC-0007, RFC-0092, ADR-0025, ADR-0026]
-verified: 2026-12-17
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -30,6 +30,7 @@ verified: 2026-12-17
 | `netstackd` | smoltcp, the socket contract v2 (control by `exchange`, one event ring per session, TCP sockets as shared objects, UDP record rings, loopback as a second interface); policy seam for `net.connect` / `net.bind`; no device capability. It follows the interface's switch — the settings key `net.ethernet` — by a settingsd watch and enforces it itself: held until the key's first value, and while not on no frame leaves or enters the library (`net: admin held (settings)` → `net: admin up` \| `down`; `net: admin up (no settings)` where the watch could not be registered) | `ipc.core`, `policy.delegate` |
 | `dsoftbusd` | discovery, Noise XK sessions, mux, remote gateway — all through netstackd's socket contract, no MMIO | `ipc.core`, `statefs.read`, `statefs.write` |
 | `ingressd` | a NIC-facing front; exposure intents → loopback backends | `ipc.core`, `policy.delegate` |
+| `fetchd` | outbound HTTPS for a caller without a connection of its own (ADR-0112): one GET per request over its own client session, TLS in its process, the image's trust set and pins | `ipc.core`, `policy.delegate`, `rng.entropy`; callers need `net.fetch` |
 
 No other path exists in the tree: there are no `net-canonical` / `net-bringup-lite` features and no `*-lite` network services.
 

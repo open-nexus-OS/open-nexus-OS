@@ -70,6 +70,15 @@ board-ack MARKER:
 board-test PROFILE='board-headless' *args='':
     @scripts/board-test.sh --profile={{PROFILE}} {{args}}
 
+# TASK-0331 P1: the desk-side bus node of the real-link proof (`nx lab peer`), state under
+# build/lab/bus. Order: `just lab-peer pin` (the board running), `just lab-peer init --cidr <desk
+# range>`, build the image with `env $(just lab-peer env) …`, `just lab-peer run` while the board
+# boots; `scripts/board-test.sh` section 3e judges both sides. Ids are written, never printed
+# (only `env` prints the lab's own id, for the build).
+lab-peer *args:
+    @env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo build -q -p nx
+    @target/debug/nx lab peer {{args}}
+
 # The board lane inside test-all: only with NEXUS_BOARD=1 (a desk with the board), never silent.
 board-lane:
     #!/usr/bin/env bash

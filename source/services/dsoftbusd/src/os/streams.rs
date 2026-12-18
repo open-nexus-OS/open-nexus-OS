@@ -27,12 +27,12 @@ use dsoftbus_core::mux_v2::{
 };
 
 use crate::os::bus_loop::Bus;
-use crate::os::gateway::diag::Sink;
 use crate::os::gateway::services::{admit_stream, Service, MAX_REQUEST};
 use crate::os::observability::{line, trace};
 use crate::os::sessions::MAX_SESSIONS;
 use crate::os::trace::{self as tracing, ServerSpan};
 use crate::os::{admission, gateway, local_calls};
+use dsoftbus_core::diag::Sink;
 
 /// Streams one session serves at once (`RST{busy}` above).
 pub(crate) const MAX_SERVING: usize = 16;

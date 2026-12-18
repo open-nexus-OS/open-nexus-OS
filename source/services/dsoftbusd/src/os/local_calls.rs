@@ -30,10 +30,11 @@ use nexus_ipc::ReplyCap;
 
 use crate::os::bus_loop::{now_ns, Bus};
 use crate::os::gateway::services::{stream_name, Service};
-use crate::os::gateway::{bundle, diag, packagefs_ro as pk, samgr, statefs_rw as sf};
+use crate::os::gateway::{bundle, packagefs_ro as pk, samgr, statefs_rw as sf};
 use crate::os::local_api::{self, op, status, LocalRequest, Remote, Reply};
 use crate::os::observability::{logd_append, trace};
 use crate::os::{sessions, trace as tracing};
+use dsoftbus_core::diag;
 
 /// An answer is at most this long (the largest is an obs page, 4096 B).
 const MAX_ANSWER: usize = 8 * 1024;

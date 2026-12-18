@@ -307,6 +307,17 @@ fn drained(state: &mut State, now: u64) -> AfterDrain {
             pass.unmasked, pass.enabled
         ));
     }
+    if let Some(f) = pass.filter {
+        // Read back from the MAC, not echoed: the group filter the device runs with.
+        let words = |w: [u16; 4]| format!("{:04x}.{:04x}.{:04x}.{:04x}", w[0], w[1], w[2], w[3]);
+        emit(&format!(
+            "emacd: rx filter (groups={} hash={} control={:#x} reset={})",
+            if f.all_groups() { "all" } else { "hash" },
+            words(f.hash),
+            f.control,
+            words(f.reset)
+        ));
+    }
     if pass.started {
         let _ = nexus_service_entry::ready("emacd: ready");
     }

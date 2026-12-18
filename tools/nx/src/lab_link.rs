@@ -42,6 +42,8 @@ pub(crate) enum LabAction {
     Sntp(crate::lab_sntp::SntpArgs),
     /// Serve HTTPS from the lab PKI (the lanes' TLS peer).
     Tls(crate::lab_tls::TlsServeArgs),
+    /// The desk-side bus node of the real-link proof (TASK-0331 P1).
+    Peer(crate::lab_peer::PeerArgs),
 }
 
 #[derive(Args, Debug)]
@@ -137,6 +139,7 @@ pub(crate) fn handle_lab(args: LabArgs) -> ExecResult {
         LabAction::Link(link) => link,
         LabAction::Sntp(sntp) => return crate::lab_sntp::handle_sntp(sntp),
         LabAction::Tls(tls) => return crate::lab_tls::handle_tls(tls),
+        LabAction::Peer(peer) => return crate::lab_peer::handle_peer(peer),
     };
     let bind = |addr: SocketAddr| {
         UdpSocket::bind(addr)

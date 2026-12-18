@@ -50,7 +50,7 @@ use crate::rings::{Drops, FrameCache, Rings, RingsError, RING_DESCS};
 use nexus_driverkit::netring::hops::Hops;
 
 pub use link::{link_word, GENERATION_MASK};
-pub use start::{RESET_CHECKS, RESET_HOLD_NS};
+pub use start::{RxFilter, RESET_CHECKS, RESET_HOLD_NS};
 
 /// Acknowledge-drain rounds of one pass (RFC-0105 §1).
 pub const MAX_ROUNDS: u32 = 8;
@@ -117,6 +117,8 @@ pub struct Pass {
     pub again: bool,
     /// The MAC was programmed in this pass: announce `ready`.
     pub started: bool,
+    /// The receive filter read back from the MAC in the pass that programmed it.
+    pub filter: Option<RxFilter>,
     /// Status bits masked in this pass (name them once: `emacd: irq bit stuck (bits=0x..)`).
     pub stuck: u32,
     /// Measurement: the bits that still read set right after their own acknowledge in this
@@ -402,9 +404,11 @@ where
             start::Step::Waiting => Ok(()),
             start::Step::NeverCleared => Err(Fault::Reset),
             start::Step::Complete(done) => {
-                self.enabled = start::program(&self.bus, &mut self.rings, self.mac, done)
+                let (enabled, filter) = start::program(&self.bus, &mut self.rings, self.mac, done)
                     .map_err(Fault::Rings)?;
+                self.enabled = enabled;
                 out.started = true;
+                out.filter = Some(filter);
                 out.link = self.link.begin(&self.bus, self.rings.ring(), now);
                 self.on_link_edge(out);
                 Ok(())

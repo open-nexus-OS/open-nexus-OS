@@ -388,19 +388,7 @@ hard_bytes = 512
 
 # ADR-0107: remote principals. A row names the PEER being evaluated by its self-certifying id
 # (RFC-0128 §2); rights come from the closed remote vocabulary; an id without a row is refused.
-# Bring-up pins of the 2-VM lane (tools/os2vm.sh): the ids of the MAC-derived TEST keys
-# (`dsoftbus_core::discovery::identity::bringup_secret_from_mac`, kept equal by
-# `bringup_pins_match_the_shipped_policy`). Asymmetric for the deny proof: node A may read node B's
-# obs, node B may read none of node A's. EXPOSURE (ADR-0061 amendment 2026-12-10): test identities in
-# the shipped policy, reachable on any link using 10.42.0.0/24 once the board has a network (N2);
-# they move to a test-only overlay or keystored identities before N2.
-
-# node A (MAC 52:54:00:12:34:0a)
-[remote."09ee9c8422b722a17561fdfdc083233e"]
-allow = ["bus.peer", "remote.samgr.resolve", "remote.bundle.list", "remote.pkgfs.read", "remote.statefs.shared", "remote.bus.diag", "obs.logs.read", "obs.metrics.read"]
-cidr = "10.42.0.0/24"
-
-# node B (MAC 52:54:00:12:34:0b)
-[remote."a553711bcdb14e7e9dbfbcddc358a54d"]
-allow = ["bus.peer", "remote.samgr.resolve", "remote.bundle.list", "remote.pkgfs.read", "remote.statefs.shared", "remote.bus.diag"]
-cidr = "10.42.0.0/24"
+# The shipped policy names NO remote principal (`shipped_policy_names_no_remote_principal`): an image
+# admits a device only through a build-time remote overlay (`NEXUS_REMOTE_OVERLAY`, amendment
+# 2026-12-18 — rows only, each bound to a private range). The 2-VM lane's test ids live in
+# `overlays/os2vm-remotes.toml`; a lab's row is written under `build/` by `nx lab peer init`.

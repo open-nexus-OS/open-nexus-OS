@@ -369,12 +369,6 @@ steps:
     state: active
     tasks: [TASK-0138, TASK-0139]
     gate: "board: net: link up, a lease from the desk's router, a name resolves, idle link 0 wakeups/s"
-  - key: N2r
-    section: NET
-    story: "a device keeps its DMA memory until the next driver claims it: no dead driver's device writes into another process's memory, and a net driver may come back"
-    state: planned
-    tasks: [TASK-0377]
-    gate: "QEMU: KSELFTEST: device tenure ok, every boot marker unchanged, the net kill lane; board: emacd killed under a receive flood, link and lease return"
   - key: N3
     section: NET
     story: "TLS on the device, entropy from the SoC's TRNG"
@@ -391,9 +385,16 @@ steps:
   - key: N5
     section: NET
     story: "the proof lanes on a real network: board and host find each other, the Sub-80 ladders re-run on the real link (TASK-0331 P1 — listed here again when N5 starts; a step cannot name one phase of a task whose P0 is B3.9's)"
-    state: planned
-    tasks: []
+    state: done
+    done: 2026-12-18
+    tasks: [TASK-0331]
     gate: "just ci-network green, a two-device proof"
+  - key: N2r
+    section: NET
+    story: "a device keeps its DMA memory until the next driver claims it: no dead driver's device writes into another process's memory, and a net driver may come back"
+    state: planned
+    tasks: [TASK-0377]
+    gate: "QEMU: KSELFTEST: device tenure ok, every boot marker unchanged, the net kill lane; board: emacd killed under a receive flood, link and lease return"
   - key: N1
     section: NET
     story: "WiFi last: the SDIO function and the chip's host side, the driver joins the desk's network as a network device"

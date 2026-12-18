@@ -125,7 +125,7 @@ mod tests {
     fn remote_block(policy: &str, id: &DeviceId) -> Vec<String> {
         let header = std::format!("[remote.\"{id}\"]");
         let mut lines = policy.lines().skip_while(|l| l.trim() != header);
-        assert!(lines.next().is_some(), "policies/base.toml has no {header}");
+        assert!(lines.next().is_some(), "the lane's overlay has no {header}");
         lines.take_while(|l| !l.trim_start().starts_with('[')).map(String::from).collect()
     }
 
@@ -136,13 +136,14 @@ mod tests {
         assert_ne!(node_id(NODE_A_MAC), node_id(NODE_B_MAC));
     }
 
-    /// ADR-0107 §4: the two os2vm pins in `policies/base.toml` are the ids the derivation gives, and
-    /// they are asymmetric — node A (as a peer of B) may read obs, node B (as a peer of A) may not.
+    /// ADR-0107 §4: the two os2vm pins in the 2-VM lane's remote overlay are the ids the derivation
+    /// gives, and they are asymmetric — node A (as a peer of B) may read obs, node B (as a peer of A)
+    /// may not.
     #[test]
-    fn bringup_pins_match_the_shipped_policy() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../policies/base.toml");
-        let policy = std::fs::read_to_string(&path).expect("read policies/base.toml");
+    fn bringup_pins_match_the_lane_overlay() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../policies/overlays/os2vm-remotes.toml");
+        let policy = std::fs::read_to_string(&path).expect("read the lane's overlay");
         let remote_all = [
             "\"bus.peer\"",
             "\"remote.samgr.resolve\"",

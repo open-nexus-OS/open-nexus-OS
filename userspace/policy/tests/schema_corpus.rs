@@ -84,6 +84,9 @@ fn variant_name(err: &SchemaError) -> &'static str {
         SchemaError::RemoteDuplicateRight { .. } => "RemoteDuplicateRight",
         SchemaError::RemoteNoRights { .. } => "RemoteNoRights",
         SchemaError::TooManyRemotes { .. } => "TooManyRemotes",
+        SchemaError::OverlayNoCidr { .. } => "OverlayNoCidr",
+        SchemaError::OverlayCidrNotPrivate { .. } => "OverlayCidrNotPrivate",
+        SchemaError::OverlayIdNamed { .. } => "OverlayIdNamed",
     }
 }
 

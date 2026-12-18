@@ -253,3 +253,41 @@ the lease's server). Logs: `build/logs/board--2026-12-17T{11-12-47,14-07-54,14-2
 across a reset, the reset value after a full power loss, written once network time is known. The
 board's proof needs both boots (`rtc read (source=i2c)` or `rtc unset`), which the ladder takes as
 alternatives.
+
+## Follow-up 2026-12-18: the MAC's group filter (TASK-0331 P1)
+
+**Question.** Which group frames does the MAC hand our driver, and what must the driver program
+so the bus's discovery group reaches the stack?
+
+**What is known.** The stock system's idle dumps (`emac0-regs-idle-{a,b}.txt`) show the address
+control `0x118 = 0x1` (filter 1, not promiscuous) and the four hash words `0x150`–`0x15c` holding
+a few set bits in 16-bit words, while the MAC's counters count multicast frames received: the
+hash is active with no further enable bit. Our driver wrote none of the four words until today.
+**Not measured:** the hash function (which bit a group address selects) and the words' value
+after the soft reset.
+
+**Decision.** The driver writes all ones to the four words (`regs::MULTICAST_HASH_ALL`), before
+receive is enabled: every group frame reaches the stack, and the stack drops a datagram to a
+group it did not join (`test_reject_datagram_to_a_group_not_joined`). All ones and all zeros are
+the two settings whose meaning does not depend on the function; the address control stays filter
+1 only. The driver prints what it reads back: `emacd: rx filter (groups=all hash=… control=…
+reset=…)`.
+
+**Result (our system, `build/logs/board--2026-12-18T15-23-39`, against
+`board--2026-12-18T11-40-50` without the writes).**
+
+| | hash words | MAC counters: unicast / multicast / broadcast | frames the driver got |
+|---|---|---|---|
+| before (never written) | the reset value, read today as `0000.0000.0000.0000` | 54 / 88 / 63 | 117 = unicast + broadcast |
+| after (all ones) | read back `ffff.ffff.ffff.ffff`, control `0x1` | 296 / 1161 / 156 | 1613 = all three |
+
+- The soft reset leaves the four words zero, and zero drops every group frame: the MAC counted
+  88 of them and delivered none. The words are 16 bits wide and hold the write.
+- With all ones every group frame arrives; the desk's lab node reached the board by the group
+  (`host_to_board=group`), which the earlier image could not have shown.
+- Cost on the desk's LAN: 1161 group frames in about 200 s (6 per second) wake the driver; wakes
+  without work stayed rare (`empty=9` of 2005 wakes, before 4 of 274).
+
+**Open measurement.** The exact filter needs the hash function: on the stock system, join one
+group, dump the four words, leave, dump again (a join-and-diff per group address), and the driver
+contract must carry the joined groups first (RFC-0105 §1).

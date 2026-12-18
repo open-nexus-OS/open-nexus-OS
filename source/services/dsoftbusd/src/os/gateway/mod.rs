@@ -15,7 +15,6 @@
 //! ADR: docs/adr/0107-a-remote-device-is-a-principal-of-the-policy-authority-the-bus-is-its-only-seam.md
 
 pub(crate) mod bundle;
-pub(crate) mod diag;
 pub(crate) mod obs_logs;
 pub(crate) mod obs_metrics;
 pub(crate) mod packagefs_ro;

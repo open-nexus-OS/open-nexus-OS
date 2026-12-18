@@ -1,0 +1,18 @@
+# Remote overlay of the 2-VM lane (tools/os2vm.sh exports NEXUS_REMOTE_OVERLAY to this file for
+# its build; no other build reads it, and `nexus.policy.toml` does not include it). ADR-0107
+# amendment 2026-12-18: an overlay holds `[remote."<id>"]` tables only, each bound to a private range.
+#
+# The ids are those of the MAC-derived TEST keys of the lane's two QEMU machines
+# (`dsoftbus_core::discovery::identity::bringup_secret_from_mac`, kept equal by
+# `bringup_pins_match_the_lane_overlay`). Asymmetric for the deny proof: node A may read node B's
+# obs, node B may read none of node A's.
+
+# node A (MAC 52:54:00:12:34:0a)
+[remote."09ee9c8422b722a17561fdfdc083233e"]
+allow = ["bus.peer", "remote.samgr.resolve", "remote.bundle.list", "remote.pkgfs.read", "remote.statefs.shared", "remote.bus.diag", "obs.logs.read", "obs.metrics.read"]
+cidr = "10.42.0.0/24"
+
+# node B (MAC 52:54:00:12:34:0b)
+[remote."a553711bcdb14e7e9dbfbcddc358a54d"]
+allow = ["bus.peer", "remote.samgr.resolve", "remote.bundle.list", "remote.pkgfs.read", "remote.statefs.shared", "remote.bus.diag"]
+cidr = "10.42.0.0/24"

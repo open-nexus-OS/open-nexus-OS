@@ -285,6 +285,9 @@ ladder_headless=(
   "i2cd: ready (buses="
   "emacd: device bound (irq="
   "emacd: mac from eeprom"
+  # TASK-0331 P1: the group filter as read back from the MAC — every group frame passes it (the
+  # hash function is not measured), the address filter is filter 1 only, never promiscuous.
+  "emacd: rx filter (groups=all hash=ffff.ffff.ffff.ffff control=0x1"
   "emacd: ready"
   "net: emac up"
   "emacd: link up ("
@@ -532,6 +535,30 @@ else
   fi
   handshakes="$(grep -aoE 'fetchd: get ok \(.*handshake_ms=[0-9]+' "$LOG" | sed 's/.*=//' | tr '\n' ' ')"
   log "tls: 3 fetches, 4 refusals; handshake_ms=[${handshakes% }] in the order ecdsa ed25519 rsa (target <= 1000, best effort)"
+fi
+
+# ---- 3e. the bus on the real link (TASK-0331 P1, RFC-0128 Proof): the desk's lab peer ------------
+# An image built with `NEXUS_LAB_BUS_PEER` and its remote overlay (`just lab-peer env`) runs the
+# real-link ladder against `just lab-peer run` on the desk; one built without says `skipped` and
+# proves nothing here (said, never counted as ok). The verdict is `nx lab peer judge`: the board's
+# lines and the desk's summary must describe THIS boot (the lab peer's id, the run's trace id, the
+# stranger's id, 262144 verified bytes each way). It prints "match"/"missing" and counts — never
+# an id or an address — and this section adds none.
+BUS_SUMMARY="${NEXUS_LAB_BUS_SUMMARY:-$ROOT/build/lab/bus/summary.json}"
+if grep -aFq "SELFTEST: bus real link skipped (no lab peer)" "$LOG"; then
+  log "bus: skipped — the image names no lab peer (no two-device proof in this cycle)"
+else
+  [ -x "$ROOT/target/debug/nx" ] \
+    || fail "bus: target/debug/nx is not built (cargo build -p nx) — the real-link proof has no judge"
+  set +e
+  bus_out="$("$ROOT/target/debug/nx" lab peer judge --log "$LOG" --summary "$BUS_SUMMARY" 2>&1)"
+  bus_rc=$?
+  set -e
+  if [ "$bus_rc" != 0 ]; then
+    printf '%s\n' "$bus_out" >&2
+    fail "bus: the real-link proof failed; the trace holds $(grep -acE 'dsoftbusd: ' "$LOG") dsoftbusd lines and $(grep -acE 'SELFTEST: (bus|quic|mux) ' "$LOG") selftest lines of the step"
+  fi
+  log "$bus_out"
 fi
 
 # ---- 5. operator-acked markers (board-visible) ---------------------------------------------------

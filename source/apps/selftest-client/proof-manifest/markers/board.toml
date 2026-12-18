@@ -607,6 +607,11 @@ phase = "bringup"
 proves = "TASK-0138 P2: the MAC address came from the board's identity EEPROM — read through i2cd under emacd's i2c.eeprom, the ONIE container checked whole (magic, length, CRC) and the base address TLV 0x24 plus the cell's index valid and unicast"
 emit_when = { profile = "board-headless" }
 
+[marker."emacd: rx filter (groups=all hash=ffff.ffff.ffff.ffff control=0x1"]
+phase = "bringup"
+proves = "TASK-0331 P1: the MAC's group filter read back after it was programmed — all four hash words all ones (every group frame reaches the stack, which drops what it did not join), the address control filter 1 only, not promiscuous"
+emit_when = { profile = "board-headless" }
+
 [marker."emacd: ready"]
 phase = "bringup"
 proves = "TASK-0138 P1: the MAC's soft reset read complete and the MAC was programmed (rings, filter, interrupts) — the pass rule's driver is running"

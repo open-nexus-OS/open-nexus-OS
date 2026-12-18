@@ -32,6 +32,7 @@ use thiserror::Error;
 pub mod expose;
 pub mod learn_gen;
 pub mod learn_record;
+mod remote_table;
 pub mod schema;
 
 pub const MAX_POLICY_FILE_BYTES: usize = 64 * 1024;
@@ -368,11 +369,6 @@ impl PolicyDoc {
         remote::merge_remotes(&mut self.remote, raw.remote)
             .map_err(|(id, source)| schema_error(path, &id)(source))?;
         Ok(())
-    }
-
-    /// ADR-0107: every remote principal as the runtime row policyd compiles (id order).
-    pub fn remote_entries(&self) -> Vec<remote_rights::RemoteEntry> {
-        self.remote.iter().filter_map(|(id, p)| p.entry(id)).collect()
     }
 
     /// The compiled `[[expose]]` declarations of `subject` (empty when none).

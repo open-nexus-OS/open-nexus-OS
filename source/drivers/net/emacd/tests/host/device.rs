@@ -18,14 +18,18 @@ use emacd::phy::SILENCE_NS;
 use emacd::regs::{
     address_words, Speed, DMA_CONFIG, DMA_CONFIG_SOFT_RESET, DMA_CONTROL, DMA_CONTROL_TX_RUN,
     DMA_IRQ_ENABLE, DMA_STATUS, IRQ_ENABLED, IRQ_RX_DONE, IRQ_RX_STOPPED, IRQ_RX_UNAVAILABLE,
-    MAC_TX_CONTROL, MAC_TX_ENABLE, MDIO_CONTROL, RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND,
-    TX_RING_BASE,
+    MAC_ADDRESS_CONTROL, MAC_ADDRESS_FILTER1, MAC_TX_CONTROL, MAC_TX_ENABLE, MDIO_CONTROL,
+    MULTICAST_HASH, RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND, TX_RING_BASE,
 };
 use nexus_driverkit::netring::{StackSide, BUF_BYTES};
 
 use super::model::cache::{BufCache, BufMem, RingCache, RingMem};
 use super::model::mac::{Access, Line, Mac, MacBus};
 use super::model::{Chaos, Layout, Model, ModelPhy, Rig};
+
+/// The group filter's tests over the same [`World`].
+#[path = "filter.rs"]
+mod filter;
 
 type Dev = Device<MacBus, RingMem, RingCache, BufMem, BufCache>;
 
@@ -292,6 +296,12 @@ fn start_reproduces_the_measured_idle_words() {
     assert_eq!(IRQ_ENABLED ^ 0xd5, IRQ_RX_UNAVAILABLE);
     let words = address_words(MAC);
     assert_eq!([w.mac.word(0x120), w.mac.word(0x124), w.mac.word(0x128)], words);
+    // The second listed difference: the group filter is all ones (the stock system programs the
+    // hash of its own group list there); the address control above stays filter 1 only.
+    for addr in MULTICAST_HASH {
+        assert_eq!(w.mac.word(addr), 0xffff, "hash word {addr:#x}");
+    }
+    assert_eq!(w.mac.word(MAC_ADDRESS_CONTROL), MAC_ADDRESS_FILTER1, "never promiscuous");
 }
 
 #[test]

@@ -296,6 +296,19 @@ pub enum SchemaError {
         count: usize,
         max: usize,
     },
+    // A build-time remote overlay (ADR-0107 amendment 2026-12-18, `schema_remote.rs`).
+    /// An overlay row must be bound to a range.
+    OverlayNoCidr {
+        id: String,
+    },
+    /// An overlay row's range lies outside 10/8, 172.16/12 and 192.168/16.
+    OverlayCidrNotPrivate {
+        id: String,
+    },
+    /// An overlay names an id the policy already names: it adds principals, it changes none.
+    OverlayIdNamed {
+        id: String,
+    },
 }
 
 impl fmt::Display for SchemaError {
@@ -379,6 +392,17 @@ impl fmt::Display for SchemaError {
             Self::TooManyRemotes { count, max } => {
                 write!(f, "too many remote principals: {count} > {max}")
             }
+            Self::OverlayNoCidr { id } => {
+                write!(f, "remote overlay: principal {id} has no cidr (an overlay row is bound to a range)")
+            }
+            Self::OverlayCidrNotPrivate { id } => write!(
+                f,
+                "remote overlay: principal {id}: the cidr must lie inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16"
+            ),
+            Self::OverlayIdNamed { id } => write!(
+                f,
+                "remote overlay: principal {id} is already named (an overlay adds principals, it changes none)"
+            ),
         }
     }
 }

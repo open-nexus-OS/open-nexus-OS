@@ -22,39 +22,39 @@
 [marker."dsoftbusd: peer admitted device="]
 phase = "remote"
 proves = "an announce passed the bounded parse, the global bucket, self-certification and policyd's admission (bus.peer) and entered the peer table"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."dsoftbusd: identity bound peer="]
 phase = "remote"
 proves = "a QUIC-v2 handshake authenticated the admitted peer's static key and bound it to the peer (on_handshake_authenticated)"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."dsoftbusd: session up peer="]
 phase = "remote"
 proves = "the session is established and bound; its mux endpoint exists from here on (transport=quic)"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."dsoftbusd: bus stats (sessions="]
 phase = "remote"
 proves = "a session's transport counters (retransmits, lost, pto, send_full, rejected) at its close or on request"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 # ---- dsoftbusd, node A (the refusals of node B's intruder) ----------------------------------
 
 [marker."dsoftbusd: peer refused (acl) device="]
 phase = "remote"
 proves = "a self-certified announce of an id policyd does not admit was refused at stage=announce and left no peer state"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."dsoftbusd: rate-limit active (discovery)"]
 phase = "remote"
 proves = "the global discovery bucket (10/s, burst 20) dropped announces of a flood"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."dsoftbusd: msg1 refused (unadmitted)"]
 phase = "remote"
 proves = "a MSG1 from an endpoint that is no live admitted peer's session endpoint was refused before any session slot was touched"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."obs: scrape rejected (acl)"]
 phase = "remote"
@@ -76,7 +76,7 @@ emit_when = { profile = "os2vm" }
 [marker."dsoftbusd: trace context propagated root="]
 phase = "remote"
 proves = "a served stream carried a sampled trace context on its OPEN and got a server-side span (metricsd) and a logd record"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."obs: scrape rejected (rate_limit)"]
 phase = "remote"
@@ -128,32 +128,32 @@ emit_when = { profile = "os2vm" }
 [marker."SELFTEST: quic transfer stats (retransmits="]
 phase = "remote"
 proves = "diagnostic: the diag transfer's session counter deltas (retransmits, lost, pto, send_full), as dsoftbusd answered them"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."SELFTEST: quic data transfer ok (bytes="]
 phase = "remote"
 proves = "a 262144-byte diag stream reached node B, which counted every byte and checked its pattern; kbps from the transfer's own elapsed time"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."SELFTEST: quic recovery ok (retransmits="]
 phase = "remote"
 proves = "the same transfer completed while its session retransmitted (count > 0 from that transfer's deltas); printed only on a lossy link (the os2vm default, OS2VM_DROP_SESSION_EVERY=13)"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."SELFTEST: quic backpressure ok"]
 phase = "remote"
 proves = "the same transfer found its send stream full at least once (send_full > 0 from its deltas) and still completed"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."SELFTEST: mux bulk ok"]
 phase = "remote"
 proves = "the diag transfer ran to completion on a bulk-class mux stream"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."SELFTEST: bus ping ok (rtt_us="]
 phase = "remote"
 proves = "the PING op answered with the session's smoothed RTT (> 0 µs)"
-emit_when = { profile = "os2vm" }
+emit_when = { profile = ["os2vm", "board-headless"] }
 
 [marker."SELFTEST: trace cross-node ok (trace="]
 phase = "remote"
@@ -201,6 +201,14 @@ emit_when = { profile = "os2vm" }
 
 [marker."dbg: phase remote skipped"]
 phase = "remote"
+
+# TASK-0331 P1: a board image built without the desk's lab peer (`NEXUS_LAB_BUS_PEER`) runs no
+# real-link ladder. The markers above that also name `board-headless` are the same strings with
+# the same behaviour on the board: the peer there is the desk's lab node (`nx lab peer`).
+[marker."SELFTEST: bus real link skipped (no lab peer)"]
+phase = "remote"
+proves = "the board image names no lab peer: the real-link ladder did not run (neither ok nor FAIL)"
+emit_when = { profile = "board-headless" }
 
 [marker."SELFTEST: bus peer FAIL"]
 phase = "remote"

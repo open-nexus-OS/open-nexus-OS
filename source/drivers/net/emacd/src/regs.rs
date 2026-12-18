@@ -97,6 +97,8 @@ pub const MAC_ADDRESS1_MED: usize = 0x124;
 pub const MAC_ADDRESS1_LOW: usize = 0x128;
 /// Four 16-bit words of the 64-bit multicast hash.
 pub const MULTICAST_HASH: [usize; 4] = [0x150, 0x154, 0x158, 0x15c];
+/// A hash word that passes every group address (16 bits; the bits above are not written).
+pub const MULTICAST_HASH_ALL: u32 = 0xffff;
 pub const MDIO_CONTROL: usize = 0x1a0;
 pub const MDIO_DATA: usize = 0x1a4;
 pub const TX_FIFO_ALMOST_FULL: usize = 0x1c0;

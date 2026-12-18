@@ -5,7 +5,7 @@ title: "The device bus has one session path: QUIC-v2 over UDP, discovery that re
 status: in_progress
 owners: ["@runtime"]
 created: 2026-12-10
-updated: 2026-12-11
+updated: 2026-12-18
 subsystem: distributed
 tasks: [TASK-0331, TASK-0024, TASK-0030, TASK-0038, TASK-0040]
 depends_on: [RFC-0105, RFC-0060]
@@ -174,7 +174,16 @@ Host: the QUIC-v2 wire and recovery suites (loss, reorder, duplication), discove
 rejects, trace-context codec, obs codec and cursor bounds. QEMU: `just ci-os-os2vm` — both nodes find
 each other, hold a QUIC session (TCP fallback forbidden), survive injected loss on the host relay,
 refuse an unlisted node before the handshake, carry one trace across both nodes, and node A reads
-node B's log and metric under its ACL while node B is refused the reverse. Board: regression.
+node B's log and metric under its ACL while node B is refused the reverse.
+
+Real link (TASK-0331 P1): the board and a lab node on the desk (`nx lab peer`, this RFC's core over
+LAN sockets) find each other by the group, the desk dials, 262144 verified bytes go each way, the
+board pings, a resolve carries a forced trace context, a right the row does not grant is refused,
+and a stranger's announces and its one MSG1 get no answer. The lab node is admitted by a build-time
+remote overlay (ADR-0107, amendment 2026-12-18). `scripts/board-test.sh` section 3e requires that
+the board's trace and the desk's summary describe the same boot
+(`docs/network/bus-real-link.md`). The gateway services beyond samgr and bus/diag stay the 2-VM
+lane's proof.
 
 ## Alternatives considered
 

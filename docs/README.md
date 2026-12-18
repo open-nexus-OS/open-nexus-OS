@@ -97,6 +97,7 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 |---|---|---|
 | [address-matrix.md](network/address-matrix.md) | reference | Network address matrix |
 | [authority.md](network/authority.md) | guide | Networking authority |
+| [bus-real-link.md](network/bus-real-link.md) | guide | The bus on the real link (board and desk) |
 | [dsoftbus.md](network/dsoftbus.md) | guide | DSoftBus (dsoftbusd) |
 | [tls.md](network/tls.md) | guide | TLS and fetch (nexus-tls, fetch) |
 

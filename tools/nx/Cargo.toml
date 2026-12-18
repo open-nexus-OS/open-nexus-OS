@@ -27,6 +27,10 @@ nexus-net = { path = "../../userspace/nexus-net" }
 nexus-tls = { path = "../../userspace/nexus-tls" }
 nexus-tls-os = { path = "../../userspace/nexus-tls-os" }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+# TASK-0331 P1 (RFC-0128): `nx lab peer` is a bus node on the desk host — the device's own
+# discovery, session and mux core over this host's sockets (host graph only).
+dsoftbus-core = { path = "../../userspace/dsoftbus/core" }
+nexus-noise-xk = { path = "../../source/libs/nexus-noise-xk" }
 storage = { path = "../../userspace/storage" }
 logd = { path = "../../source/services/logd" }
 bootctld = { path = "../../source/services/bootctld" }

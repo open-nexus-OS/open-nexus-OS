@@ -93,3 +93,6 @@ Task: TASK-0370 P1 / TASK-0375 P3. Contract: RFC-0092 §2, RFC-0091 §1/§7, RFC
   the board gets a network (milestone step N2) they are reachable on any link that uses that range.
   The cidr limits the exposure, it does not remove it — they move to a test-only overlay or are
   replaced by keystored identities before N2.
+  **Discharged 2026-12-18** (ADR-0107's amendment of that day): the shipped policy names no remote
+  principal; the two test identities live in `policies/overlays/os2vm-remotes.toml` and reach an
+  image only through the build-time overlay the 2-VM lane sets.

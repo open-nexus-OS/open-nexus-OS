@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: The bus gateway's admission of one accepted stream (RFC-0128 §6/§7, ADR-0107,
-//! D2.23) and the `bus/diag` sink (D2.25). The order is proven by recording which question
+//! D2.23). The order is proven by recording which question
 //! was asked: parity and name are checked before policyd is asked, the right before the obs
 //! bucket, and every refusal carries its `rst_reason`.
 //! OWNERS: @runtime @security
@@ -14,7 +14,6 @@
 //!   - Stream names: every service round-trips, foreign names are unknown
 //!   - Admission order and its reasons (parity, unknown, acl, rate limit)
 //!   - The rights table equals the closed remote vocabulary
-//!   - The diag sink: any split verifies; a wrong byte or count is not ok
 //!
 //! TEST_SCENARIOS:
 //!   - stream_names_round_trip_for_every_service()
@@ -23,16 +22,13 @@
 //!   - test_reject_stream_without_the_right()
 //!   - test_reject_obs_stream_over_the_bucket()
 //!   - rights_are_the_closed_remote_vocabulary()
-//!   - diag_sink_verifies_the_pattern_in_any_split()
 //!
 //! DEPENDENCIES:
-//!   - ../src/os/gateway/services.rs, ../src/os/gateway/diag.rs (via #[path])
+//!   - ../src/os/gateway/services.rs (via #[path])
 //!
 //! ADR: docs/adr/0107-a-remote-device-is-a-principal-of-the-policy-authority-the-bus-is-its-only-seam.md
 extern crate alloc;
 
-#[path = "../src/os/gateway/diag.rs"]
-mod diag;
 #[path = "../src/os/gateway/services.rs"]
 mod services;
 
@@ -140,34 +136,4 @@ fn rights_are_the_closed_remote_vocabulary() {
     }
     assert_eq!(rights.len(), 7);
     assert!(SERVICES.iter().all(|s| s.rate_limited() == s.prefix().starts_with("obs/")));
-}
-
-#[test]
-fn diag_sink_verifies_the_pattern_in_any_split() {
-    let n = 1000u32;
-    let mut stream = n.to_le_bytes().to_vec();
-    stream.extend((0..n).map(diag::pattern_byte));
-    for split in [1usize, 3, 4, 5, 251, 999] {
-        let mut sink = diag::Sink::new();
-        for chunk in stream.chunks(split) {
-            sink.feed(chunk);
-        }
-        assert_eq!(diag::decode_answer(&sink.answer()), Some((n, true)), "split {split}");
-    }
-    // A wrong byte, a short stream, a long stream: counted, not ok.
-    let mut bad = stream.clone();
-    bad[100] ^= 1;
-    let mut sink = diag::Sink::new();
-    sink.feed(&bad);
-    assert_eq!(diag::decode_answer(&sink.answer()), Some((n, false)));
-    let mut short = diag::Sink::new();
-    short.feed(&stream[..stream.len() - 1]);
-    assert_eq!(diag::decode_answer(&short.answer()), Some((n - 1, false)));
-    let mut long = diag::Sink::new();
-    long.feed(&stream);
-    long.feed(&[diag::pattern_byte(n)]);
-    assert_eq!(diag::decode_answer(&long.answer()), Some((n + 1, false)));
-    assert_eq!(diag::decode_answer(&[0, 0, 0, 0, 2]), None);
-    assert_eq!(diag::decode_answer(&[0, 0, 0]), None);
-    assert_eq!(diag::ANSWER_LEN, 5);
 }

@@ -35,6 +35,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `a.b.c.d:port`. Read with `option_env!` by `os_lite::tls_fetch`; never printed. Absent =
     // the board's TLS proofs say `skipped (no lab endpoint)`.
     println!("cargo:rerun-if-env-changed=NEXUS_LAB_TLS_ADDR");
+    // TASK-0331 P1: the id of the desk's lab bus peer (`nx lab peer env`), 32 lowercase hex.
+    // Read with `option_env!` by `phases::remote`; never printed. Absent = the board's real-link
+    // step says `skipped (no lab peer)`.
+    println!("cargo:rerun-if-env-changed=NEXUS_LAB_BUS_PEER");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
 

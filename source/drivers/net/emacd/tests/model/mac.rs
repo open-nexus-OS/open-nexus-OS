@@ -7,8 +7,11 @@
 //! reads (or forever) before it reads clear; the engine started only by both run bits on two
 //! ring bases written after the last reset; the poll demands; and the interrupt line, level or
 //! edge: delivery masks it until the driver completes it, an edge while masked is lost (the
-//! worst case a driver must survive). Every other register (MDIO and the PHY included) is the
-//! plain register file [`Model`]. Every access is logged in order.
+//! worst case a driver must survive). The group filter is modelled as far as it is known: a
+//! frame to a group address (not broadcast) is dropped while the four hash words are zero and
+//! taken when all four are `0xffff`; any other value fails the test, because the MAC's hash
+//! function is not measured. Every other register (MDIO and the PHY included) is the plain
+//! register file [`Model`]. Every access is logged in order.
 //! OWNERS: @runtime @drivers
 
 use std::cell::RefCell;
@@ -17,7 +20,7 @@ use std::rc::Rc;
 use emacd::regs::{
     DMA_CONFIG, DMA_CONFIG_SOFT_RESET, DMA_CONTROL, DMA_CONTROL_RX_RUN, DMA_CONTROL_TX_RUN,
     DMA_IRQ_ENABLE, DMA_STATUS, IRQ_RX_DONE, IRQ_RX_MISSED, IRQ_RX_UNAVAILABLE, IRQ_TX_DONE,
-    RX_MITIGATION, RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND, TX_RING_BASE,
+    MULTICAST_HASH, RX_MITIGATION, RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND, TX_RING_BASE,
 };
 use nexus_hal::Bus;
 
@@ -144,8 +147,27 @@ impl Mac {
         self.sync();
     }
 
-    /// A frame from the wire; the engine takes it at once (lost when it does not run).
+    /// Whether the group filter passes `frame`. Unicast and broadcast are not its business.
+    fn group_filter_passes(&self, frame: &[u8]) -> bool {
+        let group = frame.first().is_some_and(|b| b & 1 != 0);
+        let broadcast = frame.len() >= 6 && frame[..6] == [0xff; 6];
+        if !group || broadcast {
+            return true;
+        }
+        let words = MULTICAST_HASH.map(|addr| self.file.word(addr));
+        match words {
+            [0, 0, 0, 0] => false,
+            [0xffff, 0xffff, 0xffff, 0xffff] => true,
+            other => panic!("the hash function is not measured: {other:x?}"),
+        }
+    }
+
+    /// A frame from the wire; the engine takes it at once (lost when it does not run, or when
+    /// the group filter does not pass it).
     pub fn arrive(&self, frame: Vec<u8>) {
+        if !self.group_filter_passes(&frame) {
+            return;
+        }
         {
             let mut m = self.m.borrow_mut();
             let Some(dma) = &mut m.dma else { return };

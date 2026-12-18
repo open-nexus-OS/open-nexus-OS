@@ -111,9 +111,28 @@ mod tests {
         (u32::from_le_bytes([s[4], s[5], s[6], s[7]]), s[8])
     }
 
+    /// The host loader's rows as this crate's runtime rows (the same file, compiled twice).
+    fn rows(host: Vec<nexus_policy::remote_rights::RemoteEntry>) -> Vec<RemoteEntry> {
+        host.into_iter().map(|e| RemoteEntry { id: e.id, allow: e.allow, cidr: e.cidr }).collect()
+    }
+
+    fn shipped() -> nexus_policy::PolicyTree {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../policies");
+        nexus_policy::PolicyTree::load_root(&root).expect("shipped policy")
+    }
+
+    /// The remote table of the 2-VM lane's image: the shipped policy (no remote principal) and
+    /// the lane's overlay — synthetic ids of fixed QEMU MACs.
+    fn lane_table() -> Vec<RemoteEntry> {
+        let overlay = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../policies/overlays/os2vm-remotes.toml");
+        rows(shipped().policy().remote_entries_with_overlay(&overlay).expect("the lane's overlay"))
+    }
+
     fn ask(policy: &Policy<'_>, sender: u64, peer: &str, right: &str, src: [u8; 4]) -> u8 {
         let (buf, n) = frame(7, peer, right, src);
-        let (nonce, st) = status(handle_remote_eval(policy, &buf[..n], sender));
+        let table = lane_table();
+        let (nonce, st) = status(handle_remote_eval_in(policy, &table, &buf[..n], sender));
         assert_eq!(nonce, 7);
         st
     }
@@ -202,7 +221,7 @@ mod tests {
             let mut buf = [0u8; REMOTE_EVAL_FRAME_BYTES];
             let peer: &[u8; REMOTE_ID_LEN] = peer.as_bytes().try_into().expect("32 bytes");
             let n = encode_remote_eval(42, peer, right, IN_NET, &mut buf).expect("encodable");
-            let out = handle_remote_eval(&policy, &buf[..n], sender);
+            let out = handle_remote_eval_in(&policy, &lane_table(), &buf[..n], sender);
             remote_admits(decode_status_v2(out.as_slice(), OP_REMOTE_EVAL, 42))
         };
         assert!(decide(NODE_A, b"obs.logs.read", seam));
@@ -222,18 +241,35 @@ mod tests {
         assert_eq!(audit_fields(b"PO"), (None, None));
     }
 
-    /// The build-time table (policyd's build.rs) equals the host loader's view of the same policy.
+    /// The build-time table (policyd's build.rs) equals the host loader's view: the shipped policy,
+    /// plus the remote overlay this build was given. Without one the table is EMPTY — an image
+    /// built without `NEXUS_REMOTE_OVERLAY` admits no remote principal, whoever asks.
     #[test]
     fn compiled_remote_table_matches_the_host_loader() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../policies");
-        let tree = nexus_policy::PolicyTree::load_root(&root).expect("shipped policy");
-        let host = tree.policy().remote_entries();
+        let tree = shipped();
+        let host = match option_env!("NEXUS_REMOTE_OVERLAY") {
+            Some(path) if !path.is_empty() => rows(
+                tree.policy()
+                    .remote_entries_with_overlay(std::path::Path::new(path))
+                    .expect("this build's overlay"),
+            ),
+            _ => {
+                assert!(policy_table::REMOTE_ENTRIES.is_empty(), "no overlay, no remote principal");
+                rows(tree.policy().remote_entries())
+            }
+        };
         let built = policy_table::REMOTE_ENTRIES;
         assert_eq!(host.len(), built.len());
         for (h, b) in host.iter().zip(built) {
             assert_eq!((h.id, h.allow, h.cidr), (b.id, b.allow, b.cidr));
         }
-        assert!(built.iter().any(|e| e.id == *NODE_A.as_bytes()));
-        assert!(built.iter().any(|e| e.id == *NODE_B.as_bytes()));
+        // The op itself over the built table: nobody is admitted without an overlay.
+        if built.is_empty() {
+            let seam = sid("dsoftbusd");
+            let entries = [PolicyEntry { service_id: seam, capabilities: &["policy.delegate"] }];
+            let (buf, n) = frame(7, NODE_A, "bus.peer", IN_NET);
+            let out = handle_remote_eval(&Policy::new(&entries), &buf[..n], seam);
+            assert_eq!(status(out), (7, STATUS_DENY));
+        }
     }
 }

@@ -283,6 +283,41 @@ fn test_reject_unsolicited_datagram_on_a_client_socket() {
     assert_eq!(net.b.udp_unsolicited(), 0, "bound sockets hear from anyone");
 }
 
+/// The group filter of a link whose driver hands the stack every group frame (RFC-0105 §1:
+/// virtio-net, and the board's MAC with its hash words all ones): a bound socket that joined
+/// one group gets nothing of a datagram to another group on the same port.
+#[test]
+fn test_reject_datagram_to_a_group_not_joined() {
+    const PORT: u16 = 37_020;
+    let (joined, other) = ([239, 42, 0, 1], [239, 42, 0, 2]);
+    let mut net = Net::new(stat(A_IP), stat(B_IP));
+    let ua = net.a.udp_bind(WireAddr { ip: [0; 4], port: 5001 }, 12, 12, Bound).expect("bind a");
+    let ub = net.b.udp_bind(WireAddr { ip: [0; 4], port: PORT }, 12, 12, Bound).expect("bind b");
+    net.b.udp_join(ub, joined, net.now).expect("join");
+    assert_eq!(net.b.udp_groups().collect::<Vec<_>>(), [(joined, 1)]);
+    let (mut ca, mut cb) = (UdpClient::of(&net.a, ua), UdpClient::of(&net.b, ub));
+    // The mock wire carries every frame, as the drivers do: the refusal below is the stack's.
+    records::push(&mut ca.tx, WireAddr { ip: other, port: PORT }, b"not ours").expect("push");
+    records::push(&mut ca.tx, WireAddr { ip: joined, port: PORT }, b"ours").expect("push");
+    let mut got = Vec::new();
+    net.run(5_000, |_| {
+        while let Some((_, payload)) = cb.recv() {
+            got.push(payload);
+        }
+        !got.is_empty()
+    });
+    // Sent first, never delivered: only the joined group's datagram arrived, and nothing after.
+    net.run(200, |n| !n.step());
+    while let Some((_, payload)) = cb.recv() {
+        got.push(payload);
+    }
+    assert_eq!(got, [b"ours".to_vec()]);
+    // Both datagrams left A toward their group (the admit hook saw both destinations).
+    for group in [other, joined] {
+        assert!(net.asked.contains(&WireAddr { ip: group, port: PORT }), "{group:?} never sent");
+    }
+}
+
 #[test]
 fn a_ninth_remote_replaces_the_oldest() {
     let mut net = Net::new(stat(A_IP), stat(B_IP));

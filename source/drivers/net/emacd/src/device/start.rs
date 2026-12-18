@@ -9,11 +9,21 @@
 //! the reset bit. [`program`] takes a [`ResetDone`], which only [`Start::step`] makes, at the
 //! read that showed the reset bit clear: no ring base, no run bit, no poll demand and no armed
 //! descriptor exists before it.
+//!
+//! The group filter (TASK-0331 P1): the MAC accepts every group frame — the four hash words are
+//! all ones — and the stack is the filter (it drops a datagram to a group it did not join;
+//! RFC-0105 §1: a driver delivers the group frames the link carries, membership is the stack's).
+//! All ones and all zeros are the two settings whose meaning does not depend on the MAC's hash
+//! function, which is not measured. An exact filter replaces the constant when the driver
+//! contract carries the joined groups and the function was measured on the stock system (a
+//! join-and-diff, `docs/board/measurements/2026-12-14-ethernet-entropy-clock/README.md`). The
+//! address filter stays filter 1 only — never promiscuous.
 //! OWNERS: @runtime @drivers
 //! STATUS: Experimental (TASK-0138 P1)
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: tests/host/device.rs (`test_start_names_nothing_before_the_reset_completed`,
-//!   `test_reject_reset_that_never_completes`, the measured idle words)
+//!   `test_reject_reset_that_never_completes`, the measured idle words,
+//!   `a_group_frame_reaches_the_ring_after_start`, `the_group_filter_is_set_before_receive_runs`)
 
 use nexus_abi::SharedMem;
 use nexus_driverkit::{CacheOps, DmaMemory};
@@ -25,9 +35,9 @@ use crate::regs::{
     JABBER_STOCK, MAC_ADDRESS1_HIGH, MAC_ADDRESS1_LOW, MAC_ADDRESS1_MED, MAC_ADDRESS_CONTROL,
     MAC_ADDRESS_FILTER1, MAC_IRQ_ENABLE, MAC_RX_CONTROL, MAC_RX_ENABLE, MAC_RX_STORE_FORWARD,
     MAC_TX_AUTO_RETRY, MAC_TX_CONTROL, MAC_TX_ENABLE, MAX_FRAME_SIZE, MAX_FRAME_STOCK,
-    RX_JABBER_SIZE, RX_MITIGATION, RX_MITIGATION_STOCK, RX_RING_BASE, RX_START_STOCK,
-    RX_START_THRESHOLD, TX_FIFO_ALMOST_FULL, TX_FIFO_ALMOST_FULL_STOCK, TX_JABBER_SIZE,
-    TX_RING_BASE, TX_START_STOCK, TX_START_THRESHOLD,
+    MULTICAST_HASH, MULTICAST_HASH_ALL, RX_JABBER_SIZE, RX_MITIGATION, RX_MITIGATION_STOCK,
+    RX_RING_BASE, RX_START_STOCK, RX_START_THRESHOLD, TX_FIFO_ALMOST_FULL,
+    TX_FIFO_ALMOST_FULL_STOCK, TX_JABBER_SIZE, TX_RING_BASE, TX_START_STOCK, TX_START_THRESHOLD,
 };
 use crate::rings::{FrameCache, Rings, RingsError};
 
@@ -129,15 +139,39 @@ impl Start {
     }
 }
 
+/// The receive filter as the MAC holds it after [`program`], read back from its registers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RxFilter {
+    /// The four hash words as the reset left them (read before they were written).
+    pub reset: [u16; 4],
+    /// The four hash words read back after the write.
+    pub hash: [u16; 4],
+    /// The address control word read back.
+    pub control: u32,
+}
+
+impl RxFilter {
+    /// Every group frame passes the MAC: all four words read all ones.
+    #[must_use]
+    pub fn all_groups(&self) -> bool {
+        self.hash == [MULTICAST_HASH_ALL as u16; 4]
+    }
+}
+
+fn hash_words<B: Bus>(bus: &B) -> [u16; 4] {
+    MULTICAST_HASH.map(|addr| bus.read(addr) as u16)
+}
+
 /// Programs the MAC from the stock words (the fact sheet's order: DMA configuration, address,
 /// sizes, thresholds, the ring bases, receive armed, then transmit and receive run, interrupt
-/// enable last). Returns the interrupt sources enabled.
+/// enable last). The group filter belongs to the address block: all ones, before receive is
+/// enabled. Returns the interrupt sources enabled and the receive filter as read back.
 pub(super) fn program<B, D, C, M, F>(
     bus: &B,
     rings: &mut Rings<D, C, M, F>,
     mac: [u8; 6],
     _done: ResetDone,
-) -> Result<u32, RingsError>
+) -> Result<(u32, RxFilter), RingsError>
 where
     B: Bus,
     D: DmaMemory,
@@ -152,6 +186,11 @@ where
     bus.write(MAC_ADDRESS1_MED, med);
     bus.write(MAC_ADDRESS1_LOW, low);
     bus.write(MAC_ADDRESS_CONTROL, MAC_ADDRESS_FILTER1);
+    let reset = hash_words(bus);
+    for word in MULTICAST_HASH {
+        bus.write(word, MULTICAST_HASH_ALL);
+    }
+    let filter = RxFilter { reset, hash: hash_words(bus), control: bus.read(MAC_ADDRESS_CONTROL) };
     bus.write(MAX_FRAME_SIZE, MAX_FRAME_STOCK);
     bus.write(TX_JABBER_SIZE, JABBER_STOCK);
     bus.write(RX_JABBER_SIZE, JABBER_STOCK);
@@ -175,5 +214,5 @@ where
     bus.write(MAC_RX_CONTROL, MAC_RX_ENABLE | MAC_RX_STORE_FORWARD);
     bus.write(DMA_CONTROL, DMA_CONTROL_TX_RUN | DMA_CONTROL_RX_RUN);
     bus.write(DMA_IRQ_ENABLE, IRQ_ENABLED);
-    Ok(IRQ_ENABLED)
+    Ok((IRQ_ENABLED, filter))
 }

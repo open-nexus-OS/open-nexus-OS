@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod core_contract;
+pub mod diag;
 pub mod discovery;
 pub mod mux_v2;
 pub mod obs;

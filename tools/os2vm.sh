@@ -152,6 +152,12 @@ TARGET=${TARGET:-riscv64gc-unknown-none-elf}
 KERNEL_TARGET=${KERNEL_TARGET:-riscv64imac-unknown-none-elf}
 # The workspace target: scripts/build.sh builds there (NEXUS_FORCE_WORKSPACE_TARGET).
 BUILD_TARGET_DIR="$ROOT/target"
+# ADR-0107 (amendment 2026-12-18): the shipped policy names no remote principal. This lane's two
+# machines admit each other through its remote overlay — the test ids of their fixed MACs — which
+# policyd's build reads from this variable. Exported for the whole run, so no step of the lane
+# builds policyd without it; any other build (a lane, the board image) has no such variable and
+# compiles an empty remote table.
+export NEXUS_REMOTE_OVERLAY="$ROOT/policies/overlays/os2vm-remotes.toml"
 RUN_TIMEOUT=${RUN_TIMEOUT:-180s}
 AGENT_RUN_ID=${AGENT_RUN_ID:-os2vm--$(date +%Y-%m-%dT%H-%M-%S)}
 DEBUG_SESSION_ID=${DEBUG_SESSION_ID:-17b977}

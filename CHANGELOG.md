@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-18 (the bus on a real link — TASK-0331 P1, ADR-0107/RFC-0128/RFC-0105 amendments)
+
+- **`nx lab peer`** (`just lab-peer pin|init|env|run|judge`): a second bus device as a process on
+  the desk — the bus's own core over LAN sockets with a random lab key under `build/`. It runs
+  the ladder against the board (discovery by the group, the session, 262144 bytes each way, a
+  traced resolve, a refused right), plays a stranger, and writes a summary; `judge` requires that
+  the board's trace and the summary describe the same boot and prints no id or address.
+- **The shipped policy names no remote principal.** Rows reach an image only through the
+  build-time overlay `NEXUS_REMOTE_OVERLAY` (remote tables only, a private `cidr` required, no id
+  the policy names; a bad file fails policyd's build). The 2-VM lane's two rows moved to
+  `policies/overlays/os2vm-remotes.toml`.
+- **The board's MAC passes every group frame** (its hash words all ones, read back as
+  `emacd: rx filter (`); the stack drops a datagram to a group no socket joined.
+- **The selftest's board step**: with a lab peer built in, the 256 KiB transfer and the ping over
+  Ethernet; without, `SELFTEST: bus real link skipped (no lab peer)`. `scripts/board-test.sh`
+  section 3e judges it. The diag sink moved to `dsoftbus-core`.
+
 ### Added - 2026-12-18 (TLS on the device — TASK-0194 P2, ADR-0112, RFC-0129 amendment)
 
 - **fetchd** (ADR-0112): the process that owns outbound HTTPS for a caller without a connection

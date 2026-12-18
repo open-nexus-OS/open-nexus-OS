@@ -9,6 +9,10 @@
 //! - policy file parsing remains bounded and deterministic
 //! - generated entries preserve single policy authority source (`policies/*`)
 //! - ABI profile defaults remain deny-by-default for subjects without explicit profile rows
+//! - remote principals come from the policy files and from ONE optional build-time overlay
+//!   (`NEXUS_REMOTE_OVERLAY=<absolute path>`, ADR-0107 amendment 2026-12-18): without the variable the
+//!   table holds the policy's rows only (the shipped policy names none); with it, the overlay's rows
+//!   are added and nothing else of the table changes; an overlay that breaks its rules fails the build
 
 // Build scripts are allowed to panic on misconfiguration.
 #![allow(clippy::expect_used)]
@@ -161,7 +165,32 @@ fn load_policy_dir(dir: &Path) -> Tables {
     }
     expose::check_exposes_unique(exposes.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
         .unwrap_or_else(|err| panic!("invalid expose set: {err}"));
+    merge_remote_overlay(&mut remotes);
     Tables { allow: merged, abi_profiles, remotes }
+}
+
+/// The build-time remote overlay: `[remote."<id>"]` rows of a lab or a test lane, for THIS image only.
+/// A variable, not a fixed path: a forgotten file must not ride into every later image.
+fn merge_remote_overlay(remotes: &mut BTreeMap<String, schema::remote::RemotePrincipal>) {
+    println!("cargo::rerun-if-env-changed=NEXUS_REMOTE_OVERLAY");
+    let Some(path) = env::var_os("NEXUS_REMOTE_OVERLAY").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let path = PathBuf::from(path);
+    assert!(path.is_absolute(), "NEXUS_REMOTE_OVERLAY must be an absolute path");
+    println!("cargo::rerun-if-changed={}", path.display());
+    let data = fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!("NEXUS_REMOTE_OVERLAY: cannot read {}: {err}", path.display())
+    });
+    let overlay: schema::remote::RawOverlay = toml::from_str(&data).unwrap_or_else(|err| {
+        panic!(
+            "NEXUS_REMOTE_OVERLAY {}: an overlay holds [remote.\"<id>\"] tables only: {err}",
+            path.display()
+        )
+    });
+    schema::remote::merge_overlay(remotes, overlay).unwrap_or_else(|(id, err)| {
+        panic!("NEXUS_REMOTE_OVERLAY {}: invalid remote principal {id}: {err}", path.display())
+    });
 }
 
 fn emit_policy_table(tables: &Tables) {
