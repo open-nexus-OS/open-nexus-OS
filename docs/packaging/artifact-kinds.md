@@ -5,7 +5,7 @@ role: reference
 subsystem: app-platform
 sources: [tools/nexus-idl/schemas/manifest.capnp, tools/nxb-pack/src/main.rs, source/services/bundlemgrd/src/os_lite.rs, source/services/abilitymgr/build.rs]
 contracts: [ADR-0020, RFC-0073, RFC-0075]
-verified: 2026-12-09
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -30,9 +30,9 @@ verified: 2026-12-09
 | 2 | `library` | no | none | `window-kit` (DSL components compiled into the apps that list it in `dependencies`); `system` (`build.prop`) |
 | 3 | `driver` | no | none | — |
 | 4 | `framework` | no | none | — |
-| 5 | `shell` | no | `LAUNCH`, `ENUMERATE`, `SETTINGS`, `SCREENCAP` | `desktop-shell` |
+| 5 | `shell` | no | `LAUNCH`, `ENUMERATE`, `SETTINGS`, `SCREENCAP`, `NETWORK` | `desktop-shell` |
 | 6 | `greeter` | no | `SESSION` | `greeter` |
-| 7 | `settings` | yes | `SETTINGS`, `SCREENCAP`, `UPDATES` | `settings` |
+| 7 | `settings` | yes | `SETTINGS`, `SCREENCAP`, `UPDATES`, `NETWORK` | `settings` |
 | 8 | `filemanager` | yes | `FILES` | `stash` |
 | 9 | `ime` | no | `IME` | `ime-ui` |
 

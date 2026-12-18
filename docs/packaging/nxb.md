@@ -5,7 +5,7 @@ role: reference
 subsystem: app-platform
 sources: [tools/nexus-idl/schemas/manifest.capnp, tools/nxb-pack, userspace/bundlemgr, source/services/bundlemgrd, tools/nx/src/commands/app.rs, userspace/storage/src/pkgimg_bundles.rs]
 contracts: [ADR-0020, ADR-0021, ADR-0060, RFC-0089, RFC-0111, ADR-0084]
-verified: 2026-12-09
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -92,6 +92,7 @@ Host parser: `userspace/bundlemgr/src/manifest.rs` — `Error::Decode`, `Missing
 | `nexus.permission.SESSION` | `greeter` |
 | `nexus.permission.LAUNCH`, `ENUMERATE` | `shell` |
 | `nexus.permission.SETTINGS`, `SCREENCAP` | `settings` or `shell` |
+| `nexus.permission.NETWORK` (the stack's session and events, [ADR-0111](../adr/0111-an-app-hears-the-network-through-its-own-stack-session.md): the interface record names the hardware address) | `settings` or `shell` |
 | `nexus.permission.FILES` | `filemanager` |
 | `nexus.permission.IME` | `ime` |
 | `nexus.permission.UPDATES` | `settings` |

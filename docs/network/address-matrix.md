@@ -5,7 +5,7 @@ role: reference
 subsystem: networking
 sources: [source/services/netstackd/src/os/address.rs, source/services/dsoftbusd/src/os/net_io.rs, tools/os2vm.sh]
 contracts: [ADR-0026, ADR-0025, RFC-0105]
-verified: 2026-12-16
+verified: 2026-12-18
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
