@@ -59,3 +59,12 @@ apphost: ux launch FAIL
 # tasks/milestones/hardware-network.md (step L8.2) and docs/board/measurements/2026-10-13-gpu-render-queue/.
 # Remove this line once `gpud: gpu gate scene ok (` is the board's.
 gpud: FAIL gpu gate scene (
+#
+# The lock classes' budgets (RFC-0102 "Budgets", TASK-0330 P10/P11) are time numbers and
+# therefore best effort on the board (operator 2026-12-18): the verdict goes red on some boots
+# with one class a little over — board--2026-12-17T17-30-19: runq hold 81 us against 50
+# (`lock long hold class=runq … at=sched/mod.rs:147`, the queue wrapper), every other class in
+# budget, stalls=0. The line is tolerated; what stays hard is the stall: scripts/board-test.sh
+# fails on a `KINIT: lock stall` line or a `stalls=` above 0 on its own. QEMU keeps the verdict
+# (config/fail-marker-allow.txt has no entry).
+KSELFTEST: lock budgets FAIL

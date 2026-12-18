@@ -454,6 +454,13 @@ if [ -n "$fail_lines" ]; then
 fi
 tolerated="$(grep -aE "$fail_re" "$LOG" | grep -Ff <(grep -v '^#' "$ALLOW_BOARD" 2>/dev/null | sed '/^[[:space:]]*$/d') || true)"
 [ -z "$tolerated" ] || log "known board reds tolerated (config/fail-marker-allow-board.txt): $(printf '%s\n' "$tolerated" | wc -l)"
+# The lock budgets are time numbers and tolerated on the board; a stall is not a time number:
+# a lock waited on until the kernel named its holder stays red whatever the allow list says.
+lock_stalls="$(grep -ac 'KINIT: lock stall ' "$LOG" || true)"
+stalls_counted="$(grep -a 'KINIT: lock classes (' "$LOG" | grep -o 'stalls=[0-9]*' | tail -n 1 | cut -d= -f2 || true)"
+if [ "${lock_stalls:-0}" -gt 0 ] || [ "${stalls_counted:-0}" -gt 0 ]; then
+  fail "lock stall in the trace (KINIT: lock stall lines=${lock_stalls:-0}, stalls=${stalls_counted:-0})"
+fi
 
 # ---- 3b. the net-lease chain (TASK-0138 P2): every link up's hops against their order and
 # budgets (tools/nx/chains/net-lease.txt) — printed before the ladder, so a missing lease shows
