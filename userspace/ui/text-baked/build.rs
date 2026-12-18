@@ -243,10 +243,11 @@ fn wide_charset() -> Vec<u32> {
     for c in [0x2022u32, 0x3001, 0x3002, 0x300C, 0x300D, 0x30FB] {
         set.insert(c);
     }
-    // Calendar names the app-host's clock can emit (TASK-0305). These live in
-    // HOST Rust, not in any app's i18n catalog, so the catalog sweep below
-    // would never see them and every CJK date would render as `?`.
-    for ch in "月火水木金土日曜星期".chars() {
+    // Calendar names the app-host's clock can emit (TASK-0305), and the year mark of
+    // its month titles ("2026年12月"). These live in HOST Rust, not in any app's i18n
+    // catalog, so the catalog sweep below would never see them and every CJK date
+    // would render as `?`.
+    for ch in "月火水木金土日曜星期年".chars() {
         set.insert(ch as u32);
     }
     set.extend(0x3041..=0x3096); // hiragana

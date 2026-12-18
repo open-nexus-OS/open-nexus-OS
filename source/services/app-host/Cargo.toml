@@ -75,6 +75,7 @@ nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-fe
 [dev-dependencies]
 picture-store = { path = "../../../userspace/picture-store" }
 nexus-net = { path = "../../../userspace/nexus-net" }
+tz-lite = { path = "../../../userspace/tz-lite" }
 nexus-theme-tokens = { path = "../../../userspace/ui/theme-tokens" }
 nexus-paint-kernels = { path = "../../../userspace/ui/paint-kernels" }
 nexus-layout-types = { path = "../../../userspace/ui/layout-types" }

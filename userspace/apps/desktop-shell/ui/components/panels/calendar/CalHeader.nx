@@ -8,10 +8,8 @@
 // "Heute" button in the design: today is selected by default and a day tap
 // only highlights.
 //
-// The month name comes from an i18n key per authored month, not from a locale
-// date format: the DSL cannot format a date, and the month names have to come
-// from somewhere. That makes the month label translatable like every other
-// string, which is the right outcome for the wrong reason.
+// The title is the host's (`CalendarEvent::Month`): the month and the year in the locale's
+// calendar ("Dezember 2026", "2026年12月"), the same names the clock writes the date with.
 
 Component CalTitle {
     props: {
@@ -56,11 +54,11 @@ Component CalNavBtn {
 Component CalHeader {
     Stack {
         if $state.calMonth == 0 {
-            CalTitle { text: @t("cal.monthPrev") }
+            CalTitle { text: $state.calPrevTitle }
         } else if $state.calMonth == 2 {
-            CalTitle { text: @t("cal.monthNext") }
+            CalTitle { text: $state.calNextTitle }
         } else {
-            CalTitle { text: @t("cal.monthNow") }
+            CalTitle { text: $state.calNowTitle }
         }
         Spacer
         Stack {

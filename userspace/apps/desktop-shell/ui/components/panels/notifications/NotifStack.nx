@@ -2,34 +2,54 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The stacked mail card (design artifacts: panels §4): a badged front card with a
-// second card showing behind it, so "several" reads without listing them.
+// second card behind it, so "several" reads without listing them.
 //
-// The design overlaps the two (the back card is full size, inset 8 px and
-// 7 px lower). There is no transform or negative margin, so the peek is a real
-// band under the front card: 8 inset per side, 7 px high, rounded only at the
-// bottom (`.corners`), on a `card` layer with the front card's shadow falling
-// across it — it reads as the lower edge of a card behind.
+// As the design draws it: the back card is a whole card — the front card's size, 8 px
+// narrower on each side and 8 px lower (the design's 7, on the 4-pt grid), rounded and edged
+// like it — and its lower edge shows below the front card. The layout never overlaps boxes in
+// flow, and a layer out of flow (`.overlay()`, full-bleed over the group) is drawn over
+// everything in flow; so the group is sized by the front card drawn invisible (`.opacity(0)`,
+// laid out, painted nothing) with 8 px below it, and both cards are layers over it: the back
+// card first, inset 8 and 8 lower and a little fainter (the design's fill and edge are 0.85 of
+// the front card's), then the front card, drawn later and so on top — it takes the taps.
 
 Component NotifStack {
     Stack {
-        NotifCard {
-            kind: "mail",
-            appId: "chat",
-            app: @t("notif.mail"),
-            time: @t("notif.t5min"),
-            title: @t("notif.mailTitle"),
-            body: @t("notif.mailBody"),
-            badge: @t("notif.mailCount"),
-            act1: "",
-            act2: "",
+        Stack {
+            MailCard { }
         }
+        .opacity(0)
+        .paddingBottom(8)
         Stack {
             Stack { }
-                .height(7)
-                .corners(0, 0, 7, 7)
+                .grow(1)
+                .rounded(16)
                 .material(card)
+                .shadow(shadow2)
+                .opacity(217)
         }
+        .overlay()
+        .paddingTop(8)
         .paddingX(8)
+        Stack {
+            MailCard { }
+        }
+        .overlay()
+        .paddingBottom(8)
     }
-    .gap(0)
+}
+
+// The front card of the mail group.
+Component MailCard {
+    NotifCard {
+        kind: "mail",
+        appId: "chat",
+        app: @t("notif.mail"),
+        time: @t("notif.t5min"),
+        title: @t("notif.mailTitle"),
+        body: @t("notif.mailBody"),
+        badge: @t("notif.mailCount"),
+        act1: "",
+        act2: "",
+    }
 }

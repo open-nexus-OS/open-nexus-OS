@@ -162,6 +162,8 @@ impl DslApp {
             clock_tz: alloc::string::String::from("Europe/Berlin"),
             clock_hour24: true,
             clock_deadline_ns: 0,
+            cal_shown: None,
+            cal_locale: alloc::string::String::new(),
             modal_depth_sent: 0,
             modal_top_sent: None,
             transient_armed: None,

@@ -1,0 +1,25 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// One month's grid (design artifacts: panels §5, CalendarView): the host's `CalDay` cells in
+// seven columns, Monday first, as many weeks as the month spans — the leading and trailing
+// cells are the neighbouring months' days (`out`, tertiary ink, not selectable), so every row
+// holds against the weekday header. The cells come from the clock (`CalendarEvent::Month`);
+// nothing here is written down. A cell fills its track and centres its day under the weekday
+// letter; rows sit 2 apart.
+
+Component CalMonth {
+    props: {
+        days: List<CalDay>,
+    }
+    List($props.days) { d in
+        Stack {
+            CalCell { label: d.label, day: d.day, today: d.today, out: d.out, tint: "" }
+        }
+        .key(d.cell)
+        .align(center)
+        .grow(1)
+    }
+    .columns(7)
+    .rowGap(2)
+}

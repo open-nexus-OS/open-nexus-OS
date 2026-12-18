@@ -173,6 +173,10 @@ mod svc_calls_tests;
 // shape: `probe/net.rs` holds the session, the record is tested on the host.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod net_record;
+// A month as the calendar shows it (`CalendarEvent::Month`) — the same one-cfg shape:
+// `probe/calendar.rs` dispatches it, the grid is tested on the host.
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod cal_month;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod time_client;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]

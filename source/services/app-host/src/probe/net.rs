@@ -27,7 +27,6 @@
 //!   page follows the cable
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use nexus_dsl_runtime::Value;
 use nexus_net::client::{CallError, Session};
@@ -263,11 +262,10 @@ impl super::DslApp {
         changed
     }
 
-    /// `record` as a `NetIface`: the fields the program names, sorted by symbol (the
-    /// `Value::Record` contract). A field the program never reads has no symbol and is left out.
+    /// `record` as a `NetIface` (`record_of`: the fields the program names).
     fn net_value(&self, record: &Record) -> Value {
         let text = |s: &str| Value::Str(String::from(s));
-        let named: [(&str, Value); 12] = [
+        self.record_of([
             ("index", Value::Int(i64::from(record.index))),
             ("medium", text(record.medium)),
             ("enabled", Value::Bool(record.enabled)),
@@ -280,15 +278,7 @@ impl super::DslApp {
             ("source", text(record.source)),
             ("leaseUntil", text(&record.lease_until)),
             ("mac", text(&record.mac)),
-        ];
-        let mut fields: Vec<(u32, Value)> = Vec::new();
-        for (name, value) in named {
-            if let Some(sym) = self.symbols.iter().position(|s| s == name) {
-                fields.push((sym as u32, value));
-            }
-        }
-        fields.sort_by_key(|(sym, _)| *sym);
-        Value::Record(fields)
+        ])
     }
 }
 

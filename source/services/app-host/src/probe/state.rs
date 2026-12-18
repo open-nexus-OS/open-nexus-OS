@@ -133,6 +133,10 @@ pub(super) struct DslApp {
     pub(super) clock_hour24: bool,
     /// Absolute monotonic deadline of the next clock tick (0 = tick as soon as possible).
     pub(super) clock_deadline_ns: u64,
+    /// The date and the locale the calendar's months were last dispatched for
+    /// (`probe/calendar.rs`): a tick that changed neither dispatches nothing.
+    pub(super) cal_shown: Option<(i32, u8, u8)>,
+    pub(super) cal_locale: alloc::string::String,
     /// The modal depth last mirrored to windowd (`CONTROL_WIN_MODAL` on the 0↔n edge) and
     /// named in the `apphost: modal open` marker (TASK-0074, `probe/overlay.rs`).
     pub(super) modal_depth_sent: usize,

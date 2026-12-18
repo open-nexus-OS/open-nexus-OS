@@ -134,10 +134,13 @@ Ansichtsmodus tile writes `ui.shell.mode` and the Erscheinungsbild button
 writes `ui.theme.mode`, both through `ControlStore`. Both read their current
 value from `device.*` (`device.profile` / `device.theme`) and never mirror it
 in a store — a re-mount resets stores, so a mirror would be wrong exactly when
-it mattered. Everything else (radios, devices, energy profile, networks,
-notifications, the calendar's three authored months) is demo state in
-`composables/{connectivity,sound,power,calendar,notifications}.store.nx`: it
-changes visibly, calls no `svc.*`, and sets no marker.
+it mattered. Two panels are fed by the host: the calendar's months (the month
+before, today's and the month after, with today marked — `CalendarEvent`) and
+the wired network (`NetEvent`), both host-raised events
+([runtime.md](../../dsl/runtime.md)). Everything else (radios, devices, energy
+profile, wireless networks, notifications, the calendar's appointments) is demo
+state in `composables/{connectivity,sound,power,calendar,notifications}.store.nx`:
+it changes visibly, calls no `svc.*`, and sets no marker.
 
 Shared parts live in `components/panels/parts/` — `ToggleTile`, `RadioRow`,
 `GlassToggle`, `Meter`, `SignalBars`, `CountBadge`, `AppearanceButton`,

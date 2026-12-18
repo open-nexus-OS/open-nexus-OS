@@ -20,14 +20,14 @@ use nexus_ipc::service_loop::{self, ErrorStep};
 /// goes through the raw write syscall instead.
 mod marker;
 pub(crate) use marker::raw_marker;
-use nexus_display_proto::client_surface as wire;
-use nexus_display_proto::surface_text;
+use nexus_display_proto::{client_surface as wire, surface_text};
 use nexus_ipc::{Client as _, KernelClient, Wait};
 
 mod anim;
 mod band;
 mod base_ink;
 mod boot;
+mod calendar;
 mod calls;
 mod clock;
 mod damage;

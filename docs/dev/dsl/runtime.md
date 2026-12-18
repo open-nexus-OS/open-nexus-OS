@@ -128,6 +128,7 @@ dispatch, no relayout).
 | `ProfileEvent` | `Changed(tag)` — the profile name as `Str` | the shell profile switched |
 | `KeymapEvent` | `Changed(tag)` — the keymap tag as `Str` | the keymap switched |
 | `ClockEvent` | `Tick(time, date)` — two formatted `Str`s | the wall-clock minute changed, or the locale or timezone did |
+| `CalendarEvent` | `Month(index, title, today, days)` — `Int`, `Str`, `Int`, a `List<CalDay>` | once the time is known, and when the zone's date or the locale changed: three dispatches, the month before (0), today's (1), the month after (2) |
 | `ImeStripEvent` | `Preedit(text)`, `Cands(…)` — eight candidate `Str`s | the composition strip changed (RFC-0075) |
 | `MemoryPressure` | `Normal`, `Warn`, `Critical`, `Emergency` — no payload | the memory authority's level reached the window (RFC-0100 §3) |
 | `NetEvent` | `Changed(rows)` — a `List<NetIface>`, one record per interface | the network stack's link or lease changed what a screen shows, and once at start (ADR-0111) |
@@ -147,6 +148,15 @@ events — there is no `svc.net.*` and nothing to poll. A `NetIface` is formatte
 `speed`, `address` (`a.b.c.d/p`), `gateway`, `dns`, `source` (`"dhcp"`, `"declared"`),
 `leaseUntil` (needs `nexus.permission.TIME`) and `mac` — an empty text means nothing to show.
 A stack that is gone is one record with `status: "absent"`.
+
+`CalendarEvent` comes with the clock's tick and needs no permission: the months are computed
+by the host from the zone's civil date, so an app writes no date down and does no date
+arithmetic. `title` is the month in the locale's calendar ("Dezember 2026", "2026年12月"),
+`today` the day of the month in today's month and 0 in the others. `days` is the month's grid
+in Monday-first weeks — four to six of them, the leading and trailing cells the neighbouring
+months' days: a `CalDay` is `cell` (its index, the stable key), `day`, `label` (the day as
+text), `out` (a neighbouring month's day) and `today`. Seven columns lay it out:
+`List(days) { d in … }.key(d.cell)` in `.columns(7)`.
 
 ```nx
 Store NetworkStore { netIfaces: List<NetIface> = [] }

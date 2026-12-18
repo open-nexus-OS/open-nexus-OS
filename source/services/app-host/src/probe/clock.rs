@@ -24,6 +24,8 @@ struct Calendar {
     /// How the pieces assemble. The order really is language-specific:
     /// German puts the day first ("26. Juli"), English the month.
     format: DateFormat,
+    /// What follows the year in a month's title where the year comes first (`年`, `년 `).
+    year_mark: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,7 @@ const EN: Calendar = Calendar {
         "December",
     ],
     format: DateFormat::WeekdayMonthDay,
+    year_mark: "",
 };
 
 const DE: Calendar = Calendar {
@@ -72,24 +75,28 @@ const DE: Calendar = Calendar {
         "Dezember",
     ],
     format: DateFormat::WeekdayDayMonth,
+    year_mark: "",
 };
 
 const JA: Calendar = Calendar {
     weekdays: ["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"],
     months: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
     format: DateFormat::MonthDayWeekday,
+    year_mark: "年",
 };
 
 const KO: Calendar = Calendar {
     weekdays: ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"],
     months: ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"],
     format: DateFormat::MonthDayWeekday,
+    year_mark: "년 ",
 };
 
 const ZH: Calendar = Calendar {
     weekdays: ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"],
     months: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
     format: DateFormat::MonthDayWeekday,
+    year_mark: "年",
 };
 
 /// The calendar for a BCP-47-ish tag, matched on the language subtag only
@@ -107,9 +114,10 @@ fn calendar_for(locale: &str) -> &'static Calendar {
 }
 
 impl super::DslApp {
-    /// Whether the mounted program declares the clock event.
+    /// Whether the mounted program declares the clock event or the calendar's months, which
+    /// the clock's tick dispatches (`probe/calendar.rs`).
     pub(super) fn clock_supported(&self) -> bool {
-        self.view.runtime.event_case("ClockEvent", "Tick").is_some()
+        self.view.runtime.event_case("ClockEvent", "Tick").is_some() || self.calendar_supported()
     }
 
     /// Region push from windowd (`OP_SURFACE_REGION`): update tz/hour-format
@@ -234,14 +242,15 @@ impl super::DslApp {
         self.clock_supported().then_some(self.clock_deadline_ns.max(1))
     }
 
-    /// Queries walltime, converts, dispatches `ClockEvent::Tick(time, date)`.
+    /// Queries walltime, converts, dispatches `ClockEvent::Tick(time, date)` and, when the
+    /// date or the locale changed, the calendar's months (`calendar_apply`).
     /// Returns whether the app changed (re-render). Bounded: one IPC + const
     /// math per minute.
     pub(super) fn clock_tick(&mut self) -> bool {
         use nexus_dsl_runtime::Value;
-        let Some((event, case)) = self.view.runtime.event_case("ClockEvent", "Tick") else {
+        if !self.clock_supported() {
             return false;
-        };
+        }
         #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
         let wall = crate::time_client::walltime_now();
         #[cfg(not(all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
@@ -263,6 +272,10 @@ impl super::DslApp {
         let sec_in_min = (epoch_ns / 1_000_000_000) % 60;
         self.clock_deadline_ns =
             mono_now_ns().saturating_add(((60 - sec_in_min) * 1000 + 200) * 1_000_000);
+        let calendar = self.calendar_apply(&civil);
+        let Some((event, case)) = self.view.runtime.event_case("ClockEvent", "Tick") else {
+            return calendar;
+        };
         let tokens = tokens_for(self.theme_mode);
         let device =
             device_for(self.shell_profile, self.w, &self.locale_tag, &self.keymap, self.theme_mode);
@@ -295,7 +308,20 @@ impl super::DslApp {
                 raw_marker("apphost: clock tick applied");
             }
         }
-        changed
+        changed || calendar
+    }
+}
+
+/// A month as the calendar's header writes it in `locale`'s calendar: "Dezember 2026",
+/// "December 2026", "2026年12月", "2026년 12월".
+pub(super) fn month_title(locale: &str, year: i32, month: u8) -> alloc::string::String {
+    let cal = calendar_for(locale);
+    let name = cal.months[usize::from(month.saturating_sub(1).min(11))];
+    match cal.format {
+        DateFormat::MonthDayWeekday => alloc::format!("{year}{}{name}", cal.year_mark),
+        DateFormat::WeekdayMonthDay | DateFormat::WeekdayDayMonth => {
+            alloc::format!("{name} {year}")
+        }
     }
 }
 

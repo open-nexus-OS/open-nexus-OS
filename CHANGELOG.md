@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed - 2026-12-18 (the top bar's calendar shows today, the mail group as drawn)
+
+- **The calendar opens on today's month with today marked**: app-host's clock raises
+  `CalendarEvent::Month` for the month before, today's month and the month after — the grid in
+  Monday-first weeks with the neighbouring months' days, the title in the locale's calendar — once
+  the time is known and again when the date or the locale changes. The shell lays the cells out in
+  seven columns (`CalMonth`); the three authored months and their i18n titles are gone. The
+  appointments are still demo data.
+- **The stacked mail notification shows a second card behind it**: a whole card, 8 px narrower on
+  each side and 8 px lower, whose rounded lower edge shows below the front card — no longer a band
+  under it.
+
 ### Fixed - 2026-12-18 (the lock screen as the design artifacts draw it, RFC-0109 amendment)
 
 - **No dark band over the greeter**: windowd composites the desktop's top strip over the windows
