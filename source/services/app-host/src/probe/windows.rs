@@ -57,7 +57,7 @@ impl super::DslApp {
     }
 
     /// Dispatches `on <name>` of the box `box_id` — the container the event belongs to (a scroll
-    /// layer's `EndReached`, a pager's `PageNext`: RFC-0109, every layer its own). `true` when the
+    /// layer's `EndReached`, a pager's `PageChange`: RFC-0109, every layer its own). `true` when the
     /// model changed.
     pub(super) fn fire_at(&mut self, box_id: usize, name: &str) -> bool {
         self.fire(Some(box_id), name)

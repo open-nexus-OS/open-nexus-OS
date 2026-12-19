@@ -155,8 +155,21 @@ impl DisplayServerRuntime {
                 }
             }
         };
+        // The scene's bar strip over the windows (pass 2b): the desktop's, outside the greeter,
+        // unless a lifted page sheet of its base holds the bar already.
+        let strip = (
+            u32::from(surface.width).min(display.0),
+            super::SHELL_TOPBAR_H.min(base_h.min(display.1)),
+        );
+        let bar = idx.is_none()
+            && !self.greeter_active()
+            && !crate::motion_geometry::bar_in_a_lifted_region(
+                &layers.tree,
+                self.desktop_lift(),
+                strip,
+            );
         let named = |rt: &mut Self, changed: Changed, cause: Cause| {
-            origins(&layers, owner, changed, |key, r| queue(rt, r, key, cause));
+            origins(&layers, owner, changed, bar, |key, r| queue(rt, r, key, cause));
         };
         let whole = (0, 0, u32::MAX, u32::MAX);
         if rects.is_empty() || change.whole {

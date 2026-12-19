@@ -44,6 +44,11 @@ and owned by the app: windowd routes the wheel and composes, it runs no physics.
 - Sizing: a vertical scroller gives up its height and keeps its width; a horizontal or paged one
   gives up its width and keeps its height. Children along the scroll axis keep their sizes (a
   pager never squeezes its pages).
+- A paged track is whole pages: its extent is its page count times its width, so the last page
+  turns to its own place even when its content ends short. `on PageChange -> dispatch(...)` on
+  the container hears the pair (page, page count) whenever it changes — a turn, or a re-layout
+  that changed the count — through `device.pageIndex` / `pageCount`. A `.cells(w, h)` list on a
+  paged track is a measured grid: columns and rows from the box it is given, page by page.
 
 ## Not yet (TASK-0341 follow-ons)
 

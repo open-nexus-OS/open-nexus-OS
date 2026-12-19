@@ -284,6 +284,8 @@ fn view_lints(node: &ViewNode, diags: &mut Vec<Diagnostic>) {
             duplicate_modifiers(&widget.modifiers, diags);
             a11y_label(widget, diags);
             a11y_tap_target(widget, diags);
+            bound_trigger(widget, diags);
+            cells_shape(&widget.modifiers, diags);
             overlay_dismiss(widget, diags);
             for child in &widget.children {
                 view_lints(child, diags);
@@ -334,6 +336,7 @@ fn view_lints(node: &ViewNode, diags: &mut Vec<Diagnostic>) {
         }
         ViewNode::Collection(collection) => {
             duplicate_modifiers(&collection.modifiers, diags);
+            cells_shape(&collection.modifiers, diags);
             // Every collection item template needs a stable key.
             for child in &collection.body {
                 if !template_root_has_key(child) {
@@ -357,6 +360,34 @@ fn view_lints(node: &ViewNode, diags: &mut Vec<Diagnostic>) {
         }
         // A leaf: the caller's body nodes are linted at the callsite.
         ViewNode::Slot { .. } => {}
+    }
+}
+
+/// NX0418: `.cells(w, h)` is a PAGED grid — it fits its columns and rows to the box and lays the
+/// pages side by side, so it needs `.scroll(paged)` (a track to page through) and declares no
+/// `.columns` (the columns are measured, not set).
+fn cells_shape(modifiers: &[ModifierCall], diags: &mut Vec<Diagnostic>) {
+    let Some(cells) = modifiers.iter().find(|m| m.name.text == "cells") else {
+        return;
+    };
+    let paged = modifiers.iter().any(|m| {
+        m.name.text == "scroll"
+            && matches!(m.args.first().map(|a| &a.value),
+                Some(Expr::Path { segments, .. }) if segments.len() == 1 && segments[0].text == "paged")
+    });
+    if !paged {
+        diags.push(Diagnostic::new(
+            DiagCode::CellsShape,
+            cells.span,
+            String::from("`.cells(w, h)` pages its items: add `.scroll(paged)` to this container"),
+        ));
+    }
+    if let Some(columns) = modifiers.iter().find(|m| m.name.text == "columns") {
+        diags.push(Diagnostic::new(
+            DiagCode::CellsShape,
+            columns.span,
+            String::from("`.cells(w, h)` measures its columns: drop `.columns(n)`"),
+        ));
     }
 }
 
@@ -415,6 +446,31 @@ fn a11y_tap_target(widget: &WidgetNode, diags: &mut Vec<Diagnostic>) {
                 widget.name.text
             ),
         ));
+    }
+}
+
+/// NX0417: an `on Change` on a text field that binds its text (`SearchBar { value: $state.q }`)
+/// sits on the field's own node beside the bind, and the press takes the handler, not the bind:
+/// the field never focuses (the launcher's search, 2026-12-19). The dispatch belongs on the
+/// wrapper — `Stack { SearchBar { … } } on Change -> …` — where it fires after the bind wrote the
+/// text. A tap bind (a `Toggle`, a `Slider`) is not this: a `Tap` handler on its own node REPLACES
+/// the bind on purpose (the event flips the field and runs its effect).
+fn bound_trigger(widget: &WidgetNode, diags: &mut Vec<Diagnostic>) {
+    for (name, value) in &widget.props {
+        let Some(rule) = registry::bind_rule(&widget.name.text, &name.text) else { continue };
+        if rule.value != registry::BindValue::Text || !matches!(value, Expr::StateRef { .. }) {
+            continue;
+        }
+        if let Some(h) = widget.handlers.iter().find(|h| h.trigger.text == rule.trigger) {
+            diags.push(Diagnostic::new(
+                DiagCode::BoundTrigger,
+                h.span,
+                format!(
+                    "`on {}` on `{}` competes with its bound `{}`: put it on the wrapping `Stack`",
+                    rule.trigger, widget.name.text, name.text
+                ),
+            ));
+        }
     }
 }
 

@@ -107,3 +107,11 @@ The picture whose trigger is being dispatched — an `Image { file }`'s `on Load
 `on Change` (Int; 0 in every other dispatch): its own width and height in pixels, and the
 `zoom` value at which one pixel of the picture is one pixel of the screen in the box it is
 shown in. A reducer copies what it needs into its state (`widgets.md`, `Image`).
+
+## Pager axes: `device.pageIndex` / `pageCount` (RFC-0109)
+
+The paged track whose `on PageChange` is being dispatched (Int; 0 in every other dispatch): the
+page it rests on or glides to (from 0) and how many pages it holds (at least 1). The host fires
+the trigger whenever the pair changes — a turn, or a re-layout that changed the count; the store
+mirrors it (`Paged => { state.page = device.pageIndex; state.pages = device.pageCount; }`,
+`modifiers.md`, `.scroll(paged)`).

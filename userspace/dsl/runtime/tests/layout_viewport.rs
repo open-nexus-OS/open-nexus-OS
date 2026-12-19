@@ -393,7 +393,7 @@ fn shell_app_grid_tiles_launch_and_hover() {
 /// Profile plumbing (Launcher-A): the SAME compiled `.nxir` selects different
 /// `ui/platform/<profile>/` override arms purely from the device env the host
 /// passes at mount — the contract the app-host's `OP_SURFACE_PROFILE` push
-/// feeds. Pinned via the real desktop-shell (its LauncherPage has a phone
+/// feeds. Pinned via the real desktop-shell (its LauncherPager has a phone
 /// override): after navigating to /launcher, the phone mount shows a
 /// DIFFERENT layout structure than the desktop mount.
 fn symbols_of(nxir: &[u8]) -> Vec<String> {

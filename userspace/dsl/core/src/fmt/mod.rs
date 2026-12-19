@@ -435,6 +435,11 @@ fn view_to(out: &mut String, node: &ViewNode, level: usize) {
             indent_to(out, level);
             out.push('}');
             block_modifiers_to(out, &collection.modifiers, level);
+            for handler in &collection.handlers {
+                out.push('\n');
+                indent_to(out, level);
+                handler_to(out, handler);
+            }
             out.push('\n');
         }
         ViewNode::Slot { name, .. } => {

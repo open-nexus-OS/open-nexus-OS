@@ -9,6 +9,7 @@
 //! OWNERS: @ui
 //! STATUS: Done
 //! API_STABILITY: Unstable
+//! A grid with `cells` is the measured paged grid of `paged_grid.rs` (launcher §11).
 //! TEST_COVERAGE: engine_tests (grid cases incl. the grow rule)
 //! ADR: docs/rfcs/RFC-0057-ui-v3a-layout-engine-pretext-contract.md
 
@@ -20,7 +21,7 @@ use crate::geometry::{
     clamp_height, clamp_to_max_height, clamp_width, intersect_clip, scroll_root,
 };
 use alloc::vec::Vec;
-use nexus_layout_types::{FxPx, LayoutNode, MeasureText, Overflow, Rect, VisualStyle};
+use nexus_layout_types::{FxPx, GridTracks, LayoutNode, MeasureText, Overflow, Rect, VisualStyle};
 
 impl LayoutEngine {
     pub(crate) fn place_grid(
@@ -72,27 +73,57 @@ impl LayoutEngine {
             scroll_offset: container_scroll,
             overflow: grid.overflow,
             glass_nested: ctx.in_glass,
+            lift: false,
             opacity: ctx.opacity_of(style),
             scroll_root: ctx.scroll_root,
             text_px: None,
         });
         // Descendants nest under this container's glass, if any, faded by its opacity.
-        let ctx = ctx.under(style);
+        let ctx = ctx.under(style, false);
         // RFC-0109: a top-level scrolling grid is the scroll root of its cells (see `place_stack`).
         let (ctx, container_clip) = scroll_root(grid.overflow, node_id, ctx, container_clip);
         let padding = grid.padding;
-        let n_cols = grid.columns.len().max(1);
-        let total_fr: u32 = grid.columns.iter().map(|f| f.0).sum();
+        // A measured paged grid places its cells page by page (`paged_grid`).
+        let columns = match &grid.tracks {
+            GridTracks::Columns(columns) => columns,
+            GridTracks::Cells(cw, ch) => {
+                let cell = (*cw, *ch);
+                let at = crate::paged_grid::CellsBox {
+                    x: x + padding.left,
+                    y: y + padding.top,
+                    width: content_width,
+                    height: content_height,
+                    scroll: container_scroll,
+                    clip: container_clip,
+                    ctx,
+                };
+                self.place_cells(
+                    grid,
+                    cell,
+                    children,
+                    &at,
+                    constraints,
+                    depth,
+                    measure,
+                    node_count,
+                    boxes,
+                )?;
+                if is_overflow_hidden {
+                    let own = Rect::new(at.x, at.y, content_width, content_height);
+                    boxes[container_index].content_clip = intersect_clip(Some(own), parent_clip);
+                }
+                return Ok(NodeSize { width, height });
+            }
+        };
+        let n_cols = columns.len().max(1);
+        let total_fr: u32 = columns.iter().map(|f| f.0).sum();
         if total_fr == 0 {
             return Err(LayoutError::DivByZero);
         }
         let gap_total = grid.gap * (n_cols as i32 - 1).max(0);
         let usable = content_width.saturating_sub(gap_total);
-        let mut col_widths: Vec<FxPx> = grid
-            .columns
-            .iter()
-            .map(|f| FxPx::new(usable.0 * f.0 as i32 / total_fr as i32))
-            .collect();
+        let mut col_widths: Vec<FxPx> =
+            columns.iter().map(|f| FxPx::new(usable.0 * f.0 as i32 / total_fr as i32)).collect();
         let sum_w: i32 = col_widths.iter().map(|w| w.0).sum();
         let mut rem = usable.0 - sum_w;
         for width in &mut col_widths {
@@ -197,18 +228,53 @@ impl LayoutEngine {
             grid.max_width.or(grid.item.max_width),
         );
         let content_width = width.saturating_sub(grid.padding.horizontal());
-        let n_cols = grid.columns.len().max(1);
-        let total_fr: u32 = grid.columns.iter().map(|f| f.0).sum();
+        // A measured paged grid takes the box it is GIVEN — the height a column allots it
+        // (definite constraints) — and otherwise one row: its pages fit what it gets, its
+        // content never sizes it.
+        let columns = match &grid.tracks {
+            GridTracks::Columns(columns) => columns,
+            GridTracks::Cells(cw, ch) => {
+                let cell = (*cw, *ch);
+                let height = match constraints.max_height {
+                    Some(h) if constraints.definite => h,
+                    _ => {
+                        let cols = crate::paged_grid::paged_cells(
+                            content_width,
+                            FxPx::ZERO,
+                            cell,
+                            FxPx::ZERO,
+                            FxPx::ZERO,
+                            0,
+                        )
+                        .cols as i32;
+                        let col_w = content_width.saturating_sub(grid.gap * (cols - 1)).0 / cols;
+                        self.cells_row_height(
+                            children,
+                            FxPx::new(col_w),
+                            constraints,
+                            depth,
+                            measure,
+                        )? + grid.padding.vertical()
+                    }
+                };
+                return Ok(NodeSize {
+                    width,
+                    height: clamp_to_max_height(
+                        clamp_height(height, grid.min_height, grid.max_height),
+                        constraints.max_height,
+                    ),
+                });
+            }
+        };
+        let n_cols = columns.len().max(1);
+        let total_fr: u32 = columns.iter().map(|f| f.0).sum();
         if total_fr == 0 {
             return Err(LayoutError::DivByZero);
         }
         let gap_total = grid.gap * (n_cols as i32 - 1).max(0);
         let usable = content_width.saturating_sub(gap_total);
-        let col_widths: Vec<FxPx> = grid
-            .columns
-            .iter()
-            .map(|f| FxPx::new(usable.0 * f.0 as i32 / total_fr as i32))
-            .collect();
+        let col_widths: Vec<FxPx> =
+            columns.iter().map(|f| FxPx::new(usable.0 * f.0 as i32 / total_fr as i32)).collect();
         let row_gap = grid.row_gap.unwrap_or(grid.gap);
         let mut total_height = FxPx::ZERO;
         let mut child_idx = 0usize;

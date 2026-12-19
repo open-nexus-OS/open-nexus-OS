@@ -16,7 +16,7 @@ pub(super) fn collect_symbols(
     set: &mut BTreeSet<String>,
     i18n: &mut BTreeSet<String>,
 ) {
-    use crate::ast::{Expr, HandlerAction, ViewNode};
+    use crate::ast::{Expr, HandlerAction, HandlerDecl, ViewNode};
 
     fn walk_expr(expr: &Expr, set: &mut BTreeSet<String>, i18n: &mut BTreeSet<String>) {
         match expr {
@@ -110,6 +110,29 @@ pub(super) fn collect_symbols(
         }
     }
 
+    fn walk_handler(
+        handler: &HandlerDecl,
+        set: &mut BTreeSet<String>,
+        i18n: &mut BTreeSet<String>,
+    ) {
+        set.insert(handler.trigger.text.clone());
+        match &handler.action {
+            HandlerAction::Dispatch { case, args } => {
+                set.insert(case.text.clone());
+                for arg in args {
+                    walk_expr(arg, set, i18n);
+                }
+            }
+            HandlerAction::Emit { prop, args } => {
+                walk_expr(prop, set, i18n);
+                for arg in args {
+                    walk_expr(arg, set, i18n);
+                }
+            }
+            HandlerAction::Navigate { path } => walk_expr(path, set, i18n),
+        }
+    }
+
     fn walk_view(node: &ViewNode, set: &mut BTreeSet<String>, i18n: &mut BTreeSet<String>) {
         match node {
             ViewNode::Widget(widget) => {
@@ -148,22 +171,7 @@ pub(super) fn collect_symbols(
                     }
                 }
                 for handler in &widget.handlers {
-                    set.insert(handler.trigger.text.clone());
-                    match &handler.action {
-                        HandlerAction::Dispatch { case, args } => {
-                            set.insert(case.text.clone());
-                            for arg in args {
-                                walk_expr(arg, set, i18n);
-                            }
-                        }
-                        HandlerAction::Emit { prop, args } => {
-                            walk_expr(prop, set, i18n);
-                            for arg in args {
-                                walk_expr(arg, set, i18n);
-                            }
-                        }
-                        HandlerAction::Navigate { path } => walk_expr(path, set, i18n),
-                    }
+                    walk_handler(handler, set, i18n);
                 }
                 for child in &widget.children {
                     walk_view(child, set, i18n);
@@ -204,6 +212,9 @@ pub(super) fn collect_symbols(
                     for arg in &modifier.args {
                         walk_expr(&arg.value, set, i18n);
                     }
+                }
+                for handler in &collection.handlers {
+                    walk_handler(handler, set, i18n);
                 }
                 for child in &collection.body {
                     walk_view(child, set, i18n);

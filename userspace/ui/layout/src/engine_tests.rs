@@ -18,8 +18,8 @@ mod tests {
     use crate::engine::LayoutEngine;
     use crate::error::LayoutError;
     use nexus_layout_types::{
-        Align, Direction, EdgeInsets, FlexItem, FontWeight, Fraction, FxPx, Grid, Justify,
-        LayoutNode, LineHeight, LineLayout, LineMetrics, MeasureText, PreparedTextHandle,
+        Align, Direction, EdgeInsets, FlexItem, FontWeight, Fraction, FxPx, Grid, GridTracks,
+        Justify, LayoutNode, LineHeight, LineLayout, LineMetrics, MeasureText, PreparedTextHandle,
         TextAlign, TextContent, TextNode, TextStyle, VisualStyle, WhiteSpace,
     };
 
@@ -98,6 +98,7 @@ mod tests {
                 max_height: None,
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             c,
@@ -145,6 +146,7 @@ mod tests {
                 max_height: None,
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             vec![txt("a"), txt("b")],
@@ -169,7 +171,7 @@ mod tests {
         let g = LayoutNode::Grid(
             Grid {
                 id: None,
-                columns: vec![Fraction(1), Fraction(2), Fraction(1)],
+                tracks: GridTracks::Columns(vec![Fraction(1), Fraction(2), Fraction(1)]),
                 gap: px(8),
                 row_gap: Some(px(4)),
                 padding: EdgeInsets::all(px(8)),
@@ -204,7 +206,7 @@ mod tests {
         let g = LayoutNode::Grid(
             Grid {
                 id: None,
-                columns: vec![Fraction(1), Fraction(1)],
+                tracks: GridTracks::Columns(vec![Fraction(1), Fraction(1)]),
                 gap: px(8),
                 row_gap: None,
                 padding: EdgeInsets::zero(),
@@ -231,7 +233,7 @@ mod tests {
         let g = LayoutNode::Grid(
             Grid {
                 id: None,
-                columns: vec![Fraction(0), Fraction(0)],
+                tracks: GridTracks::Columns(vec![Fraction(0), Fraction(0)]),
                 gap: px(8),
                 row_gap: None,
                 padding: EdgeInsets::zero(),
@@ -273,6 +275,7 @@ mod tests {
                 max_height: None,
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             vs.clone(),
             vec![],
@@ -324,6 +327,7 @@ mod tests {
                 max_height: Some(px(40)),
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             vec![fixed, flex],
@@ -375,6 +379,7 @@ mod tests {
                 max_height: None,
                 item: FlexItem { flex_grow: 1, ..FlexItem::default() },
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             vec![wide_text],
@@ -395,6 +400,7 @@ mod tests {
                 max_height: None,
                 item: FlexItem { flex_grow: 1, ..FlexItem::default() },
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             vec![scroller],
@@ -415,6 +421,7 @@ mod tests {
                 max_height: None,
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             vec![],
@@ -435,6 +442,7 @@ mod tests {
                 max_height: Some(px(100)),
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             vec![sidebar, pane],

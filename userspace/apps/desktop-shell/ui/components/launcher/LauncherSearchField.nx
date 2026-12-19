@@ -12,7 +12,7 @@ Component LauncherSearchField {
     Stack {
         SearchBar { value: $state.query, placeholder: @t("launcher.search") }
             .autofocus(true)
-        on Change -> dispatch(QueryChanged)
     }
     .width($props.width)
+    on Change -> dispatch(QueryChanged)
 }

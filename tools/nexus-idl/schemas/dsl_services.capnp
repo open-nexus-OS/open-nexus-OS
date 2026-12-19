@@ -91,9 +91,9 @@ const dslSurface :List(DslMethod) = [
   #    The app-host decides which; the store only says "activate".
   (service = "shell", method = "activate", args = ["Str"], result = "Bool"),
   # -- shell pager: in-process app-host verb, no service round trip — glides
-  #    the page's `.scroll(paged)` viewport to page i on a dot tap. The wheel
-  #    path is host-owned — PageNext/PagePrev triggers; this is the reverse
-  #    direction, store → pager.
+  #    the page's `.scroll(paged)` viewport to page i on a dot tap. The track
+  #    tells the store through the `PageChange` trigger (device.pageIndex /
+  #    pageCount); this is the reverse direction, store → pager.
   (service = "shell", method = "scrollToPage", args = ["Int"], result = "Bool"),
   # -- keyboard shortcuts (the shortcut registry, RFC-0113 §7): in-process app-host verb, no
   #    service round trip — the registry is compiled into every component that needs it.

@@ -10,9 +10,9 @@ Component LauncherSection {
         Text(@t("launcher.allApps")).textStyle(overline).fg(labelSecondary)
         Spacer
         if $state.query != "" {
-            Text(@t("launcher.hits", len($state.apps))).textStyle(caption).fg(labelTertiary)
+            Text(@t("launcher.hits", len($state.found))).textStyle(caption).fg(labelTertiary)
         } else {
-            Text(@t("launcher.count", len($state.apps))).textStyle(caption).fg(labelTertiary)
+            Text(@t("launcher.count", len($state.found))).textStyle(caption).fg(labelTertiary)
         }
     }
     .direction(row)

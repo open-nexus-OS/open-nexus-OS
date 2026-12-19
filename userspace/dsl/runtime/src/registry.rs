@@ -123,6 +123,22 @@ pub struct Mods {
     pub columns: Option<usize>,
     /// `.rowGap(n)` — the grid's row gap (spacing scale); `None` = `.gap()`.
     pub row_gap: Option<FxPx>,
+    /// `.cells(w, h)`: this container is a MEASURED paged grid (`Grid.cells`) — columns and rows
+    /// fitted to its box, the pages side by side (design artifacts, launcher §11).
+    pub cells: Option<(FxPx, FxPx)>,
+    /// `.overlay(page)`: the out-of-flow layer fills the PAGE (the surface), not its parent.
+    pub overlay_page: bool,
+    /// `.lift(dock)`: this container's own pixels are composed above the windows with the dock.
+    pub lift: bool,
+}
+
+/// Where an `.overlay(…)` layer sits: over its parent's content box, or the whole page.
+fn overlay_position(mods: &Mods) -> nexus_layout_types::Position {
+    if mods.overlay_page {
+        nexus_layout_types::Position::Page
+    } else {
+        nexus_layout_types::Position::Absolute
+    }
 }
 
 /// A container's overflow from its modifiers: `.scroll(...)` → a scroll root of its axis,
@@ -195,6 +211,9 @@ impl Default for Mods {
             autofocus: false,
             columns: None,
             row_gap: None,
+            cells: None,
+            overlay_page: false,
+            lift: false,
         }
     }
 }
@@ -304,7 +323,7 @@ fn plain_stack(
     // `.columns(n)` re-shapes ANY plain container into the n-column grid —
     // on a `List` the spliced items become the cells (the data-driven
     // launcher/workspace grids). One lowering; the `Grid` widget is sugar.
-    if let Some(cols) = mods.columns {
+    if let Some(cols) = mods.columns.or(mods.cells.map(|_| 1)) {
         return plain_grid(cols, mods.row_gap, mods, tokens, children);
     }
     // `.width(px)`/`.height(px)` pin the box (min == max); explicit min/max
@@ -326,7 +345,7 @@ fn plain_stack(
         // Out-of-flow layer: absolute + grow = the engine's overlay contract
         // (the layer FILLS the parent's content box — definite constraints,
         // the viewport-root fill semantic). Anchoring happens inside.
-        item.position = nexus_layout_types::Position::Absolute;
+        item.position = overlay_position(mods);
         item.flex_grow = item.flex_grow.max(1);
     }
     LayoutNode::Stack(
@@ -347,6 +366,7 @@ fn plain_stack(
             max_height: max_h,
             item,
             text_fit: mods.text_fit,
+            lift: mods.lift,
         },
         mods.visual(tokens),
         children,
@@ -379,13 +399,19 @@ fn plain_grid(
         item.flex_shrink = shrink;
     }
     if mods.overlay.is_some() {
-        item.position = nexus_layout_types::Position::Absolute;
+        item.position = overlay_position(mods);
         item.flex_grow = item.flex_grow.max(1);
     }
     LayoutNode::Grid(
         nexus_layout_types::Grid {
             id: None,
-            columns: alloc::vec![nexus_layout_types::Fraction(1); columns.clamp(1, 12)],
+            tracks: match mods.cells {
+                Some((w, h)) => nexus_layout_types::GridTracks::Cells(w, h),
+                None => nexus_layout_types::GridTracks::Columns(alloc::vec![
+                    nexus_layout_types::Fraction(1);
+                    columns.clamp(1, 12)
+                ]),
+            },
             gap: mods.gap,
             row_gap,
             padding: mods.padding,

@@ -175,6 +175,22 @@ pub(crate) fn page_target_px(page: i32, view_w: i32, max_x: i32) -> i32 {
     (page.max(0)).saturating_mul(view_w.max(0)).min(max_x.max(0))
 }
 
+/// How many pages a track holds whose content reaches `reach` px from its leading edge: whole
+/// pages, at least one (an empty list still shows its one page and its one dot).
+pub(crate) fn page_count(reach: i32, view_w: i32) -> i32 {
+    if view_w <= 0 {
+        return 1;
+    }
+    ((reach.max(0) + view_w - 1) / view_w).max(1)
+}
+
+/// A paged track's extent: its pages, whole — so the last one turns to its own place even when
+/// its content ends short of its right edge (a centred grid's last page), and the count is
+/// `last_page + 1`.
+pub(crate) fn whole_pages(reach: i32, view_w: i32) -> i32 {
+    page_count(reach, view_w).saturating_mul(view_w.max(0))
+}
+
 /// The last page of a track `max_x` px past its first page, `view_w` px a page.
 pub(crate) fn last_page(max_x: i32, view_w: i32) -> i32 {
     if view_w <= 0 || max_x <= 0 {

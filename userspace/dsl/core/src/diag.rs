@@ -90,6 +90,8 @@ pub enum DiagCode {
     NestedBlur, // NX0414 (a blur material inside a blur material — RFC-0116: one blur per stack)
     UnnamedTapTarget, // NX0415 (a tappable container without an accessible name — TASK-0357 P3)
     RotateTarget, // NX0416 (`.rotate` on anything but a leaf glyph — TASK-0354 P10)
+    BoundTrigger, // NX0417 (`on Change` on a text field's own node beside its text bind — it never focuses)
+    CellsShape,   // NX0418 (`.cells` off a `.scroll(paged)` container, or beside `.columns`)
     // --- lowering (NX05xx)
     LoweringUnsupported, // NX0501 (a construct outside the v0.1 lowering subset)
 }
@@ -141,6 +143,8 @@ impl DiagCode {
             DiagCode::NestedBlur => "NX0414",
             DiagCode::UnnamedTapTarget => "NX0415",
             DiagCode::RotateTarget => "NX0416",
+            DiagCode::BoundTrigger => "NX0417",
+            DiagCode::CellsShape => "NX0418",
             DiagCode::LoweringUnsupported => "NX0501",
         }
     }

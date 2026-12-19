@@ -20,7 +20,8 @@ use crate::{DeviceEnv, Value};
 /// index `nexus-dsl-core::registry::DEVICE_FIELDS`:
 /// 0 profile, 1 posture, 2 orientation, 3 shellMode, 4 sizeClass,
 /// 5 dpiClass, 6 input, 7 locale, 8 keymap, 9 theme, 10 tilePreview, 11 dragX, 12 dragY,
-/// 13 dragStartX, 14 dragStartY, 15 pictureWidth, 16 pictureHeight, 17 pictureActual.
+/// 13 dragStartX, 14 dragStartY, 15 pictureWidth, 16 pictureHeight, 17 pictureActual,
+/// 18 pageIndex, 19 pageCount.
 pub struct FixtureEnv {
     pub profile: &'static str,
     pub posture: &'static str,
@@ -54,6 +55,9 @@ pub struct FixtureEnv {
     /// height in pixels and the zoom at which a pixel of it is a pixel of the screen — the
     /// host fills them for that dispatch, zero otherwise.
     pub picture: (i32, i32, i32),
+    /// The paged track whose `PageChange` is being dispatched: the page it rests on (from 0) and
+    /// how many pages its content fills — the host fills them for that dispatch, zero otherwise.
+    pub page: (i32, i32),
 }
 
 impl Default for FixtureEnv {
@@ -79,6 +83,7 @@ impl FixtureEnv {
             tile_preview: "",
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
+            page: (0, 0),
         }
     }
 
@@ -98,6 +103,7 @@ impl FixtureEnv {
             tile_preview: "",
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
+            page: (0, 0),
         }
     }
 
@@ -120,6 +126,7 @@ impl FixtureEnv {
             tile_preview: "",
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
+            page: (0, 0),
         }
     }
 
@@ -140,6 +147,7 @@ impl FixtureEnv {
             tile_preview: "",
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
+            page: (0, 0),
         }
     }
 }
@@ -167,6 +175,8 @@ impl DeviceEnv for FixtureEnv {
             15 => Value::Int(i64::from(self.picture.0)),
             16 => Value::Int(i64::from(self.picture.1)),
             17 => Value::Int(i64::from(self.picture.2)),
+            18 => Value::Int(i64::from(self.page.0)),
+            19 => Value::Int(i64::from(self.page.1)),
             _ => Value::Str(String::new()),
         }
     }

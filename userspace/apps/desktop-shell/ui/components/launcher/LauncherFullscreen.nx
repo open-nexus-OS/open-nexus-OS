@@ -1,30 +1,68 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The FULLSCREEN launcher (design artifacts: launcher, full screen): the touch shell's only
-// launcher state and the desktop expand state ("launcher-big"). Thick glass (`.material(dock)`)
-// over the wallpaper — the operator's decision: glass in the compact and in the full launcher.
-// The column is padded 12 top · 24 sides · 16 bottom inside the work band (the design's 48 ·
-// 24 · 72 measured from the screen edges, less the 36 px bar and the 56 px taskbar): the
-// centred greeting, the search row (search · shrink · close), then the PAGED xl grid (horizontal
-// pages, page dots, wheel turns pages; NO vertical scrolling) — or the empty state when the
-// search has no hits. No footer here: that is the compact launcher's.
+// The FULLSCREEN launcher (design artifacts: launcher, full screen — `position: absolute;
+// inset: 0`): the touch shell's only launcher state and the desktop expand state
+// ("launcher-big"). A PAGE layer (`.overlay(page)`): declared inside the launcher's band, it
+// covers the whole screen — from the top edge behind the top bar to the bottom edge behind the
+// taskbar or the dock, which stay above it (the bar strip and the dock's own regions come after
+// it in the compositor's order). Thick glass (`.material(dock)`) over the wallpaper — the
+// operator's decision: glass in the compact and in the full launcher.
+//
+// The sheet is the artifact's screen column: the top bar's rows, the content, the dock's rows.
+// The chrome rows are the real chrome's heights (36 for the bar; the taskbar 56, the tablet dock
+// 122, the phone dock 114 — the shell's fit test pins each spacer to the real box), the content
+// paddings are the previews' (desktop 12 · 24 · 16 — 48 · 24 · 72 from the edges; tablet
+// 40 · 24 · 20; phone 32 · 20 · 16). The content: the centred greeting, the search row, the
+// PAGED grid with its dots — or the empty state when the search has no hits. No footer here:
+// that is the compact launcher's.
 
 Component LauncherFullscreen {
     Stack {
-        LauncherGreeting { }
-        LauncherSearchRow { }
-        if len($state.apps) == 0 && !$state.loading {
-            LauncherEmpty { large: true }
+        Stack { }
+            .height(36)
+            .shrink(0)
+        // One node per arm: an arm of two nodes would wrap them in a column that hugs.
+        if device.profile == desktop {
+            Stack {
+                LauncherSheetBody { }
+            }
+            .grow(1)
+            .paddingTop(12)
+            .paddingBottom(16)
+            .paddingX(24)
+        } else { if device.sizeClass == "compact" {
+            Stack {
+                LauncherSheetBody { }
+            }
+            .grow(1)
+            .paddingTop(32)
+            .paddingBottom(16)
+            .paddingX(20)
         } else {
-            LauncherPager { }
-        }
+            Stack {
+                LauncherSheetBody { }
+            }
+            .grow(1)
+            .paddingTop(40)
+            .paddingBottom(20)
+            .paddingX(24)
+        } }
+        if device.profile == desktop {
+            Stack { }
+                .height(56)
+                .shrink(0)
+        } else { if device.sizeClass == "compact" {
+            Stack { }
+                .height(114)
+                .shrink(0)
+        } else {
+            Stack { }
+                .height(122)
+                .shrink(0)
+        } }
     }
-    .grow(1)
-    .gap(16)
-    .paddingTop(12)
-    .paddingBottom(16)
-    .paddingX(24)
+    .overlay(page)
     .material(dock)
     .transition(slideUp)
 }

@@ -6,6 +6,9 @@
 //! out of `shell_window.rs` (module-size ratchet): whole-window glass stays
 //! there, the region recipe lives here. Re-exported through `shell_window`
 //! so the scene encoder's call sites read unchanged.
+//! A region's material decides two things apart (`motion_geometry::region_compose`, host-tested):
+//! whether it is an occluder (`opaque`) and whether it has a backdrop — the plain material
+//! (reduce transparency) is neither: its pixels' alpha over what lies below.
 //! OWNERS: @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -34,9 +37,12 @@ pub(crate) struct MaterialLayerParams {
     /// a window shares it — the transform override, and the damage's origin (TASK-0215 5c-3 P5:
     /// a glass blurs its backdrop again only for a change below it, never for its own content).
     pub layer_id: u32,
-    /// An opaque region (TASK-0337: the content pane): no backdrop blur, and the planner draws
-    /// nothing below it inside its rounded rectangle (`LAYER_OPAQUE`).
+    /// An opaque region (TASK-0337: the content pane): the planner draws nothing below it
+    /// inside its rounded rectangle (`LAYER_OPAQUE`).
     pub opaque: bool,
+    /// Whether the region is composed over its blurred backdrop (glass). Not `!opaque`: the
+    /// plain material has neither a backdrop nor a cover.
+    pub backdrop: bool,
     /// The layer's identity across presents (RFC-0109: the planner's match).
     pub key: u32,
     /// What the region samples (RFC-0114 §6): the surface's buffer, the slot of its newest
@@ -83,7 +89,7 @@ pub(crate) fn composite_material_glass(
                 offset_y: 8,
                 alpha: p.shadow_alpha,
             }),
-            backdrop: (!p.opaque).then_some(LayerBackdrop {
+            backdrop: p.backdrop.then_some(LayerBackdrop {
                 blur_radius: p.blur_radius,
                 saturation_percent: DARK_GLASS_SATURATION_PERCENT,
                 restore_halo_pad: 0,

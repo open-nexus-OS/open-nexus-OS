@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-19 (the launcher: search, pages, the whole screen; reduce transparency keeps the order)
+
+- **The launcher's search field takes focus**: a tap shows the cursor and typing filters the
+  apps. An inline `on Change` beside a field's bind won the press; the checker now refuses it
+  (NX0417), the handler sits on the wrapper. The search filters the launcher alone: the store
+  keeps the apps (dock, taskbar, desktop icons) and the launcher's hits (`found`) apart — one
+  shared list made each key re-filter the taskbar and the desktop, and its loading flag emptied
+  the icons under the compact launcher's glass, which blurred again on every key. Still open
+  (board, 2026-12-19): the full desktop launcher filters right, the compact one does not, and the
+  touch launcher keeps the last hits when its field is emptied.
+- **The full launcher pages a measured grid** (design artifacts: launcher §11): one list with
+  `.cells(144, 154)` — the layout engine fits the columns and rows a page into the box it gets
+  (8 × 3 on the 1920×1080 desktop), rows centred, exactly as many pages as the apps fill, at
+  least one, the dots also for one page. The track tells the store its page and page count
+  through the new `PageChange` trigger (`device.pageIndex` / `pageCount`), which replaces
+  `PageNext` / `PagePrev`; its extent is whole pages.
+- **The full launcher covers the screen** from top to bottom, behind the top bar and the dock
+  (`.overlay(page)`): the bar's pills stay above it and take presses, the touch dock's nav row
+  stays above it (`.lift(dock)`); the touch sheet reaches the bottom edge. The shell paints its
+  top bar last (the column's last child, lifted), so the bar lies over the sheet in the surface
+  too; windowd composes its bar strip again only where no lifted region of the base holds the bar
+  already (`bar_in_a_lifted_region`) — a sheet that found no room for its own layer drew an
+  empty, doubly tinted band where the bar should be.
+- **The on-screen keyboard stays above the shell**: windowd composes it after the shell's passes
+  (its lifted regions, the bar, its front layers — scene pass 2d) and the shell owns no point the
+  keyboard covers (`shell_band::keyboard_takes_point`): the touch launcher's sheet, which now
+  reaches the bottom edge, hid the keys.
+- **Reduce transparency keeps the stacking**: the solid theme declares the glass regions with the
+  new plain material (`MATERIAL_PLAIN`) at the same levels, so panels, the dock and the launcher
+  stay over the windows as under glass — only the blur is gone.
+
 ### Changed - 2026-12-18 (the top bar's panels as the design artifacts draw them)
 
 - **The network panel**: "Kabel" over the Ethernet row — in use it says "Verbunden · speed ·

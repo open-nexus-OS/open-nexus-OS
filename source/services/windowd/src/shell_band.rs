@@ -9,7 +9,8 @@
 //! layers); while the shell holds a modal, or a front layer's backdrop spans
 //! the screen, the whole surface is the input owner. A front layer that is
 //! leaving (TASK-0354 P9) owns nothing — neither its rect nor its scrim: the
-//! pointer is free the moment it closes.
+//! pointer is free the moment it closes. The on-screen keyboard is composed above all of it:
+//! over the keyboard's frame the shell owns nothing (`keyboard_takes_point`).
 //! Input must agree with that paint: before this rule a press on a Control
 //! Center panel lying over a window reached the WINDOW beneath, and a search
 //! panel over a window could be seen but not used. One pure rule, used by the
@@ -41,6 +42,21 @@ pub fn front_claims(motions: &[MotionLayerDesc], out: &mut [Rect]) -> (usize, bo
     (n, scrim)
 }
 
+/// Whether the on-screen keyboard takes a pointer at `(x, y)`: inside its frame (`keyboard`: the
+/// visible OSK's, `None` while it is hidden). The scene composes the keyboard above the shell —
+/// its lifted regions, the bar, its front layers — so the shell owns no point the keyboard covers:
+/// a field in the full launcher's sheet, which reaches the bottom edge, types into the keys over
+/// it (board, 2026-12-19).
+#[must_use]
+pub fn keyboard_takes_point(x: i32, y: i32, keyboard: Option<Rect>) -> bool {
+    keyboard.is_some_and(|k| inside(k, x, y))
+}
+
+fn inside((px, py, w, h): Rect, x: i32, y: i32) -> bool {
+    let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
+    x >= px && y >= py && x < px.saturating_add(w) && y < py.saturating_add(h)
+}
+
 /// Whether a pointer at `(x, y)` belongs to the shell above every app window:
 /// anywhere while the shell holds a modal (a system modal captures input — its
 /// backdrop is where an outside press dismisses it), the top-bar strip
@@ -51,10 +67,7 @@ pub fn shell_owns_point(x: i32, y: i32, topbar_h: u32, panels: &[Rect], shell_mo
     if shell_modal || y < i32::try_from(topbar_h).unwrap_or(i32::MAX) {
         return true;
     }
-    panels.iter().any(|&(px, py, w, h)| {
-        let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
-        x >= px && y >= py && x < px.saturating_add(w) && y < py.saturating_add(h)
-    })
+    panels.iter().any(|&p| inside(p, x, y))
 }
 
 #[cfg(test)]
@@ -127,6 +140,22 @@ mod tests {
             (0, true),
             "no room: the scrim still owns"
         );
+    }
+
+    /// The keyboard is composed above the shell: over its frame the shell owns nothing — not the
+    /// full launcher's sheet beneath it — and outside it the shell's rule stands. A hidden
+    /// keyboard takes nothing; an empty or a saturating frame neither wraps nor claims a point.
+    #[test]
+    fn test_reject_the_shell_taking_a_point_on_the_keyboard() {
+        let osk = Some((0, 760, 1920, 320));
+        let sheet = [(0, 0, 1920, 1080)];
+        assert!(shell_owns_point(960, 900, BAR, &sheet, false), "the sheet is the shell's");
+        assert!(keyboard_takes_point(960, 900, osk), "the keys over it are the keyboard's");
+        assert!(keyboard_takes_point(1919, 1079, osk), "its bottom-right pixel");
+        assert!(!keyboard_takes_point(960, 759, osk), "one row above: the sheet's");
+        assert!(!keyboard_takes_point(960, 900, None), "hidden: nothing");
+        assert!(!keyboard_takes_point(0, 760, Some((0, 760, 0, 320))), "zero width");
+        assert!(keyboard_takes_point(i32::MAX - 1, 900, Some((i32::MAX - 2, 760, u32::MAX, 320))));
     }
 
     #[test]

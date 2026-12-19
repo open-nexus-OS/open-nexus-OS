@@ -144,7 +144,7 @@ pub fn path_to_box_id(scene: &LayoutNode, path: &[u32]) -> Option<usize> {
         }
     }
     fn is_absolute(node: &LayoutNode) -> bool {
-        matches!(node.item().position, nexus_layout_types::Position::Absolute)
+        node.item().position.is_out_of_flow()
     }
     let mut id = 1usize; // the root
     let mut node = scene;

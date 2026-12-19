@@ -100,6 +100,7 @@ mod tests {
                 max_height: size.1.map(px),
                 item,
                 text_fit: None,
+                lift: false,
             },
             VisualStyle::default(),
             children,

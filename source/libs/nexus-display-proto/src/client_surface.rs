@@ -71,8 +71,13 @@ pub const OP_SURFACE_RECT: u8 = 14;
 pub const OP_SURFACE_LAYERS: u8 = 15;
 
 /// Material kinds of a region (`LayerDesc`, carried by `OP_SURFACE_TREE`).
+/// The byte is app input: only [`LayerDesc::blurs`], [`LayerDesc::stacks`] and
+/// [`LayerDesc::occludes`] read it, and a byte that is none of these answers none of them (inert).
 pub const MATERIAL_OPAQUE: u8 = 0;
 pub const MATERIAL_GLASS: u8 = 1;
+/// A functional-layer surface painted plain (glass under reduce transparency): stacked by its
+/// `glass_level` exactly like glass, composed from its pixels' alpha with no backdrop.
+pub const MATERIAL_PLAIN: u8 = 2;
 /// Glass levels — one blur bucket per backdrop (RFC-0116): panel (above the windows) and window
 /// regular, thin and ultraThin (ids 1/2: the old card/subtle buckets) for standalone pieces, dock
 /// thick. Id 4 (`GLASS_OVERLAY`) is retired, never reuse: a floating surface is opaque.
@@ -95,12 +100,33 @@ pub struct LayerDesc {
     pub h: u16,
     /// `MATERIAL_*`.
     pub material: u8,
-    /// `GLASS_*` (only meaningful when `material == MATERIAL_GLASS`).
+    /// `GLASS_*` (only meaningful when the material stacks, [`LayerDesc::stacks`]).
     pub glass_level: u8,
     /// Corner radius in px (0 = square).
     pub radius: u8,
     /// Drop-shadow alpha (0 = no shadow).
     pub shadow_alpha: u8,
+}
+
+impl LayerDesc {
+    /// Whether the region is composed over its blurred backdrop: glass alone.
+    #[must_use]
+    pub const fn blurs(&self) -> bool {
+        self.material == MATERIAL_GLASS
+    }
+
+    /// Whether the region is a layer of its own, stacked by its `glass_level`: glass, and the
+    /// plain material at the same place without a backdrop.
+    #[must_use]
+    pub const fn stacks(&self) -> bool {
+        matches!(self.material, MATERIAL_GLASS | MATERIAL_PLAIN)
+    }
+
+    /// Whether the region hides what lies below it inside its rounded rectangle: opaque alone.
+    #[must_use]
+    pub const fn occludes(&self) -> bool {
+        self.material == MATERIAL_OPAQUE
+    }
 }
 
 /// RETIRED (RFC-0083 P5, number reserved forever — never reuse): the

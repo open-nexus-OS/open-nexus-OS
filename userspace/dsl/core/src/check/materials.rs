@@ -5,6 +5,10 @@
 //! a blur material (`panel`, `window`, `dock`, `thin`, `ultraThin` — or the `Panel` widget, which
 //! is a panel unless its material says otherwise) inside another one is NX0414.
 //!
+//! A `.lift(dock)` container is a region root too (its pixels are composed above the windows as
+//! one region): a lift inside a blur, or a blur inside a lift, is NX0414 as well — the pixels
+//! would sit in two regions.
+//!
 //! The walk sees one page or component body: a component instantiated inside a blur is not
 //! followed into (its body is checked on its own), so the rule is exact within a body and the
 //! compositor's one-region-per-stack is the backstop across bodies.
@@ -41,20 +45,31 @@ fn blurs(widget: &WidgetNode) -> bool {
     }
 }
 
+/// Whether this widget lifts its own pixels above the windows (`.lift(dock)`).
+fn lifts(widget: &WidgetNode) -> bool {
+    widget.modifiers.iter().any(|m| m.name.text == "lift")
+}
+
 fn walk(node: &ViewNode, inside_blur: bool, diags: &mut Vec<Diagnostic>) {
     match node {
         ViewNode::Widget(widget) => {
-            let blur = blurs(widget);
+            let lift = lifts(widget);
+            let blur = blurs(widget) || lift;
             if blur && inside_blur {
-                diags.push(Diagnostic::new(
-                    DiagCode::NestedBlur,
-                    widget.span,
+                let message = if lift {
+                    format!(
+                        "`{}` lifts inside a region — a `.lift` inside a blur (or a blur inside a \
+                         `.lift`) would put its pixels in two regions",
+                        widget.name.text
+                    )
+                } else {
                     format!(
                         "`{}` blurs inside a blur — a layer on a blur surface is \
                          `.material(card)` (no blur) or opaque (`pane`, `overlay`)",
                         widget.name.text
-                    ),
-                ));
+                    )
+                };
+                diags.push(Diagnostic::new(DiagCode::NestedBlur, widget.span, message));
             }
             let inside = inside_blur || blur;
             for child in &widget.children {

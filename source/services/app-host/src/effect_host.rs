@@ -117,7 +117,7 @@ pub(crate) struct AppEffectHost {
     /// (the effect runs under `&mut host` while the probe owns the pager
     /// physics) and drained by the probe right after — an in-process seam,
     /// no wire. The store's dot-tap effect glides the pager WITHOUT a
-    /// `PageNext`/`PagePrev` trigger (the store already knows the page).
+    /// `PageChange` for the page (the store already knows it).
     pub(crate) pending_scroll_page: Option<i32>,
     /// `svc.screencap` record symbols (TASK-0068, `effect_screencap.rs`).
     pub(crate) screencap: crate::effect_screencap::CaptureSyms,

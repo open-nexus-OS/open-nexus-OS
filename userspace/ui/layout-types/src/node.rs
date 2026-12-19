@@ -59,12 +59,30 @@ pub struct Stack {
     /// `.textFit(pct, min, max)` — see [`TextFit`]. Inherited by the whole
     /// subtree, so nested wrappers do not each need to declare it.
     pub text_fit: Option<TextFit>,
+    /// `.lift(dock)` — this container's own pixels are composed above the windows with the dock
+    /// (no fill, no blur): a bare piece of the desktop shell (the touch dock's nav row) that stays
+    /// over a sheet and the windows like its glass neighbours. A lift root counts as a blur root
+    /// for the one-region-per-stack rule (its descendants are nested). Inert off the desktop.
+    /// On the container, not in `VisualStyle`: every scene node carries a style, few lift.
+    pub lift: bool,
+}
+
+/// A grid's tracks: declared columns, or measured cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GridTracks {
+    /// The declared columns (`1fr` weights), the rows as the content needs.
+    Columns(Vec<Fraction>),
+    /// `.cells(w, h)` — a MEASURED paged grid (design artifacts, launcher §11): the grid takes
+    /// the box it is given and fits `max(2, ⌊W/w⌋)` columns × `max(1, ⌊H/h⌋)` rows a page, the
+    /// pages side by side along X. One enum with the columns' `Vec`, so a grid node stays the
+    /// size it was (the `Vec`'s niche carries the tag).
+    Cells(FxPx, FxPx),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grid {
     pub id: Option<&'static str>,
-    pub columns: Vec<Fraction>,
+    pub tracks: GridTracks,
     pub gap: FxPx,
     pub row_gap: Option<FxPx>,
     pub padding: EdgeInsets,
@@ -271,6 +289,7 @@ impl Default for Stack {
             max_height: None,
             item: FlexItem::default(),
             text_fit: None,
+            lift: false,
         }
     }
 }
@@ -285,7 +304,7 @@ impl Default for Grid {
     fn default() -> Self {
         Self {
             id: None,
-            columns: Vec::new(),
+            tracks: GridTracks::Columns(Vec::new()),
             gap: FxPx::ZERO,
             row_gap: None,
             padding: EdgeInsets::zero(),

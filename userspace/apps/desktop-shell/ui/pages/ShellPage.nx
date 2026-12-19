@@ -33,7 +33,15 @@ Page ShellPage {
                 .grow(1)
         } else {
             Stack {
-                TopBar { }
+                // The top bar's row. The bar itself is the column's LAST child (below), lifted
+                // over it: later siblings paint over earlier ones (no z-index) — the full
+                // launcher's sheet reaches the top edge behind the bar (design artifacts), and in
+                // the surface the bar's pixels must lie over the sheet's (the compositor lifts
+                // these rows over the windows, and the sheet's own region holds them when its
+                // layer found no room).
+                Stack { }
+                    .height(36)
+                    .shrink(0)
                 // The icon field carries the touch padding (24, the design's touch field) — not
                 // this container: the panels, the launcher and the tiling hint are placed in it
                 // absolutely and must not inherit an inset.
@@ -56,6 +64,11 @@ Page ShellPage {
                         DockCompact { }
                     }
                 }
+                Stack {
+                    TopBar { }
+                    Spacer
+                }
+                .overlay()
             }
             .grow(1)
             .gap(0)

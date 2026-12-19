@@ -90,7 +90,10 @@ fn an_exit_plays_its_token_toward_where_it_came_from() {
         assert_eq!(end, from, "{token:?} 100 %: its from-state, not drawn");
         assert!(!in_flight(&m, &seg, S + 300 * MS), "{token:?}: past its end it owes nothing");
     }
-    assert_eq!(seen, 8, "fade, slideUp, fadeScale, slideDown, pushInline, menuIn, dropIn, riseIn");
+    assert_eq!(
+        seen, 9,
+        "fade, slideUp, fadeScale, slideDown, pushInline, menuIn, dropIn, riseIn, slideInline"
+    );
 }
 
 /// TASK-0354 P9: a close re-opened mid-way turns at the frame's shown time: the same place

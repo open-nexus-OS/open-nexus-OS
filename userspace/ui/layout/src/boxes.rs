@@ -55,6 +55,9 @@ pub struct LayoutBox {
     /// only the wallpaper. Stamped by the engine (it walks the real tree;
     /// geometry alone cannot recover ancestry).
     pub glass_nested: bool,
+    /// `.lift(dock)` on this container (`Stack::lift`): its own pixels are composed above the
+    /// windows with the dock — app-host declares the region, on a desktop-level surface only.
+    pub lift: bool,
     /// The box's effective opacity, `0..=255`: its own (`visual.opacity`) times every ancestor's.
     /// The painter fades the box's fills, borders, shadows and text by it, so a disabled control
     /// dims as one (the design system's disabled families, `nexus_style::Dim`).
@@ -88,6 +91,7 @@ impl Default for LayoutBox {
             overflow: Overflow::Visible,
             hit_slop: FxPx::ZERO,
             glass_nested: false,
+            lift: false,
             opacity: 255,
             scroll_root: None,
             text_px: None,
@@ -103,21 +107,28 @@ pub(crate) struct PlaceCtx {
     pub(crate) in_glass: bool,
     pub(crate) scroll_root: Option<usize>,
     pub(crate) opacity: u8,
+    /// The page a `Position::Page` layer fills: the surface's width and (if bounded) height.
+    pub(crate) page: (FxPx, Option<FxPx>),
 }
 
 impl Default for PlaceCtx {
     fn default() -> Self {
-        Self { in_glass: false, scroll_root: None, opacity: 255 }
+        Self { in_glass: false, scroll_root: None, opacity: 255, page: (FxPx::ZERO, None) }
     }
 }
 
 impl PlaceCtx {
-    /// The context of a container's descendants: nested under a material surface when the
-    /// container is one (the container itself is nested only under an ancestor's), faded by its
-    /// opacity.
-    pub(crate) fn under(self, style: &nexus_layout_types::VisualStyle) -> Self {
+    /// The root's context: the page is the surface the layout runs for.
+    pub(crate) fn page(width: FxPx, height: Option<FxPx>) -> Self {
+        Self { page: (width, height), ..Self::default() }
+    }
+
+    /// The context of a container's descendants: nested under a material surface or a lift when
+    /// the container is one (the container itself is nested only under an ancestor's), faded by
+    /// its opacity.
+    pub(crate) fn under(self, style: &nexus_layout_types::VisualStyle, lift: bool) -> Self {
         Self {
-            in_glass: self.in_glass || style.material.is_some(),
+            in_glass: self.in_glass || style.material.is_some() || lift,
             opacity: self.opacity_of(style),
             ..self
         }

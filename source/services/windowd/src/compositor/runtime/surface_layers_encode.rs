@@ -22,13 +22,12 @@
 use crate::damage_origin::MOTION_KEY_BASE;
 use crate::layer_geometry::{pieces, wash_place, Piece, SurfaceLayers, MAX_PIECES};
 use crate::layer_quota::LayerQuota;
+use crate::motion_geometry::material::{region_blur, region_compose};
 use crate::motion_geometry::{
     backdrop_id, layer_id as motion_id, region_owner, scroll_owner, Lift,
 };
 use crate::surface_regions::SurfaceRegions;
-use nexus_display_proto::client_surface::{
-    LayerDesc, GLASS_DOCK, GLASS_THIN, GLASS_ULTRA_THIN, MATERIAL_GLASS, MATERIAL_OPAQUE,
-};
+use nexus_display_proto::client_surface::LayerDesc;
 use nexus_display_proto::surface_layers::{MAX_SCROLL_LAYERS, PATCH_SIDE};
 use nexus_gfx::command::layer_wire;
 use nexus_gfx::{Layer, RenderCommandEncoder};
@@ -50,25 +49,6 @@ pub(crate) const KIND_CARET: u32 = layer_wire::LAYER_KIND_CARET;
 /// A layer's key: the window's key, what of the window it is, which one of those.
 pub(crate) const fn key(owner: u32, kind: u32, index: u32) -> u32 {
     layer_wire::layer_key(owner, kind, index)
-}
-
-/// The backdrop blur of a region's glass level (RFC-0116: the level is the bucket of a backdrop —
-/// `regular` for a panel or a window, `thin`, `ultraThin`, `thick` for the dock), read from the
-/// theme's backdrops so the compositor and the token set cannot disagree on a radius.
-pub(crate) fn region_blur(l: &LayerDesc) -> u32 {
-    use nexus_theme_tokens::{BackdropToken, DarkTokens, Tokens};
-    if l.material == MATERIAL_OPAQUE {
-        return 0;
-    }
-    let backdrop = match l.glass_level {
-        GLASS_THIN => BackdropToken::Thin,
-        GLASS_ULTRA_THIN => BackdropToken::UltraThin,
-        GLASS_DOCK => BackdropToken::Thick,
-        // GLASS_PANEL, GLASS_WINDOW — and an unknown level takes the regular backdrop.
-        _ => BackdropToken::Regular,
-    };
-    // The backdrops are theme-invariant (authored once in the base theme).
-    u32::from(DarkTokens.backdrop(backdrop).blur)
 }
 
 /// Which part of a surface's layers a scene pass draws.
@@ -146,6 +126,13 @@ impl LayerSnap {
     /// windows while the windowed one's panel glass was above them, board--2026-11-19T09-44-05).
     fn above_windows(&self, i: usize, l: &LayerDesc) -> bool {
         crate::motion_geometry::above_the_windows(&self.layers.tree, i, l, self.lift)
+    }
+
+    /// Whether the top-bar strip (`(width, height)`) is drawn already by a region of this surface
+    /// above the windows (`bar_in_a_lifted_region`): the scene composes the strip again only
+    /// otherwise.
+    pub(crate) fn carries_bar(&self, strip: (u32, u32)) -> bool {
+        crate::motion_geometry::bar_in_a_lifted_region(&self.layers.tree, self.lift, strip)
     }
 
     /// Whether a rectangle of the surface lies inside one of its glass regions above the windows.
@@ -257,9 +244,9 @@ impl LayerSnap {
         let motion = tree.motions().get(k);
         tree.regions().iter().enumerate().filter_map(move |(i, l)| {
             let m = motion?;
-            let glass = l.material == MATERIAL_GLASS;
+            let glass = l.stacks();
             let drawn = match pass {
-                Pass::Window => glass || l.material == MATERIAL_OPAQUE,
+                Pass::Window => glass || l.occludes(),
                 Pass::DesktopBelow | Pass::DesktopFront => glass,
                 Pass::DesktopAbove => false,
             };
@@ -318,9 +305,11 @@ impl LayerSnap {
             if self.in_front(owner) != front {
                 continue;
             }
-            let glass = l.material == MATERIAL_GLASS;
+            // Glass, or the plain material in its place (reduce transparency): the same passes.
+            let glass = l.stacks();
+            let compose = region_compose(l);
             let draw = match pass {
-                Pass::Window => glass || l.material == MATERIAL_OPAQUE,
+                Pass::Window => glass || l.occludes(),
                 // The desktop base is opaque already: only its glass regions are layers.
                 Pass::DesktopBelow => glass && !self.above_windows(i, l),
                 Pass::DesktopAbove => self.above_windows(i, l),
@@ -353,7 +342,8 @@ impl LayerSnap {
                     shadow_alpha: u32::from(l.shadow_alpha),
                     blur_radius: region_blur(l),
                     layer_id: self.id_of(owner),
-                    opaque: l.material == MATERIAL_OPAQUE,
+                    opaque: compose.opaque,
+                    backdrop: compose.backdrop,
                     key: key(self.owner, KIND_REGION, self.layers.region_id(i)),
                     source: (self.regions.source, self.regions.slot, self.regions.generation),
                 },

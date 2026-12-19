@@ -206,7 +206,16 @@ its backdrop (`source/libs/nexus-display-proto/src/client_surface.rs`):
 Id 4 (`GLASS_OVERLAY`) is retired and never reused: a floating overlay takes the regular bucket.
 `pane` — and a nested `overlay` — drawn at full opacity are opaque occluder regions; a `card` is
 painted and declares no region. windowd reads each
-bucket's blur radius from the theme's backdrops, and its own colours from the typed tokens. A
+bucket's blur radius from the theme's backdrops, and its own colours from the typed tokens.
+
+**Amendment 2026-12-19 (reduce transparency keeps the order).** The material byte has a third
+value, `MATERIAL_PLAIN` (2): under the solid theme app-host declares every glass region plain at
+the same level, so windowd stacks it exactly like glass — panels, the dock and the launcher over
+the windows — and composes it from its pixels' alpha without a backdrop. windowd reads the byte
+only through `LayerDesc::blurs` / `stacks` / `occludes`; a value it does not know answers none of
+them. A `.lift(dock)` container of the desktop shell (no material of its own: the touch dock's
+bare nav row) declares `(MATERIAL_PLAIN, GLASS_DOCK)`, radius 0, shadow 0, as a root on a clear
+base only, in both themes. A
 floating app window's page base is `glassWindow`, a fullscreen or overlay surface's
 `background`; app-host's hover patch is `fillHover`.
 

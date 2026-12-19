@@ -96,11 +96,23 @@ impl ScrollAxis {
 
 /// Child positioning inside a Stack.
 /// `Relative` = normal flow. `Absolute` = removed from flow, positioned
-/// relative to the nearest `Relative` ancestor.
+/// relative to the nearest `Relative` ancestor. `Page` = removed from flow and filling the PAGE
+/// (the surface the layout runs for, unclipped by its ancestors) — `.overlay(page)`: a sheet
+/// declared inside a band that still covers the whole screen, at its own place in node and box
+/// order (design artifacts: the full launcher, `position: absolute; inset: 0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Position {
     Relative,
     Absolute,
+    Page,
+}
+
+impl Position {
+    /// Out of the parent's flow: placed after the in-flow children, sizing nothing.
+    #[must_use]
+    pub const fn is_out_of_flow(self) -> bool {
+        matches!(self, Self::Absolute | Self::Page)
+    }
 }
 
 // ─── ZIndex ───

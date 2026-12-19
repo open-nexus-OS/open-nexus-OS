@@ -232,6 +232,17 @@ pub const MODIFIERS: &[ModifierSpec] = &[
     // -- press feel (paint, APPEND-ONLY id 65, TASK-0354 P13): `.press(kind)` — the dip a press
     // gives THIS control by its role (`vocab::PRESS_KINDS`); a declared kind wins over the shape.
     ModifierSpec { name: "press", args: &[ModArg::Token], class: FieldClass::Paint },
+    // -- measured paged grid (layout, APPEND-ONLY id 66, design artifacts launcher §11):
+    // `.cells(w, h)` on a `.scroll(paged)` container — the layout engine fits
+    // `max(2, ⌊W/w⌋)` columns × `max(1, ⌊H/h⌋)` rows a page in the box it is given and lays the
+    // items out page by page, side by side; the rows a page holds are centred. Raw px, the
+    // design's cell pitch (`tile + 56 × tile + 66`). Not with `.columns` (NX0418).
+    ModifierSpec { name: "cells", args: &[ModArg::Int, ModArg::Int], class: FieldClass::Layout },
+    // -- lifted piece (paint, APPEND-ONLY id 67, design artifacts: the tablet dock above the
+    // launcher's scrim): `.lift(dock)` on a container — its own pixels are composed above the
+    // windows with the dock (no fill, no blur) on a desktop-level surface, inert elsewhere. A
+    // region root like a blur material (NX0414 both ways). Vocabulary: `dock`.
+    ModifierSpec { name: "lift", args: &[ModArg::Token], class: FieldClass::Paint },
 ];
 
 #[must_use]
@@ -243,10 +254,11 @@ pub fn modifier_spec(name: &str) -> Option<(u16, &'static ModifierSpec)> {
         .map(|(idx, spec)| (idx as u16, spec))
 }
 
-/// Interaction triggers handlers may bind (`on Tap -> …`). `PageNext`/
-/// `PagePrev` are container-scoped like `EndReached`: the host's pager
-/// (`.scroll(paged)`) fires them BY NAME when a wheel notch turns the page,
-/// so the store's page index stays in sync with the snapped offset.
+/// Interaction triggers handlers may bind (`on Tap -> …`). `PageChange` is
+/// container-scoped like `EndReached`: the host's pager (`.scroll(paged)`) fires it BY NAME
+/// whenever the track's page or page count changed — a turn, a dot's glide, a filter that
+/// shrank the list — with `device.pageIndex`/`device.pageCount` holding the pair, so the store
+/// mirrors the track and never counts turns itself.
 pub const TRIGGERS: &[&str] = &[
     "Tap",
     "Change",
@@ -255,8 +267,7 @@ pub const TRIGGERS: &[&str] = &[
     "Blur",
     "LongPress",
     "EndReached",
-    "PageNext",
-    "PagePrev",
+    "PageChange",
     // RFC-0086: the compositor's window set moved (an app opened, closed,
     // minimized, restored or took focus) — the shell re-reads the registry
     // so its taskbar/dock markers follow.
@@ -355,6 +366,10 @@ pub const DEVICE_FIELDS: &[(&str, &[&str])] = &[
     ("pictureWidth", &[]),
     ("pictureHeight", &[]),
     ("pictureActual", &[]),
+    // The paged track whose `PageChange` is being dispatched (Int; 0 otherwise): the page it
+    // rests on (from 0) and how many pages its content fills (at least 1).
+    ("pageIndex", &[]),
+    ("pageCount", &[]),
 ];
 
 #[must_use]

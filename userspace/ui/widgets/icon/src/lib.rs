@@ -226,6 +226,7 @@ impl Icon {
                 max_height: d,
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             visual,
             alloc::vec![],

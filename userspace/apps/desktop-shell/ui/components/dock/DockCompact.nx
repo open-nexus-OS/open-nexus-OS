@@ -6,7 +6,8 @@
 // padding 8 12 — with every app in an equal share (no running dot, no
 // player: too little room; state lives in the overview), and a bare nav row
 // below with back · launcher glyph · home · overview spread space-around
-// (the launcher glyph moves into the nav here; no room for its own circle).
+// (the launcher glyph moves into the nav here; no room for its own circle) — bare, but lifted
+// with the dock (`.lift(dock)`), so it stays above the windows and the launcher's sheet.
 // Padding 0 16 12.
 
 Component DockCompact {
@@ -73,6 +74,7 @@ Component DockCompact {
         }
         .direction(row)
         .align(center)
+        .lift(dock)
     }
     .gap(8)
     .paddingX(16)

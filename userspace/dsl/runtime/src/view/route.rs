@@ -173,8 +173,9 @@ impl View<'_> {
 
     /// Dispatches the FIRST handler bound to `trigger` WITHOUT a hit-test —
     /// for container-scoped events that are not pointer positions (e.g.
-    /// `EndReached` when the scroll offset nears the content end: the
-    /// viewport fired it, no pixel was "hit"). Returns the damage, `None`
+    /// `EndReached` when the scroll offset nears the content end, or a
+    /// paged track's `PageChange`: the viewport fired it, no pixel was
+    /// "hit"). Returns the damage, `None`
     /// when the page declares no such handler.
     ///
     /// # Errors

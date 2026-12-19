@@ -142,3 +142,33 @@ fn page_of_rounds_to_nearest() {
     assert_eq!(page_of(VIEW + 10, VIEW), 1);
     assert_eq!(page_target_px(3, VIEW, 2 * VIEW + 300), 2 * VIEW + 300, "clamped to the extent");
 }
+
+/// The track is whole pages: a last page whose content ends short of its right edge still
+/// turns to its own place, and the count is the last page plus one.
+#[test]
+fn the_track_is_whole_pages_and_counts_its_last_page() {
+    for (reach, pages) in
+        [(VIEW, 1), (VIEW + 1, 2), (2 * VIEW - 40, 2), (2 * VIEW, 2), (5 * VIEW - 3, 5)]
+    {
+        let extent = whole_pages(reach, VIEW);
+        assert_eq!(extent, pages * VIEW, "reach {reach}");
+        assert_eq!(page_count(reach, VIEW), pages);
+        let max = extent - VIEW;
+        assert_eq!(last_page(max, VIEW) + 1, pages, "reach {reach}");
+        assert_eq!(
+            page_target_px(pages - 1, VIEW, max),
+            max,
+            "the last page rests at its own place"
+        );
+    }
+}
+
+/// An empty track is one page — its one dot — never none; a track without a width counts one.
+#[test]
+fn test_reject_a_track_of_no_pages() {
+    assert_eq!(page_count(0, VIEW), 1);
+    assert_eq!(whole_pages(0, VIEW), VIEW);
+    assert_eq!(page_count(-50, VIEW), 1);
+    assert_eq!(page_count(3 * VIEW, 0), 1);
+    assert_eq!(whole_pages(3 * VIEW, 0), 0);
+}

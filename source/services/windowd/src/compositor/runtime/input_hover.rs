@@ -62,6 +62,11 @@ impl DisplayServerRuntime {
     pub(super) fn shell_owns_point(&self, x: i32, y: i32) -> bool {
         use nexus_display_proto::client_surface as wire;
         use nexus_display_proto::surface_layers::MAX_MOTION_LAYERS;
+        // The keyboard is composed above the shell (scene, after pass 2c): over it the shell owns
+        // nothing, and the hit order reaches the keyboard's window first.
+        if crate::shell_band::keyboard_takes_point(x, y, self.keyboard_frame()) {
+            return false;
+        }
         let mut panels = [(0i32, 0i32, 0u32, 0u32); wire::MAX_SURFACE_LAYERS + MAX_MOTION_LAYERS];
         let mut n = 0;
         // The glass drawn above the windows is the shell's — the paint's one rule

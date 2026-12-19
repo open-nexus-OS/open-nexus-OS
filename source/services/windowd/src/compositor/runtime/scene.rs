@@ -46,6 +46,39 @@ struct AppSceneSnap {
     solid: Option<super::solid_surface::SolidSnap>,
 }
 
+impl AppSceneSnap {
+    /// Window `slot`'s pass: its body first — its base layer — then what its surface declared
+    /// over it (RFC-0109: the regions blur the drawn body, the scroll layers' slices and the
+    /// washes follow) and the caret it holds; while it starts or closes, ONE solid surface — a
+    /// patch spread over the frame, opaque — and nothing else (TASK-0336). Returns the bodies
+    /// drawn from the window's own buffer (`windows drawn`, RFC-0114 §7).
+    fn encode(
+        &self,
+        enc: &mut nexus_gfx::RenderCommandEncoder<'_>,
+        slot: u16,
+        quota: &mut LayerQuota,
+        caret: Option<super::caret::CaretDraw>,
+        mode: (u32, u32),
+    ) -> usize {
+        if let Some(s) = self.solid {
+            s.encode(enc, self.key, mode);
+            return 0;
+        }
+        let drawn = self.glass.map_or(0, |p| {
+            usize::from(crate::compositor::shell_window::ShellWindow::composite_glass(
+                enc, p, mode.0, mode.1,
+            ))
+        });
+        if let Some(l) = self.surface {
+            l.encode(enc, super::surface_layers_encode::Pass::Window, mode, quota);
+        }
+        if let Some(c) = caret.filter(|c| c.owner == Some(slot)) {
+            c.encode(enc, mode);
+        }
+        drawn
+    }
+}
+
 /// The frame path's scratch, reused frame after frame (cleared, never reallocated past
 /// warm-up): one entry per window slot — the slots grow (RFC-0114 §7) — and the desktop's.
 pub(super) struct SceneScratch {
@@ -307,6 +340,8 @@ impl DisplayServerRuntime {
         // the desktop surface has no bar to lift over windows, and compositing its strip a second
         // time over itself doubles whatever it draws translucent there (a darker band).
         let bar_over_windows = !self.greeter_active();
+        // The on-screen keyboard's slot: composed after the shell's passes (2d).
+        let osk = self.osk_idx().and_then(|i| u16::try_from(i).ok());
         // Dock layer params (bar rect is None while inactive/covered).
         self.scene_cb.clear();
         // App windows this frame draws from their own buffers (`windows drawn`, RFC-0114 §7).
@@ -374,41 +409,19 @@ impl DisplayServerRuntime {
                     // declared (`OP_SURFACE_TREE`, RFC-0109) — material regions, scroll layers'
                     // slices, washes. Nothing declared ⇒ the body alone.
                     WindowId::App(slot) => {
-                        let sn = &app_snaps[usize::from(slot)];
-                        // Covered by the windows above it: nothing of it (TASK-0351 P1).
-                        if culled[usize::from(slot)] {
+                        // Covered by the windows above it: nothing of it (TASK-0351 P1). The
+                        // keyboard is composed above the shell, after pass 2c (2d below).
+                        if culled[usize::from(slot)] || osk == Some(slot) {
                             continue;
                         }
-                        // The window as ONE solid surface (TASK-0336): its starting or closing
-                        // surface — a patch spread over the frame, opaque; nothing else of it.
-                        if let Some(s) = sn.solid {
-                            s.encode(&mut encoder, sn.key, (mode.width, mode.height));
-                            continue;
-                        }
-                        // The window body first — its base layer — then what the surface
-                        // declared over it (RFC-0109): the regions blur the drawn body (the inner
-                        // frost), the scroll layers' slices and the washes follow.
-                        if let Some(p) = sn.glass {
-                            drawn += usize::from(
-                                crate::compositor::shell_window::ShellWindow::composite_glass(
-                                    &mut encoder,
-                                    p,
-                                    mode.width,
-                                    mode.height,
-                                ),
-                            );
-                        }
-                        if let Some(l) = sn.surface {
-                            l.encode(
-                                &mut encoder,
-                                super::surface_layers_encode::Pass::Window,
-                                (mode.width, mode.height),
-                                &mut quotas[usize::from(slot)],
-                            );
-                        }
-                        if let Some(c) = caret.filter(|c| c.owner == Some(slot)) {
-                            c.encode(&mut encoder, (mode.width, mode.height));
-                        }
+                        let quota = &mut quotas[usize::from(slot)];
+                        drawn += app_snaps[usize::from(slot)].encode(
+                            &mut encoder,
+                            slot,
+                            quota,
+                            caret,
+                            (mode.width, mode.height),
+                        );
                     }
                     // The desktop base surface (the shell / greeter app-host):
                     // composed as an OPAQUE full-screen layer at the bottom band
@@ -476,15 +489,29 @@ impl DisplayServerRuntime {
 
             // 2b. SHELL CHROME ABOVE WINDOWS (user contract: windows sit
             //     BEHIND the shell top bar, which stays readable + usable):
-            //     re-composite the desktop band's top-bar strip over every
-            //     window (per-pixel alpha — only the pills/island pixels
-            //     land), then the shell's PANEL-level glass drop-downs so an
-            //     open Control Center overlays fullscreen windows too. The greeter has
-            //     no bar and lifts nothing (`desktop_lift`): a window over it — the
+            //     the shell's lifted regions first, in the app's box order (its
+            //     panel-level glass or plain drop-downs, the dock, the overlays a
+            //     motion layer claims — an open Control Center overlays fullscreen
+            //     windows too), then the desktop band's top-bar strip over every
+            //     window AND over those regions (per-pixel alpha — only the
+            //     pills/island pixels land; a page-sized overlay keeps the bar).
+            //     `damage_origin::origins` names the drawers in this order. The greeter
+            //     has no bar and lifts nothing (`desktop_lift`): a window over it — the
             //     keyboard band — covers its login and its buttons.
             if let Some((sh, (w, h))) = desktop_layer {
                 let bar_h = super::SHELL_TOPBAR_H.min(h);
-                if bar_over_windows {
+                if let Some(l) = desktop_surface {
+                    l.encode(
+                        &mut encoder,
+                        super::surface_layers_encode::Pass::DesktopAbove,
+                        (mode.width, mode.height),
+                        &mut quotas[desktop_quota],
+                    );
+                }
+                // A page-sized sheet in the base, lifted, holds the bar's pixels already: the strip
+                // again would double its translucent rows (`bar_in_a_lifted_region`).
+                let carried = desktop_surface.as_ref().is_some_and(|l| l.carries_bar((w, bar_h)));
+                if bar_over_windows && !carried {
                     let _ = encoder.composite_layer_full(
                         &Layer {
                             content_epoch: sh.generation,
@@ -501,12 +528,6 @@ impl DisplayServerRuntime {
                     );
                 }
                 if let Some(l) = desktop_surface {
-                    l.encode(
-                        &mut encoder,
-                        super::surface_layers_encode::Pass::DesktopAbove,
-                        (mode.width, mode.height),
-                        &mut quotas[desktop_quota],
-                    );
                     // 2c. In front of everything (RFC-0109 §motion layers): the layers the shell
                     //     declared in front — its modal over its scrim, its toast — above the
                     //     windows, the bar and the panels.
@@ -521,6 +542,22 @@ impl DisplayServerRuntime {
             // The desktop's caret over its topmost layer (the shell's search, the greeter).
             if let Some(c) = caret.filter(|c| c.owner.is_none()) {
                 c.encode(&mut encoder, (mode.width, mode.height));
+            }
+
+            // 2d. The on-screen keyboard above the shell — its lifted regions, the bar, its front
+            //     layers: the full launcher's sheet reaches the bottom edge and the keys stay over
+            //     it, taking the points they cover (`shell_band::keyboard_takes_point`).
+            if let Some(slot) = osk.filter(|&s| {
+                win_order[..win_n].contains(&WindowId::App(s)) && !culled[usize::from(s)]
+            }) {
+                let quota = &mut quotas[usize::from(slot)];
+                drawn += app_snaps[usize::from(slot)].encode(
+                    &mut encoder,
+                    slot,
+                    quota,
+                    caret,
+                    (mode.width, mode.height),
+                );
             }
 
             // 3. Dock of minimized windows (TASK-0070 Phase 2): a glass bar

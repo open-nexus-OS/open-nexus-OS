@@ -12,6 +12,15 @@
 //! The press path asks through three entry points: [`DslApp::paged_layer_at`] (does a press
 //! land in a paged viewport), [`DslApp::pager_drag`] (a frame of a locked drag) and
 //! [`DslApp::pager_release`] (its end). One line per gesture and per glide, eight each.
+//!
+//! The page hears of its track BY NAME on the container: `PageChange` whenever the pair (the
+//! page the track rests on or glides to, its page count) differs from the pair it was told — a
+//! turn at once, a count that a re-layout changed (the list grew, the search filtered it) on the
+//! loop's timer, outside the layout (the pattern of `pictures.rs`). The reducer reads
+//! `device.pageIndex` / `pageCount` at that dispatch; the store mirrors the track and never
+//! counts turns itself.
+
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use super::*;
 use crate::pager_math::{
@@ -20,8 +29,21 @@ use crate::pager_math::{
 };
 use nexus_dsl_runtime::theme_tokens::MotionDurationToken;
 
-/// Lines per kind (drag, glide) a process writes.
+/// Lines per kind (drag, glide, page count) a process writes.
 const LINES: u8 = 8;
+
+/// The track whose `PageChange` is being dispatched: its page and its page count.
+static TOLD: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+
+/// `device.pageIndex` / `pageCount` for the dispatch that runs (`(0, 0)` outside one).
+pub(in crate::probe) fn current() -> (i32, i32) {
+    (TOLD[0].load(Ordering::Relaxed), TOLD[1].load(Ordering::Relaxed))
+}
+
+fn set_told(pair: (i32, i32)) {
+    TOLD[0].store(pair.0, Ordering::Relaxed);
+    TOLD[1].store(pair.1, Ordering::Relaxed);
+}
 
 /// One paged layer's track: the page it rests on (or glides to), the glide under way, the wheel's
 /// accumulator and cooldown, and the counters of the gesture and the glide for their lines.
@@ -37,12 +59,26 @@ pub(in crate::probe) struct PagedTrack {
     glide_rastered: u32,
     drag_lines: u8,
     glide_lines: u8,
+    count_lines: u8,
+    /// The pair the page was last told (`(0, 0)` before the first: a store starts at one page).
+    told: (i32, i32),
+    /// When a pair the page was not told was found (0: none owed) — the loop's timer fires it.
+    owed_at: u64,
 }
 
 impl PagedTrack {
     /// Whether a glide is under way (the frame pulse stays armed).
     pub(super) fn gliding(&self) -> bool {
         self.glide.is_some()
+    }
+
+    /// After a re-layout: the page stays inside the `pages` the track now holds, and a pair the
+    /// page was not told is owed from `now`.
+    pub(super) fn relaid(&mut self, pages: i32, now: u64) {
+        self.page = self.page.clamp(0, pages.max(1) - 1);
+        if (self.page, pages) != self.told && self.owed_at == 0 {
+            self.owed_at = now.max(1);
+        }
     }
 }
 
@@ -75,7 +111,7 @@ impl DslApp {
     }
 
     /// The end of a drag locked to the track of layer `k` (`dx` px over `dt_ns`): past 16 % of
-    /// the width or after a flick a page turns — `PageNext`/`PagePrev` fire on the container, so
+    /// the width or after a flick a page turns — `PageChange` fires on the container at once, so
     /// the store follows — else the track returns; either way a glide from where it is. Whether
     /// the model changed. The caller arms the frame pulse while `momentum_active`.
     pub(in crate::probe) fn pager_release(&mut self, k: usize, dx: i32, dt_ns: u64) -> bool {
@@ -97,16 +133,13 @@ impl DslApp {
         layer.track.drag_over_px = 0;
         self.scroll_layers[k] = Some(layer);
         self.pager_glide_to(k, to, nsec_now());
-        match to - from {
-            0 => false,
-            d if d > 0 => self.fire_at(layer.root, "PageNext"),
-            _ => self.fire_at(layer.root, "PagePrev"),
-        }
+        to != from && self.pager_tell(k)
     }
 
     /// A wheel event of `notches` detents over paged layer `k`: past 40 units a page turns and
-    /// the wheel cools for 420 ms (the trigger the caller fires), else it accumulates.
-    pub(super) fn paged_wheel(&mut self, k: usize, notches: i32, now: u64) -> Option<&'static str> {
+    /// the wheel cools for 420 ms (the caller tells the page, `pager_tell`), else it accumulates.
+    /// Whether a page turned.
+    pub(super) fn paged_wheel(&mut self, k: usize, notches: i32, now: u64) -> Option<()> {
         let mut layer = self.scroll_layers.get(k).copied().flatten()?;
         let (view, max) = (layer.viewport_len(), layer.max_offset());
         let (acc, turn) = wheel_step(
@@ -123,7 +156,62 @@ impl DslApp {
             return None;
         }
         self.pager_glide_to(k, to, now);
-        Some(if dir > 0 { "PageNext" } else { "PagePrev" })
+        Some(())
+    }
+
+    /// Fires `PageChange` on paged layer `k`'s container if its pair (page, page count) is not
+    /// the one the page was told; `device.pageIndex` / `pageCount` hold it for that dispatch.
+    /// One line when the count changes, eight a process. Whether the model changed.
+    pub(super) fn pager_tell(&mut self, k: usize) -> bool {
+        let Some(mut layer) = self.scroll_layers.get(k).copied().flatten() else { return false };
+        let pages = last_page(layer.max_offset(), layer.viewport_len()) + 1;
+        let pair = (layer.track.page, pages);
+        layer.track.owed_at = 0;
+        if pair == layer.track.told {
+            self.scroll_layers[k] = Some(layer);
+            return false;
+        }
+        if pages != layer.track.told.1 && layer.track.count_lines < LINES {
+            layer.track.count_lines += 1;
+            raw_marker(&alloc::format!("apphost: pages (n={pages} page={})", pair.0));
+        }
+        layer.track.told = pair;
+        self.scroll_layers[k] = Some(layer);
+        set_told(pair);
+        let changed = self.fire_at(layer.root, "PageChange");
+        set_told((0, 0));
+        changed
+    }
+
+    /// Tells every paged layer's page what it is owed (the loop's timer, after a re-layout).
+    /// Whether the model changed.
+    pub(in crate::probe) fn pager_tell_owed(&mut self) -> bool {
+        let mut changed = false;
+        for k in 0..MAX_SCROLL_LAYERS {
+            if self.scroll_layers[k].is_some_and(|l| l.axis == Axis::Paged && l.track.owed_at != 0)
+            {
+                changed |= self.pager_tell(k);
+            }
+        }
+        changed
+    }
+
+    /// When the loop's timer is wanted for a page owed its track's pair.
+    pub(in crate::probe) fn pager_deadline(&self) -> Option<u64> {
+        self.scroll_layers
+            .iter()
+            .flatten()
+            .filter(|l| l.axis == Axis::Paged && l.track.owed_at != 0)
+            .map(|l| l.track.owed_at)
+            .min()
+    }
+
+    /// The store glided its own track (a dot tap, `svc.shell.scrollToPage`): it knows the page
+    /// already, so it is not told again.
+    pub(super) fn pager_known(&mut self, k: usize) {
+        if let Some(l) = self.scroll_layers.get_mut(k).and_then(Option::as_mut) {
+            l.track.told.0 = l.track.page;
+        }
     }
 
     /// Starts layer `k`'s glide from the offset it has to page `page` (a turn, a return, a dot

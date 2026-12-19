@@ -22,6 +22,7 @@ use nexus_dsl_runtime::interact::ScrollLayerView;
 
 mod paged;
 use nexus_scene_raster::ScrollView;
+pub(super) use paged::current as told_page;
 
 /// Scroll layers a page may have (the wire's bound): a further container is laid out and hit as
 /// a layer at rest, painted in the base.
@@ -207,6 +208,10 @@ impl super::DslApp {
             layer.physics.set_extent(layer.viewport_len() as f32, extent as f32);
             layer.offset = layer.offset.clamp(0, layer.max_offset());
             layer.end_fired = false;
+            if axis == Axis::Paged {
+                let pages = crate::pager_math::last_page(layer.max_offset(), layer.viewport_len());
+                layer.track.relaid(pages + 1, nsec_now());
+            }
             // The ground its rows start from; rows painted on another ground are painted again.
             let ground = crate::band_ground::ground(&self.layout.boxes, bi, viewport);
             if layer.ground != ground {
@@ -281,8 +286,12 @@ impl super::DslApp {
     }
 
     /// The content's length along `axis`: how far the boxes of the layer reach past the
-    /// viewport's leading edge.
+    /// viewport's leading edge — a paged track's in whole pages (`pager_math::whole_pages`).
     fn content_extent(&self, root: usize, viewport: (i32, i32, i32, i32), axis: Axis) -> i32 {
+        if axis == Axis::Paged {
+            let reach = self.content_extent(root, viewport, Axis::Horizontal);
+            return crate::pager_math::whole_pages(reach, viewport.2 - viewport.0);
+        }
         let mut end = 0;
         for b in self.layout.boxes.iter().filter(|b| b.scroll_root == Some(root)) {
             let reach = if axis == Axis::Vertical {
@@ -386,10 +395,12 @@ impl super::DslApp {
             return false;
         }
         let now = nsec_now();
-        let mut trigger = None;
+        let mut turned = false;
         if layer.axis == Axis::Paged {
-            let Some(name) = self.paged_wheel(k, delta, now) else { return false };
-            trigger = Some(name);
+            if self.paged_wheel(k, delta, now).is_none() {
+                return false;
+            }
+            turned = true;
             let Some(l) = self.scroll_layers[k] else { return false };
             layer = l;
         } else {
@@ -405,8 +416,8 @@ impl super::DslApp {
         self.scroll_layers[k] = Some(layer);
         // The first eased step answers within this frame; the pulse ticks the rest.
         let mut changed = self.step_layer(k);
-        if let Some(name) = trigger {
-            changed |= self.fire_at(layer.root, name);
+        if turned {
+            changed |= self.pager_tell(k);
         }
         if self.momentum_active() {
             let _ = client.send(&wire::encode_surface_frame_req(surface_id), Wait::Blocking);
@@ -484,6 +495,7 @@ impl super::DslApp {
             return;
         };
         self.pager_glide_to(k, page, nsec_now());
+        self.pager_known(k);
     }
 
     /// Dispatches the page's declarative `on WindowsChanged` handler (RFC-0086): the

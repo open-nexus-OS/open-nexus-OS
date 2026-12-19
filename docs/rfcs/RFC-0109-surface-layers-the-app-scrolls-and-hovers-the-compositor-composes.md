@@ -193,7 +193,16 @@ strip and ring boundaries, each piece one `CompositeLayer` from its band place t
 place; the wash layers. The desktop surface draws a scroll layer or a wash in the pass of the
 region holding it (a panel-level region's above the windows while a session's shell owns the
 desktop; the greeter lifts nothing — a window over it, the keyboard band, covers its login, amended
-2026-12-18). Every layer carries a key unique
+2026-12-18). Above the windows the desktop draws its lifted regions first, in box order, then
+the top-bar strip over them — a page-sized overlay (the full launcher) keeps the bar; a region of
+the plain material (reduce transparency, `MATERIAL_PLAIN`) is stacked by its level exactly like
+glass and composed without a backdrop (amended 2026-12-19). The strip is composed again only where
+no lifted region that samples the base covers it: a page-sized sheet whose own layer found no room
+lies in the base under the bar the app paints over it, so its region holds the bar already — a
+second strip doubled its translucent rows (`bar_in_a_lifted_region`); damage names the strip under
+the same rule. The on-screen keyboard (the overlay-level surface) follows all of the desktop's
+passes above the windows — its lifted regions, the strip, its front layers — and the desktop owns
+no pointer inside the keyboard's frame (amended 2026-12-19). Every layer carries a key unique
 in the frame (its surface, its kind, its index): the planner matches a layer to its last frame's
 by key, never by its place in the list.
 
@@ -215,8 +224,10 @@ fling, `EndReached` scoped to the container that reached its end) and a **paged 
 one (amended 2026-11-19, TASK-0354 P12, `pager_math.rs`): the drag follows the pointer 1:1 once
 it locked to the track, past either end at 35 % — the offset leaves `[0, max]` by at most one
 viewport, and windowd shows `[offset, offset + viewport) ∩ valid`, so the base shows in the strip
-the band leaves (no wire change) — a release past 16 % of the width or a flick turns a page and
-fires its trigger, the wheel turns past 40 units then cools 420 ms, every turn and return a
+the band leaves (no wire change) — a release past 16 % of the width or a flick turns a page, the wheel turns past 40 units then
+cools 420 ms, the track's extent is whole pages and `PageChange` tells the container its pair
+(page, page count) whenever it changes — a turn at once, a re-layout's new count on the loop's
+timer (amended 2026-12-19: it replaces `PageNext`/`PagePrev`), every turn and return a
 500 ms glide on the glide curve; inside a paged viewport a `Tap` fires on the release, never
 after a drag. The wheel is targeted at
 the scroll layer under the pointer; the band filled ahead of the viewport within a time budget

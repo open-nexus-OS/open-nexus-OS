@@ -104,6 +104,7 @@ impl Button {
                 max_height: None,
                 item: FlexItem::default(),
                 text_fit: None,
+                lift: false,
             },
             self.style.visual(),
             children,

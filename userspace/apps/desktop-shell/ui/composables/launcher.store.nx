@@ -5,24 +5,30 @@
 // REAL registry surface (`svc.bundlemgr.enumerate`, bundlemgrd ENUMERATE) —
 // filtering happens AT the service (the shell sends the query; the registry
 // matches), so search-as-you-type is the canonical async recipe: every
-// keystroke re-dispatches Refresh and stale responses are dropped by the
-// per-(event,case) generation rule. Launching goes through the launch
+// keystroke re-queries and stale responses are dropped by the
+// per-(event,case) generation rule. Two lists: `apps` is the shell's — the
+// dock, the taskbar and the desktop's icons, never filtered — and `found` is
+// the launcher's hits for `query` (every app while it is empty). A search
+// touches `found` alone: nothing behind the launcher changes while typing. Launching goes through the launch
 // authority (`svc.ability.launch`, abilitymgr fail-closed) — the shell only
 // ASKS; abilitymgr decides.
 
 Store LauncherStore {
     apps: List<AppEntry> = [],
+    found: List<AppEntry> = [],
     query: Str = "",
     loading: Bool = false,
     lastError: Int = 0,
     launching: Str = "",
     clock: Str = "--:--",
     date: Str = "",
-    // The fullscreen pager's ACTIVE page (design artifacts: launcher §11).
-    // Wheel turns arrive as host-fired PageNext/PagePrev triggers (the host
-    // only fires when a turn actually happened, so ±1 stays in range); a dot
-    // tap SETS the page and the effect glides the viewport there.
+    // The fullscreen pager's ACTIVE page and how many pages the grid holds
+    // (design artifacts: launcher §11) — a MIRROR of the host's paged track:
+    // every change of the pair (a turn, a glide, a filter that shrank the
+    // list) arrives as the track's `PageChange` (`Paged`). A dot tap SETS the
+    // page and the effect glides the viewport there.
     page: Int = 0,
+    pages: Int = 1,
 }
 
 // RFC-0076: host-driven minute tick (tz-converted wall time; "--:--" until
@@ -43,14 +49,14 @@ Event LauncherEvent {
     Loaded(List<AppEntry>),
     LoadFailed(Int),
     QueryChanged,
+    Found(List<AppEntry>),
     Launch(Str),
     LaunchDone(Bool),
     LaunchFailed(Int),
     Activate(Str),
     ActivateDone(Bool),
     WindowsMoved,
-    PageNext,
-    PagePrev,
+    Paged,
     SetPage(Int),
     PageSynced(Bool),
     PageSyncFailed(Int),
@@ -60,6 +66,9 @@ reduce LauncherEvent {
     Refresh => state.loading = true,
     Loaded(apps) => {
         state.apps = apps;
+        if state.query == "" {
+            state.found = apps;
+        }
         state.loading = false;
         state.lastError = 0;
     },
@@ -67,7 +76,10 @@ reduce LauncherEvent {
         state.lastError = code;
         state.loading = false;
     },
-    QueryChanged => state.loading = true,
+    // The hits replace the launcher's list when they arrive; until then it keeps the last
+    // ones (no empty flash between two keystrokes).
+    QueryChanged => state.lastError = 0,
+    Found(apps) => state.found = apps,
     Launch(id) => state.launching = id,
     LaunchDone(ok) => state.launching = "",
     LaunchFailed(code) => {
@@ -77,15 +89,18 @@ reduce LauncherEvent {
     Activate(id) => state.launching = id,
     ActivateDone(ok) => state.launching = "",
     WindowsMoved => state.lastError = 0,
-    PageNext => state.page = state.page + 1,
-    PagePrev => state.page = state.page - 1,
+    // The track's pair, read at dispatch time (the host fills it for this dispatch).
+    Paged => {
+        state.page = device.pageIndex;
+        state.pages = device.pageCount;
+    },
     SetPage(i) => state.page = i,
     PageSynced(ok) => state.page = state.page,
     PageSyncFailed(code) => state.lastError = code,
 }
 
 @effect on Refresh {
-    match svc.bundlemgr.enumerate(state.query) {
+    match svc.bundlemgr.enumerate("") {
         Ok(apps) => dispatch(Loaded(apps)),
         Err(e) => dispatch(LoadFailed(e)),
     }
@@ -93,7 +108,7 @@ reduce LauncherEvent {
 
 @effect on QueryChanged {
     match svc.bundlemgr.enumerate(state.query) {
-        Ok(apps) => dispatch(Loaded(apps)),
+        Ok(apps) => dispatch(Found(apps)),
         Err(e) => dispatch(LoadFailed(e)),
     }
 }
@@ -112,7 +127,7 @@ reduce LauncherEvent {
 // (docs/dev/dsl/state.md). Dispatching it from a handler would silently turn
 // the initial load off.
 @effect on WindowsMoved {
-    match svc.bundlemgr.enumerate(state.query) {
+    match svc.bundlemgr.enumerate("") {
         Ok(apps) => dispatch(Loaded(apps)),
         Err(e) => dispatch(LoadFailed(e)),
     }
@@ -130,8 +145,8 @@ reduce LauncherEvent {
 }
 
 // Dot tap: the reducer already set `state.page`; this glides the paged
-// viewport there (in-process app-host verb — NO PageNext/PagePrev fires for
-// an effect-driven move, so the page cannot double-count).
+// viewport there (in-process app-host verb). The glide's own `PageChange`
+// then reports the same page — `Paged` sets what is already set.
 @effect on SetPage(i) {
     match svc.shell.scrollToPage(i) {
         Ok(ok) => dispatch(PageSynced(ok)),

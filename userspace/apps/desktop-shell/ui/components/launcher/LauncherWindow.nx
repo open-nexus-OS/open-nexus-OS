@@ -15,9 +15,9 @@ Component LauncherWindow {
             Stack {
                 SearchBar { value: $state.query, placeholder: @t("launcher.search") }
                     .autofocus(true)
-                on Change -> dispatch(QueryChanged)
             }
             .grow(1)
+            on Change -> dispatch(QueryChanged)
             Stack {
                 ActButton { icon: "maximize" }
             }
@@ -33,7 +33,7 @@ Component LauncherWindow {
         .paddingBottom(16)
         LauncherSection { }
         Stack {
-            if len($state.apps) == 0 && !$state.loading {
+            if len($state.found) == 0 && !$state.loading {
                 LauncherEmpty { large: false }
             } else {
                 LauncherGrid { }

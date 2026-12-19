@@ -15,10 +15,14 @@
 //! OWNERS: @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: `mod tests` below, `exit_tests`
+//! TEST_COVERAGE: `mod tests` below, `exit_tests`, `material` (the stacking table of
+//!   `above_the_windows` over every material byte), `bar_tests` (`bar_in_a_lifted_region`)
 
 #[cfg(test)]
+mod bar_tests;
+#[cfg(test)]
 mod exit_tests;
+pub(crate) mod material;
 mod turn;
 
 pub(crate) use turn::{carry, progress, stamp, FrameNote, MotionState, Said, Segment};
@@ -184,13 +188,38 @@ pub(crate) fn above_the_windows(
     l: &nexus_display_proto::client_surface::LayerDesc,
     lift: Lift,
 ) -> bool {
-    use nexus_display_proto::client_surface::{GLASS_DOCK, GLASS_PANEL, MATERIAL_GLASS};
+    use nexus_display_proto::client_surface::{GLASS_DOCK, GLASS_PANEL};
     let level = match lift {
         Lift::Nothing => return false,
         Lift::Panels => l.glass_level == GLASS_PANEL,
         Lift::PanelsAndDock => l.glass_level == GLASS_PANEL || l.glass_level == GLASS_DOCK,
     };
-    l.material == MATERIAL_GLASS && (level || region_owner(tree, i).is_some())
+    // A material that stacks — glass, or plain under reduce transparency — and no other: the
+    // byte is app input, and an opaque region's level byte (0 = `GLASS_PANEL`) lifts nothing.
+    l.stacks() && (level || region_owner(tree, i).is_some())
+}
+
+/// Whether the desktop's top-bar strip (`(width, height)` of its base's first rows) is drawn
+/// already by one of its regions above the windows: one that samples the base — no motion layer
+/// claims it — and covers the strip. That is a page-sized overlay painted in the base under the
+/// bar (the full launcher's sheet when its own layer found no room in the store): its pixels hold
+/// the bar. The scene composes the strip a second time only otherwise, and `damage_origin` names
+/// it only then — drawn twice, the strip's translucent rows doubled their tint into an empty,
+/// lighter band over the sheet (board, 2026-12-19).
+pub(crate) fn bar_in_a_lifted_region(
+    tree: &nexus_display_proto::surface_layers::SurfaceTree,
+    lift: Lift,
+    (w, h): (u32, u32),
+) -> bool {
+    h > 0
+        && tree.regions().iter().enumerate().any(|(i, l)| {
+            region_owner(tree, i).is_none()
+                && above_the_windows(tree, i, l, lift)
+                && l.x == 0
+                && l.y == 0
+                && u32::from(l.w) >= w
+                && u32::from(l.h) >= h
+        })
 }
 
 /// The motion layer scroll layer `k` moves with, if one claims it.
@@ -271,21 +300,20 @@ mod tests {
     #[test]
     fn test_reject_greeter_glass_above_the_keyboard() {
         use nexus_display_proto::client_surface::{
-            LayerDesc, GLASS_DOCK, GLASS_PANEL, MATERIAL_GLASS,
-        };
-        let glass = |level| LayerDesc {
-            material: MATERIAL_GLASS,
-            glass_level: level,
-            ..LayerDesc::default()
+            LayerDesc, GLASS_DOCK, GLASS_PANEL, MATERIAL_GLASS, MATERIAL_PLAIN,
         };
         let mut tree = SurfaceTree::EMPTY;
         tree.motions[0] = MotionLayerDesc { regions: 0b1, ..sheet() };
         tree.motion_count = 1;
         assert_eq!(region_owner(&tree, 0), Some(0), "the login claims its field");
-        for level in [GLASS_PANEL, GLASS_DOCK] {
-            assert!(!above_the_windows(&tree, 0, &glass(level), Lift::Nothing));
+        // Glass, and the plain material in its place under reduce transparency.
+        for material in [MATERIAL_GLASS, MATERIAL_PLAIN] {
+            let of = |level| LayerDesc { material, glass_level: level, ..LayerDesc::default() };
+            for level in [GLASS_PANEL, GLASS_DOCK] {
+                assert!(!above_the_windows(&tree, 0, &of(level), Lift::Nothing));
+            }
+            assert!(above_the_windows(&tree, 0, &of(GLASS_PANEL), Lift::Panels), "the shell's");
         }
-        assert!(above_the_windows(&tree, 0, &glass(GLASS_PANEL), Lift::Panels), "the shell's");
     }
 
     const MS: u64 = 1_000_000;

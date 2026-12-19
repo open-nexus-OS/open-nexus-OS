@@ -848,7 +848,8 @@ Page AccountPage {
 | Two-way bind | `value`, written on `Change` as the new text (a `Str` store field) |
 
 **Interaction** — write `value: $state.name` and every edit writes the new text back. A
-handler on `Change` runs beside that write.
+handler on `Change` goes on the wrapping `Stack` and runs after that write; on the field itself it
+would take the press and the field would never focus (NX0417).
 
 **Modifiers** — `.disabled(true)`, `.autofocus(true)` (the host focuses the field when none
 holds focus), and flex: a `.grow(1)` field fills the rest of its row.
@@ -890,7 +891,8 @@ Page FindPage {
 | Interactive | yes |
 | Two-way bind | `value`, written on `Change` as the new text (a `Str` store field) |
 
-**Interaction** — as [`TextField`](#textfield): `value: $state.query` writes every edit back.
+**Interaction** — as [`TextField`](#textfield): `value: $state.query` writes every edit back;
+`on Change` goes on the wrapping `Stack` (NX0417 on the bar itself).
 
 **Modifiers** — `.disabled(true)`, and flex.
 

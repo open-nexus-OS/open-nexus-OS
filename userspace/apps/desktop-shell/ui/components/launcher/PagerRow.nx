@@ -1,31 +1,29 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The row of page dots for pages of `per` apps (design artifacts: PageControl md): 8 px of
-// padding on top, a 20 px tall band the dots centre in — gone (zero height, no gap) while the
-// whole list fits one page.
+// The page indicator (design artifacts: launcher §11, PageControl md): a centred row of dots
+// under the paged grid — 8 px dots, the active page a 20×8 capsule, 8 px apart, 8 px under the
+// grid, each dot's hit area 20 high. It shows one dot per page the grid holds
+// (`$state.pages`, mirrored from the track), a single page included. One `PagerDotSlot` per
+// page — each its own node of the row (several `if`s inside one branch arm would stack in a
+// column), each carrying its own spacing (an absent page is a zero-wide slot, so no gap is left
+// behind). Six slots: past six pages the dots show six. The row never gives up its height to
+// an overfull launcher (`.shrink(0)`); the grid above gives way.
 
 Component PagerRow {
-    props: {
-        per: Int,
+    Stack {
+        PagerDotSlot { page: 0 }
+        PagerDotSlot { page: 1 }
+        PagerDotSlot { page: 2 }
+        PagerDotSlot { page: 3 }
+        PagerDotSlot { page: 4 }
+        PagerDotSlot { page: 5 }
     }
-    if len($state.apps) > $props.per {
-        Stack {
-            PagerDotSlot { page: 0, per: $props.per }
-            PagerDotSlot { page: 1, per: $props.per }
-            PagerDotSlot { page: 2, per: $props.per }
-            PagerDotSlot { page: 3, per: $props.per }
-            PagerDotSlot { page: 4, per: $props.per }
-            PagerDotSlot { page: 5, per: $props.per }
-        }
-        .direction(row)
-        .justify(center)
-        .align(center)
-        .gap(0)
-        .paddingTop(8)
-        .height(28)
-        .shrink(0)
-    } else {
-        Stack { }
-    }
+    .direction(row)
+    .justify(center)
+    .align(center)
+    .gap(0)
+    .paddingTop(8)
+    .height(28)
+    .shrink(0)
 }

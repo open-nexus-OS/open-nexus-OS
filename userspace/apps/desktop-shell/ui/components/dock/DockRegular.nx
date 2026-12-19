@@ -68,7 +68,8 @@ Component DockRegular {
     .paddingBottom(12)
 }
 
-// The bare nav row under the tablet dock: back · home · overview.
+// The bare nav row under the tablet dock: back · home · overview. Bare, but lifted with the
+// dock (`.lift(dock)`): it stays above the windows and the full launcher's sheet like the pill.
 Component DockNav {
     Stack {
         Circle { size: 30
@@ -93,4 +94,5 @@ Component DockNav {
     .direction(row)
     .align(center)
     .gap(24)
+    .lift(dock)
 }

@@ -7,7 +7,7 @@
 use super::modifiers::{check_modifiers, check_rotate_target};
 use super::queries::{check_query_call, check_query_decl};
 use super::Model;
-use crate::ast::{Decl, Expr, File, HandlerAction, Pattern, Stmt, ViewNode};
+use crate::ast::{Decl, Expr, File, HandlerAction, HandlerDecl, Pattern, Stmt, ViewNode};
 use crate::diag::{DiagCode, Diagnostic, Span};
 use crate::registry;
 use alloc::{collections::BTreeMap, format, vec::Vec};
@@ -394,50 +394,7 @@ pub(super) fn check_view(node: &ViewNode, model: &Model<'_>, diags: &mut Vec<Dia
             check_modifiers(&widget.modifiers, diags);
             check_rotate_target(&widget.name.text, &widget.modifiers, diags);
             for handler in &widget.handlers {
-                if !registry::TRIGGERS.contains(&handler.trigger.text.as_str()) {
-                    diags.push(Diagnostic::new(
-                        DiagCode::UnknownName,
-                        handler.trigger.span,
-                        format!("unknown interaction `{}`", handler.trigger.text),
-                    ));
-                }
-                // A literal path must match a declared route (dynamic
-                // paths resolve at runtime; unmatched = deterministic error).
-                if let HandlerAction::Navigate { path: Expr::Str { value, span } } = &handler.action
-                {
-                    let matches_route = model.routes.iter().any(|route| {
-                        let pat: Vec<&str> =
-                            route.path.split('/').filter(|s| !s.is_empty()).collect();
-                        let have: Vec<&str> = value.split('/').filter(|s| !s.is_empty()).collect();
-                        pat.len() == have.len()
-                            && pat.iter().zip(&have).all(|(p, h)| p.starts_with(':') || p == h)
-                    });
-                    if !matches_route {
-                        diags.push(Diagnostic::new(
-                            DiagCode::UnknownName,
-                            *span,
-                            format!("`{value}` matches no declared route"),
-                        ));
-                    }
-                }
-                if let HandlerAction::Dispatch { case, args } = &handler.action {
-                    let pattern =
-                        Pattern { case: case.clone(), binds: Vec::new(), span: case.span };
-                    if let Some((event_idx, case_idx)) = resolve_case(&pattern, model, diags) {
-                        let payload_len = model.events[event_idx].cases[case_idx].payload.len();
-                        if args.len() != payload_len {
-                            diags.push(Diagnostic::new(
-                                DiagCode::WrongArity,
-                                handler.span,
-                                format!(
-                                    "`{}` carries {payload_len} value(s) but dispatch passes {}",
-                                    case.text,
-                                    args.len()
-                                ),
-                            ));
-                        }
-                    }
-                }
+                check_handler(handler, model, diags);
             }
             for child in &widget.children {
                 check_view(child, model, diags);
@@ -469,6 +426,9 @@ pub(super) fn check_view(node: &ViewNode, model: &Model<'_>, diags: &mut Vec<Dia
         ViewNode::Collection(collection) => {
             check_modifiers(&collection.modifiers, diags);
             check_rotate_target("List", &collection.modifiers, diags);
+            for handler in &collection.handlers {
+                check_handler(handler, model, diags);
+            }
             for child in &collection.body {
                 check_view(child, model, diags);
             }
@@ -499,6 +459,51 @@ fn check_device_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
                 *span,
                 format!("unknown device environment field `device.{}`", first.text),
             ));
+        }
+    }
+}
+
+/// One handler's names: a known trigger, a declared route, a declared case with its arity.
+fn check_handler(handler: &HandlerDecl, model: &Model<'_>, diags: &mut Vec<Diagnostic>) {
+    if !registry::TRIGGERS.contains(&handler.trigger.text.as_str()) {
+        diags.push(Diagnostic::new(
+            DiagCode::UnknownName,
+            handler.trigger.span,
+            format!("unknown interaction `{}`", handler.trigger.text),
+        ));
+    }
+    // A literal path must match a declared route (dynamic
+    // paths resolve at runtime; unmatched = deterministic error).
+    if let HandlerAction::Navigate { path: Expr::Str { value, span } } = &handler.action {
+        let matches_route = model.routes.iter().any(|route| {
+            let pat: Vec<&str> = route.path.split('/').filter(|s| !s.is_empty()).collect();
+            let have: Vec<&str> = value.split('/').filter(|s| !s.is_empty()).collect();
+            pat.len() == have.len()
+                && pat.iter().zip(&have).all(|(p, h)| p.starts_with(':') || p == h)
+        });
+        if !matches_route {
+            diags.push(Diagnostic::new(
+                DiagCode::UnknownName,
+                *span,
+                format!("`{value}` matches no declared route"),
+            ));
+        }
+    }
+    if let HandlerAction::Dispatch { case, args } = &handler.action {
+        let pattern = Pattern { case: case.clone(), binds: Vec::new(), span: case.span };
+        if let Some((event_idx, case_idx)) = resolve_case(&pattern, model, diags) {
+            let payload_len = model.events[event_idx].cases[case_idx].payload.len();
+            if args.len() != payload_len {
+                diags.push(Diagnostic::new(
+                    DiagCode::WrongArity,
+                    handler.span,
+                    format!(
+                        "`{}` carries {payload_len} value(s) but dispatch passes {}",
+                        case.text,
+                        args.len()
+                    ),
+                ));
+            }
         }
     }
 }

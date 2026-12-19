@@ -119,6 +119,7 @@ pub fn swatch(px: i32) -> LayoutNode {
             max_height: d,
             item: FlexItem::default(),
             text_fit: None,
+            lift: false,
         },
         visual,
         Vec::new(),

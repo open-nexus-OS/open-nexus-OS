@@ -16,7 +16,7 @@
 
 use animation::{AnimProp, MotionCategory, MotionToken};
 use nexus_layout::LayoutBox;
-use nexus_layout_types::{LayoutNode, Overflow, Position, Rgba8};
+use nexus_layout_types::{LayoutNode, Overflow, Rgba8};
 
 /// A rectangle `(x0, y0, x1, y1)` in surface pixels.
 pub(crate) type Span = (i32, i32, i32, i32);
@@ -28,7 +28,7 @@ pub(crate) fn subtree_span(root: &LayoutNode, target: usize) -> Option<(usize, u
     fn walk(node: &LayoutNode, index: &mut usize, target: usize) -> Option<(usize, usize)> {
         *index += 1;
         let here = *index;
-        let absolute = |c: &&LayoutNode| matches!(c.item().position, Position::Absolute);
+        let absolute = |c: &&LayoutNode| c.item().position.is_out_of_flow();
         let found = match node {
             LayoutNode::Stack(_, _, children) => {
                 let mut found = None;
@@ -65,7 +65,7 @@ pub(crate) fn subtree_ends(root: &LayoutNode, targets: &mut [(usize, usize)]) {
     fn walk(node: &LayoutNode, index: &mut usize, targets: &mut [(usize, usize)]) {
         *index += 1;
         let here = *index;
-        let absolute = |c: &&LayoutNode| matches!(c.item().position, Position::Absolute);
+        let absolute = |c: &&LayoutNode| c.item().position.is_out_of_flow();
         match node {
             LayoutNode::Stack(_, _, ch) => ch
                 .iter()
@@ -327,7 +327,7 @@ pub(crate) fn anchor_shift(scale: u16, layer: Span, body: Span, within: Span) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_layout_types::{BoxShadow, FxPx, Rect, Stack, TextShadow, VisualStyle};
+    use nexus_layout_types::{BoxShadow, FxPx, Position, Rect, Stack, TextShadow, VisualStyle};
 
     fn stack(children: Vec<LayoutNode>) -> LayoutNode {
         LayoutNode::Stack(Stack::default(), VisualStyle::default(), children)

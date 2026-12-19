@@ -79,5 +79,7 @@ fn modifier_ids_are_append_only() {
     assert_eq!(id("rotate"), Some(63));
     assert_eq!(id("motion"), Some(64));
     assert_eq!(id("press"), Some(65));
-    assert_eq!(registry::MODIFIERS.len(), 66);
+    assert_eq!(id("cells"), Some(66));
+    assert_eq!(id("lift"), Some(67));
+    assert_eq!(registry::MODIFIERS.len(), 68);
 }

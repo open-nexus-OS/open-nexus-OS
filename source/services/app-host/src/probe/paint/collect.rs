@@ -101,7 +101,7 @@ fn run_of(
 /// Whether the engine defers this child to the absolute pass (a Stack's
 /// `.overlay()` children get their node ids AFTER every in-flow sibling).
 pub(super) fn is_absolute(node: &nexus_layout_types::LayoutNode) -> bool {
-    matches!(node.item().position, nexus_layout_types::Position::Absolute)
+    node.item().position.is_out_of_flow()
 }
 
 /// Pre-order walk to the focused TextInput: same traversal/count contract as

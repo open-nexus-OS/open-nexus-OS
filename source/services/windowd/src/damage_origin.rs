@@ -33,7 +33,6 @@ use crate::damage_rects::{Cause, DamageRect, Origin};
 use crate::layer_geometry::{pieces, Piece, StoreLayer, SurfaceLayers, MAX_PIECES};
 use crate::motion_geometry::{region_owner, scroll_owner};
 use crate::surface_presentation::SHELL_TOPBAR_H;
-use nexus_display_proto::client_surface::{MATERIAL_GLASS, MATERIAL_OPAQUE};
 use nexus_display_proto::surface_layers::Rect16;
 use nexus_gfx::command::layer_wire::{
     layer_key, layer_key_kind, layer_key_owner, LAYER_KIND_BAR, LAYER_KIND_BODY, LAYER_KIND_REGION,
@@ -77,11 +76,14 @@ fn cut(a: Rect, b: Rect) -> Option<Rect> {
 
 /// The origins of a change of surface `owner`: `each(key, rectangle)` in surface coordinates —
 /// one for a window (the topmost layer that draws the change), one for each layer that draws it
-/// for the desktop, or one of key `0` when those are more than a present has room for.
+/// for the desktop, or one of key `0` when those are more than a present has room for. `bar`:
+/// whether the scene composes the desktop's top-bar strip again over the windows (not in the
+/// greeter, not where a lifted region of the base holds it: `bar_in_a_lifted_region`).
 pub(crate) fn origins(
     layers: &SurfaceLayers,
     owner: u32,
     changed: Changed,
+    bar: bool,
     mut each: impl FnMut(u32, Rect),
 ) {
     let tree = &layers.tree;
@@ -112,7 +114,7 @@ pub(crate) fn origins(
     // sample the base, a motion layer's sample its pixels. The desktop's base is opaque
     // already: only its glass regions are layers.
     let regions = tree.regions().iter().enumerate().filter_map(|(i, l)| {
-        let drawn = l.material == MATERIAL_GLASS || (!desktop && l.material == MATERIAL_OPAQUE);
+        let drawn = l.stacks() || (!desktop && l.occludes());
         let rect = (u32::from(l.x), u32::from(l.y), u32::from(l.w), u32::from(l.h));
         (drawn && region_owner(tree, i) == claimed_by)
             .then(|| Some((region_key(owner, layers.region_id(i) as usize), cut(all, rect)?)))
@@ -122,14 +124,17 @@ pub(crate) fn origins(
         let body = first.map_or(0, |(key, _)| key);
         return each(regions.last().map_or(body, |(key, _)| key), all);
     }
-    // The bar strip draws the base's first rows again, above the windows.
+    // The bar strip draws the base's first rows again, above the windows — and above the
+    // regions lifted over them (a claimed page-sized overlay keeps the bar): named last, in paint
+    // order — when the scene draws it; a lifted page sheet of the base holds the bar itself.
+    // A region in front is a motion layer's, never the base's.
     let bar = match changed {
-        Changed::Base(_) => cut(all, (0, 0, u32::MAX, SHELL_TOPBAR_H)),
-        Changed::Store(..) => None,
+        Changed::Base(_) if bar => cut(all, (0, 0, u32::MAX, SHELL_TOPBAR_H)),
+        Changed::Base(_) | Changed::Store(..) => None,
     };
     let mut above = [(0, (0, 0, 0, 0)); DESKTOP_DRAWERS];
     let mut n = 0;
-    for drawer in bar.map(|r| (layer_key(owner, LAYER_KIND_BAR, 0), r)).into_iter().chain(regions) {
+    for drawer in regions.chain(bar.map(|r| (layer_key(owner, LAYER_KIND_BAR, 0), r))) {
         match above.get_mut(n) {
             Some(slot) => *slot = drawer,
             None => return each(0, all),
@@ -225,7 +230,9 @@ mod tests {
             Some("windowd: damage zero (px=200 cause=hidden n=1)")
         );
     }
-    use nexus_display_proto::client_surface::LayerDesc;
+    use nexus_display_proto::client_surface::{
+        LayerDesc, MATERIAL_GLASS, MATERIAL_OPAQUE, MATERIAL_PLAIN,
+    };
     use nexus_display_proto::surface_layers::{MotionLayerDesc, ScrollLayerDesc, AXIS_VERTICAL};
 
     const WINDOW: u32 = 7;
@@ -244,7 +251,7 @@ mod tests {
 
     fn named(layers: &SurfaceLayers, owner: u32, changed: Changed) -> Vec<(u32, Rect)> {
         let mut out = Vec::new();
-        origins(layers, owner, changed, |key, r| out.push((key, r)));
+        origins(layers, owner, changed, true, |key, r| out.push((key, r)));
         out
     }
 
@@ -389,10 +396,91 @@ mod tests {
             region(200, 0, 100, 30, MATERIAL_GLASS),
             region(400, 100, 100, 100, MATERIAL_GLASS),
         ]);
-        // The bar and one pill beside the body: named apart.
-        assert_eq!(named(&layers, DESKTOP_OWNER, Changed::Base((0, 0, 50, 10))).len(), 3);
+        // The bar and one pill beside the body: named apart, in paint order — the body, the
+        // region (below the windows or lifted above them), the bar strip over both.
+        let r = (0, 0, 50, 10);
+        let bar = layer_key(DESKTOP_OWNER, LAYER_KIND_BAR, 0);
+        assert_eq!(
+            named(&layers, DESKTOP_OWNER, Changed::Base(r)),
+            [(body(DESKTOP_OWNER), r), (region_key(DESKTOP_OWNER, 0), r), (bar, r)]
+        );
         // The whole surface: the body, the bar, three regions — one rectangle, origin unknown.
         assert_eq!(named(&layers, DESKTOP_OWNER, Changed::Base(WHOLE)), [(0, WHOLE)]);
+    }
+
+    /// A frame that draws no bar strip (the greeter's, or one whose lifted page sheet of the base
+    /// holds the bar) names none: the bar's rows are the body's and the sheet's, the sheet last.
+    #[test]
+    fn test_reject_naming_a_bar_strip_the_scene_does_not_draw() {
+        let layers = with_regions(&[region(0, 0, 1920, 1080, MATERIAL_GLASS)]);
+        let r = (100, 0, 50, 20);
+        let mut out = Vec::new();
+        origins(&layers, DESKTOP_OWNER, Changed::Base(r), false, |key, r| out.push((key, r)));
+        assert_eq!(out, [(body(DESKTOP_OWNER), r), (region_key(DESKTOP_OWNER, 0), r)]);
+        let bar = layer_key(DESKTOP_OWNER, LAYER_KIND_BAR, 0);
+        assert_eq!(named(&layers, DESKTOP_OWNER, Changed::Base(r)).last(), Some(&(bar, r)));
+    }
+
+    /// Reduce transparency changes no damage key: every fixture above, with the plain material
+    /// in the glass's place, names the same layers with the same rectangles in the same order.
+    #[test]
+    fn plain_regions_name_the_same_keys_as_glass() {
+        let fixtures = |g: u8| {
+            let mut claimed = with_regions(&[
+                region(0, 0, 200, 600, MATERIAL_OPAQUE),
+                region(20, 30, 100, 200, g),
+            ]);
+            claimed.tree.motions[0] = MotionLayerDesc {
+                x: 20,
+                y: 30,
+                w: 100,
+                h: 200,
+                sy: 900,
+                regions: 1 << 1,
+                ..MotionLayerDesc::EMPTY
+            };
+            claimed.tree.motion_count = 1;
+            [
+                with_regions(&[region(0, 0, 200, 600, g)]),
+                with_regions(&[
+                    region(0, 0, 200, 600, MATERIAL_OPAQUE),
+                    region(100, 0, 300, 100, g),
+                    region(800, 0, 100, 100, g),
+                ]),
+                claimed,
+                with_regions(&[region(1500, 40, 400, 500, g)]),
+                with_regions(&[
+                    region(0, 0, 100, 30, g),
+                    region(200, 0, 100, 30, g),
+                    region(400, 100, 100, 100, g),
+                ]),
+            ]
+        };
+        let rects =
+            [WHOLE, (0, 0, 50, 10), (150, 10, 20, 20), (20, 30, 100, 200), (1400, 100, 200, 50)];
+        let mut regions_named = 0;
+        for (glass, plain) in fixtures(MATERIAL_GLASS).iter().zip(&fixtures(MATERIAL_PLAIN)) {
+            for owner in [WINDOW, DESKTOP_OWNER] {
+                for r in rects {
+                    for changed in [Changed::Base(r), Changed::Store(StoreLayer::Motion(0), r)] {
+                        let want = named(glass, owner, changed);
+                        assert_eq!(named(plain, owner, changed), want, "owner {owner} {r:?}");
+                        regions_named += want
+                            .iter()
+                            .filter(|(key, _)| layer_key_kind(*key) == LAYER_KIND_REGION)
+                            .count();
+                    }
+                }
+            }
+        }
+        assert!(regions_named > 0, "the fixtures name regions");
+        // And the plain panel is a layer of the desktop, where an opaque region is none.
+        let panel = with_regions(&[region(1500, 40, 400, 500, MATERIAL_PLAIN)]);
+        let r = (1400, 100, 200, 50);
+        assert_eq!(
+            named(&panel, DESKTOP_OWNER, Changed::Base(r)),
+            [(body(DESKTOP_OWNER), r), (region_key(DESKTOP_OWNER, 0), (1500, 100, 100, 50))]
+        );
     }
 
     /// RFC-0121: the desktop's body is its ink's pieces — a change is named once for the lowest

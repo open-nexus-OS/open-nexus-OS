@@ -7,7 +7,7 @@
 use super::effects::fill_dispatch;
 use super::exprs::{lower_expr, lower_type, Env};
 use super::{unsupported, ComponentSource, Ctx};
-use crate::ast::{Expr, HandlerAction, ModifierCall, ViewNode, WidgetNode};
+use crate::ast::{Expr, HandlerAction, HandlerDecl, ModifierCall, ViewNode, WidgetNode};
 use crate::check::Model;
 use crate::diag::Diagnostic;
 use crate::registry;
@@ -136,6 +136,10 @@ fn lower_view(
             w.set_kind(ctx.sym(&collection.kind.text));
             w.reborrow().init_props(0);
             lower_modifiers(ctx, env, &collection.modifiers, &mut w)?;
+            let mut handlers = w.reborrow().init_handlers(collection.handlers.len() as u32);
+            for (i, handler) in collection.handlers.iter().enumerate() {
+                lower_handler(ctx, env, handler, handlers.reborrow().get(i as u32))?;
+            }
             let children = w.init_children(1);
             let mut fe = children.get(0).init_for_each();
             fe.set_windowed(true);
@@ -274,31 +278,7 @@ fn lower_widget(
     {
         let mut handlers = w.reborrow().init_handlers((widget.handlers.len() + binds.len()) as u32);
         for (i, handler) in widget.handlers.iter().enumerate() {
-            let mut hb = handlers.reborrow().get(i as u32);
-            hb.set_trigger(ctx.sym(&handler.trigger.text));
-            match &handler.action {
-                HandlerAction::Dispatch { case, args } => {
-                    let mut dispatch = hb.init_dispatch();
-                    fill_dispatch(ctx, env, case, args, handler.span, &mut dispatch)?;
-                }
-                HandlerAction::Navigate { path } => {
-                    lower_expr(env, path, hb.init_navigate())?;
-                }
-                HandlerAction::Emit { prop, args } => {
-                    let Expr::PropsRef { path: prop_path, .. } = prop else {
-                        return Err(unsupported(handler.span, "emit of a non-`$props` target"));
-                    };
-                    let Some(last) = prop_path.last() else {
-                        return Err(unsupported(handler.span, "empty emit target"));
-                    };
-                    let mut emit = hb.init_emit_prop();
-                    emit.set_prop(ctx.sym(&last.text));
-                    let mut payload = emit.init_payload(args.len() as u32);
-                    for (j, arg) in args.iter().enumerate() {
-                        lower_expr(env, arg, payload.reborrow().get(j as u32))?;
-                    }
-                }
-            }
+            lower_handler(ctx, env, handler, handlers.reborrow().get(i as u32))?;
         }
         for (i, (trigger, value_rule, state_ref)) in binds.iter().enumerate() {
             let mut hb = handlers.reborrow().get((widget.handlers.len() + i) as u32);
@@ -454,6 +434,40 @@ pub(super) fn build_routes(
             let mut pb = params.reborrow().get(j as u32);
             pb.set_name(ctx.sym(&name.text));
             lower_type(ty, pb.init_type());
+        }
+    }
+    Ok(())
+}
+
+/// One authored handler into its IR slot (a widget's or a collection container's).
+fn lower_handler(
+    ctx: &Ctx<'_>,
+    env: &mut Env<'_>,
+    handler: &HandlerDecl,
+    mut hb: ir::handler::Builder<'_>,
+) -> Result<(), Diagnostic> {
+    hb.set_trigger(ctx.sym(&handler.trigger.text));
+    match &handler.action {
+        HandlerAction::Dispatch { case, args } => {
+            let mut dispatch = hb.init_dispatch();
+            fill_dispatch(ctx, env, case, args, handler.span, &mut dispatch)?;
+        }
+        HandlerAction::Navigate { path } => {
+            lower_expr(env, path, hb.init_navigate())?;
+        }
+        HandlerAction::Emit { prop, args } => {
+            let Expr::PropsRef { path: prop_path, .. } = prop else {
+                return Err(unsupported(handler.span, "emit of a non-`$props` target"));
+            };
+            let Some(last) = prop_path.last() else {
+                return Err(unsupported(handler.span, "empty emit target"));
+            };
+            let mut emit = hb.init_emit_prop();
+            emit.set_prop(ctx.sym(&last.text));
+            let mut payload = emit.init_payload(args.len() as u32);
+            for (j, arg) in args.iter().enumerate() {
+                lower_expr(env, arg, payload.reborrow().get(j as u32))?;
+            }
         }
     }
     Ok(())

@@ -111,6 +111,22 @@ slider *is*. A control whose primary prop is a LABEL the app supplies
 `Select` shows a value but its tap opens an app-owned option panel, so the tap
 produces no value either.
 
+**An event beside a bind.** To run an event as well — re-ask a service with the new query —
+put the handler on the WRAPPER, never on the bound field itself:
+
+```nx
+Stack {
+    SearchBar { value: $state.query, placeholder: @t("find") }
+}
+.grow(1)
+on Change -> dispatch(QueryChanged) // fires after the bind wrote the text
+```
+
+On the field's own node an `on Change` takes the press from the bind and the field never takes
+the keyboard — the checker refuses it (`NX0417`). A `Tap` handler on a bound `Toggle`'s own node
+is the other way round and allowed: it REPLACES the flip, so the event's reducer flips the field
+and its effect runs.
+
 A slider's tap SETS the value at the point you touch; a held drag does not move it yet
 (the drag gesture exists as `on DragMove`, see `syntax.md`, but the bind rule does not use it).
 
@@ -271,10 +287,14 @@ and the platform engine is a deterministic, bounded, pure-Rust store.
 - **Bounded loops (Error)** — `for` requires a statically known bound.
 - **Keys + a11y (Error)** — collection items need `.key(expr)`; unlabeled interactive
   nodes need `.label(…)`.
+- **A text bind keeps its press (Error, `NX0417`)** — `on Change` belongs on the wrapper of a
+  bound `TextField`/`SearchBar`, not on the field (§Two-way binding).
 - **Exhaustive match (Error)** — over events and enums.
 
 ## Changelog
 
+- **2026-12-19** — `NX0417`: an `on Change` on a bound text field's own node is an error (the
+  launcher's search never focused); §Two-way binding shows the wrapper form.
 - **2026-09-20 (TASK-0077B P3/P4)** — §Async recipes added: the four-state store shape,
   retry as a re-dispatch, and the LIMIT that automatic retry needs a conditional effect step
   the v0.1 lowering subset does not have. The lint posture below is unchanged — it has said

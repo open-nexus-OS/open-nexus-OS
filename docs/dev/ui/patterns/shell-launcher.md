@@ -180,17 +180,43 @@ Two states, selected by `panel`:
 - `"launcher-big"` — **fullscreen** (desktop expand + the touch default):
   scrim + panel glass, centred greeting/date, search, the paged xl grid.
 
-**Paged grid (§11).** `.scroll(paged)` marks a horizontal strip of
-viewport-width page cells; the HOST snaps to whole pages
-(`probe/scroll.rs` + the pure `pager_math`), one wheel notch = one page with a
-360 ms lock, and fires `PageNext`/`PagePrev` so `$state.page` follows the
-snap. A dot tap goes the other way — `SetPage(k)` → `svc.shell.scrollToPage`
-glides there WITHOUT firing a trigger (the store already knows). Page cells
-slice one store list with `take(skip(apps, k*perPage), perPage)`.
+**Paged grid (§11).** The fullscreen launcher's grid is ONE `List($state.apps)` with
+`.cells(144, 154).rowGap(20).gap(12).scroll(paged)` (phone: `.cells(84, 112).rowGap(16)`): the
+layout engine measures the box it is given and fits `max(2, ⌊W / 144⌋)` columns ×
+`max(1, ⌊H / 154⌋)` rows a page — the board's 1920×1080 desktop is 8 × 3, 24 a page — and lays
+the apps out page by page, the pages side by side, the rows a page holds centred in its height
+(five apps are one row in the middle). There are exactly as many pages as the apps fill, at
+least one, never an empty one. The HOST runs the track (`probe/scroll/paged.rs` + the pure
+`pager_math`: 1:1 drag, rubber band, 16 % / flick turn, wheel with cooldown, 500 ms glide), its
+extent in whole pages, and fires `PageChange` whenever the pair (page, page count) changes —
+a turn at once, a count a re-layout changed (the search filtered the list) on the loop's timer;
+the store's `Paged` reads `device.pageIndex` / `pageCount`. `PagerRow` always shows the dots,
+one per page, also for a single page. A dot tap goes the other way — `SetPage(k)` →
+`svc.shell.scrollToPage` glides there, and the track is not told again (the store knows).
+
+**The fullscreen sheet (§11, touch + desktop expand).** `LauncherFullscreen` is an
+`.overlay(page)` layer: it fills the whole surface from the top of the screen to its bottom
+wherever it is declared, BEHIND the top bar and the dock — they come later in box order (the
+shell page holds a 36 px row for the bar and declares `TopBar` as its column's LAST child, lifted
+with `.overlay()`, so the bar paints over the sheet in the surface too), and windowd draws the
+bar strip after the shell's lifted regions — or, when the sheet lies in the base because its own
+layer found no room, lets the sheet's region carry the bar — so the bar's pills stay over the
+sheet and take presses. The on-screen keyboard is composed above all of it and takes the points
+it covers: a field in the touch sheet types into the keys over it. Inside it a column: a bar
+spacer (36) · the body (greeting, search, the
+grid, the dots) padded per device (desktop 12·24·16, tablet 40·24·20, phone 32·20·16) · a dock
+spacer the dock's own height (desktop 56, tablet regular/wide 122, phone 114). The touch dock's
+bare nav row is `.lift(dock)`: its pixels are composed above the windows with the dock's glass,
+so it stays over the sheet like the pill does.
+
+**Reduce transparency.** The solid theme declares the same regions at the same levels as the
+glass, with the plain material (`MATERIAL_PLAIN`) where glass is: windowd stacks them exactly
+like glass — panels, dock and launcher over the windows — and composes them from their pixels
+without a backdrop. Nothing about the order differs between the two themes.
 
 **Grids are real now.** `.columns(n)` (and the `Grid` widget) lower to the
 engine's `LayoutNode::Grid`: workspace touch = 6 columns, windowed launcher =
-4, pager cells = 8 (or 3 narrow). `.wrap(true)` was a silent no-op — the
+4, the fullscreen pager is measured (`.cells`, above). `.wrap(true)` was a silent no-op — the
 engine never read `flex_wrap`, so every "grid" was one overflowing row.
 
 **Tiles** are one family by named size (§2): `AppTile` md 56 (workspace,
@@ -208,11 +234,8 @@ Known deltas vs the design (deliberate): island bars are static and the
 island does not expand on hover (media service pending; a hover-driven size
 change is not an expressible motion token), desktop icon field is a single
 top-left column (column-WRAP pending engine support; today's registry fits),
-the pager has no 1:1 finger drag/swipe (a scroll layer's physics takes the
-wheel; a drag reaches the DSL's drag triggers only) and its glide is the ScrollMomentum
-approximation of `cubic-bezier(0.22,1,0.36,1)`, page cap 4, and grid
-columns/per-page are per-arm CONSTANTS rather than measured (`ResizeObserver`
-has no DSL equivalent; the QEMU mode is a fixed 1280×800).
+and the pager shows at most six dots (`PagerRow`'s slots; the 4-and-more apps a
+page holds make a seventh page rare).
 
 Panel-specific deltas, all platform limits rather than choices: **no exit
 animation** (`.transition` is enter-only), **sliders render but do not drag**

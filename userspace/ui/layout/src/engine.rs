@@ -110,7 +110,7 @@ impl LayoutEngine {
             constraints,
             0,
             None,
-            PlaceCtx::default(),
+            PlaceCtx::page(available_width, available_height),
             (FxPx::ZERO, FxPx::ZERO),
             measure,
             &mut node_count,
@@ -190,6 +190,7 @@ impl LayoutEngine {
                     scroll_offset,
                     overflow: Overflow::Visible,
                     glass_nested: ctx.in_glass,
+                    lift: false,
                     opacity: ctx.opacity,
                     scroll_root: ctx.scroll_root,
                     text_px: None,
@@ -286,6 +287,7 @@ impl LayoutEngine {
             scroll_offset,
             overflow: Overflow::Visible,
             glass_nested: ctx.in_glass,
+            lift: false,
             opacity: ctx.opacity_of(style),
             scroll_root: ctx.scroll_root,
             // Only when a `.textFit` ancestor overrode the size (else the scene's own font).
@@ -393,11 +395,12 @@ impl LayoutEngine {
             scroll_offset: container_scroll,
             overflow: stack.overflow,
             glass_nested: ctx.in_glass,
+            lift: stack.lift,
             opacity: ctx.opacity_of(style),
             scroll_root: ctx.scroll_root,
             text_px: None,
         });
-        let ctx = ctx.under(style);
+        let ctx = ctx.under(style, stack.lift);
         // RFC-0109: a top-level scroll container is the scroll ROOT of its content — placed at
         // identity, clipped only by what clips inside it (the compositor clips it to the
         // viewport, where it scrolls). One nested in another's content clips like `Hidden`.
@@ -500,7 +503,7 @@ impl LayoutEngine {
                 depth + 1,
                 measure,
             )?;
-            if item.position == nexus_layout_types::Position::Absolute {
+            if item.position.is_out_of_flow() {
                 absolute.push((child, item, measured));
                 continue;
             }
@@ -623,27 +626,17 @@ impl LayoutEngine {
             cursor += *allocation + extra_gap;
         }
         for (child, item, _) in absolute {
-            let child_x = content_x + item.margin.left;
-            let child_y = content_y + item.margin.top;
-            let child_width = content_width.saturating_sub(item.margin.horizontal());
-            // Overlay contract: an absolute child WITH `flex_grow` FILLS the
-            // parent's content box (definite constraints — the viewport-root
-            // fill semantic). Plain absolutes keep content sizing (pips).
-            let child_c = if item.flex_grow > 0 {
-                LayoutConstraints::definite(child_width, constraints.max_height)
-                    .with_text_px(constraints.text_px)
-            } else {
-                child_constraints(constraints, item, child_width, constraints.max_height)
-            };
-            self.place_node(
+            let at = (content_x, content_y, content_width);
+            let (clip, scroll) = (parent_clip, scroll_offset);
+            self.place_out_of_flow(
                 child,
-                child_x,
-                child_y,
-                child_c,
-                depth + 1,
-                parent_clip,
+                item,
+                at,
+                constraints,
+                depth,
+                clip,
                 ctx,
-                scroll_offset,
+                scroll,
                 measure,
                 node_count,
                 boxes,
@@ -682,7 +675,7 @@ impl LayoutEngine {
                 depth + 1,
                 measure,
             )?;
-            if item.position == nexus_layout_types::Position::Absolute {
+            if item.position.is_out_of_flow() {
                 absolute.push((child, item));
                 continue;
             }
@@ -801,27 +794,17 @@ impl LayoutEngine {
             max_cross = max_cross.max(child_width + item.margin.horizontal());
         }
         for (child, item) in absolute {
-            let child_x = content_x + item.margin.left;
-            let child_y = content_y + item.margin.top;
-            let child_width = content_width.saturating_sub(item.margin.horizontal());
-            // Overlay contract: an absolute child WITH `flex_grow` FILLS the
-            // parent's content box (definite constraints — the viewport-root
-            // fill semantic). Plain absolutes keep content sizing (pips).
-            let child_c = if item.flex_grow > 0 {
-                LayoutConstraints::definite(child_width, constraints.max_height)
-                    .with_text_px(constraints.text_px)
-            } else {
-                child_constraints(constraints, item, child_width, constraints.max_height)
-            };
-            self.place_node(
+            let at = (content_x, content_y, content_width);
+            let (clip, scroll) = (parent_clip, scroll_offset);
+            self.place_out_of_flow(
                 child,
-                child_x,
-                child_y,
-                child_c,
-                depth + 1,
-                parent_clip,
+                item,
+                at,
+                constraints,
+                depth,
+                clip,
                 ctx,
-                scroll_offset,
+                scroll,
                 measure,
                 node_count,
                 boxes,
@@ -933,7 +916,7 @@ impl LayoutEngine {
         let mut cross = FxPx::ZERO;
         let mut visible_children = 0usize;
         for child in children {
-            if child.item().position == nexus_layout_types::Position::Absolute {
+            if child.item().position.is_out_of_flow() {
                 continue;
             }
             let item = child.item();

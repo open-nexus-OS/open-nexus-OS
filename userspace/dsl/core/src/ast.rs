@@ -452,6 +452,9 @@ pub struct CollectionNode {
     pub var: Ident,
     pub body: Vec<ViewNode>,
     pub modifiers: Vec<ModifierCall>,
+    /// `on X -> …` after the modifiers: the collection's CONTAINER takes the trigger (a paged
+    /// grid's `on PageChange`, a list's `on EndReached`) — never an item.
+    pub handlers: Vec<HandlerDecl>,
     pub span: Span,
 }
 

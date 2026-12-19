@@ -97,6 +97,10 @@ mod loop_math;
 // instead, where host tests can actually reach it.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod hover_wash;
+// The region a box declares (RFC-0116): its material byte and level, a `.lift(dock)` container's
+// plain dock region. Same one-cfg shape: `probe/layers.rs` writes the list.
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod region_kind;
 // A control's hover and press layers (RFC-0116): the theme's colours on the wash patches and
 // their fades. Same one-cfg shape: the pointer and the pulse drive it from `probe/`.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]

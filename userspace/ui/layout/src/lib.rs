@@ -25,6 +25,8 @@ pub mod error;
 mod geometry;
 mod grid;
 mod measure_cache;
+mod out_of_flow;
+mod paged_grid;
 #[cfg(test)]
 mod scroll_root_tests;
 mod textfit;
@@ -32,3 +34,4 @@ mod textfit;
 pub use boxes::{LayoutBox, LayoutResult};
 pub use engine::LayoutEngine;
 pub use error::LayoutError;
+pub use paged_grid::{paged_cells, PagedCells};

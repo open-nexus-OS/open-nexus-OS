@@ -98,10 +98,12 @@ fn launcher_search_refilters_through_the_service() {
     let mut host = TranscriptHost::parse(&transcript).expect("transcript parses");
 
     mounted.dispatch(&mut host, "LauncherEvent", "Refresh", vec![]);
-    assert!(texts(mounted.view.scene()).contains(&"Chat".to_string()));
+    let count = |t: &[String], name: &str| t.iter().filter(|s| *s == name).count();
+    let before = texts(mounted.view.scene());
+    assert!(before.contains(&"Chat".to_string()));
 
     // Type "cou": the binding writes the store; Change dispatches the
-    // re-query; only the filtered set remains.
+    // re-query; the launcher keeps the hits alone, the rest of the shell its apps.
     let (store, path) = {
         let sym = mounted.sym("query");
         (mounted.store_index("LauncherStore"), vec![sym])
@@ -113,8 +115,12 @@ fn launcher_search_refilters_through_the_service() {
         .expect("writes");
     mounted.dispatch(&mut host, "LauncherEvent", "QueryChanged", vec![]);
     let t = texts(mounted.view.scene());
-    assert!(t.contains(&"Counter".to_string()), "filtered set rendered: {t:?}");
-    assert!(!t.contains(&"Chat".to_string()), "unmatched apps gone: {t:?}");
+    assert_eq!(count(&t, "Counter"), count(&before, "Counter"), "the hit stays everywhere: {t:?}");
+    for unmatched in ["Chat", "Search"] {
+        // The launcher's tile is gone; the taskbar's and the desktop's are not.
+        assert_eq!(count(&t, unmatched), count(&before, unmatched) - 1, "{unmatched}: {t:?}");
+        assert!(count(&t, unmatched) > 0, "{unmatched} left the shell behind the launcher: {t:?}");
+    }
     assert!(host.is_clean(), "misses: {:?}", host.misses);
 }
 

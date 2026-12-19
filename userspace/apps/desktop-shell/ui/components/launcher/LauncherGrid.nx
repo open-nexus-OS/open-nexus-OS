@@ -7,7 +7,7 @@
 
 Component LauncherGrid {
     Stack {
-        List($state.apps) { app in
+        List($state.found) { app in
             Stack {
                 AppTile { label: app.label, icon: app.icon, iconTop: app.iconTop, iconBottom: app.iconBottom, iconArt: app.iconArt }
             }

@@ -220,6 +220,17 @@ impl DisplayServerRuntime {
         (0..self.apps.len()).find(|&i| self.apps[i].surface_id.is_some() && self.app_is_overlay(i))
     }
 
+    /// The visible OSK's frame (display space) — composed above the shell, so the shell owns no
+    /// point inside it (`shell_band::keyboard_takes_point`); `None` while it is hidden.
+    pub(super) fn keyboard_frame(&self) -> Option<crate::shell_band::Rect> {
+        let idx = self.osk_idx()?;
+        let wid = crate::window_scene::WindowId::App(u16::try_from(idx).ok()?);
+        self.windows.is_visible(wid).then(|| {
+            let f = self.apps[idx].win.frame();
+            (f.x, f.y, f.w, f.h)
+        })
+    }
+
     /// Relays a preedit snapshot to the ime-ui strip (`OP_SURFACE_IME_STATE`).
     fn push_ime_state_to_osk_preedit(&mut self, text: &str) {
         let Some(idx) = self.osk_idx() else { return };

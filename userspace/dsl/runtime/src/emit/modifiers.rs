@@ -185,7 +185,9 @@ pub(super) fn apply_modifier(
         // overlay(kind?): full-bleed out-of-flow layer; the kind is the modal
         // contract (TASK-0074 D1) — `.overlay(modal)` / `.overlay(transient)`.
         48 => {
-            mods.overlay = Some(match token_name(ctx).as_str() {
+            let kind = token_name(ctx);
+            mods.overlay_page = kind == "page"; // `.overlay(page)`: fills the surface
+            mods.overlay = Some(match kind.as_str() {
                 "modal" => crate::overlay::OverlayKind::Modal,
                 "transient" => crate::overlay::OverlayKind::Transient,
                 _ => crate::overlay::OverlayKind::Plain,
@@ -331,6 +333,18 @@ pub(super) fn apply_modifier(
             .clamp(-360, 360) as i16;
         } // rotate
         65 => mods.press = crate::interact::PressRole::named(&token_name(ctx)), // press
+        66 => {
+            // cells(w, h): the measured paged grid's cell pitch, raw px (two positional ints).
+            let nth = |n: u32| -> i64 {
+                match args.get(n).which() {
+                    Ok(ir::token_arg::Which::Int(i)) => i,
+                    _ => 0,
+                }
+            };
+            let px = |v: i64| FxPx::new(v.clamp(1, 4096) as i32);
+            mods.cells = Some((px(nth(0)), px(nth(1))));
+        } // cells
+        67 => mods.lift = token_name(ctx) == "dock", // lift(dock)
         _ => {}                       // key/label/others: identity/semantics — no paint effect here
     }
     Ok(())

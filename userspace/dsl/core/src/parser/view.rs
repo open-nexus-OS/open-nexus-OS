@@ -164,6 +164,10 @@ impl Parser<'_> {
                 body.push(self.view_node()?);
             }
             let modifiers = self.modifiers()?;
+            let mut handlers = Vec::new();
+            while self.peek() == &TokenKind::KwOn {
+                handlers.push(self.handler()?);
+            }
             let binding = positional.take().unwrap_or(Expr::Bool { value: false, span: start });
             return Ok(ViewNode::Collection(CollectionNode {
                 kind: name,
@@ -171,6 +175,7 @@ impl Parser<'_> {
                 var,
                 body,
                 modifiers,
+                handlers,
                 span: start.to(self.prev_span()),
             }));
         }

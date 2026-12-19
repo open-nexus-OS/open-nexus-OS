@@ -53,9 +53,9 @@ Component LauncherSearchRow {
             Stack {
                 SearchBar { value: $state.query, placeholder: @t("launcher.search") }
                     .autofocus(true)
-                on Change -> dispatch(QueryChanged)
             }
             .grow(1)
+            on Change -> dispatch(QueryChanged)
             Stack {
                 ActButton { icon: "xmark" }
             }

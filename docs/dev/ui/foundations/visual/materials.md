@@ -100,7 +100,8 @@ border or `.shadow` on a DSL node wins over the recipe.
 ## How a material reaches the compositor
 
 app-host paints the fill, edge and shadow into its own surface pixels and declares a region per
-material box (`region_kind` in `source/services/app-host/src/probe/layers.rs`):
+material box (`region_kind` in `source/services/app-host/src/region_kind.rs`, host-tested;
+`probe/layers.rs` writes the list):
 
 | Material | Region | Glass bucket | Blur |
 |---|---|---|---|
@@ -111,10 +112,11 @@ material box (`region_kind` in `source/services/app-host/src/probe/layers.rs`):
 | `overlay` | glass as a root; nested, opaque (`MATERIAL_OPAQUE`) at full opacity | `GLASS_PANEL` (0) | regular, 40 px |
 | `pane` | opaque (`MATERIAL_OPAQUE`), only at full opacity | — | — |
 | `card` | none: painted into the surface | — | — |
+| `.lift(dock)` (no material) | plain (`MATERIAL_PLAIN`), a root on the desktop's clear base only | `GLASS_DOCK` (5) | none |
 
 The level on the wire (`source/libs/nexus-display-proto/src/client_surface.rs`) is a **blur
 bucket**, not the material; windowd reads the bucket's radius from the theme's backdrops
-(`region_blur` in `source/services/windowd/src/compositor/runtime/surface_layers_encode.rs`), so
+(`region_blur` in `source/services/windowd/src/motion_geometry/material.rs`), so
 the compositor and the token set cannot disagree on a radius. Id 4 (`GLASS_OVERLAY`) is retired
 and never reused: a floating overlay takes the regular bucket. A nested blur declares no region
 and blends into its parent's pixels; an opaque `pane` — or a nested `overlay` — drawn at full
@@ -125,7 +127,12 @@ The planner cuts what lies under an opaque layer (`nexus_gfx::frame::occlude`) a
 opaque program on its straight parts. Rule 4 is the planner's: a glass of a window in motion
 keeps its rows (`GlassCache::keep`). Rule 5 is `ui.material = solid` — the theme byte's
 `THEME_SOLID`, `SolidTokens` in app-host (the glass roles opaque, every backdrop 0), the window
-body unblurred and opaque in windowd. A floating window's page base is `glassWindow` at the
+body unblurred and opaque in windowd. Under it app-host declares the SAME regions at the same
+levels with the plain material (`MATERIAL_PLAIN`, 2) where glass is: windowd reads a region only
+through `LayerDesc::blurs` (glass), `stacks` (glass and plain: a layer of its own, placed by its
+level — panels, the dock and the launcher stay above the windows) and `occludes` (opaque), and
+composes a plain region from its pixels' alpha without a backdrop (`region_compose`). The order on
+screen is the same in both themes; only the blur is gone. A floating window's page base is `glassWindow` at the
 window's frost; a fullscreen or overlay surface's is the opaque `background`.
 
 Rule 3's fill layer is built for hover (RFC-0109): the app draws one 16×16 patch of `fillHover`

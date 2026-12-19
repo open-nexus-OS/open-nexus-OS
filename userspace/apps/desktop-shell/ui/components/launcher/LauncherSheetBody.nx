@@ -1,0 +1,20 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The full launcher's content (design artifacts: launcher, full screen): the centred greeting,
+// the search row (search · shrink · close), then the paged grid with its page dots — or the
+// empty state when the search has no hits. `LauncherFullscreen` pads it per device.
+
+Component LauncherSheetBody {
+    Stack {
+        LauncherGreeting { }
+        LauncherSearchRow { }
+        if len($state.found) == 0 && !$state.loading {
+            LauncherEmpty { large: true }
+        } else {
+            LauncherPager { }
+        }
+    }
+    .grow(1)
+    .gap(16)
+}
