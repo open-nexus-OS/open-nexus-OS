@@ -1,0 +1,66 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Control Center's connection list (design artifacts: TopbarPanels `ConnList`, not
+// embedded): the WLAN or Bluetooth tile's body opens it in place of the Control Center's body,
+// in the same panel — so desktop and touch modes share one way to pick a connection. A back
+// chevron (`CcBack`), the radio's name and its switch on one row; the list; the settings link.
+// It slides in from the trailing side (`slideInline`, the artifact's `cc-sub-in`); inside the
+// panel's own motion layer app-host plays it, and back shows the tiles at once.
+
+Component CcDetail {
+    Stack {
+        Stack {
+            Stack {
+                HeaderIconButton { icon: "chevron.left" }
+            }
+            .label(@t("control.back"))
+            on Tap -> dispatch(CcBack)
+            if $state.ccDetail == "bluetooth" {
+                Stack {
+                    SectionTitle { label: @t("control.bluetooth") }
+                    Spacer
+                    Stack {
+                        Toggle { checked: $state.bluetoothOn, label: @t("control.bluetooth"), size: "sm" }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleBluetooth)
+                }
+                .direction(row)
+                .align(center)
+                .grow(1)
+            } else {
+                Stack {
+                    SectionTitle { label: @t("control.wifi") }
+                    Spacer
+                    Stack {
+                        Toggle { checked: $state.wifiOn, label: @t("control.wifi"), size: "sm" }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleWifi)
+                }
+                .direction(row)
+                .align(center)
+                .grow(1)
+            }
+        }
+        .direction(row)
+        .align(center)
+        .gap(8)
+        if $state.ccDetail == "bluetooth" {
+            Stack {
+                BtList { }
+                PanelLink { label: @t("control.btSettings") }
+            }
+            .gap(8)
+        } else {
+            Stack {
+                WlanList { }
+                PanelLink { label: @t("control.wifiSettings") }
+            }
+            .gap(8)
+        }
+    }
+    .gap(8)
+    .transition(slideInline)
+}

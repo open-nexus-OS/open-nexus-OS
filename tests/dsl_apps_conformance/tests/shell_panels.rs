@@ -16,11 +16,13 @@ mod common;
 
 use nexus_dsl_runtime::{FixtureEnv, IdentityLocale, Value, View};
 
-/// Records `settings.set` and REFUSES everything else, so an accidental
-/// service call in a demo store shows up as a dispatch failure rather than as
-/// a silently satisfied `Ok`.
+/// Records `settings.set` and `shell.activate` and counts everything else, so
+/// an accidental service call in a demo store shows up in `other` rather than
+/// as a silently satisfied `Ok`.
+#[derive(Default)]
 struct SettingsSpy {
     sets: Vec<(String, String)>,
+    activated: Vec<String>,
     other: usize,
 }
 
@@ -29,6 +31,12 @@ impl nexus_dsl_runtime::EffectHost for SettingsSpy {
         if (svc, method) == ("settings", "set") {
             if let (Some(Value::Str(k)), Some(Value::Str(v))) = (args.first(), args.get(1)) {
                 self.sets.push((k.clone(), v.clone()));
+            }
+            return Ok(Value::Bool(true));
+        }
+        if (svc, method) == ("shell", "activate") {
+            if let Some(Value::Str(id)) = args.first() {
+                self.activated.push(id.clone());
             }
             return Ok(Value::Bool(true));
         }
@@ -57,7 +65,7 @@ impl Shell {
         let locale = IdentityLocale { symbols: &symbols, keys: &keys };
         let view = View::mount(nxir, &nexus_theme_tokens::BaseTokens, &device, &locale)
             .expect("the shell mounts");
-        Self { view, device, symbols, keys, host: SettingsSpy { sets: Vec::new(), other: 0 } }
+        Self { view, device, symbols, keys, host: SettingsSpy::default() }
     }
 
     fn desktop() -> Self {
@@ -85,6 +93,43 @@ impl Shell {
         self.send("PanelEvent", "SetPanel", vec![Value::Str(panel.to_string())]);
     }
 
+    /// A tap at (x, y), routed through the scene's handler boxes as windowd's
+    /// pointer would route it.
+    fn tap(&mut self, x: i32, y: i32) {
+        let boxes = common::layout_boxes(&self.view);
+        let locale = IdentityLocale { symbols: &self.symbols, keys: &self.keys };
+        self.view
+            .pointer(
+                &nexus_theme_tokens::BaseTokens,
+                &self.device,
+                &locale,
+                &mut self.host,
+                &boxes,
+                "Tap",
+                nexus_layout_types::FxPx::new(x),
+                nexus_layout_types::FxPx::new(y),
+            )
+            .expect("pointer");
+    }
+
+    /// The tap targets below the bar as (x, y, w, h).
+    fn targets(&self) -> Vec<(i32, i32, i32, i32)> {
+        let handlers: Vec<usize> = self.view.handlers().iter().map(|(id, _)| *id).collect();
+        let mut out: Vec<_> = common::layout_boxes(&self.view)
+            .iter()
+            .filter(|b| handlers.contains(&b.node_id) && b.rect.y.0 > 36)
+            .map(|b| (b.rect.x.0, b.rect.y.0, b.rect.width.0, b.rect.height.0))
+            .collect();
+        out.sort_by_key(|&(x, y, _, _)| (y, x));
+        out
+    }
+
+    /// Whether the scene shows `text` — in the baked English strings the
+    /// identity locale renders.
+    fn shows(&self, text: &str) -> bool {
+        common::scene_texts(&self.view).iter().any(|t| t == text)
+    }
+
     /// The open panel's own box: the widest surface below the 36px bar. Every
     /// panel in the design is 288..330 wide and none of the shell's other
     /// chrome down there is, so width alone identifies it.
@@ -109,7 +154,7 @@ fn desktop_opens_all_six_panels_at_their_design_widths() {
         ("notifications", 330),
         ("calendar", 288),
         ("wifi", 300),
-        ("sound", 300),
+        ("sound", 292),
         ("battery", 300),
     ] {
         shell.open(panel);
@@ -253,8 +298,10 @@ fn every_demo_control_reaches_no_service() {
         ("ConnEvent", "ToggleWifi", vec![]),
         ("ConnEvent", "ToggleBluetooth", vec![]),
         ("ConnEvent", "ToggleAirplane", vec![]),
-        ("ConnEvent", "ToggleWiredOnly", vec![]),
         ("ConnEvent", "PickNet", vec![Value::Str("guest".into())]),
+        ("ConnEvent", "ToggleBtDevice", vec![Value::Str("watch".into())]),
+        ("PanelEvent", "CcOpen", vec![Value::Str("bluetooth".into())]),
+        ("PanelEvent", "CcBack", vec![]),
         ("SoundEvent", "PickOutput", vec![Value::Str("headphones".into())]),
         ("SoundEvent", "PickInput", vec![Value::Str("micExternal".into())]),
         ("PowerEvent", "PickProfile", vec![Value::Str("saver".into())]),
@@ -268,9 +315,10 @@ fn every_demo_control_reaches_no_service() {
         shell.send(event, case, payload);
     }
     assert!(
-        shell.host.sets.is_empty() && shell.host.other == 0,
-        "a demo control reached a service: {:?} (+{} other calls)",
+        shell.host.sets.is_empty() && shell.host.activated.is_empty() && shell.host.other == 0,
+        "a demo control reached a service: {:?} {:?} (+{} other calls)",
         shell.host.sets,
+        shell.host.activated,
         shell.host.other
     );
 }
@@ -297,18 +345,65 @@ fn mute_and_the_volume_slider_are_one_state() {
     assert_eq!(fills(&shell.view), before, "un-muting must bring the fill back");
 }
 
-/// The calendar pages between its three authored months and stops at the ends.
+/// The cells of a month as app-host's clock sends them (`CalendarEvent::Month`): `lead` days of
+/// the month before, then `len` days, padded with the month after to whole weeks.
+fn month_cells(symbols: &[String], lead: u8, len: u8, before: u8, today: u8) -> Value {
+    let sym = |n: &str| symbols.iter().position(|s| s == n).expect(n) as u32;
+    let total = (u32::from(lead) + u32::from(len)).div_ceil(7) * 7;
+    let cells = (0..total)
+        .map(|cell| {
+            let n = cell as i32 - i32::from(lead) + 1;
+            let (day, out) = if n < 1 {
+                ((i32::from(before) + n) as u8, true)
+            } else if n > i32::from(len) {
+                ((n - i32::from(len)) as u8, true)
+            } else {
+                (n as u8, false)
+            };
+            let mut fields = vec![
+                (sym("cell"), Value::Int(i64::from(cell))),
+                (sym("day"), Value::Int(i64::from(day))),
+                (sym("label"), Value::Str(day.to_string())),
+                (sym("out"), Value::Bool(out)),
+                (sym("today"), Value::Bool(!out && day == today)),
+            ];
+            fields.sort_by_key(|(s, _)| *s);
+            Value::Record(fields)
+        })
+        .collect();
+    Value::List(cells)
+}
+
+/// The calendar pages between the three months the clock sends and stops at the ends.
 /// Clamping rather than wrapping is the honest behaviour for three months.
 #[test]
 fn the_calendar_pages_and_clamps() {
     let mut shell = Shell::desktop();
     shell.open("calendar");
     let month = |v: &View| common::scene_texts(v).join("|");
+    let empty = month(&shell.view);
+    // November, December (today the 18th) and January, as the clock sends them.
+    let sent = [
+        (0, "November 2026", 0, 6, 30, 31),
+        (1, "December 2026", 18, 1, 31, 30),
+        (2, "January 2027", 0, 4, 31, 31),
+    ];
+    for (index, title, today, lead, len, before) in sent {
+        let days = month_cells(&shell.symbols, lead, len, before, today);
+        shell.send(
+            "CalendarEvent",
+            "Month",
+            vec![Value::Int(index), Value::Str(title.into()), Value::Int(i64::from(today)), days],
+        );
+    }
     let now = month(&shell.view);
+    assert_ne!(empty, now, "the month the clock sent is on screen");
+    assert!(now.contains("December 2026"), "today's month opens: {now}");
 
     shell.send("CalEvent", "CalNext", vec![]);
     let next = month(&shell.view);
     assert_ne!(now, next, "next must actually change the grid");
+    assert!(next.contains("January 2027"));
     shell.send("CalEvent", "CalNext", vec![]);
     assert_eq!(month(&shell.view), next, "past the last month it must clamp, not wrap");
 
@@ -322,113 +417,145 @@ fn the_calendar_pages_and_clamps() {
     shell.send("CalEvent", "CalPrev", vec![]);
     let prev = month(&shell.view);
     assert_ne!(now, prev);
+    assert!(prev.contains("November 2026"));
     shell.send("CalEvent", "CalPrev", vec![]);
     assert_eq!(month(&shell.view), prev, "and it clamps at the first month too");
 }
 
-/// The WiFi list is inert while it is dimmed. A disabled list that still took
-/// taps would change the selection behind the dimming.
+/// The WLAN list is inert while the radio is off: the card says "WLAN ist
+/// aus" and holds nothing to tap. A list behind a switch that is off and still
+/// took taps would change the selection behind the user's back.
 #[test]
-fn the_dimmed_network_list_takes_no_taps() {
+fn the_network_list_takes_no_taps_while_wifi_is_off() {
     let mut shell = Shell::desktop();
     shell.open("wifi");
     let handlers = |v: &View| v.handlers().len();
     let live = handlers(&shell.view);
 
-    shell.send("ConnEvent", "ToggleWifi", vec![]); // master off ⇒ list dims
-    let dimmed = handlers(&shell.view);
-    assert!(dimmed < live, "dimming the list must remove its tap handlers ({live} → {dimmed})");
+    shell.send("ConnEvent", "ToggleWifi", vec![]); // radio off ⇒ the empty card
+    let off = handlers(&shell.view);
+    assert!(off < live, "switching WLAN off must remove the list's tap handlers ({live} → {off})");
+    assert!(
+        common::scene_texts(&shell.view).iter().any(|t| t == "WLAN is off"),
+        "the off card says the radio is off"
+    );
 
     shell.send("ConnEvent", "ToggleWifi", vec![]);
     assert_eq!(handlers(&shell.view), live, "and restore them when the master comes back");
 }
 
-/// The view-mode tile must be tappable across its WHOLE painted width, not
-/// just its middle.
+/// The Control Center's tiles must be tappable across their WHOLE painted
+/// width, not just their middle.
 ///
-/// This is the bug that made the mode switch feel dead. The two connectivity
-/// columns were `.grow(1)`, which is flex-grow over an AUTO basis: it hands
-/// out the FREE space on top of each column's content width, so the column
-/// holding the longer label came out 17px wider than its neighbour. The
-/// narrower tile's own box stopped short of the card it sat in, and a tap in
-/// that gap fell through to the panel's `PanelNoop` absorber — which by design
-/// changes nothing, so the tile simply did not respond.
+/// This is the bug that once made the mode switch feel dead: two `.grow(1)`
+/// columns (flex-grow over an AUTO basis) came out 17px apart, the narrower
+/// tile's box stopped short of its card, and a tap in that gap fell through to
+/// the panel's `PanelNoop` absorber. Asserting the CENTRE only would still pass
+/// with the bug present, which is why this walks the edges.
 ///
-/// Asserting the CENTRE only would still pass with the bug present, which is
-/// why this walks the edges.
+/// The WLAN and Bluetooth tiles are SPLIT (design artifacts: TopbarPanels
+/// `.tile.split`): the circle switches the radio, the body opens the connection
+/// list. Circle and body together span exactly the width of a whole tile, with
+/// no seam between them.
 #[test]
-fn the_view_mode_tile_is_tappable_across_its_whole_width() {
-    let nxir: &'static [u8] = Box::leak(common::compile("desktop-shell").into_boxed_slice());
-    let device = FixtureEnv::desktop();
-    let symbols = common::program_symbols(nxir);
-    let keys = common::program_i18n_keys(nxir);
-    let locale = IdentityLocale { symbols: &symbols, keys: &keys };
-    let tokens = nexus_theme_tokens::BaseTokens;
-    let mut view = View::mount(nxir, &tokens, &device, &locale).expect("mounts");
-    let mut host = SettingsSpy { sets: Vec::new(), other: 0 };
-    common::dispatch_with_keys(
-        &mut view,
-        &device,
-        &mut host,
-        &symbols,
-        &keys,
-        "PanelEvent",
-        "SetPanel",
-        vec![Value::Str("control".to_string())],
-    );
-
-    let boxes = common::layout_boxes(&view);
-    let handlers: Vec<usize> = view.handlers().iter().map(|(id, _)| *id).collect();
-    // The four connectivity tiles: handler boxes inside the panel, 43px tall (RFC-0116 type: caption 14 + caption2 13 + padding 8×2).
-    let mut tiles: Vec<_> = boxes
-        .iter()
-        .filter(|b| handlers.contains(&b.node_id) && b.rect.height.0 == 43 && b.rect.y.0 > 36)
-        .collect();
-    tiles.sort_by_key(|b| (b.rect.y.0, b.rect.x.0));
-    let candidates: Vec<(i32, i32, i32, i32)> = boxes
-        .iter()
-        .filter(|b| handlers.contains(&b.node_id) && b.rect.y.0 > 36)
-        .map(|b| (b.rect.x.0, b.rect.y.0, b.rect.width.0, b.rect.height.0))
-        .collect();
+fn the_control_center_tiles_are_tappable_across_their_whole_width() {
+    let mut shell = Shell::desktop();
+    shell.open("control");
+    // The tile grid's tap targets: 43px tall (RFC-0116 type: caption 14 +
+    // caption2 13 + padding 8×2) — per row the circle, the body, the whole tile.
+    let all = shell.targets();
+    let tiles: Vec<_> = all.iter().copied().filter(|t| t.3 == 43).collect();
     assert_eq!(
         tiles.len(),
-        4,
-        "the Control Center has four connectivity tiles; handler boxes (x, y, w, h): {candidates:?}"
+        6,
+        "two split tiles and two whole tiles; tap targets (x, y, w, h): {all:?}"
     );
-
-    // Equal columns (the design's `1fr 1fr`), or one tile is narrower than
-    // the card it fills and the difference is dead space.
-    let widths: Vec<i32> = tiles.iter().map(|b| b.rect.width.0).collect();
-    assert!(
-        widths.iter().all(|w| *w == widths[0]),
-        "the four tiles must be equally wide (grid 1fr 1fr), got {widths:?}"
-    );
+    for row in tiles.chunks(3) {
+        let (circle, body, whole) = (row[0], row[1], row[2]);
+        assert_eq!(
+            circle.0 + circle.2,
+            body.0,
+            "the circle and the body meet without a seam: {row:?}"
+        );
+        assert_eq!(circle.2 + body.2, whole.2, "equal columns (grid 1fr 1fr): {row:?}");
+    }
 
     // The view-mode tile is the bottom-right one. Tap its extremes.
-    let tile = tiles[3];
-    let cy = nexus_layout_types::FxPx::new(tile.rect.y.0 + tile.rect.height.0 / 2);
-    for (label, x) in [
-        ("left edge", tile.rect.x.0 + 1),
-        ("centre", tile.rect.x.0 + tile.rect.width.0 / 2),
-        ("right edge", tile.rect.x.0 + tile.rect.width.0 - 2),
-    ] {
-        host.sets.clear();
-        view.pointer(
-            &tokens,
-            &device,
-            &locale,
-            &mut host,
-            &boxes,
-            "Tap",
-            nexus_layout_types::FxPx::new(x),
-            cy,
-        )
-        .expect("pointer");
+    let (x, y, w, h) = tiles[5];
+    for (label, tx) in [("left edge", x + 1), ("centre", x + w / 2), ("right edge", x + w - 2)] {
+        shell.host.sets.clear();
+        shell.tap(tx, y + h / 2);
         assert_eq!(
-            host.sets,
+            shell.host.sets,
             vec![("ui.shell.mode".to_string(), "tablet".to_string())],
             "a tap on the tile's {label} must switch the shell mode"
         );
+    }
+
+    // The WLAN circle switches the radio and opens nothing; the body's far
+    // edge opens the WLAN list in the same panel.
+    let (circle, body) = (tiles[0], tiles[1]);
+    assert!(shell.shows("Home network"), "the WLAN tile names the network in use");
+    shell.tap(circle.0 + circle.2 / 2, circle.1 + circle.3 / 2);
+    assert!(!shell.shows("Home network"), "a tap on the circle switches WLAN off");
+    assert!(!shell.shows("WLAN Settings …"), "and opens no list");
+    shell.tap(body.0 + body.2 - 2, body.1 + body.3 / 2);
+    assert!(shell.shows("WLAN Settings …"), "a tap on the body opens the WLAN list");
+}
+
+/// The connection list slides IN to the Control Center and goes back to it, and
+/// the Bluetooth list's devices connect and disconnect with a tap. Closing the
+/// panel forgets the list: the next open shows the tiles again.
+#[test]
+fn the_control_center_opens_a_connection_list_and_comes_back() {
+    let mut shell = Shell::desktop();
+    shell.open("control");
+    let grid = shell.targets().len();
+    let slides = |v: &View| {
+        v.animations().iter().any(|(_, i)| {
+            i.kind == nexus_dsl_runtime::AnimKind::Transition
+                && i.token == animation::MotionToken::SlideInline.id()
+        })
+    };
+    assert!(!slides(&shell.view), "the tiles carry no side entrance");
+    shell.send("PanelEvent", "CcOpen", vec![Value::Str("bluetooth".into())]);
+    assert!(slides(&shell.view), "the list slides in from the trailing side (`slideInline`)");
+    assert!(shell.shows("Bluetooth is off"), "Bluetooth starts off: the list says so");
+    shell.send("ConnEvent", "ToggleBluetooth", vec![]);
+    assert!(
+        shell.shows("My devices") && shell.shows("Kitchen speaker"),
+        "on, it lists the devices"
+    );
+    assert_eq!(shell.open_panel_width(), Some(328), "the list lives in the Control Center");
+
+    shell.send("PanelEvent", "CcBack", vec![]);
+    assert!(!shell.shows("My devices"), "back closes the list");
+    assert_eq!(shell.targets().len(), grid, "and brings every tile back");
+
+    shell.send("PanelEvent", "CcOpen", vec![Value::Str("wifi".into())]);
+    shell.open("control"); // closes the panel
+    shell.open("control");
+    assert!(!shell.shows("WLAN Settings …"), "a reopened Control Center shows its tiles");
+}
+
+/// Every settings link opens Settings on its start page: one tap closes the
+/// panel and calls `shell.activate("settings")` exactly once — app-host raises
+/// a running Settings or launches one. The link is the panel's last tap target.
+#[test]
+fn the_settings_links_open_settings_once_and_close_the_panel() {
+    for (panel, link) in [("wifi", "Network Settings …"), ("sound", "Sound Settings …")] {
+        let mut shell = Shell::desktop();
+        shell.open(panel);
+        assert!(shell.shows(link), "the `{panel}` panel ends in its settings link");
+        let (x, y, w, h) = shell
+            .targets()
+            .into_iter()
+            .filter(|t| t.3 < 40 && t.2 > 200)
+            .max_by_key(|t| t.1)
+            .expect("the link is a tap target");
+        shell.tap(x + w / 2, y + h / 2);
+        assert_eq!(shell.host.activated, vec!["settings".to_string()], "`{panel}`: one activate");
+        assert_eq!(shell.open_panel_width(), None, "`{panel}`: the link closes the panel");
     }
 }
 
@@ -455,7 +582,7 @@ fn the_shell_asserts_its_live_profile_at_mount() {
         let locale = IdentityLocale { symbols: &symbols, keys: &keys };
         let mut view = View::mount(nxir, &nexus_theme_tokens::BaseTokens, &env, &locale)
             .expect("the shell mounts");
-        let mut host = SettingsSpy { sets: Vec::new(), other: 0 };
+        let mut host = SettingsSpy::default();
         view.run_initial_effects(&nexus_theme_tokens::BaseTokens, &env, &locale, &mut host)
             .expect("root effects run");
         assert!(

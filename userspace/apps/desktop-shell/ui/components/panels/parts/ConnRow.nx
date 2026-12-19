@@ -1,0 +1,79 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// A connection row (design artifacts: TopbarPanels `.crow`): one network, the cable, an audio
+// or a Bluetooth device in a card — a 30 px icon circle, the name (footnote semibold) over a
+// status line (caption2), and at the end the accent check of the one in use or the lock of a
+// secured network. The row in use fills its circle with `accent` (a white glyph), tints its
+// status line `accent` and says `activeSub` instead of `sub`; the others rest on `fill` with a
+// `labelSecondary` glyph. Padding 8/12, gap 12, radius 12; the row fills the tap target it sits
+// in (`.grow(1)`), so the hover wash takes its rounded box. Tap handlers belong to the use
+// site — the Ethernet row has none.
+
+Component ConnRow {
+    props: {
+        label: Str,
+        sub: Str,
+        activeSub: Str,
+        icon: Str,
+        locked: Bool,
+        active: Bool,
+    }
+    if $props.active {
+        Stack {
+            Circle { size: 30
+                Icon { symbol: $props.icon, size: 15 }
+                    .fg(onAccent)
+            }
+            .bg(accent)
+            .shrink(0)
+            Stack {
+                Text($props.label).textStyle(footnote).fontWeight(semibold).fg(label)
+                Text($props.activeSub).textStyle(caption2).fg(accent)
+            }
+            .gap(0)
+            .grow(1)
+            .minWidth(0)
+            .direction(column)
+            Icon { symbol: "checkmark", size: 15 }
+                .fg(accent)
+        }
+        .direction(row)
+        .align(center)
+        .gap(12)
+        .paddingX(12)
+        .paddingY(8)
+        .rounded(12)
+        .grow(1)
+    } else {
+        Stack {
+            Circle { size: 30
+                Icon { symbol: $props.icon, size: 15 }
+                    .fg(labelSecondary)
+            }
+            .bg(fill)
+            .shrink(0)
+            Stack {
+                Text($props.label).textStyle(footnote).fontWeight(semibold).fg(label)
+                Text($props.sub).textStyle(caption2).fg(labelSecondary)
+            }
+            .gap(0)
+            .grow(1)
+            .minWidth(0)
+            .direction(column)
+            if $props.locked {
+                Icon { symbol: "lock", size: 12 }
+                    .fg(labelSecondary)
+            } else {
+                Stack { }
+            }
+        }
+        .direction(row)
+        .align(center)
+        .gap(12)
+        .paddingX(12)
+        .paddingY(8)
+        .rounded(12)
+        .grow(1)
+    }
+}

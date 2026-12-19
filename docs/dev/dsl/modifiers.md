@@ -323,9 +323,14 @@ folding rules) and `tests/dsl_apps_conformance/tests/calculator_pixels.rs`
 
 The token argument is validated against the curated motion set (`snappy, smooth, emphasized,
 fade, slideUp, fadeScale, wiggle, pulse, slideDown, pushInline, menuIn, pop, swapInline, dropIn,
-riseIn`). `dropIn` and `riseIn` are the lock screen's entrances (design artifacts: lock screen): a
+riseIn, slideInline`). `dropIn` and `riseIn` are the lock screen's entrances (design artifacts: lock screen): a
 hero element comes down from 10 px above on the glide curve, a hero block rises from 14 px below
-while it grows from 0.985 on the spring — both fade in, both in the `slow` step.
+while it grows from 0.985 on the spring — both fade in, both in the `slow` step. `slideInline` is
+the side entrance: a page pushed in inside a surface, a side sheet — it fades in from 14 px on the
+trailing side on the glide curve in the `quick` step, without growing (design artifacts: the
+Control Center's connection list). Inside another motion layer (a panel's own `.transition`) the
+app plays an enter itself, and the node then leaves at once: the connection list slides in, and
+back shows the tiles without an exit.
 `pop` (a value token) fades a small part in while it grows from 0.60 on the icon spring in the
 `quick` step and plays back out the same way — a check mark, a radio dot, a PIN dot; reduced
 motion shows or hides it at once. `swapInline` (an effect) slides content swapped in place: on a
@@ -489,6 +494,8 @@ unimplemented but retired: any use is a compile error naming the replacement.
 
 ## Changelog
 
+- **v10 (2026-12-18/19)** — motion tokens `dropIn` and `riseIn` (the lock screen's entrances,
+  ids 13/14) and `slideInline` (the side entrance, id 15).
 - **v9 (2026-11-19, TASK-0354 P10/P12/P13)** — `.rotate(deg)` (append-only id 63), `.motion(duration,
   curve)` (64) and `.press(kind)` (65) added; motion tokens `pop` and `swapInline`; `.animate`'s
   absent state lives in the scene (the host plays enter and exit, holds nothing at rest); the

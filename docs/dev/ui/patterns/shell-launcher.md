@@ -142,9 +142,16 @@ profile, wireless networks, notifications, the calendar's appointments) is demo
 state in `composables/{connectivity,sound,power,calendar,notifications}.store.nx`:
 it changes visibly, calls no `svc.*`, and sets no marker.
 
-Shared parts live in `components/panels/parts/` — `ToggleTile`, `RadioRow`,
-`GlassToggle`, `Meter`, `SignalBars`, `CountBadge`, `AppearanceButton`,
-`MuteButton`, `SectionTitle`, `SectionRow`, `GroupLabel`, `HeaderIconButton`.
+Shared parts live in `components/panels/parts/` — `ToggleTile` (with
+`TileSurface`, `TileCircle`, `TileSub`), `RadioRow`, `ConnRow`,
+`ConnGroupLabel`, `ConnEmpty`, `PanelLink`, `Meter`, `CountBadge`,
+`AppearanceButton`, `MuteButton`, `SectionTitle`, `SectionRow`, `GroupLabel`,
+`HeaderIconButton`. The WLAN and Bluetooth lists
+(`components/panels/connections/`) serve both the network panel and the
+Control Center, whose WLAN and Bluetooth tiles are split: the circle switches
+the radio, the body opens the list in the same panel (`CcDetail`). Every
+panel's settings link opens Settings on its start page
+(`svc.shell.activate("settings")`).
 
 **Glass over surface content (the glass-reset contract).** On the virgl
 buildup backend every glass region already gets destination-so-far GPU blur

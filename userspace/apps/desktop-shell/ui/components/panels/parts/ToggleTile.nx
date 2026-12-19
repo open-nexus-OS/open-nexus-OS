@@ -1,48 +1,85 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The toggle tile (design artifacts: panels tile): a 116×45 chip with a 26 px
-// icon circle and a two-line text column — label plus a SUB-LABEL that states
-// the tile's state in words (`subOn`/`subOff`, so no call site branches to word
-// it). Control Center uses four, WLAN one ("Nur Kabel"), Batterie one ("Kein
-// Standby"). The sub-label may truncate with an ellipsis at this width (accepted); the label
-// may not: the icon↔label gap is 6 (the grid's icon-to-label step), not the artifact's 8, because
-// the baked atlas advances are whole pixels and "Flugmodus" needs the 2 px the artifact's
-// fractional advances save.
+// The Control Center's tiles (design artifacts: TopbarPanels `.tile`): a neutral chip — the
+// `background` in the light theme, `fill` in the dark one, a glass edge, `shadow1` and the lit
+// top edge, radius 12 — whose 26 px circle carries the state: ON fills the circle with the
+// tile's tint ROLE (`accent`, `modeAirplane`, `modeDesktop`, `modeTablet`) under a white glyph,
+// OFF leaves it on `fill` with a `labelSecondary` glyph. The tile itself never takes the tint.
+// Label caption semibold over a sub-label in caption2 that says the state in words.
 //
-// ON is a flat tint wash of a colour ROLE: `tint` names it (`accent`,
-// `modeAirplane`, `modeDesktop`, `modeTablet`) and `.bg($props.tint)` resolves it,
-// so the tile re-themes. The ink is `onAccent` (white on every mode tint).
-// OFF rests on `background` in the light theme and on `fill` in the dark one,
-// with a glass edge and `shadow1` — the face is shared (`TileFace`), only the
-// resting fill differs. Hover is the compositor's wash over the tile; it never
-// repaints it.
+// Two shapes share the surface (`TileSurface`):
+// - `ToggleTile` — one tap target, padding 8/12, the circle 6 from the text (the grid's
+//   icon-to-label step: the baked atlas advances are whole pixels and "Flugmodus" needs the
+//   2 px the artifact's fractional advances save).
+// - the split tile (WLAN, Bluetooth), composed at its use site in `CcConnectivity`: the circle
+//   is its own tap target (on/off) and the rest — text and a chevron — opens the connection
+//   list; `TileSurface`'s slot takes both parts with their handlers.
+// The surface stretches its parts to its full height, so the split tile's two tap targets cover
+// it top to bottom. Hover is the compositor's wash over a tap target's box; it never repaints
+// the tile. The tile
+// fills the row its tap target gives it (`.grow(1)`): the wash takes the radius of a child that
+// covers its handler box (`hover_wash.rs`).
 
-Component TileFace {
+Component TileSurface {
+    slot content
+    if device.theme == dark {
+        Stack {
+            Slot content
+        }
+        .direction(row)
+        .align(stretch)
+        .rounded(12)
+        .bg(fill)
+        .border(hairline)
+        .borderColor(glassEdge)
+        .shadow(shadow1, edgeHighlight)
+        .grow(1)
+    } else {
+        Stack {
+            Slot content
+        }
+        .direction(row)
+        .align(stretch)
+        .rounded(12)
+        .bg(background)
+        .border(hairline)
+        .borderColor(glassEdge)
+        .shadow(shadow1, edgeHighlight)
+        .grow(1)
+    }
+}
+
+Component TileCircle {
     props: {
         icon: Str,
-        label: Str,
-        sub: Str,
+        tint: Str,
+        active: Bool,
     }
-    Stack {
+    if $props.active {
+        Circle { size: 26
+            Icon { symbol: $props.icon, size: 13 }
+                .fg(onAccent)
+        }
+        .bg($props.tint)
+        .shrink(0)
+    } else {
         Circle { size: 26
             Icon { symbol: $props.icon, size: 13 }
                 .fg(labelSecondary)
         }
         .bg(fill)
         .shrink(0)
-        Stack {
-            Text($props.label).textStyle(caption).fontWeight(semibold).fg(label)
-            Text($props.sub).textStyle(caption2).fontWeight(normal).fg(labelSecondary)
-        }
-        .gap(0)
-        .grow(1)
-        .minWidth(0)
-        .direction(column)
     }
-    .direction(row)
-    .align(center)
-    .gap(6)
+}
+
+// The sub-label's one style, for the tiles whose sub-label is a choice of several strings
+// (the split tiles name the network or the device in use).
+Component TileSub {
+    props: {
+        text: Str,
+    }
+    Text($props.text).textStyle(caption2).fontWeight(normal).fg(labelSecondary)
 }
 
 Component ToggleTile {
@@ -54,52 +91,29 @@ Component ToggleTile {
         tint: Str,
         active: Bool,
     }
-    if $props.active {
-        Stack {
-            Circle { size: 26
-                Icon { symbol: $props.icon, size: 13 }
-                    .fg(onAccent)
-            }
-            .tint(onAccent, border)
-            .shrink(0)
+    TileSurface { } {
+        content {
             Stack {
-                Text($props.label).textStyle(caption).fontWeight(semibold).fg(onAccent)
-                Text($props.subOn).textStyle(caption2).fontWeight(normal).fg(onAccent).opacity(191)
+                TileCircle { icon: $props.icon, tint: $props.tint, active: $props.active }
+                Stack {
+                    Text($props.label).textStyle(caption).fontWeight(semibold).fg(label)
+                    if $props.active {
+                        TileSub { text: $props.subOn }
+                    } else {
+                        TileSub { text: $props.subOff }
+                    }
+                }
+                .gap(0)
+                .grow(1)
+                .minWidth(0)
+                .direction(column)
             }
-            .gap(0)
+            .direction(row)
+            .align(center)
+            .gap(6)
+            .paddingX(12)
+            .paddingY(8)
             .grow(1)
-            .minWidth(0)
-            .direction(column)
         }
-        .direction(row)
-        .align(center)
-        .gap(6)
-        .paddingX(12)
-        .paddingY(8)
-        .rounded(12)
-        .bg($props.tint)
-        .shadow(shadow1, edgeHighlight)
-    } else if device.theme == dark {
-        Stack {
-            TileFace { icon: $props.icon, label: $props.label, sub: $props.subOff }
-        }
-        .paddingX(12)
-        .paddingY(8)
-        .rounded(12)
-        .bg(fill)
-        .border(hairline)
-        .borderColor(glassEdge)
-        .shadow(shadow1, edgeHighlight)
-    } else {
-        Stack {
-            TileFace { icon: $props.icon, label: $props.label, sub: $props.subOff }
-        }
-        .paddingX(12)
-        .paddingY(8)
-        .rounded(12)
-        .bg(background)
-        .border(hairline)
-        .borderColor(glassEdge)
-        .shadow(shadow1, edgeHighlight)
     }
 }

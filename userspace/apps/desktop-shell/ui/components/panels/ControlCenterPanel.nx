@@ -17,23 +17,33 @@
 // blur, glass edge, shadow4 and the lit top edge come from the recipe — and the
 // cards on it are `card` layers. The now-playing card shows only while a
 // media session plays (none exists yet, so it is absent — no demo claim).
+//
+// The WLAN and Bluetooth tiles open their connection list IN this panel (`CcDetail`, while
+// `ccDetail` names one): the same panel, the same place, in every mode.
 
 Component ControlCenterPanel {
     Stack {
-        CcHeader { }
-        CcConnectivity { }
-        CcBrightnessCard { }
-        CcSoundCard { label: @t("control.sound") }
-        if $state.nowPlaying {
-            CcNowPlayingCard { }
+        if $state.ccDetail != "" {
+            CcDetail { }
         } else {
-            Stack { }
-        }
-        CcBatteryCard { }
-        if $state.applyError != 0 {
-            Text(@t("control.applyFailed")).textStyle(caption).fg(danger)
-        } else {
-            Stack { }
+            Stack {
+                CcHeader { }
+                CcConnectivity { }
+                CcBrightnessCard { }
+                CcSoundCard { label: @t("control.sound") }
+                if $state.nowPlaying {
+                    CcNowPlayingCard { }
+                } else {
+                    Stack { }
+                }
+                CcBatteryCard { }
+                if $state.applyError != 0 {
+                    Text(@t("control.applyFailed")).textStyle(caption).fg(danger)
+                } else {
+                    Stack { }
+                }
+            }
+            .gap(12)
         }
     }
     .width(328)

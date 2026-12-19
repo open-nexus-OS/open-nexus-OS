@@ -427,6 +427,15 @@ own = "resources/icons/nexus"
 "scale" = "scale"
 "bolt" = "zap"
 "cable" = "cable"
+# The top bar's connection lists (design artifacts: TopbarPanels): a network's strength as the
+# glyph with fewer arcs (`.2`, `.1` — the weaker-variant suffix), the audio and Bluetooth
+# devices (the wired row keeps `cable`).
+"wifi.2" = "wifi-high"
+"wifi.1" = "wifi-low"
+"headphones" = "headphones"
+"hifispeaker" = "speaker"
+"watch" = "watch"
+"car" = "car"
 "mail" = "mail"
 "message.square" = "message-square"
 "slider.horizontal.3" = "sliders-horizontal"

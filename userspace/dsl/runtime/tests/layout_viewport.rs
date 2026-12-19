@@ -548,11 +548,11 @@ fn control_center_toggles_reach_settings_set() {
         .expect("pointer")
         .expect("status pill navigates");
 
-    // The Control-Center PANEL is open (an `.overlay()` layer): tap only handlers
-    // INSIDE it — the appearance/mode tiles dispatch SetTheme/SetMode → settings.set.
+    // The Control-Center PANEL is open (an `.overlay()` layer): tap the handlers INSIDE it,
+    // bottom-up (a split tile's body opens a list over the grid) — SetTheme/SetMode reach set.
     let boxes = layout(&view);
     let handler_ids: Vec<usize> = view.handlers().iter().map(|(id, _)| *id).collect();
-    for id in handler_ids {
+    for id in handler_ids.into_iter().rev() {
         let Some(b) = boxes.iter().find(|b| b.node_id == id) else { continue };
         if b.rect.width.as_i32() <= 0 || b.rect.height.as_i32() <= 0 {
             continue;

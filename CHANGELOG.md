@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed - 2026-12-18 (the top bar's panels as the design artifacts draw them)
+
+- **The network panel**: "Kabel" over the Ethernet row — in use it says "Verbunden · speed ·
+  address" from the stack's lease event, otherwise whether the cable is in — then the WLAN switch
+  and the WLAN list ("Verbunden", "Verfügbare Netzwerke"); with WLAN off a card says so and the
+  list takes no taps. The redundant "Nur Kabel" tile and its state are gone.
+- **The Control Center's WLAN and Bluetooth tiles are split**: the circle switches the radio, the
+  rest of the tile opens the connection list in the same panel (back, switch, list), which slides
+  in from the trailing side — the new motion token `slideInline` (14 px, glide, `quick`), the side
+  entrance for pages pushed inside a surface; back shows the tiles at once; the
+  Bluetooth list shows the user's devices and the ones in reach (demo data). Tiles stay neutral,
+  only their circle takes the tint.
+- **The sound panel** (292 wide): output and input devices as connection rows ("Aktiv · …"), the
+  volume card with the mute button.
+- **The battery's "Kein Standby"** is a text row with a switch; the energy profile keeps its radio
+  rows.
+- **Settings links** at the panels' foot ("Netzwerk-Einstellungen …", "Ton-Einstellungen …",
+  "WLAN-/Bluetooth-Einstellungen …") close the panel and open Settings on its start page
+  (`svc.shell.activate("settings")`); a deep link to a page is RFC-0132 (draft, TASK-0122B).
+
 ### Fixed - 2026-12-18 (the top bar's calendar shows today, the mail group as drawn)
 
 - **The calendar opens on today's month with today marked**: app-host's clock raises

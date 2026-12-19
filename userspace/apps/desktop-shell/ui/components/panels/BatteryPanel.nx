@@ -1,8 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Batterie/Energie panel (design artifacts: panels §6): 300 wide, radius xl 24, top
-// right, DESKTOP mode only. Charge readout, energy profile, standby inhibit.
+// Batterie/Energie panel (design artifacts: TopbarPanels `BatteryPanel`): 300 wide, radius xl
+// 24, top right, DESKTOP mode only. Charge readout, the energy profile as radio rows, and
+// "Kein Standby" as a text row with a switch.
 //
 // Charge and power source are literals, not store fields: nothing measures
 // them, and a field would dress a constant up as a reading. The profile and
@@ -41,17 +42,17 @@ Component BatteryPanel {
         GroupLabel { label: @t("battery.profile") }
         Stack {
             Stack {
-                RadioRow { label: @t("battery.saver"), sub: @t("battery.saverSub"), icon: "leaf", bars: 0, locked: false, active: $state.powerProfile == "saver" }
+                RadioRow { label: @t("battery.saver"), sub: @t("battery.saverSub"), icon: "leaf", active: $state.powerProfile == "saver" }
             }
             .direction(row)
             on Tap -> dispatch(PickProfile("saver"))
             Stack {
-                RadioRow { label: @t("battery.balanced"), sub: @t("battery.balancedSub"), icon: "scale", bars: 0, locked: false, active: $state.powerProfile == "balanced" }
+                RadioRow { label: @t("battery.balanced"), sub: @t("battery.balancedSub"), icon: "scale", active: $state.powerProfile == "balanced" }
             }
             .direction(row)
             on Tap -> dispatch(PickProfile("balanced"))
             Stack {
-                RadioRow { label: @t("battery.performance"), sub: @t("battery.performanceSub"), icon: "bolt", bars: 0, locked: false, active: $state.powerProfile == "performance" }
+                RadioRow { label: @t("battery.performance"), sub: @t("battery.performanceSub"), icon: "bolt", active: $state.powerProfile == "performance" }
             }
             .direction(row)
             on Tap -> dispatch(PickProfile("performance"))
@@ -59,22 +60,34 @@ Component BatteryPanel {
         .padding(4)
         .rounded(16)
         .material(card)
+        // "Kein Standby" as the design draws it now: a text row with the switch, the state in
+        // words below the title (two lines: text in this DSL never wraps).
         Stack {
             Stack {
-                ToggleTile {
-                    icon: "clock",
-                    label: @t("battery.noStandby"),
-                    subOn: @t("battery.noStandbyOn"),
-                    subOff: @t("battery.noStandbyOff"),
-                    tint: "modeAirplane",
-                    active: $state.noStandby,
+                Text(@t("battery.noStandby")).textStyle(footnote).fontWeight(semibold).fg(label)
+                if $state.noStandby {
+                    Text(@t("battery.noStandbyOn1")).textStyle(caption2).fg(labelSecondary)
+                    Text(@t("battery.noStandbyOn2")).textStyle(caption2).fg(labelSecondary)
+                } else {
+                    Text(@t("battery.noStandbyOff1")).textStyle(caption2).fg(labelSecondary)
+                    Text(@t("battery.noStandbyOff2")).textStyle(caption2).fg(labelSecondary)
                 }
             }
+            .gap(0)
+            .grow(1)
+            .minWidth(0)
+            .direction(column)
+            Stack {
+                Toggle { checked: $state.noStandby, label: @t("battery.noStandby"), size: "sm" }
+            }
             .direction(row)
-            .press(tile)
             on Tap -> dispatch(ToggleNoStandby)
         }
-        .padding(12)
+        .direction(row)
+        .align(center)
+        .gap(12)
+        .paddingX(12)
+        .paddingY(8)
         .rounded(16)
         .material(card)
     }

@@ -115,6 +115,7 @@ The registry as authored in `[icons.symbols]` (SSOT:
 | `calculator` | `calculator` | calculator app |
 | `calendar` | `calendar` | dates (created / modified) |
 | `capslock` | `arrow-big-up-dash` | the keyboard's caps lock |
+| `car` | `car` | a car audio device |
 | `cast` | `cast` | screen casting |
 | `checkmark` | `check` | confirmation, checkbox |
 | `chevron.down` | `chevron-down` | expanders, dropdowns |
@@ -137,6 +138,8 @@ The registry as authored in `[icons.symbols]` (SSOT:
 | `folder.badge.plus` | `folder-plus` | new folder |
 | `forward.end` | `skip-forward` | media: next |
 | `gearshape` | `settings` | settings |
+| `headphones` | `headphones` | headphones, a headset |
+| `hifispeaker` | `speaker` | a speaker device |
 | `house` | `house` | home (nav pill) |
 | `icloud.and.arrow.up` | `cloud-upload` | an upload / backup job |
 | `info.circle` | `info` | help / about |
@@ -187,7 +190,10 @@ The registry as authored in `[icons.symbols]` (SSOT:
 | `sun.min` | `sun-dim` | the dim end of a brightness slider |
 | `trash` | `trash` | delete (destructive) |
 | `wallet` | `wallet` | payments, the wallet |
+| `watch` | `watch` | a watch (Bluetooth device) |
 | `wifi` | `wifi` | Wi-Fi toggle |
+| `wifi.1` | `wifi-low` | a weak network |
+| `wifi.2` | `wifi-high` | a network of medium strength |
 | `xmark` | `x` | close / clear |
 
 

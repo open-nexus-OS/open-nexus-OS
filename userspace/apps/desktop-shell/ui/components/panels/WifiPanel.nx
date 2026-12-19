@@ -1,67 +1,37 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// WLAN panel (design artifacts: panels §6): 300 wide, radius xl 24, top right,
-// DESKTOP mode only — in touch modes its contents fold into the Control
-// Center, which is why nothing here duplicates a tile the CC already owns
-// except "Nur Kabel", a wired-networking choice the CC has no room for.
+// The network panel (design artifacts: TopbarPanels `NetworkPanel`): 300 wide, radius xl 24,
+// top right, DESKTOP mode only — in touch modes the Control Center's WLAN tile opens the same
+// list. "Kabel" over the wired interface, the WLAN switch, the WLAN list, and the settings
+// link at the foot ("Netzwerk-Einstellungen …", Settings' start page).
 //
-// The network list dims when the master switch is off OR "Nur Kabel" is on.
-// That is two branches rather than one computed opacity because `.opacity`
-// takes a static Int — a modifier argument is never an expression in this DSL.
-//
-// The "Ethernet" row is real: it follows the stack's link and lease events (TASK-0139).
-//
-// The WLAN networks are DEMO DATA (no radio service): tapping one moves the check
-// and nothing else. Names are deliberately generic — no real product names in
-// shipped strings.
+// The "Ethernet" row is real: it follows the stack's link and lease events (TASK-0139) and is
+// drawn only once an Ethernet interface reported itself — in use (an address is held) it says
+// the link speed and the address; otherwise whether the cable is in. The WLAN list is DEMO
+// DATA (`WlanList`).
 
 Component WifiPanel {
     Stack {
-        Stack {
-            SectionTitle { label: @t("panels.wifi") }
-            Spacer
-            Stack {
-                Toggle { checked: $state.wifiOn, label: @t("panels.wifi") }
-            }
-            .direction(row)
-            on Tap -> dispatch(ToggleWifi)
-        }
-        .direction(row)
-        .align(center)
-        .paddingX(2)
-        .paddingBottom(4)
-        Stack {
-            Stack {
-                ToggleTile {
-                    icon: "cable",
-                    label: @t("wifi.wiredOnly"),
-                    subOn: @t("wifi.wiredOnlyOn"),
-                    subOff: @t("wifi.wiredOnlyOff"),
-                    tint: "accent",
-                    active: $state.wiredOnly,
-                }
-            }
-            .direction(row)
-            .press(tile)
-            on Tap -> dispatch(ToggleWiredOnly)
-        }
-        .padding(12)
-        .rounded(16)
-        .material(card)
-        // The wired interface — the stack's own state (`NetStore`, pushed by its link and
-        // lease events), drawn only once an Ethernet interface reported itself. The check
-        // marks the connection in use (an address is held); the subtitle is the cable.
         List($state.netIfaces) { e in
             Stack {
                 if e.medium == "ethernet" && e.status != "absent" {
                     Stack {
-                        GroupLabel { label: @t("wifi.wired") }
                         Stack {
-                            if e.link {
-                                RadioRow { label: @t("wifi.ethernet"), sub: @t("wifi.cableOn"), icon: "cable", bars: 0, locked: false, active: e.status == "bound" }
+                            SectionTitle { label: @t("wifi.wired") }
+                        }
+                        .paddingX(2)
+                        Stack {
+                            if e.status == "bound" {
+                                if e.speed != "" {
+                                    ConnRow { label: @t("wifi.ethernet"), sub: "", activeSub: @t("wifi.connected") + " · " + e.speed + " · " + e.address, icon: "cable", locked: false, active: true }
+                                } else {
+                                    ConnRow { label: @t("wifi.ethernet"), sub: "", activeSub: @t("wifi.connected") + " · " + e.address, icon: "cable", locked: false, active: true }
+                                }
+                            } else if e.link {
+                                ConnRow { label: @t("wifi.ethernet"), sub: @t("wifi.cableOn"), activeSub: "", icon: "cable", locked: false, active: false }
                             } else {
-                                RadioRow { label: @t("wifi.ethernet"), sub: @t("wifi.cableOff"), icon: "cable", bars: 0, locked: false, active: false }
+                                ConnRow { label: @t("wifi.ethernet"), sub: @t("wifi.cableOff"), activeSub: "", icon: "cable", locked: false, active: false }
                             }
                         }
                         .padding(4)
@@ -69,52 +39,26 @@ Component WifiPanel {
                         .material(card)
                     }
                     .gap(8)
+                    .paddingBottom(8)
                 }
             }
             .key("eth")
             .gap(0)
         }
-        GroupLabel { label: @t("wifi.available") }
-        if $state.wifiOn && $state.wiredOnly == false {
+        Stack {
+            SectionTitle { label: @t("panels.wifi") }
+            Spacer
             Stack {
-                Stack {
-                    RadioRow { label: @t("wifi.net.home"), sub: "", icon: "", bars: 3, locked: true, active: $state.selectedNet == "home" }
-                }
-                .direction(row)
-                on Tap -> dispatch(PickNet("home"))
-                Stack {
-                    RadioRow { label: @t("wifi.net.guest"), sub: "", icon: "", bars: 3, locked: true, active: $state.selectedNet == "guest" }
-                }
-                .direction(row)
-                on Tap -> dispatch(PickNet("guest"))
-                Stack {
-                    RadioRow { label: @t("wifi.net.neighbour"), sub: "", icon: "", bars: 2, locked: true, active: $state.selectedNet == "neighbour" }
-                }
-                .direction(row)
-                on Tap -> dispatch(PickNet("neighbour"))
-                Stack {
-                    RadioRow { label: @t("wifi.net.cafe"), sub: "", icon: "", bars: 1, locked: false, active: $state.selectedNet == "cafe" }
-                }
-                .direction(row)
-                on Tap -> dispatch(PickNet("cafe"))
+                Toggle { checked: $state.wifiOn, label: @t("panels.wifi"), size: "sm" }
             }
-            .padding(4)
-            .rounded(16)
-            .material(card)
-        } else {
-            // Dimmed AND inert: no tap handlers at all, so a disabled list
-            // cannot silently change the selection behind the dimming.
-            Stack {
-                RadioRow { label: @t("wifi.net.home"), sub: "", icon: "", bars: 3, locked: true, active: $state.selectedNet == "home" }
-                RadioRow { label: @t("wifi.net.guest"), sub: "", icon: "", bars: 3, locked: true, active: $state.selectedNet == "guest" }
-                RadioRow { label: @t("wifi.net.neighbour"), sub: "", icon: "", bars: 2, locked: true, active: $state.selectedNet == "neighbour" }
-                RadioRow { label: @t("wifi.net.cafe"), sub: "", icon: "", bars: 1, locked: false, active: $state.selectedNet == "cafe" }
-            }
-            .padding(4)
-            .rounded(16)
-            .material(card)
-            .opacity(115)
+            .direction(row)
+            on Tap -> dispatch(ToggleWifi)
         }
+        .direction(row)
+        .align(center)
+        .paddingX(2)
+        WlanList { }
+        PanelLink { label: @t("wifi.settings") }
     }
     .width(300)
     .gap(8)

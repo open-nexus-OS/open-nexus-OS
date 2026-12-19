@@ -94,12 +94,15 @@ Token → physics mapping (SSOT `userspace/ui/animation/src/motion.rs` +
 | `slideDown` | transition | translateY −10 | scale 0.96 (+opacity) | Quick (280ms) | enter |
 | `pushInline` | transition | translateX −16 | scale 0.96 (+opacity) | Slow (500ms) | spring |
 | `menuIn` | transition | opacity | scale 0.92, from the anchor's corner | Quick (280ms) | spring |
+| `slideInline` | transition | translateX +14 | — (+opacity) | Quick (280ms) | glide |
 
 The values are the design artifacts' (the SSOT, TASK-0353): the panels' and the
 launcher's entrance (`slideUp`/`slideDown`, from 0.97/0.96), the dialogs'
 overlay entrance (`fadeScale`: rising 10px from 0.94 on the spring, the scrim
 fading in quicker), the system toast's entrance from the leading edge
-(`pushInline`), a menu's entrance out of the corner it hangs on (`menuIn`). Every driver evaluates the token's curve EXACTLY
+(`pushInline`), a menu's entrance out of the corner it hangs on (`menuIn`), a page pushed in
+from the trailing side inside a surface (`slideInline`: the Control Center's connection list,
+the artifact's 0.24 s on the theme's `quick` step). Every driver evaluates the token's curve EXACTLY
 (`Easing::Curve`, a `cubic-bezier` solver in `animation::keyframe`) — the app's
 keyframe track and the compositor's motion layers (TASK-0354 P3) answer one time
 with one value, a spring's overshoot included. A motion layer scales about its
@@ -212,7 +215,9 @@ to the box); `.press(kind)` declares the press dip by role (`press_kind::plan`).
 `pop` (a part that pops in from 60 % on the icon spring) and `swapInline` (content swapped in
 place enters 28 px from the side it travels from) are two the design added; `dropIn` (from 10 px
 above, glide) and `riseIn` (from 14 px below and 0.985, spring) are the lock screen's clock and
-login entrances, both in the `slow` step. The artifact's blur on those entrances and its 0.12 s
+login entrances, both in the `slow` step; `slideInline` (from 14 px on the trailing side, glide,
+`quick`) is the side entrance — the opposite side of the toast's `pushInline`, and without its
+growth. The artifact's blur on those entrances and its 0.12 s
 login delay are not drawn: a compositor transition moves, scales and fades a layer, nothing
 more.
 
@@ -446,6 +451,7 @@ with a curated token set such as:
 - `slideDown`
 - `pushInline`
 - `menuIn`
+- `slideInline`
 
 Anything beyond that should justify itself as a concrete product need rather than arriving as an abstract animation
 system.

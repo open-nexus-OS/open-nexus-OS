@@ -130,6 +130,12 @@ riseIn 250 scaleX 1.001
 riseIn 375 scaleX 1.000
 riseIn 500 scaleX 1.000
 riseIn 451 scaleX@settle 1.000
+slideInline 0 translateX 14.000
+slideInline 70 translateX 3.292
+slideInline 140 translateX 0.541
+slideInline 210 translateX 0.043
+slideInline 280 translateX 0.000
+slideInline 200 translateX@settle 0.069
 spring:enter 0 position 0.000
 spring:enter 124 position 0.703
 spring:enter 248 position 1.020

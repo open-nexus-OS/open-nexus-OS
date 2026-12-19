@@ -69,6 +69,23 @@ fn swap_inline_enters_28_px_from_the_side_of_travel() {
     assert!(swap_px(0.5, 1) < 3.0, "the glide is most of the way at half time");
 }
 
+/// The side entrance (design artifacts: the Control Center's connection list, `translateX(14px)`
+/// to rest with the opacity, on the glide curve): a transition in `quick`, from 14 px on the
+/// trailing side, without growing — the opposite side of the toast's push.
+#[test]
+fn slide_inline_enters_14_px_from_the_trailing_side() {
+    let s = MotionToken::SlideInline;
+    assert_eq!((MotionToken::from_name("slideInline"), s.id()), (Some(s), 15));
+    assert_eq!(s.category(), MotionCategory::Transition);
+    assert_eq!((s.duration(), s.curve()), (MotionDurationToken::Quick, MotionCurveToken::Glide));
+    assert_eq!((s.primary_prop(), s.secondary_prop()), (AnimProp::TranslateX, None));
+    assert_eq!(s.resting(AnimProp::TranslateX, false), 14.0);
+    assert_eq!(s.resting(AnimProp::TranslateX, true), 0.0);
+    assert_eq!(s.resting(AnimProp::ScaleX, false), 1.0, "it slides, it does not grow");
+    assert!(PUSH_INLINE_PX < 0.0 && SLIDE_INLINE_PX > 0.0, "the toast's side and the other one");
+    assert!(s.easing().ease(0.5) > 0.95, "the glide is most of the way at half time");
+}
+
 #[test]
 fn fade_is_opacity_value_motion() {
     assert_eq!(MotionToken::Fade.primary_prop(), AnimProp::Opacity);

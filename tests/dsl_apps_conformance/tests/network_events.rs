@@ -369,7 +369,8 @@ fn the_dropdown_has_no_wired_row_before_the_stack_spoke() {
     assert!(!shell.shows("Ethernet") && !shell.shows("Cable connected"), "{:?}", shell.texts());
 }
 
-/// The link event says the cable is in — with or without an address yet — and asks nothing.
+/// The link event says the cable is in; the lease event says the wire is in use, with its
+/// speed and address (design artifacts: TopbarPanels, the Ethernet row) — and nothing is asked.
 #[test]
 fn the_dropdown_says_cable_connected_from_the_event() {
     let mut shell = shell_with_dropdown();
@@ -377,9 +378,13 @@ fn the_dropdown_says_cable_connected_from_the_event() {
     shell.hears(&Iface { status: "acquiring", link: true, ..NO_CABLE });
     assert!(shell.shows("Ethernet") && shell.shows("Cable connected"), "{:?}", shell.texts());
     shell.hears(&BOUND);
-    assert!(shell.shows("Cable connected"), "{:?}", shell.texts());
+    assert!(shell.shows(IN_USE), "{:?}", shell.texts());
+    assert!(!shell.shows("Cable connected"), "{:?}", shell.texts());
     assert_eq!(shell.host.calls, before, "no service was asked");
 }
+
+/// The Ethernet row of a wire in use: "Connected · speed · address" of `BOUND`.
+const IN_USE: &str = "Connected · 1000 Mbit/s · 192.0.2.10/24";
 
 /// Cable out says so; the row stays (the interface is there), the word changes.
 #[test]
@@ -399,7 +404,7 @@ fn the_dropdown_says_no_cable_when_the_link_left() {
 fn the_dropdown_opened_later_shows_the_state_that_holds() {
     let mut shell = App::new("desktop-shell", FixtureEnv::desktop());
     shell.hears(&BOUND);
-    assert!(!shell.shows("Cable connected"), "closed: {:?}", shell.texts());
+    assert!(!shell.shows(IN_USE), "closed: {:?}", shell.texts());
     shell.send("PanelEvent", "SetPanel", vec![Value::Str("wifi".to_string())]);
-    assert!(shell.shows("Cable connected"), "{:?}", shell.texts());
+    assert!(shell.shows(IN_USE), "{:?}", shell.texts());
 }

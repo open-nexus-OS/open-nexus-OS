@@ -21,13 +21,13 @@ are overlays on the home, not routes: one panel at a time (`PanelStore.panel`).
 | Store (file) | State | Events |
 |---|---|---|
 | `LauncherStore` (`launcher.store.nx`) | the installed apps (from the registry, filtered AT the service), the query, the launching app, the clock and date, the launcher's page | `LauncherEvent`: `Refresh`, `Loaded`, `LoadFailed`, `QueryChanged`, `Launch`, `LaunchDone`, `LaunchFailed`, `Activate`, `ActivateDone`, `WindowsMoved`, `PageNext`, `PagePrev`, `SetPage`, `PageSynced`, `PageSyncFailed` · `ClockEvent`: `Tick` |
-| `PanelStore` (`panels.store.nx`) | which drop-down is open (one at a time; a second tap on its pill closes it) | `PanelEvent`: `SetPanel`, `PanelNoop` |
+| `PanelStore` (`panels.store.nx`) | which drop-down is open (one at a time; a second tap on its pill closes it), and which connection list the Control Center shows in place of its body | `PanelEvent`: `SetPanel`, `PanelNoop`, `CcOpen`, `CcBack`, `OpenSettings`, `SettingsOpened`, `SettingsOpenFailed` |
 | `ControlStore` (`controlcenter.store.nx`) | theme and shell mode (requests to windowd), brightness, volume, mute | `ControlEvent`: `SyncMode`, `SetTheme`, `SetMode`, `SetBrightness`, `SetVolume`, `ToggleMute`, `Applied`, `ApplyFailed` |
 | `SystemStore` (`power.store.nx`) | the energy profile, standby inhibit, the shutdown alert, the system toast, and the screenshot tool's state (`cap*`) that answers with that toast | `PowerEvent`: `PickProfile`, `ToggleNoStandby`, `PowerAsk`, `AlertConfirm`, `AlertCancel`, `ToastDismiss`, `WinNoop` · `CaptureEvent` (`capture.store.nx`): `CapOpen` … `CapNoop` · `CaptureSelectEvent` (`selection.store.nx`): `CapPickWindow`, `CapDragStart`, `CapDragMove`, `CapDragEnd` |
 | `SearchStore` (`search.store.nx`) | the search field, its mode (apps · files · clipboard), the results | `SearchEvent`: `SearchOpen` … `SearchLaunchFailed` (16 cases) |
 | `NotifStore` (`notifications.store.nx`) | which demo cards are dismissed, whether the silent tier is open | `NotifEvent`: `ClearAll`, `Dismiss`, `ToggleSilent`, `ToggleSheetSilent` |
 | `CalStore` (`calendar.store.nx`) | the month the calendar shows | `CalEvent`: `CalPrev`, `CalNext`, `CalSelect` |
-| `ConnStore` (`connectivity.store.nx`) | the connectivity tiles and the Wi-Fi list | `ConnEvent`: `ToggleWifi`, `ToggleBluetooth`, `ToggleAirplane`, `ToggleWiredOnly`, `PickNet` |
+| `ConnStore` (`connectivity.store.nx`) | the radios, the WLAN list and the Bluetooth devices | `ConnEvent`: `ToggleWifi`, `ToggleBluetooth`, `ToggleAirplane`, `PickNet`, `ToggleBtDevice` |
 | `SoundStore` (`sound.store.nx`) | the picked output and input device | `SoundEvent`: `PickOutput`, `PickInput` |
 | `MediaStore` (`media.store.nx`) | what plays, mirrored by the island, the mini player and the touch dock | — |
 
@@ -40,7 +40,7 @@ lives in `SystemStore`, and the screenshot's events are split by domain across t
 |---|---|
 | `svc.bundlemgr.enumerate(query)` | the launcher's and the search's app list (the registry filters) |
 | `svc.ability.launch(id)` | a tile or a search result launches its app (abilitymgr decides, fail-closed) |
-| `svc.shell.activate(id)`, `svc.shell.scrollToPage(k)` | a running app's tile; a page dot's glide |
+| `svc.shell.activate(id)`, `svc.shell.scrollToPage(k)` | a running app's tile, and a panel's settings link (`"settings"`: Settings on its start page); a page dot's glide |
 | `svc.settings.set(key, value)` | theme, shell mode and window controls — windowd is the presentation authority |
 | `svc.screencap.begin()`, `shoot(…)`, `shot(…)`, `cancel()` | the screenshot tool: freeze, save the selection, save at once, thaw |
 | `svc.clipboard.list(query)`, `restore(seq)` | the search's clipboard mode |

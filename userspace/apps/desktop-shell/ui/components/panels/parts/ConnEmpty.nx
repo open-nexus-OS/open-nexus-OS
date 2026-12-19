@@ -1,0 +1,37 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The card a connection list shows while its radio is off (design artifacts: TopbarPanels
+// `.cc-empty`): the radio's 26 px glyph in `labelSecondary`, the title (footnote semibold) and
+// the hint in caption2, centred, padding 24/16. Text in this DSL is one line, so the hint the
+// design wraps comes as its two lines (`line1`, `line2`).
+
+Component ConnEmpty {
+    props: {
+        icon: Str,
+        title: Str,
+        line1: Str,
+        line2: Str,
+    }
+    Stack {
+        Stack {
+            Icon { symbol: $props.icon, size: 26 }
+                .fg(labelSecondary)
+        }
+        .paddingBottom(8)
+        Text($props.title).textStyle(footnote).fontWeight(semibold).fg(label)
+        Stack {
+            Text($props.line1).textStyle(caption2).fg(labelSecondary)
+            Text($props.line2).textStyle(caption2).fg(labelSecondary)
+        }
+        .align(center)
+        .gap(0)
+        .paddingTop(4)
+    }
+    .align(center)
+    .gap(0)
+    .paddingX(16)
+    .paddingY(24)
+    .rounded(16)
+    .material(card)
+}

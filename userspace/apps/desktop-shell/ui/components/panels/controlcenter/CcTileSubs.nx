@@ -1,0 +1,42 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The sub-labels of the Control Center's split tiles (design artifacts: TopbarPanels
+// `.tile.split`): the WLAN tile names the network in use and the Bluetooth tile the first
+// connected device of the user's own — a choice of strings, so a branch per string (the DSL has
+// no conditional expression). Both say "Aus" while the radio is off.
+
+// The WLAN tile's sub-label: the network in use, or "Aus".
+Component WifiTileSub {
+    if $state.wifiOn {
+        if $state.selectedNet == "guest" {
+            TileSub { text: @t("wifi.net.guest") }
+        } else if $state.selectedNet == "neighbour" {
+            TileSub { text: @t("wifi.net.neighbour") }
+        } else if $state.selectedNet == "cafe" {
+            TileSub { text: @t("wifi.net.cafe") }
+        } else {
+            TileSub { text: @t("wifi.net.home") }
+        }
+    } else {
+        TileSub { text: @t("control.off") }
+    }
+}
+
+// The Bluetooth tile's sub-label: the first connected device of the user's own, "Ein" when none
+// is, or "Aus".
+Component BtTileSub {
+    if $state.bluetoothOn {
+        if $state.btHeadphones {
+            TileSub { text: @t("bt.dev.headphones") }
+        } else if $state.btWatch {
+            TileSub { text: @t("bt.dev.watch") }
+        } else if $state.btCar {
+            TileSub { text: @t("bt.dev.car") }
+        } else {
+            TileSub { text: @t("control.on") }
+        }
+    } else {
+        TileSub { text: @t("control.off") }
+    }
+}

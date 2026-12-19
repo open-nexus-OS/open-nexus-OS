@@ -1,36 +1,33 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Ton panel (design artifacts: panels §6): 300 wide, radius xl 24, top right,
-// DESKTOP mode only. Output devices, input devices, and the SAME volume card
-// the Control Center shows — `CcSoundCard` is reused verbatim rather than
-// re-drawn, which is what makes "ein gemeinsamer Lautstärke-Zustand" true by
-// construction instead of by discipline.
+// The sound panel (design artifacts: TopbarPanels `SoundPanel`): 292 wide, radius xl 24, top
+// right, DESKTOP mode only. "Ausgabe" over the output devices, "Eingabe" over the inputs —
+// connection rows whose device in use says "Aktiv · …" — "Lautstärke" over the volume card
+// (the slider and the mute button of the Control Center's sound card: one `volume` field backs
+// both), and the settings link at the foot ("Ton-Einstellungen …", Settings' start page).
 //
-// The device lists are DEMO DATA: picking moves the check, no audio service is
-// touched.
+// The device lists are DEMO DATA: picking moves the check, no audio service is touched.
 
 Component SoundPanel {
     Stack {
         Stack {
-            SectionTitle { label: @t("panels.sound") }
+            SectionTitle { label: @t("sound.output") }
         }
         .paddingX(2)
-        .paddingBottom(4)
-        GroupLabel { label: @t("sound.output") }
         Stack {
             Stack {
-                RadioRow { label: @t("sound.out.speakers"), sub: @t("sound.builtin"), icon: "speaker.wave", bars: 0, locked: false, active: $state.outputDevice == "speakers" }
+                ConnRow { label: @t("sound.out.speakers"), sub: @t("sound.builtin"), activeSub: @t("sound.active") + " · " + @t("sound.builtin"), icon: "hifispeaker", locked: false, active: $state.outputDevice == "speakers" }
             }
             .direction(row)
             on Tap -> dispatch(PickOutput("speakers"))
             Stack {
-                RadioRow { label: @t("sound.out.headphones"), sub: @t("sound.bluetooth"), icon: "speaker.wave", bars: 0, locked: false, active: $state.outputDevice == "headphones" }
+                ConnRow { label: @t("sound.out.headphones"), sub: @t("sound.bluetooth"), activeSub: @t("sound.active") + " · " + @t("sound.bluetooth"), icon: "headphones", locked: false, active: $state.outputDevice == "headphones" }
             }
             .direction(row)
             on Tap -> dispatch(PickOutput("headphones"))
             Stack {
-                RadioRow { label: @t("sound.out.display"), sub: @t("sound.external"), icon: "speaker.wave", bars: 0, locked: false, active: $state.outputDevice == "display" }
+                ConnRow { label: @t("sound.out.display"), sub: @t("sound.hdmi"), activeSub: @t("sound.active") + " · " + @t("sound.hdmi"), icon: "display", locked: false, active: $state.outputDevice == "display" }
             }
             .direction(row)
             on Tap -> dispatch(PickOutput("display"))
@@ -38,25 +35,50 @@ Component SoundPanel {
         .padding(4)
         .rounded(16)
         .material(card)
-        GroupLabel { label: @t("sound.input") }
         Stack {
+            ConnGroupLabel { label: @t("sound.input"), trailing: "" }
             Stack {
-                RadioRow { label: @t("sound.in.internal"), sub: @t("sound.builtin"), icon: "mic", bars: 0, locked: false, active: $state.inputDevice == "micInternal" }
+                Stack {
+                    ConnRow { label: @t("sound.in.internal"), sub: @t("sound.builtin"), activeSub: @t("sound.active") + " · " + @t("sound.builtin"), icon: "mic", locked: false, active: $state.inputDevice == "micInternal" }
+                }
+                .direction(row)
+                on Tap -> dispatch(PickInput("micInternal"))
+                Stack {
+                    ConnRow { label: @t("sound.in.headset"), sub: @t("sound.bluetooth"), activeSub: @t("sound.active") + " · " + @t("sound.bluetooth"), icon: "headphones", locked: false, active: $state.inputDevice == "headset" }
+                }
+                .direction(row)
+                on Tap -> dispatch(PickInput("headset"))
+                Stack {
+                    ConnRow { label: @t("sound.in.external"), sub: @t("sound.usb"), activeSub: @t("sound.active") + " · " + @t("sound.usb"), icon: "mic", locked: false, active: $state.inputDevice == "micExternal" }
+                }
+                .direction(row)
+                on Tap -> dispatch(PickInput("micExternal"))
             }
-            .direction(row)
-            on Tap -> dispatch(PickInput("micInternal"))
-            Stack {
-                RadioRow { label: @t("sound.in.external"), sub: @t("sound.usb"), icon: "mic", bars: 0, locked: false, active: $state.inputDevice == "micExternal" }
-            }
-            .direction(row)
-            on Tap -> dispatch(PickInput("micExternal"))
+            .padding(4)
+            .rounded(16)
+            .material(card)
         }
-        .padding(4)
-        .rounded(16)
-        .material(card)
-        CcSoundCard { label: @t("control.volume") }
+        .gap(6)
+        .paddingTop(4)
+        Stack {
+            ConnGroupLabel { label: @t("control.volume"), trailing: "" }
+            Stack {
+                Slider { value: $state.volume, icon: "speaker" }
+                    .label(@t("control.volume"))
+                MuteButton { }
+            }
+            .direction(row)
+            .align(center)
+            .gap(12)
+            .padding(12)
+            .rounded(16)
+            .material(card)
+        }
+        .gap(6)
+        .paddingTop(4)
+        PanelLink { label: @t("sound.settings") }
     }
-    .width(300)
+    .width(292)
     .gap(8)
     .paddingX(16)
     .paddingTop(8)

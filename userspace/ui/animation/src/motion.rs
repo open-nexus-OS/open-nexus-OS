@@ -79,6 +79,10 @@ pub enum MotionToken {
     /// A hero block rises into place: it fades in from 14 px below while it grows from 0.985, on
     /// the spring in the `slow` step (design artifacts: the lock screen's login).
     RiseIn = 14,
+    /// A surface slides in from the trailing side: it fades in from 14 px on the trailing side on
+    /// the glide curve in the `quick` step (design artifacts: the Control Center's connection list
+    /// over its tiles — a page pushed inside a surface, a side sheet).
+    SlideInline = 15,
 }
 
 /// The point a token's scale grows from.
@@ -94,7 +98,7 @@ pub enum MotionOrigin {
 
 impl MotionToken {
     /// Every token, in id order (checker + docs iterate this).
-    pub const ALL: [MotionToken; 15] = [
+    pub const ALL: [MotionToken; 16] = [
         MotionToken::Snappy,
         MotionToken::Smooth,
         MotionToken::Emphasized,
@@ -110,6 +114,7 @@ impl MotionToken {
         MotionToken::SwapInline,
         MotionToken::DropIn,
         MotionToken::RiseIn,
+        MotionToken::SlideInline,
     ];
 
     /// Canonical `.nx` token name.
@@ -131,6 +136,7 @@ impl MotionToken {
             MotionToken::SwapInline => "swapInline",
             MotionToken::DropIn => "dropIn",
             MotionToken::RiseIn => "riseIn",
+            MotionToken::SlideInline => "slideInline",
         }
     }
 
@@ -167,7 +173,8 @@ impl MotionToken {
             | MotionToken::PushInline
             | MotionToken::MenuIn
             | MotionToken::DropIn
-            | MotionToken::RiseIn => MotionCategory::Transition,
+            | MotionToken::RiseIn
+            | MotionToken::SlideInline => MotionCategory::Transition,
             MotionToken::Wiggle | MotionToken::Pulse | MotionToken::SwapInline => {
                 MotionCategory::Effect
             }
@@ -187,7 +194,8 @@ impl MotionToken {
             | MotionToken::SlideUp
             | MotionToken::SlideDown
             | MotionToken::MenuIn
-            | MotionToken::Pop => MotionDurationToken::Quick,
+            | MotionToken::Pop
+            | MotionToken::SlideInline => MotionDurationToken::Quick,
             MotionToken::Smooth | MotionToken::SwapInline => MotionDurationToken::Base,
             MotionToken::Emphasized
             | MotionToken::FadeScale
@@ -211,7 +219,9 @@ impl MotionToken {
             | MotionToken::RiseIn => MotionCurveToken::Spring,
             MotionToken::SlideUp | MotionToken::SlideDown => MotionCurveToken::Enter,
             MotionToken::Pop => MotionCurveToken::SpringIcon,
-            MotionToken::SwapInline | MotionToken::DropIn => MotionCurveToken::Glide,
+            MotionToken::SwapInline | MotionToken::DropIn | MotionToken::SlideInline => {
+                MotionCurveToken::Glide
+            }
             MotionToken::Smooth | MotionToken::Fade | MotionToken::Wiggle | MotionToken::Pulse => {
                 MotionCurveToken::Smooth
             }
@@ -239,9 +249,10 @@ impl MotionToken {
             | MotionToken::FadeScale
             | MotionToken::DropIn
             | MotionToken::RiseIn => AnimProp::TranslateY,
-            MotionToken::Wiggle | MotionToken::PushInline | MotionToken::SwapInline => {
-                AnimProp::TranslateX
-            }
+            MotionToken::Wiggle
+            | MotionToken::PushInline
+            | MotionToken::SwapInline
+            | MotionToken::SlideInline => AnimProp::TranslateX,
             MotionToken::Pulse => AnimProp::ScaleX,
             // snappy/smooth/emphasized/fade/fadeScale drive opacity first.
             _ => AnimProp::Opacity,
@@ -316,6 +327,7 @@ impl MotionToken {
             },
             AnimProp::TranslateX => match self {
                 MotionToken::PushInline => PUSH_INLINE_PX,
+                MotionToken::SlideInline => SLIDE_INLINE_PX,
                 _ => 0.0,
             },
             AnimProp::ScaleX | AnimProp::ScaleY if present => 1.0,
@@ -344,6 +356,8 @@ pub const SLIDE_DOWN_PX: f32 = -10.0;
 pub const DIALOG_RISE_PX: f32 = 10.0;
 /// The toast's push (px): in from the leading edge.
 pub const PUSH_INLINE_PX: f32 = -16.0;
+/// `slideInline`'s travel (px): in from 14 px on the trailing side.
+pub const SLIDE_INLINE_PX: f32 = 14.0;
 /// FadeScale's absent-state scale: a dialog grows in from 0.94.
 pub const FADE_SCALE_FROM: f32 = 0.94;
 /// SlideUp's absent-state scale (a panel rising into place).

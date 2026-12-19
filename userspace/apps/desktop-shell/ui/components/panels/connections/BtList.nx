@@ -1,0 +1,65 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Bluetooth list (design artifacts: TopbarPanels `ConnList`), in the Control Center's
+// connection list: "Meine Geräte" — the user's own three, connected or not — and "Verfügbare
+// Geräte" (with "Suche …") — two in reach, "Zum Koppeln tippen". A tap connects or
+// disconnects. With the radio off the card says so instead (`ConnEmpty`).
+//
+// The devices are DEMO DATA (no radio service): a tap flips the device's flag and nothing
+// else.
+
+Component BtList {
+    if $state.bluetoothOn {
+        Stack {
+            Stack {
+                ConnGroupLabel { label: @t("bt.mine"), trailing: "" }
+                Stack {
+                    Stack {
+                        ConnRow { label: @t("bt.dev.headphones"), sub: @t("bt.notConnected"), activeSub: @t("bt.connected") + " · " + @t("bt.battery80"), icon: "headphones", locked: false, active: $state.btHeadphones }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleBtDevice("headphones"))
+                    Stack {
+                        ConnRow { label: @t("bt.dev.watch"), sub: @t("bt.notConnected"), activeSub: @t("bt.connected"), icon: "watch", locked: false, active: $state.btWatch }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleBtDevice("watch"))
+                    Stack {
+                        ConnRow { label: @t("bt.dev.car"), sub: @t("bt.notConnected"), activeSub: @t("bt.connected"), icon: "car", locked: false, active: $state.btCar }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleBtDevice("car"))
+                }
+                .padding(4)
+                .rounded(16)
+                .material(card)
+            }
+            .gap(6)
+            .paddingTop(4)
+            Stack {
+                ConnGroupLabel { label: @t("bt.available"), trailing: @t("wifi.searching") }
+                Stack {
+                    Stack {
+                        ConnRow { label: @t("bt.dev.speaker"), sub: @t("bt.tapToPair"), activeSub: @t("bt.connected"), icon: "hifispeaker", locked: false, active: $state.btSpeaker }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleBtDevice("speaker"))
+                    Stack {
+                        ConnRow { label: @t("bt.dev.keyboard"), sub: @t("bt.tapToPair"), activeSub: @t("bt.connected"), icon: "keyboard", locked: false, active: $state.btKeyboard }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleBtDevice("keyboard"))
+                }
+                .padding(4)
+                .rounded(16)
+                .material(card)
+            }
+            .gap(6)
+            .paddingTop(4)
+        }
+        .gap(8)
+    } else {
+        ConnEmpty { icon: "bluetooth", title: @t("bt.offTitle"), line1: @t("bt.offBody1"), line2: @t("bt.offBody2") }
+    }
+}

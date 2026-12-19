@@ -1,7 +1,8 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Connectivity state for the Control Center's tile grid and the WiFi panel.
+// Connectivity state for the Control Center's tiles, its connection lists and the network
+// panel.
 //
 // DEMO STATE — there are no radio services yet. Nothing here calls `svc.*` and
 // no marker claims a radio was touched; the tiles flip so the design can be
@@ -9,24 +10,28 @@
 // lands, these reducers keep their shape and gain `@effect`s, the way
 // `ControlStore`'s theme/mode arms already have them.
 //
-// `wiredOnly` gates the network list together with `wifiOn` (design §6: the
-// list dims when the master is off OR "Nur Kabel" is on), so both live here
-// rather than one in the panel and one in a tile store.
+// The Bluetooth devices are the design's five (design artifacts: TopbarPanels): three of the
+// user's own, two in reach. A device's flag is whether it is connected; the tile names the
+// first connected one of the user's own.
 
 Store ConnStore {
     wifiOn: Bool = true,
     bluetoothOn: Bool = false,
     airplaneOn: Bool = false,
-    wiredOnly: Bool = false,
     selectedNet: Str = "home",
+    btHeadphones: Bool = true,
+    btWatch: Bool = false,
+    btCar: Bool = false,
+    btSpeaker: Bool = false,
+    btKeyboard: Bool = false,
 }
 
 Event ConnEvent {
     ToggleWifi,
     ToggleBluetooth,
     ToggleAirplane,
-    ToggleWiredOnly,
     PickNet(Str),
+    ToggleBtDevice(Str),
 }
 
 reduce ConnEvent {
@@ -58,12 +63,18 @@ reduce ConnEvent {
             state.bluetoothOn = false;
         }
     },
-    ToggleWiredOnly => {
-        if state.wiredOnly {
-            state.wiredOnly = false;
-        } else {
-            state.wiredOnly = true;
+    PickNet(id) => state.selectedNet = id,
+    ToggleBtDevice(id) => {
+        if id == "headphones" {
+            state.btHeadphones = !state.btHeadphones;
+        } else if id == "watch" {
+            state.btWatch = !state.btWatch;
+        } else if id == "car" {
+            state.btCar = !state.btCar;
+        } else if id == "speaker" {
+            state.btSpeaker = !state.btSpeaker;
+        } else if id == "keyboard" {
+            state.btKeyboard = !state.btKeyboard;
         }
     },
-    PickNet(id) => state.selectedNet = id,
 }

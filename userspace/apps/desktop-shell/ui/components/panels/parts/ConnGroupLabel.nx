@@ -1,0 +1,27 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The label above a card of connection rows (design artifacts: TopbarPanels `.sec-label`):
+// "Verbunden", "Verfügbare Netzwerke", "Eingabe", "Meine Geräte" — caption semibold in
+// `labelSecondary`, inset 4 px from the card's edge; an optional trailing note in caption2
+// ("Suche …") at the other end. The caption `GroupLabel` above the calendar and the battery's
+// profile is the lighter one the design keeps there.
+
+Component ConnGroupLabel {
+    props: {
+        label: Str,
+        trailing: Str,
+    }
+    Stack {
+        Text($props.label).textStyle(caption).fontWeight(semibold).fg(labelSecondary)
+        Spacer
+        if $props.trailing != "" {
+            Text($props.trailing).textStyle(caption2).fg(labelSecondary)
+        } else {
+            Stack { }
+        }
+    }
+    .direction(row)
+    .align(center)
+    .paddingX(4)
+}

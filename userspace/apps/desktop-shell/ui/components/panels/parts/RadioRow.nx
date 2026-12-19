@@ -1,47 +1,25 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// A radio row (design artifacts: panels list item, v3 ListItem translation): one
-// choice in a card, 40 px high, padding 8/16, gap 12. Leading is the signal
-// bars (WLAN) or a 16 px glyph; the title is body 14 medium, the optional
-// subtitle footnote in `labelSecondary`; the selected row shows a 16 px accent
-// checkmark and nothing else (no row fill) — the unselected rows reserve the
-// slot, so titles never shift. A network without a lock reserves the lock's
-// slot too, which keeps the bars and titles aligned.
+// A radio row (design artifacts: TopbarPanels, the battery's energy profile `.rrow`): one
+// choice in a card, 40 px high, padding 8/16, gap 12. A 16 px glyph, the title in body 14
+// medium, the optional subtitle in footnote `labelSecondary`; the selected row shows a 16 px
+// accent checkmark and nothing else (no row fill) — the unselected rows reserve the slot, so
+// titles never shift. The row fills the tap target it sits in (`.grow(1)`, the design's
+// `width: 100%`): the checkmark at the card's edge, and the hover wash on the row's rounded box
+// instead of the square wrapper around a row that hugged its text. Connection lists use the
+// icon-circle `ConnRow` instead.
 
 Component RadioRow {
     props: {
         label: Str,
         sub: Str,
         icon: Str,
-        bars: Int,
-        locked: Bool,
         active: Bool,
     }
     Stack {
-        Stack {
-            if $props.bars > 0 {
-                SignalBars { level: $props.bars }
-            } else {
-                Icon { symbol: $props.icon, size: 16 }
-                    .fg(label)
-            }
-            if $props.locked {
-                Icon { symbol: "lock", size: 11 }
-                    .fg(labelSecondary)
-            } else {
-                if $props.bars > 0 {
-                    Stack { }
-                        .width(11)
-                } else {
-                    Stack { }
-                }
-            }
-        }
-        .direction(row)
-        .align(center)
-        .gap(4)
-        .shrink(0)
+        Icon { symbol: $props.icon, size: 16 }
+            .fg(label)
         Stack {
             Text($props.label).textStyle(body).fontWeight(medium).fg(label)
             if $props.sub != "" {
@@ -70,4 +48,5 @@ Component RadioRow {
     .paddingY(8)
     .rounded(12)
     .hitSlop(4)
+    .grow(1)
 }

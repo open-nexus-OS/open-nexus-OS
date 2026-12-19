@@ -1,49 +1,102 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The 2×2 tile grid (design artifacts: panels §3, row 2): WLAN · Bluetooth on the
-// left, Flugmodus · Ansichtsmodus on the right, in two `card` columns of 142 =
+// The 2×2 tile grid (design artifacts: TopbarPanels, Control Center row 2): WLAN · Bluetooth on
+// the left, Flugmodus · Ansichtsmodus on the right, in two `card` columns of 142 =
 // (328 − 2×16 − 12) / 2 with a 12 px gap. The columns are stated, not grown:
 // `.grow(1)` splits only the FREE space over an auto basis, so the column
 // holding the longer label came out wider and the narrower tile's slice fell
 // outside its hit box (taps reached the panel's no-op absorber).
 //
+// WLAN and Bluetooth are SPLIT tiles (the design's — and the touch platforms' — way to switch a
+// radio and pick its connection in one place): the circle switches the radio, the rest of the
+// tile (text and chevron) opens the connection list in the Control Center (`CcOpen`). Each part
+// is its own tap target with its own rounded box, so each gets its own hover wash. The sub-label
+// names the network or the device in use (`WifiTileSub`, `BtTileSub` in `CcTileSubs.nx`). The
+// circle is 6 from the text, as on the whole tiles, and the chevron sits on the text without a
+// gap (its glyph carries its own air): that leaves the label 56 px — "Bluetooth" is 54 in
+// caption semibold with the baked advances.
+//
 // The Ansichtsmodus tile is the shell's layout switch and the one tile here
 // that is REAL. It is ALWAYS on: it names which of two modes you are in, so it
 // changes tint, glyph and label instead of dimming. Its state comes from
-// `device.profile`, never a store — see `controlcenter.store.nx`. The glyph is
-// the monitor / tablet pair the theme's symbol map has (the design's laptop
-// glyph is not mapped yet).
+// `device.profile`, never a store — see `controlcenter.store.nx`.
 
 Component CcConnectivity {
     Stack {
         Stack {
-            Stack {
-                ToggleTile {
-                    icon: "wifi",
-                    label: @t("control.wifi"),
-                    subOn: @t("control.wifiNet"),
-                    subOff: @t("control.off"),
-                    tint: "accent",
-                    active: $state.wifiOn,
+            TileSurface { } {
+                content {
+                    Stack {
+                        TileCircle { icon: "wifi", tint: "accent", active: $state.wifiOn }
+                    }
+                    .direction(row)
+                    .align(center)
+                    .paddingLeading(12)
+                    .paddingTrailing(2)
+                    .paddingY(8)
+                    .rounded(12)
+                    .shrink(0)
+                    .label(@t("control.wifi"))
+                    on Tap -> dispatch(ToggleWifi)
+                    Stack {
+                        Stack {
+                            Text(@t("control.wifi")).textStyle(caption).fontWeight(semibold).fg(label)
+                            WifiTileSub { }
+                        }
+                        .gap(0)
+                        .grow(1)
+                        .minWidth(0)
+                        .direction(column)
+                        Icon { symbol: "chevron.right", size: 12 }
+                            .fg(labelTertiary)
+                    }
+                    .direction(row)
+                    .align(center)
+                    .grow(1)
+                    .paddingLeading(4)
+                    .paddingTrailing(6)
+                    .paddingY(8)
+                    .rounded(12)
+                    on Tap -> dispatch(CcOpen("wifi"))
                 }
             }
-            .direction(row)
-            .press(tile)
-            on Tap -> dispatch(ToggleWifi)
-            Stack {
-                ToggleTile {
-                    icon: "bluetooth",
-                    label: @t("control.bluetooth"),
-                    subOn: @t("control.on"),
-                    subOff: @t("control.off"),
-                    tint: "accent",
-                    active: $state.bluetoothOn,
+            TileSurface { } {
+                content {
+                    Stack {
+                        TileCircle { icon: "bluetooth", tint: "accent", active: $state.bluetoothOn }
+                    }
+                    .direction(row)
+                    .align(center)
+                    .paddingLeading(12)
+                    .paddingTrailing(2)
+                    .paddingY(8)
+                    .rounded(12)
+                    .shrink(0)
+                    .label(@t("control.bluetooth"))
+                    on Tap -> dispatch(ToggleBluetooth)
+                    Stack {
+                        Stack {
+                            Text(@t("control.bluetooth")).textStyle(caption).fontWeight(semibold).fg(label)
+                            BtTileSub { }
+                        }
+                        .gap(0)
+                        .grow(1)
+                        .minWidth(0)
+                        .direction(column)
+                        Icon { symbol: "chevron.right", size: 12 }
+                            .fg(labelTertiary)
+                    }
+                    .direction(row)
+                    .align(center)
+                    .grow(1)
+                    .paddingLeading(4)
+                    .paddingTrailing(6)
+                    .paddingY(8)
+                    .rounded(12)
+                    on Tap -> dispatch(CcOpen("bluetooth"))
                 }
             }
-            .direction(row)
-            .press(tile)
-            on Tap -> dispatch(ToggleBluetooth)
         }
         .gap(8)
         .width(142)

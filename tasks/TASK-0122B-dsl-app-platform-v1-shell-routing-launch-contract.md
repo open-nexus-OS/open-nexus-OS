@@ -5,7 +5,17 @@ title: "DSL App Platform v1: shared app shell + launch/open contract + host proo
 status: draft
 owner: ["@ui"]
 created: 2026-03-28
+updated: 2026-12-18
 subsystem: app-platform
+kind: protocol
+novelty: variant
+estimate: 3
+goal:
+  metric: "a shell link opens Settings on the page it names"
+  baseline: "impossible: a launch names only the app (OP_LAUNCH carries app + ability), a second launch starts a second Settings"
+  target: "the page, from a closed Settings and from a running one, no frame of the restored section, one Settings instance"
+  instrument: "QEMU lane markers SELFTEST: open page ok (fresh|running) + the board cycle"
+consumer: TASK-0139
 split_from: TASK-0122
 links:
   - label: Vision
@@ -20,6 +30,23 @@ links:
     target: tasks/TASK-0077-dsl-v0_2a-state-nav-i18n-core.md
   - label: "Document picker/openWith app contract"
     target: tasks/TASK-0083-ui-v11c-document-picker-open-save-openwith.md
+phases:
+  - id: P0
+    story: "the contract is written before the code: RFC-0132 (the four wires, the manifest's pages, the host event, the shell verb, the markers, the reject set) and ADR-0113 (launch arguments travel authority, parent, the app's event channel; the compositor only raises)"
+    state: planned
+    gate: "just ledger-gate green; RFC-0132 and ADR-0113 in the ledger"
+  - id: P1
+    story: "a launch that names a page is judged by the authority: abilitymgr launches only on a page the target's manifest declares, a running instance answers instead of a second one, and Settings' program puts the page over its restored section"
+    state: planned
+    gate: "cargo test: abilitymgr 6 test_reject_* + 2 positives + the page-less golden, nexus-wire/execd/display-proto/app-host/nxb-pack rejects, runtime settings_open_page; just check"
+  - id: P2
+    story: "Settings opens on the page; a running Settings comes forward on it: execd queues the page on the app's event channel before its first instruction or by an order, app-host applies it after the restore and before the first layout"
+    state: planned
+    gate: "QEMU lane: SELFTEST: open page ok (fresh page=sound) and (running page=power), abilitymgr: launch (app=settings == 1 between the taps, open denied == 0, FAIL open == 0"
+  - id: P3
+    story: "the shell's links lead there: Netzwerk-Einstellungen, Ton-Einstellungen and Energie-Einstellungen in the top bar's dropdowns and the control center open Settings on connections/ethernet, sound and power"
+    state: planned
+    gate: "board cycle: each link from a closed, a background and a frozen Settings lands on its page; raise-to-page time measured, best effort; 60-window stress: no FAIL open, no stall"
 ---
 
 ## Context

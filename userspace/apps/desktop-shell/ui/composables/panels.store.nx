@@ -6,14 +6,27 @@
 // closes it (toggle). The invisible overlay backdrop dispatches
 // `SetPanel("")` on outside taps; panel bodies consume taps with `PanelNoop`
 // (no state change → no re-emit).
+//
+// `ccDetail` is the connection list the Control Center shows in place of its body (design
+// artifacts: TopbarPanels — the WLAN or Bluetooth tile's body opens it, the back chevron
+// leaves it); every panel change drops it, so the Control Center always opens on its body.
+//
+// `OpenSettings` is every panel's settings link: the panel closes and Settings comes forward
+// on its start page — `svc.shell.activate` raises a running Settings or launches one.
 
 Store PanelStore {
     panel: Str = "",
+    ccDetail: Str = "",
 }
 
 Event PanelEvent {
     SetPanel(Str),
     PanelNoop,
+    CcOpen(Str),
+    CcBack,
+    OpenSettings,
+    SettingsOpened(Bool),
+    SettingsOpenFailed(Int),
 }
 
 reduce PanelEvent {
@@ -23,6 +36,24 @@ reduce PanelEvent {
         } else {
             state.panel = p;
         }
+        state.ccDetail = "";
     },
     PanelNoop => state.panel = state.panel,
+    CcOpen(kind) => state.ccDetail = kind,
+    CcBack => state.ccDetail = "",
+    OpenSettings => {
+        state.panel = "";
+        state.ccDetail = "";
+    },
+    SettingsOpened(ok) => state.panel = state.panel,
+    // The raise or the launch failed: the panel is already closed and there is nothing to show
+    // the user a second time (app-host's `apphost: FAIL shell activate …` marker says why).
+    SettingsOpenFailed(e) => state.panel = state.panel,
+}
+
+@effect on OpenSettings {
+    match svc.shell.activate("settings") {
+        Ok(ok) => dispatch(SettingsOpened(ok)),
+        Err(e) => dispatch(SettingsOpenFailed(e)),
+    }
 }
