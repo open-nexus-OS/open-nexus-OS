@@ -287,6 +287,9 @@ pub const TRIGGERS: &[&str] = &[
     "CaptureOpen",
     "CaptureScreen",
     "CaptureWindow",
+    // RFC-0095 amendment 2026-12-20: Super+Space, fired BY NAME on the desktop surface like the
+    // capture keys — the shell opens its search or closes it again.
+    "SearchKey",
     // RFC-0095: the drag gesture. `DragStart` fires on the node under the PRESS once the
     // pointer moved past a small slop with the primary button held (hit-tested at the press
     // point); `DragMove` and `DragEnd` (the release) then reach THAT node wherever the pointer

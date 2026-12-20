@@ -2743,6 +2743,7 @@ dependencies = [
  "ime-core",
  "keymaps",
  "nexus-layout-types",
+ "shortcuts",
  "ttf-parser 0.24.1",
 ]
 

@@ -44,10 +44,12 @@ const NOTO_KR: &str = "../../../resources/fonts/noto/NotoSansCJKkr-Regular.otf";
 const NOTO_SC: &str = "../../../resources/fonts/noto/NotoSansCJKsc-Regular.otf";
 
 /// Latin EXTRAS (umlauts/ß, calculator math symbols, the breadcrumb
-/// separator). MUST stay sorted ascending and < 256 total glyph indices with
-/// ASCII (kern indices are u8).
-const EXTRAS: [u32; 14] = [
+/// separator, the key caps' arrows). MUST stay sorted ascending and < 256 total
+/// glyph indices with ASCII (kern indices are u8).
+const EXTRAS: [u32; 19] = [
     0x00B1, // ±
+    // The shortcut window's line of alternates (` · ` between the chords).
+    0x00B7, // ·
     0x00C4, // Ä
     0x00D6, // Ö
     0x00D7, // ×
@@ -64,6 +66,12 @@ const EXTRAS: [u32; 14] = [
     // The `Breadcrumbs` widget's separator. Without it the path trail printed
     // a placeholder box between every crumb.
     0x203A, // ›
+    // The arrow keys as the shortcut window names them (`shortcuts::chord_label`):
+    // without them every tiling chord read `Super+Strg+?`.
+    0x2190, // ←
+    0x2191, // ↑
+    0x2192, // →
+    0x2193, // ↓
     0x2212, // −
 ];
 
@@ -330,7 +338,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let wide = wide_charset();
     let mut generated = File::create(out_dir.join("baked_fonts.rs"))?;
-    // The sparse EXTRAS tail (codepoints past ASCII, glyph indices 95..109),
+    // The sparse EXTRAS tail (codepoints past ASCII, glyph indices 95..114),
     // one list every face shares.
     writeln!(generated, "pub const EXTRAS: &[u32] = &[{}];", list(&EXTRAS))?;
     writeln!(generated, "pub const FACE_COUNT: usize = {};", FACES.len())?;

@@ -40,7 +40,7 @@ const fn capture(id: &'static str, kind: u8, chords: &'static [Chord]) -> Shortc
     Shortcut {
         id,
         category: Category::Screenshots,
-        action: Action::Capture(kind),
+        action: Action::Shell(kind),
         chords,
         active: true,
     }
@@ -111,5 +111,13 @@ pub const SHORTCUTS: &[Shortcut] = &[
         action: Action::NextInputSource,
         chords: &[key(CTRL, U::SPACE)],
         active: false,
+    },
+    // The desktop's own: Super+Space opens the shell's search, and closes it again.
+    Shortcut {
+        id: "shell.search",
+        category: Category::System,
+        action: Action::Shell(4),
+        chords: &[key(Mods::SUPER, U::SPACE)],
+        active: true,
     },
 ];

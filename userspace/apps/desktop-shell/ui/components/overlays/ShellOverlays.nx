@@ -38,10 +38,16 @@ Component ShellOverlays {
         } else {
             Stack { }
         }
+        // Super+Space (`on SearchKey`): ONE handler at a time — this one opens the closed search,
+        // the open search's own closes it. No area: a named trigger hit-tests nothing, and a box
+        // over the bar would take its presses.
         if $state.searchOpen {
             SearchOverlay { }
         } else {
             Stack { }
+                .width(0)
+                .height(0)
+            on SearchKey -> dispatch(SearchOpen)
         }
         if $state.capOpen {
             CaptureOverlay { }

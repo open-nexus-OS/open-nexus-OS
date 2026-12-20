@@ -63,7 +63,7 @@ pub fn system_action(
     letter: impl FnOnce() -> Option<char>,
 ) -> Option<Action> {
     let entry = lookup(mods, usage, letter)?;
-    matches!(entry.action, Action::Window(_) | Action::Capture(_)).then_some(entry.action)
+    matches!(entry.action, Action::Window(_) | Action::Shell(_)).then_some(entry.action)
 }
 
 /// One category's entries in table order (the settings page's list).

@@ -28,6 +28,7 @@ pub use key_input::{
     decode_push_key_input, encode_push_key_input, KeyInput, CAPTURE_KIND_SCREEN, CAPTURE_KIND_UI,
     CAPTURE_KIND_WINDOW, KEY_FLAG_REPEAT, KEY_INPUT_ACTION, KEY_INPUT_CAPTURE, KEY_INPUT_CHORD,
     KEY_INPUT_COMPOSE, KEY_INPUT_FRAME_MAX, KEY_INPUT_TEXT, MAX_KEY_INPUTS, OP_PUSH_KEY_INPUT,
+    SHELL_KIND_SEARCH,
 };
 /// The device streams' sequence numbers: stamped once, checked by every hop (RFC-0113 §1).
 pub mod motion_push;

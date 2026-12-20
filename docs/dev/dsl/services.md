@@ -346,13 +346,17 @@ the `filemanager` role (Stash) — the Images app reads `pictures:` with it too.
 table order — `keys` names the primary chord, `alt` the alternates (` · ` between them, `""`
 for none), both for `locale` (German key caps for `de*`, the Latin names otherwise); `active`
 false = matched but nothing acts on it yet. Categories: `windows`, `screenshots`, `text`,
-`input`; an unknown one is an empty list. An in-process app-host verb with no permission and no
-service round trip: the registry is compiled into every component that needs it — inputd
-matches the window and capture chords from it, the keymap the field commands. A page names a
+`input`, `system` (the desktop's own: Super+Space, the search); an unknown one is an empty list.
+An in-process app-host verb with no permission and no service round trip: the registry is
+compiled into every component that needs it — inputd matches the window chords and the shell's
+keys (capture, search) from it, the keymap the field commands. A page names a
 row from its language files by `id` (`sc.<id>`; `@t` takes literal keys, so one arm per id —
 the settings app's `ScName`). Rebinding is a later phase.
 
 ## Changelog
+
+- **2026-12-20 (RFC-0095 amendment)** — Super+Space: the host triggers `SearchKey` on the
+  desktop surface; `svc.shortcuts.list` lists the category `system`.
 
 - **2026-12-20 (RFC-0133)** — `svc.files`: `list`/`count` take the `kind` filter, `list` sorts
   by `"size"` too and takes `descending` (7th), `FileEntry` carries `path`; `summary`, and the many-files methods `trash`, `restore`, `purge`, `copyInto`,

@@ -105,6 +105,13 @@ desktop surface, retained and re-sent until delivered (the window-feed pattern).
 the host trigger `CaptureOpen`, `CaptureScreen` or `CaptureWindow`. (Ops 30/31 were pencilled
 for drag and drop; that work moved to TASK-0086 and takes the next free ops.)
 
+**Amendment 2026-12-20 — the push carries every key the shell owns.** Super+Space is the shell's
+search: the shortcut registry's entry `shell.search` (category `system`, `Action::Shell(4)`),
+which inputd sends as `KEY_INPUT_CAPTURE` with `SHELL_KIND_SEARCH = 4`; windowd's key gate passes
+kinds `1..=4`, the push carries `CAPTURE_KEY_SEARCH = 4`, and app-host fires the host trigger
+`SearchKey`. The shell binds it in its view, one handler at a time: the closed search opens, the
+open one closes. Additive — a new kind appended, every decode still fail-closed past it.
+
 **The shell's binding** (`svc.screencap`, permission `nexus.permission.SCREENCAP`, bundle types
 `shell` and `settings` only):
 

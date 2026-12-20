@@ -378,3 +378,21 @@ fn shift_print_saves_the_screen_without_the_overlay() {
         "screencap.shot(\"window\", false, \"Screenshot from\")"
     );
 }
+
+/// Super+Space (RFC-0095, amendment 2026-12-20): windowd's push names `on SearchKey`, which opens
+/// the shell's search — loading the apps as the magnifier does — and the next press closes it.
+#[test]
+fn the_search_key_opens_the_search_and_closes_it_again() {
+    let mut rig = Rig::new();
+    let open = |rig: &Rig| rig.view.runtime.field("SearchStore", "searchOpen").cloned();
+    assert_eq!(open(&rig), Some(Value::Bool(false)));
+    rig.trigger("SearchKey");
+    assert_eq!(open(&rig), Some(Value::Bool(true)));
+    assert!(
+        rig.host.calls.iter().any(|c| c.starts_with("bundlemgr.enumerate(")),
+        "{:?}",
+        rig.host.calls
+    );
+    rig.trigger("SearchKey");
+    assert_eq!(open(&rig), Some(Value::Bool(false)));
+}

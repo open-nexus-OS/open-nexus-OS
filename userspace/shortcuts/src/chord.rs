@@ -89,10 +89,13 @@ pub enum Category {
     Screenshots,
     Text,
     Input,
+    /// The desktop's own: the search.
+    System,
 }
 
 impl Category {
-    pub const ALL: [Self; 4] = [Self::Windows, Self::Screenshots, Self::Text, Self::Input];
+    pub const ALL: [Self; 5] =
+        [Self::Windows, Self::Screenshots, Self::Text, Self::Input, Self::System];
 
     /// The id the page passes (`svc.shortcuts.list(category, …)`).
     #[must_use]
@@ -102,6 +105,7 @@ impl Category {
             Self::Screenshots => "screenshots",
             Self::Text => "text",
             Self::Input => "input",
+            Self::System => "system",
         }
     }
 
@@ -146,9 +150,9 @@ pub enum Action {
     /// A window command: windowd's tiling code (`zones::CODE_*`, pinned by windowd's tests),
     /// carried as a key-channel event (`KEY_INPUT_CHORD`).
     Window(u8),
-    /// A screen capture, a key-channel event (`KEY_INPUT_CAPTURE`) — 1 the screenshot UI, 2 the
-    /// screen, 3 the focused window.
-    Capture(u8),
+    /// A key the desktop shell owns, a key-channel event (`KEY_INPUT_CAPTURE`) — 1 the screenshot
+    /// UI, 2 the screen, 3 the focused window (RFC-0095), 4 the search (Super+Space).
+    Shell(u8),
     /// A command for the focused text field.
     Field(EditKey),
     /// The focus moves to the next field (the keymap's `Tab`).
@@ -177,7 +181,7 @@ impl Action {
     pub const fn owner(self) -> Owner {
         match self {
             Self::Window(_) => Owner::Windowd,
-            Self::Capture(_) => Owner::Shell,
+            Self::Shell(_) => Owner::Shell,
             Self::Field(_) | Self::FocusNext | Self::FocusPrevious => Owner::Field,
             Self::NextInputSource => Owner::Inputd,
         }

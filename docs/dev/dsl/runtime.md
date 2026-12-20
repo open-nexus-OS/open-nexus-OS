@@ -147,7 +147,10 @@ events — there is no `svc.net.*` and nothing to poll. A `NetIface` is formatte
 `"down"`, `"acquiring"`, `"unverified"`, `"bound"`), `link` (the cable is in), and the texts
 `speed`, `address` (`a.b.c.d/p`), `gateway`, `dns`, `source` (`"dhcp"`, `"declared"`),
 `leaseUntil` (needs `nexus.permission.TIME`) and `mac` — an empty text means nothing to show.
-A stack that is gone is one record with `status: "absent"`.
+Switched off or without its link the stack only HOLDS the address of the last lease (to confirm
+it at the next up): the record then carries no `address`, `gateway`, `dns`, `source`,
+`leaseUntil` or `speed` — only what does not change with the switch, the `mac`. A stack that is
+gone is one record with `status: "absent"`.
 
 `CalendarEvent` comes with the clock's tick and needs no permission: the months are computed
 by the host from the zone's civil date, so an app writes no date down and does no date

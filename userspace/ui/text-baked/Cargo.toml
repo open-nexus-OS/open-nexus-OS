@@ -28,6 +28,10 @@ embedded-atlas = []
 [dependencies]
 nexus-layout-types = { path = "../layout-types", optional = true }
 
+[dev-dependencies]
+# The shortcut window's key caps are text this crate must carry (`tests.rs`).
+shortcuts = { path = "../../shortcuts" }
+
 [build-dependencies]
 ime-core = { path = "../../ime-core" }
 keymaps = { path = "../../keymaps" }

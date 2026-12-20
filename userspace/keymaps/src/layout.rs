@@ -69,7 +69,7 @@ impl Keymap {
                 Action::FocusNext => return Ok(KeyOutput::Action(KeyAction::Tab)),
                 Action::FocusPrevious => return Ok(KeyOutput::Action(KeyAction::BackTab)),
                 Action::NextInputSource => return Ok(KeyOutput::Action(KeyAction::ImeSwitch)),
-                Action::Window(_) | Action::Capture(_) => {}
+                Action::Window(_) | Action::Shell(_) => {}
             }
         }
         if modifiers.control() || (modifiers.shift() && modifiers.alt_gr()) {

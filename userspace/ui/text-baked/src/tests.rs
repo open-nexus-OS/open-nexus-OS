@@ -382,3 +382,27 @@ fn tabular_digits_are_centred_in_their_cell() {
         "a tabular 1 sits off-centre: 1 at {one_lo}..{one_hi}, 8 at {eight_lo}..{eight_hi}"
     );
 }
+
+/// The shortcut window names every chord with the registry's labels (`shortcuts::listing`): each
+/// of their characters is baked into the very face the window draws it in — the key pill's
+/// footnote medium, the alternates' caption medium — never the `?` fallback (board 2026-12-20:
+/// the arrows and the ` · ` between the alternates were missing, every tiling chord read `?`).
+#[test]
+fn every_shortcut_label_is_baked_in_the_faces_the_window_uses() {
+    for category in shortcuts::Category::ALL {
+        for lang in ["de-DE", "en-US"] {
+            for row in shortcuts::listing(category.id(), lang) {
+                for (text, size) in [(&row.keys, FontSize::S12W500), (&row.alt, FontSize::S11W500)]
+                {
+                    for ch in text.chars() {
+                        assert!(
+                            glyph_index_in(face(size), ch).is_some(),
+                            "{lang} {}: {ch:?} of {text:?} is not baked at {size:?}",
+                            row.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

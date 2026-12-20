@@ -356,22 +356,14 @@ impl super::DslApp {
             .is_some_and(|r| self.scroll_layers.iter().flatten().any(|l| l.root == r && !l.covered))
     }
 
-    /// The layer under `(x, y)`, else the largest — where a wheel notch goes.
+    /// Where a wheel notch goes: the topmost uncovered layer under the pointer, else the largest
+    /// uncovered one (`band_math::wheel_layer`).
     fn wheel_target(&self) -> Option<usize> {
-        let at = self.pointer.and_then(|(x, y)| {
-            self.scroll_layers.iter().position(|l| l.is_some_and(|l| l.contains(x, y)))
-        });
-        at.or_else(|| {
-            self.scroll_layers
-                .iter()
-                .enumerate()
-                .filter_map(|(k, l)| l.map(|l| (k, l)))
-                .max_by_key(|(_, l)| {
-                    let (x0, y0, x1, y1) = l.viewport;
-                    i64::from(x1 - x0) * i64::from(y1 - y0)
-                })
-                .map(|(k, _)| k)
-        })
+        let mut layers = [None; MAX_SCROLL_LAYERS];
+        for (slot, l) in layers.iter_mut().zip(self.scroll_layers.iter()) {
+            *slot = l.map(|l| (l.viewport, l.covered));
+        }
+        crate::band_math::wheel_layer(&layers, self.pointer)
     }
 
     /// A wheel notch (`INPUT_KIND_WHEEL`): an impulse into the physics of the layer under the

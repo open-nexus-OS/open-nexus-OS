@@ -300,7 +300,7 @@ fn every_registry_field_chord_resolves_in_every_layout() {
                 Action::FocusNext => KeyOutput::Action(KeyAction::Tab),
                 Action::FocusPrevious => KeyOutput::Action(KeyAction::BackTab),
                 Action::NextInputSource => KeyOutput::Action(KeyAction::ImeSwitch),
-                Action::Window(_) | Action::Capture(_) => continue,
+                Action::Window(_) | Action::Shell(_) => continue,
             };
             for chord in entry.chords {
                 let usage = key_of(&km, chord.key);

@@ -316,5 +316,29 @@ pub(crate) fn covered(
         .any(|&(id, (x0, y0, x1, y1))| id > root && x0 < vx1 && vx0 < x1 && y0 < vy1 && vy0 < y1)
 }
 
+/// Where a wheel notch goes (RFC-0109): the topmost layer under the pointer that no overlay
+/// covers — a later layer is drawn over an earlier one, so an overlay pane's list wins over the
+/// content it covers (board 2026-12-20: Settings' sidebar overlay in a quarter window never
+/// scrolled, every notch went to the covered content beneath it) — else, the pointer unknown or
+/// over none, the largest uncovered layer. Each entry: a layer's viewport and whether it is
+/// covered; `None` = an empty slot.
+pub(crate) fn wheel_layer(
+    layers: &[Option<((i32, i32, i32, i32), bool)>],
+    pointer: Option<(i32, i32)>,
+) -> Option<usize> {
+    let open = |k: usize| layers[k].filter(|&(_, covered)| !covered).map(|(viewport, _)| viewport);
+    let under = pointer.and_then(|(x, y)| {
+        (0..layers.len()).rev().find(|&k| {
+            open(k).is_some_and(|(x0, y0, x1, y1)| x >= x0 && x < x1 && y >= y0 && y < y1)
+        })
+    });
+    under.or_else(|| {
+        (0..layers.len())
+            .filter_map(|k| open(k).map(|v| (k, v)))
+            .max_by_key(|&(_, (x0, y0, x1, y1))| i64::from(x1 - x0) * i64::from(y1 - y0))
+            .map(|(k, _)| k)
+    })
+}
+
 #[cfg(test)]
 mod tests;

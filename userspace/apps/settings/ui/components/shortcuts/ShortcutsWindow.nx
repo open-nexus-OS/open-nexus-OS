@@ -35,6 +35,7 @@ Component ShortcutsWindow {
                             ScCategory { id: "screenshots", label: @t("sc.cat.screenshots"), icon: "camera", active: $state.scCategory == "screenshots" }
                             ScCategory { id: "text", label: @t("sc.cat.text"), icon: "textformat", active: $state.scCategory == "text" }
                             ScCategory { id: "input", label: @t("sc.cat.input"), icon: "keyboard", active: $state.scCategory == "input" }
+                            ScCategory { id: "system", label: @t("sc.cat.system"), icon: "magnifyingglass", active: $state.scCategory == "system" }
                         }
                         .gap(0)
                         .width(190)

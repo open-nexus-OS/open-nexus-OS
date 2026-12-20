@@ -103,5 +103,7 @@ Component SearchOverlay {
     .overlay(modal)
     .align(center)
     on Dismiss -> dispatch(SearchClose)
+    // Super+Space while the search is open closes it (`ShellOverlays` opens it).
+    on SearchKey -> dispatch(SearchClose)
     on ClipboardChanged -> dispatch(ClipsReload)
 }

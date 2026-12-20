@@ -16,8 +16,10 @@
 //!   and right behind it the pointer's sprite (`sprite w × sprite h`, rows tight) — the
 //!   compositor's own sprite, so the capture service never keeps a second copy of the cursors.
 //! - `OP_SURFACE_CAPTURE_KEY = 30` (windowd → the desktop surface): `[hdr:4][kind][seq:u32]` —
-//!   Print (`KEY_UI`), Shift+Print (`KEY_SCREEN`), Alt+Print (`KEY_WINDOW`). Retained and re-sent
-//!   until delivered; `seq` grows per key press so a re-send is recognised.
+//!   Print (`KEY_UI`), Shift+Print (`KEY_SCREEN`), Alt+Print (`KEY_WINDOW`) — and, the push
+//!   carrying every key the shell owns (amendment 2026-12-20), Super+Space (`KEY_SEARCH`: the
+//!   shell's search). Retained and re-sent until delivered; `seq` grows per key press so a re-send
+//!   is recognised.
 //!
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
@@ -30,7 +32,7 @@ use crate::client_surface::{has_op, header, HEADER_LEN};
 pub const OP_SURFACE_CAPTURE: u8 = 32;
 /// windowd → screencapd: the capture reply (`OP_SURFACE_CAPTURE | 0x80`).
 pub const OP_SURFACE_CAPTURE_REPLY: u8 = OP_SURFACE_CAPTURE | 0x80;
-/// windowd → the desktop surface: a capture key was pressed.
+/// windowd → the desktop surface: a key the shell owns was pressed (the capture keys, the search).
 pub const OP_SURFACE_CAPTURE_KEY: u8 = 30;
 
 /// Read the screen into the attached VMO and freeze it on that frame.
@@ -68,6 +70,8 @@ pub const CAPTURE_KEY_UI: u8 = 1;
 pub const CAPTURE_KEY_SCREEN: u8 = 2;
 /// Alt+Print: save the focused window, no UI.
 pub const CAPTURE_KEY_WINDOW: u8 = 3;
+/// Super+Space: open the shell's search (or close it again).
+pub const CAPTURE_KEY_SEARCH: u8 = 4;
 
 /// The largest pointer sprite a freeze writes behind the frame (side, pixels).
 pub const CAPTURE_SPRITE_MAX: usize = 64;
@@ -278,7 +282,10 @@ pub fn decode_capture_key(frame: &[u8]) -> Option<(u8, u32)> {
         return None;
     }
     let kind = frame[HEADER_LEN];
-    if !matches!(kind, CAPTURE_KEY_UI | CAPTURE_KEY_SCREEN | CAPTURE_KEY_WINDOW) {
+    if !matches!(
+        kind,
+        CAPTURE_KEY_UI | CAPTURE_KEY_SCREEN | CAPTURE_KEY_WINDOW | CAPTURE_KEY_SEARCH
+    ) {
         return None;
     }
     Some((kind, u32::from_le_bytes([frame[5], frame[6], frame[7], frame[8]])))
@@ -324,7 +331,7 @@ mod tests {
 
     #[test]
     fn capture_keys_round_trip() {
-        for kind in [CAPTURE_KEY_UI, CAPTURE_KEY_SCREEN, CAPTURE_KEY_WINDOW] {
+        for kind in [CAPTURE_KEY_UI, CAPTURE_KEY_SCREEN, CAPTURE_KEY_WINDOW, CAPTURE_KEY_SEARCH] {
             assert_eq!(decode_capture_key(&encode_capture_key(kind, 42)), Some((kind, 42)));
         }
     }
@@ -347,6 +354,8 @@ mod tests {
         let mut key = encode_capture_key(CAPTURE_KEY_UI, 1);
         key[HEADER_LEN] = 0;
         assert_eq!(decode_capture_key(&key), None, "kind 0 is no key");
+        key[HEADER_LEN] = CAPTURE_KEY_SEARCH + 1;
+        assert_eq!(decode_capture_key(&key), None, "past the search is no key");
         assert_eq!(decode_capture_key(&encode_capture_key(CAPTURE_KEY_UI, 1)[..8]), None);
     }
 

@@ -36,14 +36,15 @@ impl super::DslApp {
         self.apply_window_feed(frame) && self.fire_windows_changed()
     }
 
-    /// A push from windowd to the shell: the window feed, or a capture key. `true` when the
-    /// page re-emitted (the caller full-repaints).
+    /// A push from windowd to the shell: the window feed, or a key the shell owns (a capture key,
+    /// the search). `true` when the page re-emitted (the caller full-repaints).
     pub(super) fn absorb_shell_push(&mut self, frame: &[u8]) -> bool {
         use nexus_display_proto::surface_capture as cap;
         if let Some((kind, _seq)) = cap::decode_capture_key(frame) {
             return self.fire_named(match kind {
                 cap::CAPTURE_KEY_SCREEN => "CaptureScreen",
                 cap::CAPTURE_KEY_WINDOW => "CaptureWindow",
+                cap::CAPTURE_KEY_SEARCH => "SearchKey",
                 _ => "CaptureOpen",
             });
         }

@@ -86,6 +86,8 @@ Component ScName {
         Text(@t("sc.text.redo")).textStyle(footnote).fontWeight(medium).fg(label)
     } else if $props.id == "input.nextSource" {
         Text(@t("sc.input.nextSource")).textStyle(footnote).fontWeight(medium).fg(label)
+    } else if $props.id == "shell.search" {
+        Text(@t("sc.shell.search")).textStyle(footnote).fontWeight(medium).fg(label)
     } else {
         Text($props.id).textStyle(footnote).fontWeight(medium).fg(label)
     }

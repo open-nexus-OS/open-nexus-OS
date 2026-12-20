@@ -114,9 +114,11 @@ fn inputd_takes_the_window_and_capture_chords_only() {
     assert_eq!(system_action(wm, U::F, || Some('f')), Some(Action::Window(9)));
     assert_eq!(system_action(wm, U::UP_ARROW, || None), Some(Action::Window(9)));
     assert_eq!(system_action(wm, U::W, || Some('w')), Some(Action::Window(15)));
-    assert_eq!(system_action(Mods::NONE, U::PRINT_SCREEN, || None), Some(Action::Capture(1)));
-    assert_eq!(system_action(Mods::SHIFT, U::PRINT_SCREEN, || None), Some(Action::Capture(2)));
-    assert_eq!(system_action(Mods::ALT, U::PRINT_SCREEN, || None), Some(Action::Capture(3)));
+    assert_eq!(system_action(Mods::NONE, U::PRINT_SCREEN, || None), Some(Action::Shell(1)));
+    assert_eq!(system_action(Mods::SHIFT, U::PRINT_SCREEN, || None), Some(Action::Shell(2)));
+    assert_eq!(system_action(Mods::ALT, U::PRINT_SCREEN, || None), Some(Action::Shell(3)));
+    // Super+Space: the shell's search, never a typed space.
+    assert_eq!(system_action(Mods::SUPER, U::SPACE, || None), Some(Action::Shell(4)));
     // Field commands and the input-source switch are the keymap's.
     assert_eq!(system_action(Mods::CTRL, U::C, || Some('c')), None);
     assert_eq!(system_action(Mods::NONE, U::LEFT_ARROW, || None), None);
@@ -145,7 +147,7 @@ fn every_window_and_capture_entry_is_acted_on() {
         if matches!(
             entry.action,
             Action::Window(_)
-                | Action::Capture(_)
+                | Action::Shell(_)
                 | Action::Field(_)
                 | Action::FocusNext
                 | Action::FocusPrevious
@@ -166,6 +168,7 @@ fn ids_name_their_category_and_the_page_lists_each_once() {
             Category::Screenshots => "capture.",
             Category::Text => "text.",
             Category::Input => "input.",
+            Category::System => "shell.",
         };
         let entries: Vec<_> = in_category(category).collect();
         assert!(!entries.is_empty(), "{category:?} is empty");

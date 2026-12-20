@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-20 (Super+Space opens the search)
+
+- **Super+Space opens the shell's search and closes it again**: a new registry entry
+  (`shell.search`, category `system`) rides the path the capture keys take — inputd sends it on
+  the key channel, windowd's key gate passes it, the desktop surface hears `SearchKey` (RFC-0095
+  amendment). The shell binds it in its view, one handler at a time. Settings lists it under
+  Tastaturkurzbefehle › System.
+
+### Fixed - 2026-12-20 (Settings: key caps, a small window's sidebar, Ethernet off)
+
+- **The shortcut window shows every key cap**: the arrows and the ` · ` between the alternates
+  were not in the baked glyph atlas — every tiling chord read `Super+Strg+?`. They are baked
+  into every Latin face now; a test walks every label of the registry in both languages.
+- **A small window's sidebar scrolls**: a wheel notch went to the FIRST scroll layer under the
+  pointer — in a quarter window that was the content pane the sidebar overlay covers, which
+  takes no notch. It goes to the topmost uncovered layer now (`band_math::wheel_layer`).
+- **Ethernet switched off shows no address**: the stack holds the last lease's address while the
+  interface is off or without its link (to confirm it at the next up); the page showed it as if
+  in use. The record carries no address, gateway, servers, lease or speed then — only the
+  hardware address stays.
+- **Settings names the OS version of the last release, 0.0.3** (device info and the properties
+  pane); the device info's other rows stay placeholders until a system-info query exists.
+
 ### Fixed - 2026-12-20 (Stash's bars, its sorting, the tile preview)
 
 - **Stash's bar items stand side by side**: a view branch with several children is a column

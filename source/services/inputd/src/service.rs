@@ -347,7 +347,7 @@ impl<R: RouteTarget> InputdService<R> {
                         self.push_dispatch(InputDispatch::Chord { code, seq, t_ns })?;
                         continue;
                     }
-                    Some(shortcuts::Action::Capture(kind)) => {
+                    Some(shortcuts::Action::Shell(kind)) => {
                         self.push_dispatch(InputDispatch::CaptureKey { kind, seq, t_ns })?;
                         continue;
                     }

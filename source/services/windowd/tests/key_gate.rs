@@ -8,7 +8,7 @@
 
 use input_live_protocol::{
     CAPTURE_KIND_SCREEN, CAPTURE_KIND_UI, CAPTURE_KIND_WINDOW, KEY_INPUT_CAPTURE, KEY_INPUT_CHORD,
-    KEY_INPUT_TEXT,
+    KEY_INPUT_TEXT, SHELL_KIND_SEARCH,
 };
 use windowd::key_gate::{
     compose_session, imed_push_holder, imed_sender, key_sender, key_target, system_key, Holders,
@@ -75,6 +75,7 @@ fn a_chord_or_a_capture_key_is_a_system_key_by_its_kind_and_value() {
     assert_eq!(system_key(KEY_INPUT_CAPTURE, CAPTURE_KIND_UI), Some(SystemKey::Capture(1)));
     assert_eq!(system_key(KEY_INPUT_CAPTURE, CAPTURE_KIND_SCREEN), Some(SystemKey::Capture(2)));
     assert_eq!(system_key(KEY_INPUT_CAPTURE, CAPTURE_KIND_WINDOW), Some(SystemKey::Capture(3)));
+    assert_eq!(system_key(KEY_INPUT_CAPTURE, SHELL_KIND_SEARCH), Some(SystemKey::Capture(4)));
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn test_reject_a_system_key_without_a_code_or_of_another_kind() {
     assert_eq!(system_key(KEY_INPUT_CHORD, 0), None, "no code");
     assert_eq!(system_key(KEY_INPUT_CHORD, 256), None, "past a code");
     assert_eq!(system_key(KEY_INPUT_CAPTURE, 0), None);
-    assert_eq!(system_key(KEY_INPUT_CAPTURE, CAPTURE_KIND_WINDOW + 1), None);
+    assert_eq!(system_key(KEY_INPUT_CAPTURE, SHELL_KIND_SEARCH + 1), None);
     assert_eq!(system_key(KEY_INPUT_TEXT, u32::from('m')), None, "a letter is a key, not a chord");
     assert_eq!(system_key(99, 14), None, "an unknown kind");
 }

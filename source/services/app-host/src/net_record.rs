@@ -69,9 +69,17 @@ impl Record {
     }
 
     /// The record of `info`. `lease_until` is shown only beside a leased address.
+    ///
+    /// Switched off or without its link the stack HOLDS the address it had (the unit parked, to
+    /// confirm it again at the next up) — an address no traffic uses: the record shows none of
+    /// it, nor the lease, nor a speed (board 2026-12-20: switched off, the page kept showing every
+    /// address of the last lease). What does not change with the switch — the hardware address
+    /// — stays.
     pub(crate) fn of(info: &IfInfo, lease_until: String) -> Self {
         let off = info.flags & IF_ADMIN_DOWN != 0;
-        let configured = info.flags & IF_CONFIGURED != 0;
+        let up = !off
+            && matches!(info.state, if_state::ACQUIRING | if_state::UNVERIFIED | if_state::BOUND);
+        let configured = up && info.flags & IF_CONFIGURED != 0;
         let leased = configured && info.flags & IF_LEASED != 0;
         let state = match info.state {
             if_state::DOWN | if_state::ACQUIRING | if_state::UNVERIFIED | if_state::BOUND
@@ -86,7 +94,7 @@ impl Record {
             _ => "absent",
         };
         let mut dns = String::new();
-        for server in info.dns.iter().filter(|s| **s != [0; 4]) {
+        for server in info.dns.iter().filter(|s| configured && **s != [0; 4]) {
             if !dns.is_empty() {
                 dns.push_str(", ");
             }
@@ -102,7 +110,7 @@ impl Record {
             enabled: !off,
             state,
             link: info.link_up(),
-            speed: if info.link_up() && info.mbit() != 0 {
+            speed: if !off && info.link_up() && info.mbit() != 0 {
                 format!("{} Mbit/s", info.mbit())
             } else {
                 String::new()
@@ -211,6 +219,15 @@ mod tests {
         info.state = if_state::DOWN;
         let r = Record::of(&info, String::new());
         assert_eq!((r.state, r.enabled), ("off", false));
+        // Switched off, the held lease is no address in use: only the hardware address stays —
+        // with the link still up as well.
+        for state in [if_state::DOWN, if_state::BOUND] {
+            info.state = state;
+            let r = Record::of(&info, String::from("14:05"));
+            assert!(r.address.is_empty() && r.gateway.is_empty() && r.dns.is_empty(), "{r:?}");
+            assert!(r.source.is_empty() && r.lease_until.is_empty() && r.speed.is_empty(), "{r:?}");
+            assert_eq!(r.mac, "02:00:00:00:00:01");
+        }
         // An interface that is not there is absent, switched off or not.
         info.state = if_state::ABSENT;
         assert_eq!(Record::of(&info, String::new()).state, "absent");
@@ -232,6 +249,22 @@ mod tests {
         assert!(r.speed.is_empty(), "a speed is shown only while the link is up");
         assert!(r.address.is_empty() && r.gateway.is_empty() && r.dns.is_empty());
         assert!(r.lease_until.is_empty());
+    }
+
+    /// The cable pulled: the stack holds the lease for the next link, the screen shows no
+    /// address of it; the cable back, the confirmed address is shown again.
+    #[test]
+    fn a_held_address_without_link_is_not_shown() {
+        let mut info = leased();
+        info.link = 0;
+        info.state = if_state::DOWN;
+        let r = Record::of(&info, String::from("14:05"));
+        assert_eq!((r.state, r.link), ("down", false));
+        assert!(r.address.is_empty() && r.gateway.is_empty() && r.dns.is_empty(), "{r:?}");
+        assert!(r.source.is_empty() && r.lease_until.is_empty(), "{r:?}");
+        assert_eq!(r.mac, "02:00:00:00:00:01");
+        info.state = if_state::UNVERIFIED;
+        assert_eq!(Record::of(&info, String::new()).address, "192.0.2.10/24");
     }
 
     /// The level counts its lease down and moves its counter; what the screen shows did not

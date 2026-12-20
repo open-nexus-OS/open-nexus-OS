@@ -11,7 +11,7 @@ expose primary actions in the UI, keep the shortcut set small and consistent.
 Every key chord the system acts on lives in ONE table, `userspace/shortcuts/src/table.rs`, and is
 matched and listed from there — never a second copy in a service, a language file or a document.
 
-- **An entry:** `id` (`window.fill`), `category` (windows, screenshots, text, input), `action`
+- **An entry:** `id` (`window.fill`), `category` (windows, screenshots, text, input, system), `action`
   (its owner follows: windowd, the shell, the focused field, inputd), `chords` (the first is the
   primary, alternates act the same), `active` (false = matched, nothing acts on it yet — listed
   dimmed).
@@ -20,8 +20,9 @@ matched and listed from there — never a second copy in a service, a language f
   it (Ctrl+Z is the key that types `z` — on a German keyboard the one labelled Z; a layout without
   a Latin letter there takes the key's US letter). One more or one fewer modifier is another
   chord: Super+Ctrl+Shift+F is no Fill.
-- **Matched in one place each:** inputd takes the window and capture chords before a key enters
-  the text route (`shortcuts::system_action` — events on the key channel, `KEY_INPUT_CHORD` /
+- **Matched in one place each:** inputd takes the window chords and the shell's keys (the capture
+  keys, Super+Space for the search — RFC-0095 amendment 2026-12-20) before a key enters the text
+  route (`shortcuts::system_action` — events on the key channel, `KEY_INPUT_CHORD` /
   `KEY_INPUT_CAPTURE`, TASK-0348 P17); the keymap resolves the field commands, the focus moves
   (Tab → `text.focusNext`, Shift+Tab → `text.focusPrevious`) and the input-source switch
   (`shortcuts::lookup`). The plain keys a layout produces (Enter, Backspace, Escape) are layout

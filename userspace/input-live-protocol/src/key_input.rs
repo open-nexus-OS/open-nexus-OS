@@ -35,13 +35,16 @@ pub const KEY_INPUT_COMPOSE: u8 = 3;
 /// A window chord of the shortcut registry (TASK-0066 / RFC-0113 §7): `value` is windowd's
 /// `zones::CODE_*` (1..=255) — windowd applies it to the focused window; no app sees its keys.
 pub const KEY_INPUT_CHORD: u8 = 4;
-/// A capture key (RFC-0095): `value` is `CAPTURE_KIND_UI` (Print: the screenshot UI), `_SCREEN`
-/// (Shift+Print) or `_WINDOW` (Alt+Print) — windowd hands it to the shell; no app sees the key.
+/// A key the desktop shell owns (RFC-0095, amended 2026-12-20): `value` is `CAPTURE_KIND_UI`
+/// (Print: the screenshot UI), `_SCREEN` (Shift+Print), `_WINDOW` (Alt+Print) or
+/// `SHELL_KIND_SEARCH` (Super+Space: the shell's search) — windowd hands it to the shell; no app
+/// sees the key.
 pub const KEY_INPUT_CAPTURE: u8 = 5;
-/// The capture kinds a `KEY_INPUT_CAPTURE` entry carries.
+/// The kinds a `KEY_INPUT_CAPTURE` entry carries.
 pub const CAPTURE_KIND_UI: u32 = 1;
 pub const CAPTURE_KIND_SCREEN: u32 = 2;
 pub const CAPTURE_KIND_WINDOW: u32 = 3;
+pub const SHELL_KIND_SEARCH: u32 = 4;
 
 /// The entry is an auto-repeat of a held key (inputd's repeat timer, not the device).
 pub const KEY_FLAG_REPEAT: u8 = 1;
@@ -81,7 +84,7 @@ impl KeyInput {
             KEY_INPUT_TEXT => char::from_u32(self.value).is_some(),
             KEY_INPUT_ACTION | KEY_INPUT_COMPOSE => true,
             KEY_INPUT_CHORD => (1..=u32::from(u8::MAX)).contains(&self.value),
-            KEY_INPUT_CAPTURE => (CAPTURE_KIND_UI..=CAPTURE_KIND_WINDOW).contains(&self.value),
+            KEY_INPUT_CAPTURE => (CAPTURE_KIND_UI..=SHELL_KIND_SEARCH).contains(&self.value),
             _ => false,
         };
         value_ok && self.flags & !KNOWN_FLAGS == 0
@@ -210,13 +213,13 @@ mod tests {
     }
 
     #[test]
-    fn test_reject_a_chord_without_a_code_or_a_capture_kind_past_the_window() {
+    fn test_reject_a_chord_without_a_code_or_a_shell_kind_past_the_search() {
         let no_code = KeyInput { kind: KEY_INPUT_CHORD, value: 0, ..KeyInput::default() };
         let wide = KeyInput { kind: KEY_INPUT_CHORD, value: 256, ..KeyInput::default() };
         let no_kind = KeyInput { kind: KEY_INPUT_CAPTURE, value: 0, ..KeyInput::default() };
         let past = KeyInput {
             kind: KEY_INPUT_CAPTURE,
-            value: CAPTURE_KIND_WINDOW + 1,
+            value: SHELL_KIND_SEARCH + 1,
             ..KeyInput::default()
         };
         for bad in [no_code, wide, no_kind, past] {

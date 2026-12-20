@@ -251,3 +251,29 @@ fn a_trace_line_says_the_count_and_the_pixels() {
     p.whole();
     assert_eq!(format!("{p}"), "whole");
 }
+
+/// Settings in a quarter window (board 2026-12-20): the sidebar overlay's list lies over the
+/// content pane it covers. A notch over the list scrolls the list, never the covered content.
+#[test]
+fn a_wheel_notch_goes_to_the_overlay_list_over_the_covered_content() {
+    let content = Some(((8, 97, 952, 462), true));
+    let sidebar = Some(((12, 101, 260, 411), false));
+    let layers = [content, sidebar, None];
+    assert_eq!(wheel_layer(&layers, Some((100, 200))), Some(1));
+    // Beside the overlay the content is still covered: the open list takes the notch.
+    assert_eq!(wheel_layer(&layers, Some((600, 200))), Some(1));
+    // Nothing uncovered: nowhere to go.
+    assert_eq!(wheel_layer(&[content, None], Some((100, 200))), None);
+}
+
+/// Without an overlay the layer under the pointer takes the notch, else the largest one.
+#[test]
+fn a_wheel_notch_goes_under_the_pointer_else_to_the_largest_layer() {
+    let list = Some(((0, 0, 200, 600), false));
+    let detail = Some(((208, 0, 1000, 600), false));
+    let layers = [list, detail];
+    assert_eq!(wheel_layer(&layers, Some((50, 50))), Some(0));
+    assert_eq!(wheel_layer(&layers, Some((500, 50))), Some(1));
+    assert_eq!(wheel_layer(&layers, None), Some(1));
+    assert_eq!(wheel_layer(&layers, Some((5000, 50))), Some(1));
+}

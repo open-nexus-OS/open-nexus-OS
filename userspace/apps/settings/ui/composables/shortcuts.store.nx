@@ -11,7 +11,7 @@
 Store ShortcutsStore {
     // The window is open.
     scOpen: Bool = false,
-    // The category on screen: windows | screenshots | text | input.
+    // The category on screen: windows | screenshots | text | input | system.
     scCategory: Str = "windows",
     // Its rows (`ShortcutRow { id, keys, alt, active }`); [] until listed.
     shortcuts: List<ShortcutRow> = [],
