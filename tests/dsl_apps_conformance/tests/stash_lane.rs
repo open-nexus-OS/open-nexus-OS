@@ -13,6 +13,7 @@
 
 mod common;
 
+use nexus_dsl_runtime::interact::HandlerAction;
 use nexus_dsl_runtime::{EffectHost, FixtureEnv, IdentityLocale, Value, View};
 use nexus_layout_types::FxPx;
 
@@ -96,10 +97,9 @@ impl Stash<'_> {
             .unwrap_or_else(|err| panic!("dispatch {case}: {err:?}"));
     }
 
-    /// A press at the lane's display point `name`, in the window's coordinates.
-    fn tap(&mut self, name: &str) {
-        let (x, y) = common::inject_point(name);
-        let boxes = nexus_layout::LayoutEngine::new()
+    /// The page laid out at the lane's window size.
+    fn layout(&self) -> Vec<nexus_layout::LayoutBox> {
+        nexus_layout::LayoutEngine::new()
             .layout_with_viewport(
                 self.view.scene(),
                 FxPx::new(WINDOW.2),
@@ -107,7 +107,37 @@ impl Stash<'_> {
                 &nexus_text_baked::measure_text::BakedTextMeasure,
             )
             .expect("lays out")
-            .boxes;
+            .boxes
+    }
+
+    /// Where the taps that dispatch `event.case` lie `(x, y, w, h)` — with `first` as their
+    /// first payload, when given.
+    fn taps_of(&self, (event, case): (&str, &str), first: Option<&str>) -> Vec<[i32; 4]> {
+        let boxes = self.layout();
+        let (e, c) = self.view.runtime.event_case(event, case).expect("the case exists");
+        let tap = self.symbols.iter().position(|s| s == "Tap").expect("Tap") as u32;
+        let want = first.map(|p| Value::Str(p.to_string()));
+        self.view
+            .handlers()
+            .iter()
+            .filter(|(_, h)| {
+                h.trigger == tap
+                    && matches!(&h.action, HandlerAction::Dispatch { event, case, payload }
+                        if *event == e && *case == c
+                            && want.as_ref().is_none_or(|w| payload.first() == Some(w)))
+            })
+            .filter_map(|(id, _)| boxes.iter().find(|b| b.node_id == *id))
+            .map(|b| {
+                let r = &b.rect;
+                [r.x.as_i32(), r.y.as_i32(), r.width.as_i32(), r.height.as_i32()]
+            })
+            .collect()
+    }
+
+    /// A press at the lane's display point `name`, in the window's coordinates.
+    fn tap(&mut self, name: &str) {
+        let (x, y) = common::inject_point(name);
+        let boxes = self.layout();
         let tokens = nexus_theme_tokens::BaseTokens;
         let locale = IdentityLocale { symbols: self.symbols, keys: self.keys };
         self.view
@@ -173,5 +203,74 @@ fn the_lanes_stash_points_select_delete_and_undo() {
             Some(vec![String::from("/Papierkorb/Audio")]),
             "stash_undo restores the trashed entry"
         );
+    });
+}
+
+/// The board (2026-12-20): a branch with several children is a COLUMN (the runtime's `emit`
+/// wraps them), so a bar's `if` holding Verschieben and Kopieren stood them one over the other.
+/// Each bar's items stand in one row, left to right.
+#[test]
+fn the_bars_items_stand_side_by_side() {
+    fn one_row(name: &str, items: &[Vec<[i32; 4]>]) {
+        let rects: Vec<[i32; 4]> =
+            items.iter().map(|r| *r.first().expect("every item is drawn")).collect();
+        assert!(
+            rects.windows(2).all(|p| p[0][1] == p[1][1] && p[0][0] + p[0][2] <= p[1][0]),
+            "{name}: one row, left to right: {rects:?}"
+        );
+    }
+    with_listed_stash(|stash| {
+        stash.tap("stash_first_row");
+        let selection = [
+            stash.taps_of(("OpsEvent", "ClipStart"), Some("move")),
+            stash.taps_of(("OpsEvent", "ClipStart"), Some("copy")),
+            stash.taps_of(("OpsEvent", "TrashSel"), None),
+        ];
+        one_row("the selection bar", &selection);
+        // In the trash: Wiederherstellen beside Endgültig löschen.
+        stash.send(("NavEvent", "NavPick"), vec![Value::Str("nav.trash".into())]);
+        let entry = stash.folder("Papierkorb/Alt");
+        stash.send(("ListingEvent", "FilesLoaded"), vec![Value::List(vec![entry])]);
+        stash.send(("SelectionEvent", "Pick"), vec![Value::Str("/Papierkorb/Alt".into())]);
+        let trash = [
+            stash.taps_of(("OpsEvent", "RestoreSel"), None),
+            stash.taps_of(("SelectionEvent", "ConfirmPurge"), None),
+        ];
+        one_row("the trash bar", &trash);
+    });
+}
+
+/// A picture file's row shows its thumbnail beside its name (board, 2026-12-20: the list's mini
+/// preview was broken after the selection's rework): one 28 px picture box naming the file.
+#[test]
+fn a_picture_rows_thumbnail_is_a_picture_box_beside_its_name() {
+    with_listed_stash(|stash| {
+        let text = |s: &str| Value::Str(String::from(s));
+        let mut fields = vec![
+            (stash.sym("id"), text("see.png")),
+            (stash.sym("name"), text("see.png")),
+            (stash.sym("kind"), text("file")),
+            (stash.sym("size"), Value::Int(2048)),
+            (stash.sym("sizeText"), text("2 KB")),
+            (stash.sym("icon"), text("mime:image-png")),
+            (stash.sym("date"), text("12.12.2026")),
+            (stash.sym("path"), text("/Bilder/see.png")),
+            (stash.sym("picture"), text("/Bilder/see.png")),
+        ];
+        fields.sort_by_key(|(sym, _)| *sym);
+        stash.send(("ListingEvent", "FilesLoaded"), vec![Value::List(vec![Value::Record(fields)])]);
+        let boxes = stash.layout();
+        let shown: Vec<_> = boxes
+            .iter()
+            .filter_map(|b| match b.visual.shape {
+                nexus_layout_types::ShapeKind::Picture { id, .. } => Some((
+                    b.rect.width.as_i32(),
+                    b.rect.height.as_i32(),
+                    picture_store::with(|t| t.path(id).map(String::from)),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [(28, 28, Some(String::from("/Bilder/see.png")))], "{shown:?}");
     });
 }

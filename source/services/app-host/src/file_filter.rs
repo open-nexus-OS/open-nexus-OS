@@ -100,9 +100,75 @@ pub(crate) fn app_matches(id: &str, label: &str, query: &str) -> bool {
     name_visible(label, query, true) || name_visible(id, query, true)
 }
 
+/// What one entry is sorted by (`svc.files.list`'s `sort`): folder or not, then the key, then
+/// the name.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SortKey<'a> {
+    pub(crate) is_dir: bool,
+    pub(crate) name: &'a str,
+    /// The kind's icon stem (`"kind"`).
+    pub(crate) stem: &'a str,
+    /// The date's sortable key (`"date"`).
+    pub(crate) date: u32,
+    /// Bytes (`"size"`; 0 for a folder).
+    pub(crate) size: u64,
+}
+
+/// The listing's order: folders before files in either direction, then by `sort` — `"kind"`,
+/// `"date"`, `"size"`, anything else by name — ties by name; `descending` turns the order
+/// within each group around (operator 2026-12-20: Stash's sort buttons did nothing — `"size"`
+/// fell back to the name and the direction never reached the service).
+pub(crate) fn listing_order(
+    sort: &str,
+    descending: bool,
+    a: &SortKey<'_>,
+    b: &SortKey<'_>,
+) -> core::cmp::Ordering {
+    let by_key = match sort {
+        "kind" => a.stem.cmp(b.stem),
+        "date" => a.date.cmp(&b.date),
+        "size" => a.size.cmp(&b.size),
+        _ => core::cmp::Ordering::Equal,
+    }
+    .then_with(|| a.name.cmp(b.name));
+    let within = if descending { by_key.reverse() } else { by_key };
+    b.is_dir.cmp(&a.is_dir).then(within)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{app_matches, is_picture, kind_matches, name_visible, path_in, ListFilter};
+    use super::{
+        app_matches, is_picture, kind_matches, listing_order, name_visible, path_in, ListFilter,
+        SortKey,
+    };
+
+    fn sorted<'a>(sort: &str, descending: bool, mut keys: Vec<SortKey<'a>>) -> Vec<&'a str> {
+        keys.sort_by(|a, b| listing_order(sort, descending, a, b));
+        keys.iter().map(|k| k.name).collect()
+    }
+
+    fn keys() -> Vec<SortKey<'static>> {
+        let file = |name, stem, date, size| SortKey { is_dir: false, name, stem, date, size };
+        let dir = |name| SortKey { is_dir: true, name, stem: "folder", date: 0, size: 0 };
+        vec![
+            file("b.png", "image", 3, 10),
+            dir("Zeug"),
+            file("a.txt", "text", 1, 300),
+            dir("Alt"),
+            file("c.mp3", "audio", 2, 20),
+        ]
+    }
+
+    #[test]
+    fn folders_lead_and_each_sort_key_and_direction_orders_the_files() {
+        assert_eq!(sorted("name", false, keys()), ["Alt", "Zeug", "a.txt", "b.png", "c.mp3"]);
+        assert_eq!(sorted("name", true, keys()), ["Zeug", "Alt", "c.mp3", "b.png", "a.txt"]);
+        assert_eq!(sorted("size", false, keys()), ["Alt", "Zeug", "b.png", "c.mp3", "a.txt"]);
+        assert_eq!(sorted("size", true, keys()), ["Zeug", "Alt", "a.txt", "c.mp3", "b.png"]);
+        assert_eq!(sorted("date", false, keys()), ["Alt", "Zeug", "a.txt", "c.mp3", "b.png"]);
+        assert_eq!(sorted("kind", false, keys()), ["Alt", "Zeug", "c.mp3", "b.png", "a.txt"]);
+        assert_eq!(sorted("bogus", false, keys()), sorted("name", false, keys()), "unknown = name");
+    }
 
     #[test]
     fn a_picture_is_named_by_its_extension_and_found_by_its_path() {

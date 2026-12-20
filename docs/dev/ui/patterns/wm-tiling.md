@@ -29,7 +29,8 @@ right/bottom tile. `ui.tile.margin` (0 | 8 | 16 px) insets every tile; neighbour
   one push per change, 0 on release). Nothing is drawn.
 - **desktop shell** (`overlays/TilePreview.nx`): paints the candidate zone from
   `device.tilePreview` as a translucent pane over the work area — a full-bleed overlay with no
-  handler.
+  handler; the zone's pane is lifted above the windows (`.lift(dock)`, `TilePane`), so a large
+  window never hides it, and the rest of the band lifts nothing (the windows keep the pointer).
 - **inputd**: the registry's window chords are events on the key channel
   (`KEY_INPUT_CHORD`, one entry per press; `shortcuts::system_action`); the chord's key never
   reaches imed or an app (TASK-0348 P17 — never a fact on a sampled state).

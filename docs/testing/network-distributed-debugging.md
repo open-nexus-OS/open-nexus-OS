@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tools/os2vm.sh, scripts/qemu-test.sh, scripts/board-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/nx/src/lab_peer, tools/pcap_summary.py]
 contracts: [RFC-0007, RFC-0010, ADR-0025]
-verified: 2026-12-18
+verified: 2026-12-20
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

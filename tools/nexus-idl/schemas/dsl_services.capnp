@@ -48,7 +48,9 @@ const dslSurface :List(DslMethod) = [
   # `list`/`count` take the SAME filter so the object counter can never disagree with the rows on
   # screen: `query` = case-insensitive substring on the name ("" = no filter), `showHidden` =
   # include dot-files and system entries, `kind` = "" (all) | "dir" | "image" | "video" | "doc" |
-  # "audio" (the mime SSOT's class, RFC-0133; an unknown kind admits nothing).
+  # "audio" (the mime SSOT's class, RFC-0133; an unknown kind admits nothing). `list` sorts folders
+  # first, then by `sort` = "name" (any other value too) | "date" | "kind" | "size", and its last
+  # argument `descending` turns the order within folders and within files around.
   # An entry carries its full `path` (the selection's identity, RFC-0133); one whose name is a PNG
   # or JPEG file carries its path in `picture` too ("" otherwise); the pseudo-paths "recent:" and
   # "pictures:" list across the home's folders (RFC-0123 §5).
@@ -61,7 +63,7 @@ const dslSurface :List(DslMethod) = [
   (service = "files", method = "copy", args = ["Str", "Str"], result = "Bool"),
   (service = "files", method = "copyInto", args = ["List<Str>", "Str"], result = "FileBatch"),
   (service = "files", method = "count", args = ["Str", "Str", "Bool", "Str"], result = "Int"),
-  (service = "files", method = "list", args = ["Str", "Int", "Str", "Str", "Bool", "Str"], result = "List<FileEntry>"),
+  (service = "files", method = "list", args = ["Str", "Int", "Str", "Str", "Bool", "Str", "Bool"], result = "List<FileEntry>"),
   (service = "files", method = "mkdir", args = ["Str"], result = "Bool"),
   (service = "files", method = "moveInto", args = ["List<Str>", "Str"], result = "FileBatch"),
   (service = "files", method = "purge", args = ["List<Str>"], result = "FileBatch"),

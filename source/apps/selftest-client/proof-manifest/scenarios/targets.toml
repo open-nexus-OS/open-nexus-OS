@@ -31,7 +31,7 @@ images_second_actual = [804, 638]
 # RFC-0133: Stash tiled to the right half (640x708 at 640,36): the first row, the selection bar's
 # Delete, the trash toast's Undo (stash_lane.rs).
 stash_first_row = [734, 186]
-stash_delete = [1029, 680]
+stash_delete = [1043, 702]
 stash_undo = [1053, 704]
 # TASK-0067B: the top bar's search, its Clipboard category, the first card (shell_search_clipboard.rs).
 search_pill = [1222, 18]

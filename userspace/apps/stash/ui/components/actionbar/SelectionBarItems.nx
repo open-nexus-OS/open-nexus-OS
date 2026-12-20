@@ -16,19 +16,24 @@ Component SelectionBarItems {
         .label(@t("stash.clearSel"))
         on Tap -> dispatch(ClearSelection)
         WinActionDivider { }
+        // One item per branch: a branch with several children is a column (the runtime's
+        // `emit`), which stood Verschieben over Kopieren (board, 2026-12-20).
         if $state.busy == 0 {
             Stack {
                 BarFace { label: "", icon: "move", kind: "", active: false }
             }
             .label(@t("stash.actMove"))
             on Tap -> dispatch(ClipStart("move", $state.sel, $state.path))
+        } else {
+            BarFace { label: "", icon: "move", kind: "", active: false }
+        }
+        if $state.busy == 0 {
             Stack {
                 BarFace { label: "", icon: "doc.on.doc", kind: "", active: false }
             }
             .label(@t("stash.actCopy"))
             on Tap -> dispatch(ClipStart("copy", $state.sel, $state.path))
         } else {
-            BarFace { label: "", icon: "move", kind: "", active: false }
             BarFace { label: "", icon: "doc.on.doc", kind: "", active: false }
         }
         Stack {

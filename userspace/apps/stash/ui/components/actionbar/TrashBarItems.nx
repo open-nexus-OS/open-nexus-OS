@@ -15,23 +15,24 @@ Component TrashBarItems {
         .label(@t("stash.clearSel"))
         on Tap -> dispatch(ClearSelection)
         WinActionDivider { }
+        // One item per branch: a branch with several children is a column (the runtime's
+        // `emit`), which stood Wiederherstellen over Endgültig löschen.
         if $state.busy == 1 {
             BarFace { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", active: false }
-            BarFace { label: @t("stash.actPurge"), icon: "trash", kind: "danger", active: false }
-        } else if $state.confirmDel == 1 {
-            Stack {
-                BarFace { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", active: false }
-            }
-            on Tap -> dispatch(RestoreSel)
-            Stack {
-                BarFace { label: @t("stash.actPurgeSure"), icon: "trash", kind: "danger", active: true }
-            }
-            on Tap -> dispatch(PurgeSel)
         } else {
             Stack {
                 BarFace { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", active: false }
             }
             on Tap -> dispatch(RestoreSel)
+        }
+        if $state.busy == 1 {
+            BarFace { label: @t("stash.actPurge"), icon: "trash", kind: "danger", active: false }
+        } else if $state.confirmDel == 1 {
+            Stack {
+                BarFace { label: @t("stash.actPurgeSure"), icon: "trash", kind: "danger", active: true }
+            }
+            on Tap -> dispatch(PurgeSel)
+        } else {
             Stack {
                 BarFace { label: @t("stash.actPurge"), icon: "trash", kind: "danger", active: false }
             }

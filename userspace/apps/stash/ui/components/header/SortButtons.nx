@@ -1,13 +1,14 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The header's sort controls: direction (flips asc / desc), by size, by type.
-// One sort model — `sortBy` / `sortDir` in the view store — drives them all.
+// The header's sort controls: direction (flips asc / desc, lit while descending), by size, by
+// type (lit while chosen; pressed again, back to the name). One sort model — `sortBy` /
+// `sortDir` in the view store — drives them all, and the listing sorts by both.
 
 Component SortButtons {
     Stack {
         Stack {
-            SortButton { icon: "arrow.up.arrow.down", active: false }
+            SortButton { icon: "arrow.up.arrow.down", active: $state.sortDir == "desc" }
         }
         .label(@t("stash.sortDir"))
         on Tap -> dispatch(SortDir)

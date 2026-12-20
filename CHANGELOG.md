@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed - 2026-12-20 (Stash's bars, its sorting, the tile preview)
+
+- **Stash's bar items stand side by side**: a view branch with several children is a column
+  (the runtime wraps them), so the `if` holding Verschieben and Kopieren — and in the trash
+  Wiederherstellen and "Endgültig löschen" — stood them one over the other. One item per branch
+  now; a host test lays the bars out and asks for one row.
+- **Stash's sort buttons sort**: `svc.files.list` sorts by `"size"` too (it fell back to the
+  name) and takes `descending` as its last argument (the direction never reached the service);
+  folders lead in either direction (`file_filter::listing_order`, host-tested). The direction
+  button is lit while descending; a sort button pressed again returns to the name.
+- **The tile preview lies over the windows**: the desktop shell painted the zone a release would
+  take on its base, under every window — a large window hid it. Each zone's pane is lifted
+  above the windows (`.lift(dock)`); the rest of the band lifts nothing.
+
 ### Fixed - 2026-12-20 (the control center kept its switches)
 
 - **A wait on the reply inbox no longer takes another call's answer**: an app's service calls go

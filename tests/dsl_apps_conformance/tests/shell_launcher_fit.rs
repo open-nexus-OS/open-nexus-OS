@@ -426,3 +426,24 @@ fn a_press_on_the_launcher_search_focuses_it() {
         assert!(focused, "{panel}: the press focuses the search at {x},{y}");
     }
 }
+
+/// The tile preview lies over the windows (operator 2026-12-20: under a large window the
+/// desktop's preview was hidden): the zone's pane is a lifted box, the rest of the band is not.
+#[test]
+fn the_tile_preview_pane_is_lifted_above_the_windows() {
+    let lifted = |preview| {
+        let device = FixtureEnv { tile_preview: preview, ..FixtureEnv::desktop() };
+        let boxes = shell_on(device, (1280, 800), 3, "", None);
+        let lifted: Vec<(i32, i32)> = boxes
+            .iter()
+            .filter(|b| b.lift)
+            .map(|b| (b.rect.x.as_i32(), b.rect.width.as_i32()))
+            .collect();
+        lifted
+    };
+    let none = lifted("");
+    let right = lifted("right-half");
+    assert_eq!(right.len(), none.len() + 1, "one pane more: {right:?} over {none:?}");
+    let pane = right.iter().find(|r| !none.contains(r)).expect("the pane");
+    assert!(pane.0 >= 640 && pane.1 < 640, "the right half, lifted: {pane:?}");
+}

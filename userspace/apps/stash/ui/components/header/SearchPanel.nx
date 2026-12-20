@@ -33,19 +33,25 @@ Component SearchPanel {
                 KindChip { label: @t("stash.kindVideo"), kind: "video" }
                 KindChip { label: @t("stash.kindDoc"), kind: "doc" }
                 KindChip { label: @t("stash.kindAudio"), kind: "audio" }
+                // One node per branch (several children would stand in a column).
                 if $state.findQuery == "" && len($state.findRecent) > 0 {
                     Stack {
-                        Text(@t("stash.recentSearches")).textStyle(caption).fontWeight(semibold).fg(labelSecondary)
-                    }
-                    .paddingLeading(6)
-                    List($state.findRecent) { r in
                         Stack {
-                            Chip { label: r, size: "sm" }
+                            Text(@t("stash.recentSearches")).textStyle(caption).fontWeight(semibold).fg(labelSecondary)
                         }
-                        .key(r)
-                        on Tap -> dispatch(FindPickRecent(r))
+                        .paddingLeading(6)
+                        List($state.findRecent) { r in
+                            Stack {
+                                Chip { label: r, size: "sm" }
+                            }
+                            .key(r)
+                            on Tap -> dispatch(FindPickRecent(r))
+                        }
+                        .direction(row)
+                        .gap(6)
                     }
                     .direction(row)
+                    .align(center)
                     .gap(6)
                 } else {
                     Stack { }

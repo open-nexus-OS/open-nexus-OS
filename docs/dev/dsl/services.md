@@ -302,7 +302,7 @@ the `filemanager` role (Stash) — the Images app reads `pictures:` with it too.
 
 | Method | Answers | What it does |
 |---|---|---|
-| `list(path, cursor, sort, query, showHidden, kind)` | `List<FileEntry>` | one page of a folder, folders first, then by `sort`: `"name"` (any other value too), `"date"`, `"kind"` |
+| `list(path, cursor, sort, query, showHidden, kind, descending)` | `List<FileEntry>` | one page of a folder, folders first, then by `sort`: `"name"` (any other value too), `"date"`, `"kind"`, `"size"`; `descending` turns the order within folders and within files around |
 | `count(path, query, showHidden, kind)` | `Int` | the same filter's entry count — the counter never disagrees with the rows |
 | `stat(path)` | `FileEntry` | one entry |
 | `summary(paths)` | `FileSummary` | the properties of a selection (reads only) |
@@ -354,8 +354,8 @@ the settings app's `ScName`). Rebinding is a later phase.
 
 ## Changelog
 
-- **2026-12-20 (RFC-0133)** — `svc.files`: `list`/`count` take the `kind` filter, `FileEntry`
-  carries `path`; `summary`, and the many-files methods `trash`, `restore`, `purge`, `copyInto`,
+- **2026-12-20 (RFC-0133)** — `svc.files`: `list`/`count` take the `kind` filter, `list` sorts
+  by `"size"` too and takes `descending` (7th), `FileEntry` carries `path`; `summary`, and the many-files methods `trash`, `restore`, `purge`, `copyInto`,
   `moveInto` answering `FileBatch`.
 
 - **2026-10-30 (TASK-0346 P3)** — `svc.shortcuts.list(category, locale)`: the shortcut

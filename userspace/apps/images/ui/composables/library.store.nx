@@ -48,7 +48,7 @@ reduce LibraryEvent {
 }
 
 @effect on Reload {
-    match svc.files.list("pictures:", 0, "name", "", false, "") {
+    match svc.files.list("pictures:", 0, "name", "", false, "", false) {
         Ok(found) => dispatch(PicturesLoaded(found)),
         Err(e) => dispatch(PicturesFailed(e)),
     }

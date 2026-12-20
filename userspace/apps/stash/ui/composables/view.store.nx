@@ -3,9 +3,9 @@
 //
 // VIEW domain: how the listing is ordered and filtered, and the settings mode.
 //
-//   sortBy       "name" | "kind" | "date" | "size" (app-host sorts)
-//   sortDir      "asc" | "desc" — view-only: the service sorts by column, not
-//                direction (recorded gap)
+//   sortBy       "name" | "kind" | "date" | "size" (app-host sorts; folders first)
+//   sortDir      "asc" | "desc" — the list's `descending` argument: the order
+//                within folders and within files turns around
 //   showHidden   dot-files and system entries in the listing
 //   settingsOpen settings mode replaces the file content, hides the
 //                properties pane and the action bar
@@ -47,7 +47,14 @@ reduce ViewEvent {
             state.sortDir = "asc";
         }
     },
-    SortBy(mode) => state.sortBy = mode,
+    // A sort button again on its own sort: back to the name.
+    SortBy(mode) => {
+        if state.sortBy == mode {
+            state.sortBy = "name";
+        } else {
+            state.sortBy = mode;
+        }
+    },
     ToggleHidden => {
         if state.showHidden {
             state.showHidden = false;

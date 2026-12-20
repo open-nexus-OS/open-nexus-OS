@@ -650,9 +650,12 @@ impl EffectHost for AppEffectHost {
             ("files", "list") => {
                 let path = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
                 let cursor = args.get(1).and_then(int_of).ok_or(ERR_SVC_SHAPE)?;
-                // Optional sort mode ("name" | "kind" | "date") and filter: name, unfiltered.
+                // Optional sort ("name" | "kind" | "date" | "size"), filter and direction
+                // (the 7th, `descending`): by name, unfiltered, ascending.
                 let sort = args.get(2).and_then(str_of).unwrap_or("name");
-                self.files_list(path, cursor, sort, list_filter(args.get(3..).unwrap_or(&[])))
+                let descending = args.get(6).and_then(bool_of).unwrap_or(false);
+                let filter = list_filter(args.get(3..).unwrap_or(&[]));
+                self.files_list(path, cursor, (sort, descending), filter)
             }
             ("files", "mkdir") => {
                 let path = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;

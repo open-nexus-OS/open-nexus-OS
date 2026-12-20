@@ -11,7 +11,10 @@
 // bar and the dock/taskbar — the band windowd tiles into), as a full-bleed
 // `.overlay()` with no handler of its own, so it never takes a tap. The zone
 // names are windowd's `zones` names; "" = no preview (the drag left every
-// edge, or ended). Halves and quarters are flex splits of the band.
+// edge, or ended). Halves and quarters are flex splits of the band. Each pane is lifted above
+// the windows (`.lift(dock)`: its own pixels over the windows, operator 2026-12-20 — under a
+// large window the desktop's preview was hidden); the rest of the band lifts nothing, so the
+// windows keep the pointer.
 
 Component TilePreview {
     Stack {
@@ -19,21 +22,11 @@ Component TilePreview {
             Stack { }
         } else {
             if device.tilePreview == "fill" {
-                Stack { }
-                    .grow(1)
-                    .tint(accent)
-                    .border(hairline)
-                    .borderColor(accent)
-                    .rounded(md)
+                TilePane { }
             } else {
                 if device.tilePreview == "left-half" {
                     Stack {
-                        Stack { }
-                            .grow(1)
-                            .tint(accent)
-                            .border(hairline)
-                            .borderColor(accent)
-                            .rounded(md)
+                        TilePane { }
                         Stack { }
                             .grow(1)
                     }
@@ -45,12 +38,7 @@ Component TilePreview {
                         Stack {
                             Stack { }
                                 .grow(1)
-                            Stack { }
-                                .grow(1)
-                                .tint(accent)
-                                .border(hairline)
-                                .borderColor(accent)
-                                .rounded(md)
+                            TilePane { }
                         }
                         .direction(row)
                         .gap(8)
@@ -58,12 +46,7 @@ Component TilePreview {
                     } else {
                         if device.tilePreview == "top-half" {
                             Stack {
-                                Stack { }
-                                    .grow(1)
-                                    .tint(accent)
-                                    .border(hairline)
-                                    .borderColor(accent)
-                                    .rounded(md)
+                                TilePane { }
                                 Stack { }
                                     .grow(1)
                             }
@@ -74,12 +57,7 @@ Component TilePreview {
                                 Stack {
                                     Stack { }
                                         .grow(1)
-                                    Stack { }
-                                        .grow(1)
-                                        .tint(accent)
-                                        .border(hairline)
-                                        .borderColor(accent)
-                                        .rounded(md)
+                                    TilePane { }
                                 }
                                 .gap(8)
                                 .grow(1)
@@ -101,23 +79,13 @@ Component TilePreviewQuarter {
     Stack {
         Stack {
             if device.tilePreview == "top-left" {
-                Stack { }
-                    .grow(1)
-                    .tint(accent)
-                    .border(hairline)
-                    .borderColor(accent)
-                    .rounded(md)
+                TilePane { }
             } else {
                 Stack { }
                     .grow(1)
             }
             if device.tilePreview == "top-right" {
-                Stack { }
-                    .grow(1)
-                    .tint(accent)
-                    .border(hairline)
-                    .borderColor(accent)
-                    .rounded(md)
+                TilePane { }
             } else {
                 Stack { }
                     .grow(1)
@@ -128,23 +96,13 @@ Component TilePreviewQuarter {
         .grow(1)
         Stack {
             if device.tilePreview == "bottom-left" {
-                Stack { }
-                    .grow(1)
-                    .tint(accent)
-                    .border(hairline)
-                    .borderColor(accent)
-                    .rounded(md)
+                TilePane { }
             } else {
                 Stack { }
                     .grow(1)
             }
             if device.tilePreview == "bottom-right" {
-                Stack { }
-                    .grow(1)
-                    .tint(accent)
-                    .border(hairline)
-                    .borderColor(accent)
-                    .rounded(md)
+                TilePane { }
             } else {
                 Stack { }
                     .grow(1)
@@ -156,4 +114,15 @@ Component TilePreviewQuarter {
     }
     .gap(8)
     .grow(1)
+}
+
+// One zone's pane: the accent tint in its hairline, lifted above the windows (`.lift(dock)`).
+Component TilePane {
+    Stack { }
+        .grow(1)
+        .tint(accent)
+        .border(hairline)
+        .borderColor(accent)
+        .rounded(md)
+        .lift(dock)
 }

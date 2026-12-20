@@ -60,14 +60,14 @@ reduce ListingEvent {
 }
 
 @effect on Reload {
-    match svc.files.list(state.path, 0, state.sortBy, state.findQuery, state.showHidden, state.kindFilter) {
+    match svc.files.list(state.path, 0, state.sortBy, state.findQuery, state.showHidden, state.kindFilter, state.sortDir == "desc") {
         Ok(files) => dispatch(FilesLoaded(files)),
         Err(e) => dispatch(FilesFailed(e)),
     }
 }
 
 @effect on Relist {
-    match svc.files.list(state.path, 0, state.sortBy, state.findQuery, state.showHidden, state.kindFilter) {
+    match svc.files.list(state.path, 0, state.sortBy, state.findQuery, state.showHidden, state.kindFilter, state.sortDir == "desc") {
         Ok(files) => dispatch(FilesLoaded(files)),
         Err(e) => dispatch(FilesFailed(e)),
     }

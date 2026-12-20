@@ -200,7 +200,7 @@ impl AppEffectHost {
         &mut self,
         path: &str,
         cursor: i64,
-        sort: &str,
+        (sort, descending): (&str, bool),
         filter: ListFilter<'_>,
     ) -> Result<Value, u32> {
         let Some(name_sym) = self.name_sym else {
@@ -233,30 +233,13 @@ impl AppEffectHost {
         }
         let cursor = u32::try_from(cursor).map_err(|_| ERR_SVC_SHAPE)?;
         let page = self.readdir_page(path, cursor)?;
-        // Sort the page (name | kind | date). Directories always sort
-        // before files; ties break by name. "date" uses the stub key.
-        let dir_first =
-            |e: &nexus_vfs_types::DirEntry| u8::from(e.kind != nexus_vfs_types::FileKind::Dir);
+        // Sort the page: folders first, then by `sort`, in `descending` order or not
+        // (`file_filter::listing_order`, host-tested). "date" uses the stub key.
         let mut entries: Vec<&nexus_vfs_types::DirEntry> =
             page.entries.iter().filter(|entry| Self::entry_visible(entry, filter)).collect();
-        match sort {
-            "kind" => entries.sort_by(|a, b| {
-                dir_first(a)
-                    .cmp(&dir_first(b))
-                    .then_with(|| entry_icon_stem(a).cmp(entry_icon_stem(b)))
-                    .then_with(|| a.name.cmp(&b.name))
-            }),
-            "date" => entries.sort_by(|a, b| {
-                dir_first(a)
-                    .cmp(&dir_first(b))
-                    .then_with(|| {
-                        stub_date_key(&a.name, a.kind).cmp(&stub_date_key(&b.name, b.kind))
-                    })
-                    .then_with(|| a.name.cmp(&b.name))
-            }),
-            _ => entries
-                .sort_by(|a, b| dir_first(a).cmp(&dir_first(b)).then_with(|| a.name.cmp(&b.name))),
-        }
+        entries.sort_by(|a, b| {
+            crate::file_filter::listing_order(sort, descending, &sort_key(a), &sort_key(b))
+        });
         let rows: Vec<Value> =
             entries.iter().map(|entry| self.file_entry_record(name_sym, entry, path)).collect();
         let mut line = String::from("apphost: dsl svc files.list ok (n=");
@@ -485,6 +468,17 @@ const PICTURE_FOLDERS: usize = 16;
 
 /// The mime icon stem for a listing entry (RFC-0073): directories use the
 /// directory stem, files resolve by extension through the mime SSOT.
+/// What the listing sorts `entry` by (`file_filter::listing_order`).
+fn sort_key(entry: &nexus_vfs_types::DirEntry) -> crate::file_filter::SortKey<'_> {
+    crate::file_filter::SortKey {
+        is_dir: entry.kind == nexus_vfs_types::FileKind::Dir,
+        name: entry.name.as_str(),
+        stem: entry_icon_stem(entry),
+        date: stub_date_key(&entry.name, entry.kind),
+        size: entry.size,
+    }
+}
+
 fn entry_icon_stem(entry: &nexus_vfs_types::DirEntry) -> &'static str {
     match entry.kind {
         nexus_vfs_types::FileKind::Dir => nexus_mime_icons::DIRECTORY,
