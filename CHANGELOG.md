@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed - 2026-12-20 (the control center kept its switches)
+
+- **A wait on the reply inbox no longer takes another call's answer**: an app's service calls go
+  out without waiting and share one reply inbox; the few exchanges that still wait (the clock's
+  minute, the app record, the clipboard's chord, the network page's lease end, the screenshot's
+  name) took the FIRST message there. When the clock's minute fell on the control center's mode
+  switch, the clock took settingsd's answer, the switch's call never ended and every later
+  settings call of the shell waited behind it: the control center could neither switch back nor
+  change light/dark (board, 2026-12-20). A waiting exchange now starts only while no call is in
+  flight; otherwise its work is owed and runs on the reply that leaves the table idle — never on
+  a timer — and the close writes the app record waiting for the state service alone. The
+  `apphost: ui wait` line counts the deferrals (`deferred=`).
+- **A window tiled to a narrower zone at the same height no longer freezes**: a re-create at the
+  height the surface was made kept the store it held, width included — the full screen's
+  1648-wide store went with the right half's 960-wide create, windowd refused it as malformed
+  and the refusal, its nonce unread, never reached the app (Stash froze without a surface on the
+  board). The ask is clamped to the surface's width (`test_reject_*`), and windowd now says a
+  malformed create (`WINDOWD: surface create FAIL (malformed)`).
+
+### Added - 2026-12-20 (search in Stash and Settings, Stash's selection, delete with undo, paste)
+
+- **Search as a list filter** (RFC-0133; the design artifacts' search): the window kit's
+  `WinSearchBar` with "Abbrechen" and a scope track, `WinEmptyState`, `WinAppToast` (an action
+  such as "Rückgängig"), and `FindStore` — the field, the query and the last five searches,
+  remembered across launches (`@persist`; named `find*` because store names are program-wide and
+  the shell has its own `SearchStore`). Stash filters the open folder by name and by kind (Alle,
+  Ordner, Bilder, Videos, Dokumente, Audio — the mime table's classes), with recent searches as
+  chips; Settings gets a search mode that filters its twelve areas, with recent searches,
+  "Häufig gesucht" and the hit count. "Überall" / "In diesem Bereich suchen" are drawn disabled:
+  no global search yet.
+- **Stash selects many files**: a tap selects, Ctrl+click or selection mode toggles, a press held
+  480 ms enters selection mode (the new trigger `LongPress`; a node that declares it hears its
+  `Tap` at the release), circles toggle; the selection is a list of full paths
+  (`FileEntry.path`). The action bar appears with something to act on: the selection bar (count ·
+  Verschieben · Kopieren · Teilen · Löschen · Mehr — the actions as icons alone, each named for
+  assistive input; the kit's items are now one line, 36 px tall, so the bar fits a half-width
+  window with both side panes open), inside the trash Wiederherstellen
+  and "Endgültig löschen", which asks once; the paste bar holds what Verschieben/Kopieren took
+  while the user browses. Properties show one file's facts or the selection's count, total size
+  and oldest date; the counter says "N von M ausgewählt".
+- **Many files at once** (`svc.files.trash`, `restore`, `purge`, `copyInto`, `moveInto`,
+  `summary`): app-host loops over vfsd's operations under the effect replay rule (at most 64
+  paths, an item that fails never ends the batch, a clash gets " Kopie" before the extension and
+  nothing is overwritten). The trash writes where each entry came from (`/Papierkorb/.origin/`),
+  so "Rückgängig" and Wiederherstellen put it back (a home without the trash folder gets one);
+  the record is untrusted when read back (`test_reject_*`). vfsd reads a small home file whole with a new op, `OP_READ_TEXT` (17) —
+  the record's read path; no new authority. One marker per batch, numbers only
+  (`files-batch` group).
+- DSL: the list operations `contains`, `without`, `mru`, `matches`; `device.pressCtrl`.
+- Stash's move dialog, the idle action bar and the old search strip are gone. Three DSL doc
+  examples that no longer compiled compile again.
+
 ### Fixed - 2026-12-19 (the launcher's hits at once, its grid from the top left; the taskbar under a fullscreen window)
 
 - **A search shows its hits with the key that asked**: a service's reply arrives on a wake that is

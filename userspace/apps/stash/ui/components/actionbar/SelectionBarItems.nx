@@ -1,41 +1,55 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The bar with a selection: the file operations. Move opens the destination
-// dialog, Copy duplicates in place as "Kopie von <name>". Delete is
-// trash-aware: outside /Papierkorb it SOFT-deletes (moves to the trash);
-// inside it hard-removes and Restore appears.
+// The bar with a selection (design: count · | · Verschieben · Kopieren · Teilen · Löschen · | ·
+// Mehr), compact (operator 2026-12-20): the count with its label, the actions as icons alone —
+// each tap wrapper names its action (`.label`). The count clears the selection. "Verschieben"/"Kopieren" hand the selection to the paste
+// bar (`ClipStart`, with the paths and the folder they came from — a reducer reads only its own
+// store). "Löschen" moves the selection to /Papierkorb (with undo in the toast). "Teilen" has no
+// service yet and is drawn disabled. While a batch runs (`busy`) the items carry no handler.
 
 Component SelectionBarItems {
     Stack {
         Stack {
-            BarFace { label: @t("stash.actMove"), icon: "move", kind: "", active: true }
+            BarFace { label: @t("stash.selCount", len($state.sel)), icon: "xmark", kind: "muted", active: false }
         }
-        on Tap -> dispatch(MoveStart)
-        Stack {
-            BarFace { label: @t("stash.actCopy"), icon: "doc.on.doc", kind: "", active: false }
-        }
-        on Tap -> dispatch(CopySel)
-        WinActionItem { id: "share", label: @t("stash.actShare"), icon: "square.and.arrow.up", kind: "", active: false }
-        if $state.path == "/Papierkorb" {
+        .label(@t("stash.clearSel"))
+        on Tap -> dispatch(ClearSelection)
+        WinActionDivider { }
+        if $state.busy == 0 {
             Stack {
-                BarFace { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", active: false }
+                BarFace { label: "", icon: "move", kind: "", active: false }
             }
-            on Tap -> dispatch(RestoreSel)
+            .label(@t("stash.actMove"))
+            on Tap -> dispatch(ClipStart("move", $state.sel, $state.path))
             Stack {
-                BarFace { label: @t("stash.actDelete"), icon: "trash", kind: "danger", active: false }
+                BarFace { label: "", icon: "doc.on.doc", kind: "", active: false }
             }
-            on Tap -> dispatch(DeleteSel)
+            .label(@t("stash.actCopy"))
+            on Tap -> dispatch(ClipStart("copy", $state.sel, $state.path))
         } else {
+            BarFace { label: "", icon: "move", kind: "", active: false }
+            BarFace { label: "", icon: "doc.on.doc", kind: "", active: false }
+        }
+        Stack {
+            BarFace { label: "", icon: "square.and.arrow.up", kind: "", active: false }
+        }
+        .label(@t("stash.actShare"))
+        .opacity(102)
+        if $state.busy == 0 {
             Stack {
-                BarFace { label: @t("stash.actDelete"), icon: "trash", kind: "danger", active: false }
+                BarFace { label: "", icon: "trash", kind: "danger", active: false }
             }
+            .label(@t("stash.actDelete"))
             on Tap -> dispatch(TrashSel)
+        } else {
+            BarFace { label: "", icon: "trash", kind: "danger", active: false }
         }
         WinActionDivider { }
         Stack {
-            BarFace { label: @t("stash.actMore"), icon: "ellipsis", kind: "", active: false }
+            BarFace { label: "", icon: "ellipsis", kind: "muted", active: false }
         }
+        .label(@t("stash.actMore"))
         on Tap -> dispatch(WinMenu("ctx"))
     }
     .direction(row)

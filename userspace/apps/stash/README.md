@@ -19,24 +19,28 @@ owns every field the branches write as its own event (`NavPick`, `NavStep`, `Too
 
 | Store (`ui/composables/`) | State | Events | Crosses via effect |
 |---|---|---|---|
-| `WindowStore` (window-kit's composable, compiled in with the chrome) | open menu, pane flags, window-control error | the kit's `Win*` events | `WinAct` → `svc.settings.set("window.control", …)`; `WinMenuPick` → `NavPick`, `WinNav` → `NavStep`, `WinTool` → `ToolPick` (effects into this app's stores) |
+| `WindowStore` (window-kit's composable, compiled in with the chrome) | open menu, pane flags, window-control error | the kit's `Win*` events | `WinAct` → `svc.settings.set("window.control", …)`; `WinMenuPick` → `NavPick`, `WinNav` → `NavStep`, `WinTool` → `FindTool` + `ToolPick` (effects into this app's stores) |
+| `FindStore` (window-kit's composable, compiled in with `WinSearchBar`) | search field open, query, the last five searches (`@persist`) | the kit's `Find*` events | `FindChanged`/`FindPickRecent` → `Reload`, `FindCancel` → `KindPick("")` |
 | `NavStore` (`nav.store.nx`) | lit place, path, folder label, one-level back history | `NavPick`, `NavStep`, `OpenDir` | → `ClearSelection`, `Reload` |
 | `ListingStore` (`listing.store.nx`) | entries, loading, error, entry count | `LoadFiles` (root), `Reload`, `Relist`, `FilesLoaded`, `FilesFailed`, `CountLoaded` | `FilesLoaded` → `svc.files.count` |
-| `SelectionStore` (`selection.store.nx`) | the selected entry (id, name, kind, size, date) | `Pick`, `ClearSelection` | — |
-| `ToolbarStore` (`toolbar.store.nx`) | pressed tool, view mode, search field + query | `ToolPick`, `SearchChanged`, `SearchClear` | → `Relist`/`Reload` |
+| `SelectionStore` (`selection.store.nx`) | the selected paths, selection mode, the purge question, the summary (`focus*`) | `Pick`, `LongHold`, `Toggle`, `ClearSelection`, `ConfirmPurge`, `SummaryLoaded`/`SummaryFailed` | `Pick`/`LongHold`/`Toggle` → `svc.files.summary` |
+| `ToolbarStore` (`toolbar.store.nx`) | pressed tool, view mode, the search's kind filter | `ToolPick`, `KindPick` | → `Relist`/`Reload` |
 | `ViewStore` (`view.store.nx`) | sort key and direction, hidden files, settings mode | `CycleSort`, `SortDir`, `SortBy`, `ToggleHidden`, `SettingsOpen`, `SettingsClose` | → `WinMenu("")`, `Reload` |
-| `OpsStore` (`fileops.store.nx`) | the move dialog | `NewFolder`, `TrashSel`, `RestoreSel`, `DeleteSel`, `CopySel`, `MoveStart`, `MoveTo`, `ModalClose` and their completions | → `WinMenu("")`, `ClearSelection`, `Reload` |
+| `OpsStore` (`fileops.store.nx`) | the paste bar's held entries, the busy guard, the toast, the undo paths | `NewFolder`, `ClipStart`, `ClipCancel`, `PasteMove`/`PasteCopy`, `TrashSel`, `RestoreSel`, `PurgeSel`, `ShowProps`, `ToastAction`/`ToastDismiss` and their completions | → `WinMenu("")`, `ClearSelection`, `Reload`, `WinRight` |
 
 `Reload` marks the list loading and lists; `Relist` lists the same folder without the loading flash.
-Both run the one `svc.files.list` effect, which reads the path, sort key, filter and hidden switch from
-their own stores. A selected folder's next tap dispatches `OpenDir` instead of `Pick`: the row decides
-(its `opens` prop), because the choice cannot be made in an effect.
+Both run the one `svc.files.list` effect, which reads the path, sort key, query, hidden switch and kind
+from their own stores. The selection is a list of full paths (RFC-0133): a tap selects one entry, with
+Ctrl or in selection mode it toggles, a press held 480 ms enters selection mode, the circles toggle.
+The one selected folder's next tap dispatches `OpenDir` instead of `Pick`: the row decides (its `opens`
+prop), because the choice cannot be made in an effect.
 
 ## Services
 
-`svc.files.list`, `count`, `mkdir`, `rename` (trash, restore, move), `remove`, `copy` — vfsd over the
-nxfs home (`FILES` capability, ceiling-gated to the `filemanager` role); `svc.settings.set` for the
-window controls (through the kit).
+`svc.files.list`, `count`, `summary`, `mkdir`, and the many-files methods `trash`, `restore`, `purge`,
+`copyInto`, `moveInto` (RFC-0133: at most 64 paths, a clash gets " Kopie", the trash keeps each entry's
+origin) — vfsd over the nxfs home (`FILES` capability, ceiling-gated to the `filemanager` role);
+`svc.settings.set` for the window controls (through the kit).
 
 A picture file (PNG, JPEG) shows its thumbnail in the row and the tile: the entry's `picture` field
 bound to `Image { source: f.icon, file: f.picture, fit: "cover" }` — read, decoded and kept by the
@@ -50,15 +54,15 @@ paints an opaque base and loses the wallpaper behind the glass the design draws.
 ## Structure
 
 ```
-ui/pages/StashPage.nx               top bar + the kit's three-zone window + the dialogs
+ui/pages/StashPage.nx               top bar + the kit's three-zone window + the selection menu and the toast
 ui/components/sidebar/              StashSidebar (places, account footer)
 ui/components/browser/              ContentPane, BrowserBody, ColumnHeader, FileList/FileRow(+Body),
-                                    FileGrid/FileTile(+Body), ListingState (loading, error, empty, no hits)
-ui/components/header/               Crumbs, ListingCount, SortButtons/SortButton, SearchStrip
+                                    FileGrid/FileTile(+Body), SelCircle, ListingState (loading, error, empty)
+ui/components/header/               Crumbs, ListingCount, SortButtons/SortButton, SearchPanel (+KindChip)
 ui/components/properties/           PropsPane
-ui/components/actionbar/            StashActionBar, IdleBarItems, SelectionBarItems, BarFace
+ui/components/actionbar/            StashActionBar, SelectionBarItems, TrashBarItems, PasteBarItems, BarFace,
+                                    StashToast
 ui/components/menus/                MoreMenu, FileMenu, ViewMenu, CheckRow, SelectionMenu
-ui/components/dialogs/              MovePicker, MoveDest
 ui/components/settings/             SettingsTitle, SettingsBack, SettingsView
 ui/composables/*.store.nx           the seven stores above
 i18n/de.json, en.json (+ ja, ko, zh)  the copy; the count is two keys (`stash.countOne`, `stash.countMany`)

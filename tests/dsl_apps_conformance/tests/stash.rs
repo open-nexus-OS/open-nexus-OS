@@ -4,8 +4,9 @@
 // stash on `WinAppWindow` (RFC-0084). The app had NO conformance test before
 // this — it compiled only as a side effect of the boot lane. What is pinned
 // here is the design behavior that is easy to break silently: which
-// regions paint a panel, that the properties pane and the action bar both
-// react to selection, and that settings mode really replaces the content
+// regions paint a panel, that the properties pane and the action bars follow
+// the multi-selection (RFC-0133: tap, long press, toggle, the trash's purge
+// question, the paste bar), and that settings mode really replaces the content
 // instead of drawing over it.
 
 // reason: test harness — a failed compile/mount step must panic loudly.
@@ -115,11 +116,13 @@ fn stash_compiles_and_mounts() {
 /// sidebar is bare on the window glass (the design's AppWindow: no pane behind the places). The
 /// materials are the assertion, not the count: `panel` here would be a blur surface on the
 /// wallpaper inside a window (RFC-0116: one blur per stack). The properties pane is hidden at
-/// launch, so it is opened first.
+/// launch, so it is opened first; the action bar shows only with a selection (RFC-0133), so an
+/// entry is picked.
 #[test]
 fn the_content_and_properties_regions_carry_a_window_pane() {
     with_stash(|view, tokens, device, locale| {
         fire(view, tokens, device, locale, "WinRight");
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/a.txt"));
         // Every material surface and whether it sits on another one (nested).
         let mut levels = Vec::new();
         fn walk(node: &LayoutNode, nested: bool, out: &mut Vec<(Material, bool)>) {
@@ -176,6 +179,28 @@ fn settings_mode_replaces_the_content_and_hides_the_properties_pane() {
     });
 }
 
+/// Dispatches `case` of `event` with `payload`.
+fn send(
+    view: &mut View<'_>,
+    tokens: &dyn nexus_theme_tokens::Tokens,
+    device: &FixtureEnv,
+    locale: &IdentityLocale<'_>,
+    (event, case): (&str, &str),
+    payload: Vec<nexus_dsl_runtime::Value>,
+) {
+    let (event_id, case_id) = view
+        .runtime()
+        .event_case(event, case)
+        .unwrap_or_else(|| panic!("stash declares `{event}::{case}`"));
+    let mut host = NoIo;
+    view.dispatch(tokens, device, locale, &mut host, event_id, case_id, payload)
+        .unwrap_or_else(|e| panic!("dispatch {case}: {e:?}"));
+}
+
+fn path(p: &str) -> Vec<nexus_dsl_runtime::Value> {
+    vec![nexus_dsl_runtime::Value::Str(String::from(p))]
+}
+
 #[test]
 fn the_properties_pane_follows_the_selection() {
     with_stash(|view, tokens, device, locale| {
@@ -186,20 +211,11 @@ fn the_properties_pane_follows_the_selection() {
             "no selection = the empty hint: {empty:?}"
         );
 
-        let (event, case) =
-            view.runtime().event_case("SelectionEvent", "Pick").expect("stash declares Pick");
-        let mut host = NoIo;
-        let payload = vec![
-            nexus_dsl_runtime::Value::Str(String::from("IMG_4521.jpg")),
-            nexus_dsl_runtime::Value::Str(String::from("IMG_4521.jpg")),
-            nexus_dsl_runtime::Value::Str(String::from("jpg")),
-            nexus_dsl_runtime::Value::Str(String::from("4,2 MB")),
-            nexus_dsl_runtime::Value::Str(String::from("12.05.2026")),
-        ];
-        view.dispatch(tokens, device, locale, &mut host, event, case, payload).expect("picks");
-
+        // The selection is a path (RFC-0133); the pane's values come from `svc.files.summary`,
+        // which the fixture host does not serve — its rows are what the pick switches on.
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/a.txt"));
         let picked = texts(view.scene());
-        assert!(picked.iter().any(|t| t == "4,2 MB"), "the size lands in the pane: {picked:?}");
+        assert!(picked.iter().any(|t| t == "Kind"), "one entry = its rows: {picked:?}");
         assert!(
             !picked.iter().any(|t| t.starts_with("Select a file")),
             "the empty hint is gone: {picked:?}"
@@ -208,26 +224,91 @@ fn the_properties_pane_follows_the_selection() {
 }
 
 #[test]
-fn the_action_bar_swaps_its_items_on_selection() {
+fn the_action_bar_appears_with_a_selection_only() {
     with_stash(|view, tokens, device, locale| {
+        // The compact bar (2026-12-20): its count is its one text, the actions are icons.
         let idle = texts(view.scene());
-        assert!(idle.iter().any(|t| t == "New"), "no selection = create/sort: {idle:?}");
-        assert!(!idle.iter().any(|t| t == "Move"), "no file actions yet: {idle:?}");
+        assert!(!idle.iter().any(|t| t == "1 selected"), "nothing selected = no bar: {idle:?}");
 
-        let (event, case) = view.runtime().event_case("SelectionEvent", "Pick").expect("Pick");
-        let mut host = NoIo;
-        let payload = vec![
-            nexus_dsl_runtime::Value::Str(String::from("a.txt")),
-            nexus_dsl_runtime::Value::Str(String::from("a.txt")),
-            nexus_dsl_runtime::Value::Str(String::from("txt")),
-            nexus_dsl_runtime::Value::Str(String::from("1 KB")),
-            nexus_dsl_runtime::Value::Str(String::from("01.01.2026")),
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/a.txt"));
+        let one = texts(view.scene());
+        assert!(one.iter().any(|t| t == "1 selected"), "the selection bar's count: {one:?}");
+        assert!(!one.iter().any(|t| t == "Move"), "its actions are icons alone: {one:?}");
+
+        // A plain tap on the one selected entry clears it again.
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/a.txt"));
+        let none = texts(view.scene());
+        assert!(!none.iter().any(|t| t == "1 selected"), "a second tap clears: {none:?}");
+    });
+}
+
+#[test]
+fn a_long_press_enters_selection_mode_and_taps_then_toggle() {
+    with_stash(|view, tokens, device, locale| {
+        send(view, tokens, device, locale, ("SelectionEvent", "LongHold"), path("/a.txt"));
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/b.txt"));
+        let two = texts(view.scene());
+        assert!(two.iter().any(|t| t == "2 selected"), "a tap adds in selection mode: {two:?}");
+
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/a.txt"));
+        let back = texts(view.scene());
+        assert!(back.iter().any(|t| t == "1 selected"), "and removes again: {back:?}");
+
+        // The circle's toggle empties the selection and leaves selection mode with it.
+        send(view, tokens, device, locale, ("SelectionEvent", "Toggle"), path("/b.txt"));
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/c.txt"));
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/d.txt"));
+        let plain = texts(view.scene());
+        assert!(
+            plain.iter().any(|t| t == "1 selected"),
+            "outside the mode a tap replaces: {plain:?}"
+        );
+    });
+}
+
+#[test]
+fn the_trash_asks_once_before_it_purges() {
+    with_stash(|view, tokens, device, locale| {
+        send(view, tokens, device, locale, ("NavEvent", "NavPick"), path("nav.trash"));
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/Papierkorb/a.txt"));
+        let bar = texts(view.scene());
+        assert!(bar.iter().any(|t| t == "Delete permanently"), "the trash bar: {bar:?}");
+        assert!(!bar.iter().any(|t| t == "Move"), "no selection bar in the trash: {bar:?}");
+
+        send(view, tokens, device, locale, ("SelectionEvent", "ConfirmPurge"), Vec::new());
+        let asked = texts(view.scene());
+        assert!(asked.iter().any(|t| t == "Really delete?"), "it asks: {asked:?}");
+
+        // Any change of the selection takes the question back.
+        send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/Papierkorb/b.txt"));
+        let again = texts(view.scene());
+        assert!(again.iter().any(|t| t == "Delete permanently"), "the question is gone: {again:?}");
+    });
+}
+
+#[test]
+fn the_paste_bar_holds_the_clip_and_refuses_its_own_folder() {
+    with_stash(|view, tokens, device, locale| {
+        let held = vec![
+            nexus_dsl_runtime::Value::Str(String::from("move")),
+            nexus_dsl_runtime::Value::List(vec![
+                nexus_dsl_runtime::Value::Str(String::from("/a.txt")),
+                nexus_dsl_runtime::Value::Str(String::from("/b.txt")),
+            ]),
+            nexus_dsl_runtime::Value::Str(String::from("/")),
         ];
-        view.dispatch(tokens, device, locale, &mut host, event, case, payload).expect("picks");
+        send(view, tokens, device, locale, ("OpsEvent", "ClipStart"), held);
+        let here = texts(view.scene());
+        assert!(here.iter().any(|t| t == "Move 2 items"), "the paste bar: {here:?}");
+        assert!(here.iter().any(|t| t == "Open target folder"), "same folder: {here:?}");
 
-        let selected = texts(view.scene());
-        assert!(selected.iter().any(|t| t == "Move"), "file actions in: {selected:?}");
-        assert!(!selected.iter().any(|t| t == "New"), "create/sort out: {selected:?}");
+        send(view, tokens, device, locale, ("NavEvent", "NavPick"), path("nav.docs"));
+        let there = texts(view.scene());
+        assert!(there.iter().any(|t| t == "Paste here"), "another folder pastes: {there:?}");
+
+        send(view, tokens, device, locale, ("OpsEvent", "ClipCancel"), Vec::new());
+        let gone = texts(view.scene());
+        assert!(!gone.iter().any(|t| t == "Paste here"), "cancel drops the bar: {gone:?}");
     });
 }
 

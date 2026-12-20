@@ -55,6 +55,9 @@ impl DisplayServerRuntime {
             return refused(wire::SURFACE_STATUS_MALFORMED);
         }
         let Some(c) = wire::decode_surface_create(frame) else {
+            // Said, so a client left waiting has a cause in the log (its nonce is unread, so the
+            // refusal takes the shared route — the board's frozen tile of 2026-12-20).
+            let _ = debug_println("WINDOWD: surface create FAIL (malformed)");
             return refused(wire::SURFACE_STATUS_MALFORMED);
         };
         // Declarative routing at CREATE: the connecting app's presentation (its carried intent

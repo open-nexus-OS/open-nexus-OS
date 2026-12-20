@@ -1,0 +1,120 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The search page with an empty field (design: "Letzte Suchen" + "Häufig gesucht"): the last
+// five searches as rows with the clock (a tap searches again, "Verlauf löschen" forgets them),
+// then eight cards that open their page at once. The cards are two rows of four — the layout
+// engine has no wrap (`OverviewGrid.nx`), so the design's `auto-fill minmax(200px, 1fr)` is
+// written out.
+
+Component SearchStart {
+    Stack {
+        if len($state.findRecent) > 0 {
+            Stack {
+                Text(@t("search.recent")).textStyle(headline).fg(label)
+                Spacer
+                Stack {
+                    Text(@t("search.forget")).textStyle(footnote).fg(accent)
+                }
+                .paddingX(8)
+                .paddingY(4)
+                .rounded(sm)
+                .label(@t("search.forget"))
+                on Tap -> dispatch(FindForget)
+            }
+            .direction(row)
+            .align(center)
+            .paddingX(4)
+            .paddingTop(20)
+            .paddingBottom(8)
+            SetGroup { label: "", note: "" } {
+                rows {
+                    List($state.findRecent) { r in
+                        Stack {
+                            if take($state.findRecent, 1) != [r] {
+                                SetHairline { }
+                            } else {
+                                Stack { }
+                            }
+                            Stack {
+                                SetRow { title: r, subtitle: "", icon: "clock", showChevron: false } {
+                                    trailing { }
+                                }
+                            }
+                            on Tap -> dispatch(FindPickRecent(r))
+                        }
+                        .key(r)
+                    }
+                }
+            }
+        } else {
+            Stack { }
+        }
+        Stack {
+            Text(@t("search.frequent")).textStyle(headline).fg(label)
+        }
+        .paddingX(4)
+        .paddingTop(20)
+        .paddingBottom(8)
+        Stack {
+            Stack {
+                Stack {
+                    FrequentCard { title: @t("sg.storage"), detail: @t("sec.info"), icon: "internaldrive" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(Frequent(@t("sg.storage"), "info"))
+                Stack {
+                    FrequentCard { title: @t("sg.notif"), detail: @t("sec.notif"), icon: "bell" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(Frequent(@t("sg.notif"), "notif"))
+                Stack {
+                    FrequentCard { title: @t("sg.wifi"), detail: @t("sec.connections"), icon: "wifi" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(Frequent(@t("sg.wifi"), "connections"))
+                Stack {
+                    FrequentCard { title: @t("sg.bt"), detail: @t("sec.connections"), icon: "bluetooth" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(Frequent(@t("sg.bt"), "connections"))
+            }
+            .direction(row)
+            .gap(8)
+            Stack {
+                Stack {
+                    FrequentCard { title: @t("sg.brightness"), detail: @t("sec.display"), icon: "sun.max" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(Frequent(@t("sg.brightness"), "display"))
+                Stack {
+                    FrequentCard { title: @t("sg.wallpaper"), detail: @t("sec.personal"), icon: "photo" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(Frequent(@t("sg.wallpaper"), "personal"))
+                Stack {
+                    FrequentCard { title: @t("sg.permissions"), detail: @t("sec.apps"), icon: "lock" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(Frequent(@t("sg.permissions"), "apps"))
+                Stack {
+                    FrequentCard { title: @t("sg.update"), detail: @t("search.path", @t("sec.info"), @t("inf.update")), icon: "arrow.clockwise" }
+                }
+                .direction(row)
+                .grow(1)
+                on Tap -> dispatch(FrequentSub(@t("sg.update"), "info", "updates"))
+            }
+            .direction(row)
+            .gap(8)
+        }
+        .gap(8)
+    }
+    .gap(0)
+}

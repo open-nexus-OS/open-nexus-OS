@@ -1,0 +1,36 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The search page (design artifacts: the Settings window's search mode; RFC-0133): the kit's
+// field over the kit's `FindStore`, then — while the field is empty — the start page (recent
+// searches, frequently searched), with a query the hits (a filter of the twelve sections,
+// `search.store.nx`) or, without one, the empty state. "Alle Einstellungen" is the lit scope —
+// the filter covers every section; the section scope is drawn disabled (operator 2026-12-20: a
+// list filter, no search over a section's rows yet), and the placeholder says what the field
+// filters.
+
+Component SearchPage {
+    Stack {
+        WinSearchBar {
+            size: "md",
+            placeholder: @t("search.hint"),
+            cancel: @t("search.cancel"),
+            scopeA: @t("search.scopeAll"),
+            scopeB: @t("search.scopeHere"),
+            litA: true,
+            offA: false,
+            offB: true,
+        }
+        if $state.findQuery == "" {
+            SearchStart { }
+        } else if len($state.hitIds) == 0 {
+            Stack {
+                WinEmptyState { icon: "magnifyingglass", title: @t("search.emptyTitle", $state.findQuery), body: @t("search.emptyText"), busy: false }
+            }
+            .paddingY(16)
+        } else {
+            SearchHits { }
+        }
+    }
+    .gap(0)
+}

@@ -1,34 +1,37 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// One file-list row: a tap SELECTS the file (toggle) — the properties pane and
-// the action bar react to that selection. The tap of an already-selected
-// FOLDER opens it instead (select, then open): `opens` is decided where the
-// row is used (selected AND a directory), because an effect cannot branch —
-// the choice between the selection event and the navigation event is made by
-// which handler the row carries.
+// One file-list row (RFC-0133; design artifacts: Stash's Table with `selection: multiple`). A tap
+// SELECTS (`Pick`: one entry; with Ctrl or in selection mode it toggles); a press held 480 ms adds
+// the entry and turns selection mode on (`LongHold`); the circle in front, drawn while `dots`,
+// toggles. The tap of the one selected FOLDER opens it instead (select, then open): `opens` is
+// decided where the row is used, because an effect cannot branch — the choice between the
+// selection event and the navigation event is which handler the row carries. A row with a
+// `LongPress` fires its `Tap` at the release (the press may still become the long one).
 
 Component FileRow {
     props: {
-        id: Str,
+        path: Str,
         name: Str,
-        kind: Str,
         date: Str,
         size: Str,
         icon: Str,
         picture: Str,
         active: Bool,
         opens: Bool,
+        dots: Bool,
     }
     if $props.opens {
         Stack {
-            FileRowBody { name: $props.name, date: $props.date, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active }
+            FileRowBody { path: $props.path, name: $props.name, date: $props.date, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active, dots: $props.dots }
         }
         on Tap -> dispatch(OpenDir($props.name))
+        on LongPress -> dispatch(LongHold($props.path))
     } else {
         Stack {
-            FileRowBody { name: $props.name, date: $props.date, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active }
+            FileRowBody { path: $props.path, name: $props.name, date: $props.date, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active, dots: $props.dots }
         }
-        on Tap -> dispatch(Pick($props.id, $props.name, $props.kind, $props.size, $props.date))
+        on Tap -> dispatch(Pick($props.path))
+        on LongPress -> dispatch(LongHold($props.path))
     }
 }

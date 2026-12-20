@@ -28,6 +28,7 @@ mod focus_edit;
 pub mod i18n;
 mod initial;
 pub mod interact;
+mod list_ops;
 pub mod nav;
 mod numfmt;
 pub mod overlay;
@@ -50,6 +51,7 @@ pub use fixture_env::FixtureEnv;
 pub use focus::{EditResult, TextFocusSnapshot};
 pub use i18n::{Catalog, CatalogOverBaked, LocaleChain};
 pub use interact::HandlerEntry;
+pub use list_ops::{text_matches, MRU_TEXT_MAX};
 pub use nav::{Nav, NavEntry};
 /// The focused field's editing commands (TASK-0067B) — re-exported for hosts.
 pub use nexus_textedit::Command as EditCommand;

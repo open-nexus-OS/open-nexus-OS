@@ -214,6 +214,15 @@ enum ListOpKind {
   # pager renders page cells from ONE store list (no per-page store fields).
   skip @10;
   take @11;
+  # without(list, x): the list without every element equal to x — a selection's removal
+  # (RFC-0133; `removeWhere` needs a lambda the surface has not got).
+  without @12;
+  # mru(list, text): text trimmed and cut to 48 characters first, the entries equal to it
+  # (ASCII case and blanks ignored) dropped; a blank text returns the list — recent searches.
+  mru @13;
+  # matches(text, query): query (trimmed) is a substring of text, ASCII case folded; an empty
+  # query matches — the platform's one search fold (app-host's file filter uses it too).
+  matches @14;
 }
 
 struct Expr {

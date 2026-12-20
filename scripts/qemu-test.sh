@@ -780,6 +780,13 @@ USB_INPUT_MARKERS=(
   # owner id): the second window keeps its input, and the first instance opens a picture in
   # its own session, which outlived the second's (the lane's end waits for that second open).
   "windowd: press app1 zone=body"
+  # RFC-0133: then Stash from its launcher tile, tiled to the right half: the first row is
+  # selected, Delete moves it to the trash as one batch (renamed into /Papierkorb by vfsd, its
+  # origin record written) and the toast's Undo puts it back from that record — numbers only
+  # (the lane's end waits for the restore).
+  "abilitymgr: launch (app=stash"
+  "apphost: dsl svc files.trash ok (done=1 failed=0)"
+  "apphost: dsl svc files.restore ok (done=1 failed=0)"
 )
 # TASK-0333 6f-3 (RFC-0100 §5): the `lowmem` lane — the USB input chain, then REAL memory
 # pressure in place of the modal, tiling, lifecycle, clipboard and capture phases. The injector

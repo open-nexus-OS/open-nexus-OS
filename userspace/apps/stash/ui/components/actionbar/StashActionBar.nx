@@ -1,24 +1,35 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The floating action bar: the kit's `WinActionBar` capsule, which
-// `WinAppWindow`'s `actionBar` slot floats centred over the content region,
-// 12 px above its bottom. The item set IS the selection reactivity — no
-// selection = create / sort, a selection = file operations. It is not drawn in
-// the Recent aggregation (its entries live in other folders; operations would
-// target the wrong paths) nor in settings mode.
+// The floating action bar (RFC-0133; design artifacts: Stash's `WindowActionBar`): the kit's
+// `WinActionBar` capsule, which `WinAppWindow`'s `actionBar` slot floats centred over the content
+// region, 12 px above its bottom. Shown only while there is something to act on, as the design
+// draws it: the PASTE bar while "Verschieben"/"Kopieren" holds entries (it stays through
+// navigation), else with a selection the TRASH bar inside /Papierkorb and the SELECTION bar
+// everywhere else. Nothing selected and nothing held: no bar ("Neuer Ordner" lives in the Datei
+// menu and the empty folder, sorting in the header). Never in settings mode.
 
 Component StashActionBar {
-    if $state.path == "recent:" || $state.settingsOpen == 1 {
+    if $state.settingsOpen == 1 {
         Stack { }
+    } else if $state.clipOp != "" {
+        WinActionBar { } {
+            items {
+                PasteBarItems { }
+            }
+        }
+    } else if len($state.sel) == 0 {
+        Stack { }
+    } else if $state.path == "/Papierkorb" {
+        WinActionBar { } {
+            items {
+                TrashBarItems { }
+            }
+        }
     } else {
         WinActionBar { } {
             items {
-                if $state.selection == "" {
-                    IdleBarItems { }
-                } else {
-                    SelectionBarItems { }
-                }
+                SelectionBarItems { }
             }
         }
     }

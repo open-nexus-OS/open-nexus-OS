@@ -1,46 +1,33 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The selection context menu (the action bar's "More"): the file operations
-// as menu rows, trash-aware like the bar, under the selected name. A centred
-// overlay (the proven hit-testable pattern); the backdrop closes it, the
-// panel eats its own taps. It opens on `menuIn` (the design's menu entrance; centred, it
-// grows from its centre; enter-only, the exit is not animated).
+// The selection bar's "Mehr" (design artifacts: Stash's more popover): under the selection's name
+// (or its count) "Umbenennen", "Komprimieren", "Zu Favoriten" — drawn disabled, no service is
+// behind them yet — and "Eigenschaften", which opens the properties pane (disabled while it is
+// open). A centred overlay (the proven hit-testable pattern); the backdrop closes it, the panel
+// eats its own taps. It opens on `menuIn` (enter-only, the exit is not animated).
 
 Component SelectionMenu {
     Stack {
         Stack {
             WinMenu { width: 260 } {
                 items {
-                    if $state.selection == "" {
-                        WinMenuRow { label: @t("stash.propsEmpty"), icon: "", kind: "header", shortcut: "", selected: false }
+                    if $state.focusCount == 1 {
+                        WinMenuRow { label: $state.focusName, icon: "", kind: "header", shortcut: "", selected: false }
                     } else {
-                        WinMenuRow { label: $state.selName, icon: "", kind: "header", shortcut: "", selected: false }
+                        WinMenuRow { label: @t("stash.selCount", len($state.sel)), icon: "", kind: "header", shortcut: "", selected: false }
+                    }
+                    WinMenuRow { label: @t("stash.actRename"), icon: "pencil", kind: "disabled", shortcut: "", selected: false }
+                    WinMenuRow { label: @t("stash.compress"), icon: "archivebox", kind: "disabled", shortcut: "", selected: false }
+                    WinMenuRow { label: @t("stash.toFavorites"), icon: "star", kind: "disabled", shortcut: "", selected: false }
+                    WinMenuDivider { }
+                    if $state.rightOpen == 1 {
+                        WinMenuRow { label: @t("stash.props"), icon: "info.circle", kind: "disabled", shortcut: "", selected: false }
+                    } else {
                         Stack {
-                            WinMenuRow { label: @t("stash.actMove"), icon: "move", kind: "", shortcut: "", selected: false }
+                            WinMenuRow { label: @t("stash.props"), icon: "info.circle", kind: "", shortcut: "", selected: false }
                         }
-                        on Tap -> dispatch(MoveStart)
-                        Stack {
-                            WinMenuRow { label: @t("stash.actCopy"), icon: "doc.on.doc", kind: "", shortcut: "", selected: false }
-                        }
-                        on Tap -> dispatch(CopySel)
-                        if $state.path == "/Papierkorb" {
-                            Stack {
-                                WinMenuRow { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", shortcut: "", selected: false }
-                            }
-                            on Tap -> dispatch(RestoreSel)
-                            WinMenuDivider { }
-                            Stack {
-                                WinMenuRow { label: @t("stash.actDelete"), icon: "trash", kind: "danger", shortcut: "", selected: false }
-                            }
-                            on Tap -> dispatch(DeleteSel)
-                        } else {
-                            WinMenuDivider { }
-                            Stack {
-                                WinMenuRow { label: @t("stash.actDelete"), icon: "trash", kind: "danger", shortcut: "", selected: false }
-                            }
-                            on Tap -> dispatch(TrashSel)
-                        }
+                        on Tap -> dispatch(ShowProps)
                     }
                 }
             }

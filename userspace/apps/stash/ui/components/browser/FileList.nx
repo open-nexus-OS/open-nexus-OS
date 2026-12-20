@@ -9,9 +9,9 @@ Component FileList {
     Stack {
         List($state.files) { f in
             Stack {
-                FileRow { id: f.name, name: f.name, kind: f.kind, date: f.date, size: f.sizeText, icon: f.icon, picture: f.picture, active: $state.selection == f.name, opens: $state.selection == f.name && f.kind == "dir" }
+                FileRow { path: f.path, name: f.name, date: f.date, size: f.sizeText, icon: f.icon, picture: f.picture, active: contains($state.sel, f.path), opens: $state.selMode == 0 && $state.sel == [f.path] && f.kind == "dir", dots: $state.selMode == 1 || len($state.sel) > 1 }
             }
-            .key(f.name)
+            .key(f.path)
         }
         Stack { }
             .height(88)

@@ -6,7 +6,7 @@
 //! provider and forwards these frames; one codec keeps the three ends in
 //! lockstep. Bounded on every field — malformed frames decode to `None`.
 //! OWNERS: @runtime
-//! STATUS: Experimental (TASK-0293)
+//! STATUS: Experimental (TASK-0293; `OP_READ_TEXT` RFC-0133)
 //! TEST_COVERAGE: roundtrip + reject tests below
 
 use alloc::string::String;
@@ -48,6 +48,17 @@ pub const OP_WRITE_VMO: u8 = 14;
 /// it by the KERNEL sender id: a second arm replaces the first (closing it),
 /// the table is bounded, and the `OP_WRITE_VMO` that follows consumes it.
 pub const OP_ARM_VMO: u8 = 15;
+
+/// Read a small home file whole (RFC-0133) — the read twin of [`OP_WRITE_TEXT`]: one frame, one
+/// answer, no handle. Payload: the path ([`encode_path_request`]). The answer is `CODE_OK`
+/// (u16 LE) followed by the file's first [`MAX_INLINE_TEXT`] bytes at most, or a status reply
+/// ([`encode_status_reply`]) carrying the error; [`decode_read_text_reply`] tells them apart. The
+/// home only: a `pkg:` path is refused with `Invalid` (packages are read through
+/// `OP_OPEN`/`OP_READ`, whose `OP_READ` frame is handle-shaped — hence an opcode of its own).
+/// No new authority: a sender that reaches vfsd's home can already read a home file whole
+/// (`OP_LOAD`, `OP_READ_VMO`); this answers a small one without a memory object. (16 is
+/// `OP_LOAD`.)
+pub const OP_READ_TEXT: u8 = 17;
 
 /// Bounded inline text payload for `writeText` (RFC-0073 v1 small-text seam).
 pub const MAX_INLINE_TEXT: usize = 4096;
@@ -175,6 +186,19 @@ pub fn decode_status_reply(frame: &[u8]) -> Option<u16> {
     (frame.len() == 2).then(|| u16::from_le_bytes([frame[0], frame[1]]))
 }
 
+/// Decodes an [`OP_READ_TEXT`] answer: `Ok(bytes)` (the file's content, possibly empty) or
+/// `Err(code)` (the RFC-0072 error); `None` for a malformed frame — shorter than the status, an
+/// error status with bytes after it, or more content than [`MAX_INLINE_TEXT`].
+pub fn decode_read_text_reply(frame: &[u8]) -> Option<Result<&[u8], u16>> {
+    let (status, rest) = frame.split_first_chunk::<2>()?;
+    let code = u16::from_le_bytes(*status);
+    if code == crate::CODE_OK {
+        (rest.len() <= MAX_INLINE_TEXT).then_some(Ok(rest))
+    } else {
+        rest.is_empty().then_some(Err(code))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +310,8 @@ mod tests {
             OP_COPY,
             OP_WRITE_VMO,
             OP_ARM_VMO,
+            crate::OP_LOAD,
+            OP_READ_TEXT,
         ];
         for (i, a) in ops.iter().enumerate() {
             assert!(!ops[i + 1..].contains(a), "opcode {a} is used twice");
@@ -297,6 +323,28 @@ mod tests {
         assert_eq!(decode_status_reply(&encode_status_reply(0)), Some(0));
         assert_eq!(decode_status_reply(&encode_status_reply(9)), Some(9));
         assert_eq!(decode_status_reply(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn a_read_text_answer_is_content_or_a_status() {
+        let mut ok = encode_status_reply(crate::CODE_OK);
+        ok.extend_from_slice(b"/Dokumente\nnotes.txt\n");
+        assert_eq!(decode_read_text_reply(&ok), Some(Ok(&b"/Dokumente\nnotes.txt\n"[..])));
+        assert_eq!(decode_read_text_reply(&encode_status_reply(crate::CODE_OK)), Some(Ok(&[][..])));
+        let missing = crate::VfsError::NotFound.code();
+        assert_eq!(decode_read_text_reply(&encode_status_reply(missing)), Some(Err(missing)));
+    }
+
+    #[test]
+    fn test_reject_read_text_reply_malformed() {
+        assert!(decode_read_text_reply(&[]).is_none());
+        assert!(decode_read_text_reply(&[0]).is_none());
+        let mut error_with_bytes = encode_status_reply(crate::VfsError::NotFound.code());
+        error_with_bytes.push(b'x');
+        assert!(decode_read_text_reply(&error_with_bytes).is_none());
+        let mut oversize = encode_status_reply(crate::CODE_OK);
+        oversize.resize(2 + MAX_INLINE_TEXT + 1, b'x');
+        assert!(decode_read_text_reply(&oversize).is_none());
     }
 
     #[test]

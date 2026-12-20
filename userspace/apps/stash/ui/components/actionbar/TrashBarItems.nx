@@ -1,0 +1,44 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The bar with a selection inside /Papierkorb (design: count · | · Wiederherstellen · Endgültig
+// löschen). "Wiederherstellen" puts each entry back where it came from (the trash's origin
+// record; the home root when it has none). "Endgültig löschen" asks once — the item then reads
+// "Wirklich löschen?" (`confirmDel`) and its tap purges; any change of the selection takes the
+// question back. While a batch runs (`busy`) the items carry no handler.
+
+Component TrashBarItems {
+    Stack {
+        Stack {
+            BarFace { label: @t("stash.selCount", len($state.sel)), icon: "xmark", kind: "muted", active: false }
+        }
+        .label(@t("stash.clearSel"))
+        on Tap -> dispatch(ClearSelection)
+        WinActionDivider { }
+        if $state.busy == 1 {
+            BarFace { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", active: false }
+            BarFace { label: @t("stash.actPurge"), icon: "trash", kind: "danger", active: false }
+        } else if $state.confirmDel == 1 {
+            Stack {
+                BarFace { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", active: false }
+            }
+            on Tap -> dispatch(RestoreSel)
+            Stack {
+                BarFace { label: @t("stash.actPurgeSure"), icon: "trash", kind: "danger", active: true }
+            }
+            on Tap -> dispatch(PurgeSel)
+        } else {
+            Stack {
+                BarFace { label: @t("stash.actRestore"), icon: "arrow.uturn.backward", kind: "", active: false }
+            }
+            on Tap -> dispatch(RestoreSel)
+            Stack {
+                BarFace { label: @t("stash.actPurge"), icon: "trash", kind: "danger", active: false }
+            }
+            on Tap -> dispatch(ConfirmPurge)
+        }
+    }
+    .direction(row)
+    .align(center)
+    .gap(2)
+}

@@ -1,23 +1,27 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The look of one grid tile (design: GridTile): padding 12 8, radius 12, no
-// surface at rest, the `fill` layer when selected; the type icon — for a
-// picture file its thumbnail (`picture`, the file's path; "" for every other
-// entry) — over the name (footnote, medium) over the size (caption, secondary).
+// The look of one grid tile (design: GridTile): padding 12 8, radius 12, no surface at rest, the
+// `fill` layer when selected; the type icon — for a picture file its thumbnail (`picture`, the
+// file's path; "" for every other entry) — over the name (footnote, medium) over the size
+// (caption, secondary). The design lays the selection circle over the thumbnail's top-left
+// corner; the layout engine has no absolute placement, so it stands at the thumbnail's left,
+// top-aligned, with a 20 px spacer on the right keeping the thumbnail centred — drawn while
+// `dots`, its tap toggling the entry.
 
 Component FileTileBody {
     props: {
+        path: Str,
         name: Str,
         size: Str,
         icon: Str,
         picture: Str,
         active: Bool,
+        dots: Bool,
     }
     if $props.active {
         Stack {
-            Image { source: $props.icon, file: $props.picture, fit: "cover", size: 48 }
-                .rounded(sm)
+            TileThumb { path: $props.path, name: $props.name, icon: $props.icon, picture: $props.picture, active: true, dots: $props.dots }
             Text($props.name).textStyle(footnote).fontWeight(medium).fg(label).truncate(1)
             Text($props.size).textStyle(caption).fg(labelSecondary)
         }
@@ -29,8 +33,7 @@ Component FileTileBody {
         .bg(fill)
     } else {
         Stack {
-            Image { source: $props.icon, file: $props.picture, fit: "cover", size: 48 }
-                .rounded(sm)
+            TileThumb { path: $props.path, name: $props.name, icon: $props.icon, picture: $props.picture, active: false, dots: $props.dots }
             Text($props.name).textStyle(footnote).fontWeight(medium).fg(label).truncate(1)
             Text($props.size).textStyle(caption).fg(labelSecondary)
         }
@@ -40,4 +43,35 @@ Component FileTileBody {
         .paddingY(12)
         .rounded(md)
     }
+}
+
+// The tile's thumbnail row: the circle (while `dots`), the 48 px icon, the balancing spacer.
+Component TileThumb {
+    props: {
+        path: Str,
+        name: Str,
+        icon: Str,
+        picture: Str,
+        active: Bool,
+        dots: Bool,
+    }
+    Stack {
+        if $props.dots {
+            Stack {
+                SelCircle { checked: $props.active }
+            }
+            .label($props.name)
+            on Tap -> dispatch(Toggle($props.path))
+        } else {
+            Stack { }
+                .width(20)
+        }
+        Image { source: $props.icon, file: $props.picture, fit: "cover", size: 48 }
+            .rounded(sm)
+        Stack { }
+            .width(20)
+    }
+    .direction(row)
+    .align(start)
+    .gap(4)
 }

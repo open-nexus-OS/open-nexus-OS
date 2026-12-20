@@ -21,7 +21,7 @@ use crate::{DeviceEnv, Value};
 /// 0 profile, 1 posture, 2 orientation, 3 shellMode, 4 sizeClass,
 /// 5 dpiClass, 6 input, 7 locale, 8 keymap, 9 theme, 10 tilePreview, 11 dragX, 12 dragY,
 /// 13 dragStartX, 14 dragStartY, 15 pictureWidth, 16 pictureHeight, 17 pictureActual,
-/// 18 pageIndex, 19 pageCount.
+/// 18 pageIndex, 19 pageCount, 20 pressCtrl.
 pub struct FixtureEnv {
     pub profile: &'static str,
     pub posture: &'static str,
@@ -58,6 +58,9 @@ pub struct FixtureEnv {
     /// The paged track whose `PageChange` is being dispatched: the page it rests on (from 0) and
     /// how many pages its content fills — the host fills them for that dispatch, zero otherwise.
     pub page: (i32, i32),
+    /// The press whose `Tap` or `LongPress` is being dispatched held Ctrl (RFC-0133) — the host
+    /// fills it for that dispatch, false otherwise.
+    pub press_ctrl: bool,
 }
 
 impl Default for FixtureEnv {
@@ -84,6 +87,7 @@ impl FixtureEnv {
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
             page: (0, 0),
+            press_ctrl: false,
         }
     }
 
@@ -104,6 +108,7 @@ impl FixtureEnv {
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
             page: (0, 0),
+            press_ctrl: false,
         }
     }
 
@@ -127,6 +132,7 @@ impl FixtureEnv {
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
             page: (0, 0),
+            press_ctrl: false,
         }
     }
 
@@ -148,6 +154,7 @@ impl FixtureEnv {
             drag: (0, 0, 0, 0),
             picture: (0, 0, 0),
             page: (0, 0),
+            press_ctrl: false,
         }
     }
 }
@@ -177,6 +184,7 @@ impl DeviceEnv for FixtureEnv {
             17 => Value::Int(i64::from(self.picture.2)),
             18 => Value::Int(i64::from(self.page.0)),
             19 => Value::Int(i64::from(self.page.1)),
+            20 => Value::Int(i64::from(self.press_ctrl)),
             _ => Value::Str(String::new()),
         }
     }

@@ -72,6 +72,16 @@ mod effect_windows;
 // `allow(dead_code)`.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod file_filter;
+// The many-files rules (RFC-0133): the batch bound, the free name of a clash, the trash's origin
+// record — pure and host-tested; `file_batch_run` loops over vfsd with them (its order of
+// requests host-tested under replay), `effect_file_batch` wires that loop to the files slot.
+// The `file_filter` shape.
+#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+mod effect_file_batch;
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod file_batch;
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod file_batch_run;
 // A scroll layer's band: what it draws next, how its ring forgets, what a present names
 // (RFC-0109). Same one-cfg shape as `file_filter`: the drawing is in `probe/band.rs`.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]

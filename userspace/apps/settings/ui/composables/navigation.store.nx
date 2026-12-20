@@ -3,7 +3,8 @@
 //
 // NAVIGATION domain: which of the design's content modes is on screen.
 //
-//   mode      "overview" (the 12-card grid) | "browse" (one section)
+//   mode      "overview" (the 12-card grid) | "browse" (one section) | "search" (the search
+//             page: a filter of the twelve sections, `search.store.nx`; RFC-0133)
 //   section   the selected section value, mirrored by the sidebar
 //   subPage   "" on a section root; a sub-page id once a chevron row is
 //             pushed (the drill-down lands in Phase 2 — the field and the
@@ -41,6 +42,12 @@ Event NavEvent {
     OpenSub(Str),
     Back,
     GoOverview,
+    SearchMode,
+    EnterSearch,
+    LeaveSearch,
+    SearchHit(Str),
+    Frequent(Str, Str),
+    FrequentSub(Str, Str, Str),
 }
 
 reduce NavEvent {
@@ -56,7 +63,9 @@ reduce NavEvent {
     },
     OpenSub(id) => state.subPage = id,
     Back => {
-        if state.subPage != "" {
+        if state.mode == "search" {
+            state.mode = "browse";
+        } else if state.subPage != "" {
             state.subPage = "";
         } else {
             state.mode = "overview";
@@ -66,6 +75,36 @@ reduce NavEvent {
         state.mode = "overview";
         state.subPage = "";
     },
+    // The toolbar's magnifier toggles the search page; the ⋯ menu's entry opens it.
+    SearchMode => {
+        if state.mode == "search" {
+            state.mode = "browse";
+        } else {
+            state.mode = "search";
+        }
+    },
+    EnterSearch => state.mode = "search",
+    LeaveSearch => {
+        if state.mode == "search" {
+            state.mode = "browse";
+        }
+    },
+    // A hit opens its section; a frequently searched card its section or a page of it.
+    SearchHit(id) => {
+        state.section = id;
+        state.mode = "browse";
+        state.subPage = "";
+    },
+    Frequent(label, id) => {
+        state.section = id;
+        state.mode = "browse";
+        state.subPage = "";
+    },
+    FrequentSub(label, id, sub) => {
+        state.section = id;
+        state.mode = "browse";
+        state.subPage = "";
+    },
 }
 
 // The window kit's nav pick (`WinSideItem`, its store closes the menu): the section it names.
@@ -73,12 +112,56 @@ reduce NavEvent {
     dispatch(NavPick(id));
 }
 
+// Every way to another page leaves the search closed and cleared (`FindClose` is idempotent).
+@effect on NavPick(id) {
+    dispatch(FindClose);
+}
+
 @effect on Goto(value) {
     dispatch(WinMenu(""));
+    dispatch(FindClose);
 }
 
 @effect on GoOverview {
     dispatch(WinMenu(""));
+    dispatch(FindClose);
+}
+
+// The toolbar's only tool is the magnifier (`tool1`).
+@effect on WinTool(tool) {
+    dispatch(SearchMode);
+}
+
+@effect on SearchMode {
+    dispatch(FindClose);
+}
+
+@effect on EnterSearch {
+    dispatch(WinMenu(""));
+    dispatch(FindClose);
+}
+
+// The field's cancel remembered the search and cleared it; the page goes back to browsing.
+@effect on FindCancel {
+    dispatch(LeaveSearch);
+}
+
+// A hit remembers the search that found it, then the search closes.
+@effect on SearchHit(id) {
+    dispatch(FindSubmit);
+    dispatch(FindClose);
+}
+
+// A card remembers its own label as a search.
+@effect on Frequent(label, id) {
+    dispatch(FindPickRecent(label));
+    dispatch(FindClose);
+}
+
+@effect on FrequentSub(label, id, sub) {
+    dispatch(FindPickRecent(label));
+    dispatch(FindClose);
+    dispatch(OpenSub(sub));
 }
 
 // The chrome's back button means "one level up" here. Forward and refresh are
@@ -86,4 +169,8 @@ reduce NavEvent {
 // effects cannot branch at all (`this statement form in an effect plan`).
 @effect on WinNav(dir) {
     dispatch(Back);
+}
+
+@effect on Back {
+    dispatch(FindClose);
 }

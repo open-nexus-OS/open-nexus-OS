@@ -36,6 +36,9 @@ level) and the state they show (`ui/composables/`) — no pages or routes.
 | `WinToast` | the system toast: a transient confirmation at the left edge |
 | `WinActionSheet`, `WinSheetRow` | the action sheet — an actions card and a cancel card rising from the bottom edge over a scrim — and the handler-free choice row the app wraps in its tap (`SheetCancel(id)` and `WinNoop` are the app's events, like the alert's) |
 | `WinFabFace` | the floating action button's face: a 56 px accent circle with the glyph; the app owns the tap and the place |
+| `WinSearchBar`, `WinScope` | the search mode's field (bound to the kit's `findQuery`), its "Abbrechen" and an optional two-way scope track (`scopeA`/`scopeB`, `litA`, `offA`/`offB` drawn dimmed) — RFC-0133 |
+| `WinAppToast` | an app's toast with an optional action ("Rückgängig"): 4 s, bottom centre over the content; `ToastAction(id)` / `ToastDismiss(id)` are the app's events |
+| `WinEmptyState` | the centred empty / no-hits state: a 48 px icon (or a spinner while `busy`), the title, the body |
 
 ## The store contract
 
@@ -58,6 +61,20 @@ declares none of it (TASK-0357 P4, RFC-0084 amendment).
 What a tool, a navigation step or a pick MEANS is the app's: it reacts with an effect that
 dispatches its own event — `@effect on WinMenuPick(id) { dispatch(NavPick(id)); }` (Settings,
 Stash), `@effect on WinTool(t) { dispatch(ToolPick(t)); }` (Stash).
+
+The search mode has its own composable, `ui/composables/find.store.nx` — `FindStore` (`findOpen`,
+`findQuery`, the last five searches `findRecent`, `@persist`; an app that reads them sets
+`restorable = true`) and `FindEvent`. The names carry `find`, not `search`, because store fields
+and events are program-wide: the desktop shell has its own `SearchStore`. A list filter, not a
+global search (RFC-0133).
+
+| Event | Dispatched by | What the kit's store does |
+|---|---|---|
+| `FindToggle`, `FindTool(Str)` | the app (its magnifier; `FindTool` only for `"magnifyingglass"`) | opens or closes the field; closing clears the query |
+| `FindChanged` | `WinSearchBar` after the bind wrote the text | nothing — the app re-lists with an effect on it |
+| `FindSubmit` | `WinSearchBar`'s Enter | remembers the query (most recent first, five) |
+| `FindCancel` | `WinSearchBar`'s "Abbrechen" | remembers, closes, clears |
+| `FindPickRecent(Str)` · `FindClose` · `FindForget` | the app | takes a recent search · closes · forgets the history |
 
 ## Tests
 

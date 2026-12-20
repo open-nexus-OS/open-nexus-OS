@@ -19,7 +19,8 @@
 //! lane (`apphost: persist saved (…)`, `SELFTEST: app restore ok (…)`)
 
 use super::{raw_marker, DslApp};
-use crate::svc_call::call_blocking;
+use crate::svc_call::{call_at_close, call_blocking, exchange};
+use crate::svc_calls::Owe;
 use alloc::vec::Vec;
 use statefs::protocol as proto;
 
@@ -49,17 +50,36 @@ impl Reason {
             Self::Compositor => "compositor",
         }
     }
+
+    /// The owed write of a reason whose app lives on (`None`: the close writes at once).
+    const fn owe(self) -> Option<Owe> {
+        match self {
+            Self::Hidden => Some(Owe::SaveHidden),
+            Self::Compositor => Some(Owe::SaveCompositor),
+            Self::Close => None,
+        }
+    }
 }
 
-/// The `svc.state` SEND slot, if the launcher provisioned it (`restorable = true`).
-fn state_slot() -> Option<u32> {
-    nexus_sdk_routes::route_for_svc("state").map(|r| r.child_slot)
+/// The `svc.state` route: its SEND slot and the kernel id of the service behind it, if the
+/// launcher provisioned it (`restorable = true`).
+fn state_route() -> Option<(u32, u64)> {
+    nexus_sdk_routes::route_for_svc("state")
+        .map(|r| (r.child_slot, nexus_abi::service_id_from_name(r.route.as_bytes())))
 }
 
 /// The stored snapshot, if the app is restorable and has one. Silent when the route is absent
 /// (not restorable), the record is missing (first launch) or the reply is malformed.
+///
+/// Runs ONCE at mount, before the event loop is armed: no effect call can be in flight on the
+/// inbox then, so the waiting exchange cannot take another call's reply. Once armed it refuses
+/// (said) — a deferred read would mount the app without its record and look like a first launch.
 pub(super) fn load() -> Option<Vec<u8>> {
-    let slot = state_slot()?;
+    let (slot, _) = state_route()?;
+    if crate::ui_wait::armed() {
+        raw_marker("apphost: persist load FAIL (event loop armed)");
+        return None;
+    }
     let req = proto::encode_key_only_request(proto::OP_GET, KEY).ok()?;
     let mut resp = [0u8; REPLY_BUF];
     let len = call_blocking(slot, &req, &mut resp)?;
@@ -76,9 +96,17 @@ pub(super) fn load() -> Option<Vec<u8>> {
 
 /// Writes the runtime's `@persist` snapshot (nothing when the program has no persisted field
 /// or the app is not restorable). The marker says how many fields and bytes went.
-pub(super) fn save(runtime: &nexus_dsl_runtime::Runtime<'_>, reason: Reason) {
-    let Some(slot) = state_slot() else { return };
-    let Some(bytes) = runtime.persist_snapshot() else { return };
+///
+/// The waiting exchange never shares the inbox with an effect call in flight (`svc_calls.rs`):
+/// - hidden / compositor gone — the app lives on: with calls out the write is OWED and the
+///   reply that empties the call table writes the newest snapshot (`probe/calls.rs`); no reply
+///   is dropped.
+/// - close — the process ends right after: nothing can be owed, so the write goes out at once
+///   and the close reads the inbox until the state service's own answer, dropping the replies
+///   of calls nobody will resume (`svc_call::call_at_close`).
+pub(super) fn save(app: &DslApp, reason: Reason) {
+    let Some((slot, sid)) = state_route() else { return };
+    let Some(bytes) = app.view.runtime.persist_snapshot() else { return };
     if bytes.len() > MAX_SNAPSHOT_BYTES {
         raw_marker(&alloc::format!(
             "apphost: persist FAIL (snapshot {} bytes over {MAX_SNAPSHOT_BYTES})",
@@ -89,7 +117,18 @@ pub(super) fn save(runtime: &nexus_dsl_runtime::Runtime<'_>, reason: Reason) {
     let fields = entries(&bytes);
     let Ok(req) = proto::encode_put_request(KEY, &bytes) else { return };
     let mut resp = [0u8; 64];
-    let Some(len) = call_blocking(slot, &req, &mut resp) else {
+    let calls = &app.host.replay.calls;
+    let got = match reason.owe() {
+        None => call_at_close(calls, sid, slot, &req, &mut resp),
+        Some(owe) => match exchange(slot, &req, &mut resp) {
+            Ok(got) => got,
+            Err(_deferred) => {
+                calls.borrow_mut().owe(owe);
+                return;
+            }
+        },
+    };
+    let Some(len) = got else {
         raw_marker("apphost: persist FAIL (state route unreachable)");
         return;
     };
@@ -109,7 +148,7 @@ pub(super) fn save(runtime: &nexus_dsl_runtime::Runtime<'_>, reason: Reason) {
 /// Writes the snapshot of a mounted app; nothing without one.
 pub(super) fn save_app(app: Option<&DslApp>, reason: Reason) {
     if let Some(dsl) = app {
-        save(&dsl.view.runtime, reason);
+        save(dsl, reason);
     }
 }
 

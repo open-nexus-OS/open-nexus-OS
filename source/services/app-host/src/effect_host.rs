@@ -25,7 +25,7 @@
 
 #![cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 
-pub(crate) use crate::effect_args::{bool_of, int_of, send_fire_and_forget, str_of};
+pub(crate) use crate::effect_args::{bool_of, int_of, list_filter, send_fire_and_forget, str_of};
 use alloc::string::String;
 use alloc::vec::Vec;
 use nexus_dsl_runtime::{Answer, EffectHost, QueryCall, QueryPage, Value};
@@ -84,6 +84,7 @@ pub(crate) struct AppEffectHost {
     pub(crate) size_text_sym: Option<u32>,
     pub(crate) date_sym: Option<u32>,
     pub(crate) picture_sym: Option<u32>,
+    pub(crate) path_sym: Option<u32>,
     /// Lazily seeded in-process query store (`EffectHost::query()`). Same
     /// engine queryd hosts; keyset paging = the DSL's lazy-loading window.
     query_store: Option<QueryStore>,
@@ -121,6 +122,8 @@ pub(crate) struct AppEffectHost {
     pub(crate) pending_scroll_page: Option<i32>,
     /// `svc.screencap` record symbols (TASK-0068, `effect_screencap.rs`).
     pub(crate) screencap: crate::effect_screencap::CaptureSyms,
+    /// `FileBatch`/`FileSummary` record symbols (RFC-0133, `effect_file_batch.rs`).
+    pub(crate) batch: crate::effect_file_batch::BatchSyms,
     /// `svc.shortcuts` row symbols (RFC-0113 §7, `effect_shortcuts.rs`).
     pub(crate) shortcuts: crate::effect_shortcuts::ShortcutSyms,
 }
@@ -146,6 +149,7 @@ impl AppEffectHost {
             size_text_sym: symbols.iter().position(|s| s == "sizeText").map(|i| i as u32),
             date_sym: symbols.iter().position(|s| s == "date").map(|i| i as u32),
             picture_sym: symbols.iter().position(|s| s == "picture").map(|i| i as u32),
+            path_sym: symbols.iter().position(|s| s == "path").map(|i| i as u32),
             query_store: None,
             readdir_cache: None,
             windows: [nexus_display_proto::surface_windows::WindowEntry::default();
@@ -163,6 +167,7 @@ impl AppEffectHost {
             staged_sym: symbols.iter().position(|s| s == "staged").map(|i| i as u32),
             pending_scroll_page: None,
             screencap: crate::effect_screencap::CaptureSyms::new(symbols),
+            batch: crate::effect_file_batch::BatchSyms::new(symbols),
             shortcuts: crate::effect_shortcuts::ShortcutSyms::new(symbols),
             surface_id: 0,
             replay: crate::effect_replay::Replay::new(),
@@ -645,11 +650,9 @@ impl EffectHost for AppEffectHost {
             ("files", "list") => {
                 let path = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
                 let cursor = args.get(1).and_then(int_of).ok_or(ERR_SVC_SHAPE)?;
-                // Optional sort mode ("name" | "kind" | "date") and filter pair: name, unfiltered.
+                // Optional sort mode ("name" | "kind" | "date") and filter: name, unfiltered.
                 let sort = args.get(2).and_then(str_of).unwrap_or("name");
-                let query = args.get(3).and_then(str_of).unwrap_or("");
-                let show_hidden = args.get(4).and_then(bool_of).unwrap_or(false);
-                self.files_list(path, cursor, sort, query, show_hidden)
+                self.files_list(path, cursor, sort, list_filter(args.get(3..).unwrap_or(&[])))
             }
             ("files", "mkdir") => {
                 let path = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
@@ -679,13 +682,17 @@ impl EffectHost for AppEffectHost {
             }
             ("files", "count") => {
                 let path = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
-                let query = args.get(1).and_then(str_of).unwrap_or("");
-                let show_hidden = args.get(2).and_then(bool_of).unwrap_or(false);
-                self.files_count(path, query, show_hidden)
+                self.files_count(path, list_filter(args.get(1..).unwrap_or(&[])))
             }
             ("files", "stat") => {
                 let path = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
                 self.files_stat(path)
+            }
+            (
+                "files",
+                m @ ("trash" | "restore" | "purge" | "copyInto" | "moveInto" | "summary"),
+            ) => {
+                self.files_batch(m, args) // effect_file_batch.rs
             }
             ("updates", "status") => self.updates_status(),
             ("updates", "feed") => self.updates_feed(),

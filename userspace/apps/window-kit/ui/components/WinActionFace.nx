@@ -1,13 +1,13 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The VISUAL of one action-bar item (design artifacts `WindowActionBar`, a
-// TabBar item): icon 16 over its label (caption2 10/13/600, +0.02em), gap 4,
-// padding 8 12, at least 60 wide, capsule — 49 px tall. At rest icon and label
-// are `labelSecondary` (the design's label at 62 %); the ACTIVE item — the one
-// the sliding indicator rests on — is `accent` on the `fill` capsule;
-// `kind: "danger"` is always `danger`. `primary`/`muted` render like the
-// default item (the indicator, not a filled circle, marks what is current).
+// The VISUAL of one action-bar item: compact, one line (operator 2026-12-20 — the design's
+// TabBar item, icon over label at 49 px, overlapped in a half-width window with both side
+// panes open): icon 16, then its label (caption 12/600) 6 to its right and 4 after it,
+// padding 0 8, 36 tall, at least 36 wide, capsule. An EMPTY label draws the icon alone — a
+// square capsule; its tap wrapper names the action (`.label(…)`) for assistive input. At rest
+// icon and label are `labelSecondary`; the ACTIVE item is `accent` on the `fill` capsule;
+// `kind: "danger"` is always `danger`. `primary`/`muted` render like the default item.
 //
 // Deliberately handler-free. A bar's items dispatch APP events (`NewFolder`,
 // `CopySel`, …) as often as they dispatch the kit's `WinAct(id)`, and a
@@ -29,28 +29,36 @@ Component WinActionFace {
             Stack {
                 Icon { symbol: $props.icon, size: 16 }
                     .fg(danger)
-                Text($props.label).textStyle(caption2).fontWeight(semibold).fg(danger)
+                if $props.label != "" {
+                    Text($props.label).textStyle(caption).fontWeight(semibold).fg(danger).paddingLeading(6).paddingTrailing(4)
+                } else {
+                    Stack { }
+                }
             }
+            .direction(row)
             .align(center)
             .justify(center)
-            .gap(4)
-            .paddingY(8)
-            .paddingX(12)
-            .minWidth(60)
+            .height(36)
+            .paddingX(8)
+            .minWidth(36)
             .rounded(full)
             .bg(fill)
         } else {
             Stack {
                 Icon { symbol: $props.icon, size: 16 }
                     .fg(accent)
-                Text($props.label).textStyle(caption2).fontWeight(semibold).fg(accent)
+                if $props.label != "" {
+                    Text($props.label).textStyle(caption).fontWeight(semibold).fg(accent).paddingLeading(6).paddingTrailing(4)
+                } else {
+                    Stack { }
+                }
             }
+            .direction(row)
             .align(center)
             .justify(center)
-            .gap(4)
-            .paddingY(8)
-            .paddingX(12)
-            .minWidth(60)
+            .height(36)
+            .paddingX(8)
+            .minWidth(36)
             .rounded(full)
             .bg(fill)
         }
@@ -58,27 +66,35 @@ Component WinActionFace {
         Stack {
             Icon { symbol: $props.icon, size: 16 }
                 .fg(danger)
-            Text($props.label).textStyle(caption2).fontWeight(semibold).fg(danger)
+            if $props.label != "" {
+                Text($props.label).textStyle(caption).fontWeight(semibold).fg(danger).paddingLeading(6).paddingTrailing(4)
+            } else {
+                Stack { }
+            }
         }
+        .direction(row)
         .align(center)
         .justify(center)
-        .gap(4)
-        .paddingY(8)
-        .paddingX(12)
-        .minWidth(60)
+        .height(36)
+        .paddingX(8)
+        .minWidth(36)
         .rounded(full)
     } else {
         Stack {
             Icon { symbol: $props.icon, size: 16 }
                 .fg(labelSecondary)
-            Text($props.label).textStyle(caption2).fontWeight(semibold).fg(labelSecondary)
+            if $props.label != "" {
+                Text($props.label).textStyle(caption).fontWeight(semibold).fg(labelSecondary).paddingLeading(6).paddingTrailing(4)
+            } else {
+                Stack { }
+            }
         }
+        .direction(row)
         .align(center)
         .justify(center)
-        .gap(4)
-        .paddingY(8)
-        .paddingX(12)
-        .minWidth(60)
+        .height(36)
+        .paddingX(8)
+        .minWidth(36)
         .rounded(full)
     }
 }

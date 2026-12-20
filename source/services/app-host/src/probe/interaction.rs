@@ -34,9 +34,16 @@ impl super::DslApp {
     /// Runs the interpreter's hit-testing for a body tap; on visible
     /// damage re-lays-out + refreshes the text runs. Returns whether a
     /// re-render is needed.
-    pub(super) fn tap(&mut self, x: i32, y: i32) -> TapOutcome {
-        // The press a drag may grow from (`probe/drag.rs`; windowd's DRAG frames follow).
-        self.arm_drag(x, y);
+    pub(super) fn tap(
+        &mut self,
+        x: i32,
+        y: i32,
+        facts: nexus_display_proto::surface_input::PointerFacts,
+    ) -> TapOutcome {
+        // The press a drag may grow from (`probe/drag.rs`; windowd's DRAG frames follow), with
+        // the press's Ctrl for `device.pressCtrl` (RFC-0133).
+        let ctrl = facts.modifiers & nexus_display_proto::surface_input::MOD_CTRL != 0;
+        self.arm_drag(x, y, ctrl);
         self.pointer = Some((x, y));
         // The page's scroll layers at their offsets: the hit-test sees what the compositor shows.
         let (views, nv) = self.hit_views();
@@ -87,17 +94,21 @@ impl super::DslApp {
             }
         }
         // Inside a paged viewport the press may still become a drag of the track: the feedback
-        // shows now, the Tap waits for the release (`probe/drag.rs`, TASK-0354 P12).
-        if hit.is_some() && self.hold_tap((hit, press_part)) {
+        // shows now, the Tap waits for the release (`probe/drag.rs`, TASK-0354 P12). So does the
+        // Tap of a press whose chain holds a `LongPress` (RFC-0133): the press ends as one of
+        // the two, or as a drag — a node without one keeps its Tap here, at the press.
+        let long = self.long_press_at(x, y).is_some();
+        if self.hold_tap((hit, press_part), long) {
             return TapOutcome::HandledQuietly;
         }
-        self.tap_dispatch(x, y, hit, press_part)
+        let ctrl = self.drag.is_some_and(|d| d.held_ctrl());
+        crate::pager_math::with_press_ctrl(ctrl, || self.tap_dispatch(x, y, hit, press_part))
     }
 
     /// The dispatch half of a tap at `(x, y)` on handler `hit` (its animated part `press_part`):
     /// the store moves, the dismiss reason, the pager verb, the damage, the trace, the motion
-    /// sync — in this order. Run by `tap()` at the press, or at the release for a tap held in a
-    /// paged viewport.
+    /// sync — in this order. Run by `tap()` at the press, or at the release for a held tap (in a
+    /// paged viewport, or under a `LongPress`), each inside `with_press_ctrl`.
     pub(super) fn tap_dispatch(
         &mut self,
         x: i32,

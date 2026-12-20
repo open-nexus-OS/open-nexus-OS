@@ -1,0 +1,88 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The search page's hits (design: a Section headed "N Treffer", one row per hit): the sections
+// in `hitIds`, in the overview's order — icon, title, the description that matched — each
+// opening its section (`SearchHit` remembers the search). The count and the rows read the one
+// list. A hairline sits above every row but the first (`take(…, 1)` is the first hit).
+
+Component SearchHits {
+    Stack {
+        SetGroup { label: @t("search.hits", len($state.hitIds)), note: "" } {
+            rows {
+                List($state.hitIds) { id in
+                    Stack {
+                        if take($state.hitIds, 1) != [id] {
+                            SetHairline { }
+                        } else {
+                            Stack { }
+                        }
+                        Stack {
+                            SectionHitRow { id: id }
+                        }
+                        on Tap -> dispatch(SearchHit(id))
+                    }
+                    .key(id)
+                }
+            }
+        }
+    }
+    .paddingTop(16)
+}
+
+// One hit's row: the section's icon, title and description, a chevron — the overview card's
+// facts as a settings row.
+Component SectionHitRow {
+    props: {
+        id: Str,
+    }
+    if $props.id == "connections" {
+        SetRow { title: @t("sec.connections"), subtitle: @t("sec.connections.d"), icon: "wifi", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "devices" {
+        SetRow { title: @t("sec.devices"), subtitle: @t("sec.devices.d"), icon: "computermouse", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "sound" {
+        SetRow { title: @t("sec.sound"), subtitle: @t("sec.sound.d"), icon: "speaker.wave", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "display" {
+        SetRow { title: @t("sec.display"), subtitle: @t("sec.display.d"), icon: "desktopcomputer", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "notif" {
+        SetRow { title: @t("sec.notif"), subtitle: @t("sec.notif.d"), icon: "bell", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "personal" {
+        SetRow { title: @t("sec.personal"), subtitle: @t("sec.personal.d"), icon: "paintpalette", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "apps" {
+        SetRow { title: @t("sec.apps"), subtitle: @t("sec.apps.d"), icon: "square.grid", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "general" {
+        SetRow { title: @t("sec.general"), subtitle: @t("sec.general.d"), icon: "globe", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "accounts" {
+        SetRow { title: @t("sec.accounts"), subtitle: @t("sec.accounts.d"), icon: "person", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "privacy" {
+        SetRow { title: @t("sec.privacy"), subtitle: @t("sec.privacy.d"), icon: "shield", showChevron: true } {
+            trailing { }
+        }
+    } else if $props.id == "power" {
+        SetRow { title: @t("sec.power"), subtitle: @t("sec.power.d"), icon: "battery.75", showChevron: true } {
+            trailing { }
+        }
+    } else {
+        SetRow { title: @t("sec.info"), subtitle: @t("sec.info.d"), icon: "info.circle", showChevron: true } {
+            trailing { }
+        }
+    }
+}

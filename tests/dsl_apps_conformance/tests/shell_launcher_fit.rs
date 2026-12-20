@@ -388,23 +388,26 @@ fn the_compact_launcher_is_the_panel_with_a_four_column_grid_and_its_footer() {
     assert!(footer.iter().all(|(_, y)| *y + 36 <= py + 520 - 24 + 1), "inside the padding");
 }
 
-/// The visible lanes launch Images by its launcher tile (`launch_images`, the scenarios'
-/// `targets.toml`): with the system's five launchable apps in the registry's order
-/// (calculator, chat, images, settings, stash) the point lies on the third tile's glyph.
+/// The visible lanes launch Images and Stash by their launcher tiles (`launch_images`,
+/// `launch_stash`, the scenarios' `targets.toml`): with the system's five launchable apps in the
+/// registry's order (calculator, chat, images, settings, stash) each point lies on its tile's
+/// glyph — the third and the fifth.
 #[test]
-fn the_injectors_images_point_lies_on_the_third_launcher_tile() {
+fn the_injectors_app_points_lie_on_their_launcher_tiles() {
     let boxes = shell(5, "launcher");
     let mut tiles = sized(&boxes, 56, 56);
     tiles.retain(|(x, y)| (280..1000).contains(x) && (192..712).contains(y));
     tiles.sort_unstable_by_key(|(x, y)| (*y, *x));
     tiles.dedup();
     assert_eq!(tiles.len(), 5, "five tiles: {tiles:?}");
-    let (x, y) = tiles[2];
-    let (px, py) = common::inject_point("launch_images");
-    assert!(
-        (x..x + 56).contains(&px) && (y..y + 56).contains(&py),
-        "launch_images {px},{py} is not on the third tile at {x},{y} (56 px)"
-    );
+    for (name, index) in [("launch_images", 2), ("launch_stash", 4)] {
+        let (x, y) = tiles[index];
+        let (px, py) = common::inject_point(name);
+        assert!(
+            (x..x + 56).contains(&px) && (y..y + 56).contains(&py),
+            "{name} {px},{py} is not on tile {index} at {x},{y} (56 px)"
+        );
+    }
 }
 
 /// The operator on the board (2026-12-19): the launcher's "Apps suchen" field took no click and

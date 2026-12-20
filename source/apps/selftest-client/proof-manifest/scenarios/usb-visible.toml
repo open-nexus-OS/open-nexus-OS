@@ -352,3 +352,54 @@ do = { click = "images_left_first_picture" }
 expect = ["images: open (ms="]
 timeout_s = 180
 
+# -- Stash (RFC-0133): select, delete, undo -------------------------------------------------------
+# Stash from its launcher tile (the fifth: `launch_stash`). The sheet was closed for the Images
+# presses, so the launcher opens first, and it closes again before any press on a window (its
+# tiles take a press first). Stash is tiled to the right half, over the second Images — a 640x708
+# window at 640,36, where `stash_lane.rs` asserts the points. It lists the home's top folders: the
+# first row is selected, the selection bar's Delete moves it to the trash as one batch (renamed
+# into /Papierkorb, its origin record written) and the toast's Undo — shown for 4 s, so the press
+# follows at once — puts it back from that record. The lines count, never name.
+[[step]]
+name = "open the launcher for Stash"
+settle_s = 1.5
+do = { click = "launcher_button" }
+
+[[step]]
+name = "launch Stash"
+settle_s = 1.5
+do = { click = "launch_stash" }
+expect = ["abilitymgr: launch (app=stash", "apphost: ux launch "]
+timeout_s = 120
+retry = 1
+retry_with = [{ click = "launcher_button" }, { click = "launch_stash" }]
+
+[[step]]
+name = "close the launcher over Stash"
+settle_s = 1.5
+do = { click = "launcher_button" }
+
+[[step]]
+name = "Stash takes the right half"
+do = { chord = ["ctrl", "meta_l", "right"] }
+expect = ["windowd: wm tile (zone=right-half", "apphost: resized"]
+timeout_s = 60
+
+[[step]]
+name = "Stash selects the first row"
+settle_s = 2.0
+do = { click = "stash_first_row" }
+
+[[step]]
+name = "Delete moves the selection to the trash"
+settle_s = 1.5
+do = { click = "stash_delete" }
+expect = ["apphost: dsl svc files.trash ok (done=1 failed=0)"]
+timeout_s = 60
+
+[[step]]
+name = "Undo puts it back"
+settle_s = 0.5
+do = { click = "stash_undo" }
+expect = ["apphost: dsl svc files.restore ok (done=1 failed=0)"]
+timeout_s = 60

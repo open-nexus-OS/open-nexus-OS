@@ -1,0 +1,121 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The search field (design artifacts: SearchBar with `cancelButton` and `scopes`; RFC-0133): the
+// kit's `SearchBar` capsule over `FindStore.findQuery`, the cancel label beside it, and — when
+// the caller names two scopes — the scope bar under it (the design's Segment, size sm: a 30 px
+// `fill` track, 2 px inset, the lit option on a `surfaceOverlay` thumb with `shadow1`, labels in
+// footnote, 8 px to the side). A scope that does not exist yet is drawn disabled (40 % and no
+// tap): the search filters the list that is open (operator 2026-12-20), so "everywhere" waits.
+//
+// The field sits in a ROW wrapper and carries `.grow(1)`: the hit box is the field itself, and a
+// column wrapper would leave its width intrinsic — a click right of the text would take no focus
+// and windowd would drop every key. `on Change` and `on Submit` go on that wrapper (NX0417 on
+// the bar itself); the bind writes the text, `FindChanged` tells the app to filter, Enter
+// remembers the search. The cancel label clears the text, remembers it and closes the field.
+//
+// STORE CONTRACT: `FindStore` (`composables/find.store.nx`), added with this component.
+//   props   size        "sm" (a pane's strip) · "md" (a page's field)
+//           placeholder the field's hint and accessible name
+//           cancel      the cancel label ("Abbrechen")
+//           scopeA/B    the two scope labels; "" draws no scope bar
+//           litA        the first scope is lit (the second otherwise, unless `offB`)
+//           offA/offB   the scope is drawn disabled; both off draws neither lit
+
+Component WinSearchBar {
+    props: {
+        size: Str,
+        placeholder: Str,
+        cancel: Str,
+        scopeA: Str,
+        scopeB: Str,
+        litA: Bool,
+        offA: Bool,
+        offB: Bool,
+    }
+    Stack {
+        Stack {
+            Stack {
+                SearchBar { value: $state.findQuery, placeholder: $props.placeholder, size: $props.size }
+                    .grow(1)
+            }
+            .direction(row)
+            .align(center)
+            .grow(1)
+            on Change -> dispatch(FindChanged)
+            on Submit -> dispatch(FindSubmit)
+            Stack {
+                if $props.size == "sm" {
+                    Text($props.cancel).textStyle(footnote).fontWeight(medium).fg(accent)
+                } else {
+                    Text($props.cancel).textStyle(subheadline).fontWeight(medium).fg(accent)
+                }
+            }
+            .paddingX(2)
+            .label($props.cancel)
+            on Tap -> dispatch(FindCancel)
+        }
+        .direction(row)
+        .align(center)
+        .gap(12)
+        if $props.scopeA != "" {
+            // A row around the track keeps it at its own width, at the start.
+            Stack {
+                Stack {
+                    WinScope { label: $props.scopeA, lit: $props.litA && !$props.offA, off: $props.offA }
+                    WinScope { label: $props.scopeB, lit: !$props.litA && !$props.offB, off: $props.offB }
+                }
+                .direction(row)
+                .align(center)
+                .gap(2)
+                .padding(2)
+                .height(30)
+                .rounded(full)
+                .bg(fill)
+            }
+            .direction(row)
+        } else {
+            Stack { }
+        }
+    }
+    .gap(8)
+}
+
+// One option of the scope bar: lit on the thumb, resting in `labelSecondary`, disabled at 40 %.
+// A scope carries no tap of its own yet — the one live scope is the list that is open.
+Component WinScope {
+    props: {
+        label: Str,
+        lit: Bool,
+        off: Bool,
+    }
+    if $props.lit {
+        Stack {
+            Text($props.label).textStyle(footnote).fontWeight(medium).fg(label)
+        }
+        .paddingX(8)
+        .height(24)
+        .align(center)
+        .justify(center)
+        .rounded(full)
+        .bg(surfaceOverlay)
+        .shadow(shadow1)
+    } else if $props.off {
+        Stack {
+            Text($props.label).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
+        }
+        .paddingX(8)
+        .height(24)
+        .align(center)
+        .justify(center)
+        .opacity(102)
+    } else {
+        Stack {
+            Text($props.label).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
+        }
+        .paddingX(8)
+        .height(24)
+        .align(center)
+        .justify(center)
+    }
+}

@@ -22,16 +22,16 @@ Page SettingsPage {
     Stack {
         WinTopBar {
             icon: "gearshape",
-            // Suche (design artifacts S1): drawn, disabled until the search mode exists.
+            // Suche (design artifacts S1): toggles the search page (`SearchMode`), lit while on it.
             tool1: "magnifyingglass",
             tool2: "",
             tool3: "",
-            tool1Active: false,
+            tool1Active: $state.mode == "search",
             tool2Active: false,
             tool3Active: false,
             tool4: "",
             tool4Active: false,
-            tool1Disabled: true,
+            tool1Disabled: false,
             tool2Disabled: false,
             tool3Disabled: false,
             tool4Disabled: false,
@@ -67,10 +67,22 @@ Page SettingsPage {
                     header {
                         CrumbTrail { }
                     }
+                    actions {
+                        // "In <Bereich> suchen" (design): a scope over a section's rows, which the
+                        // list-filter search has not got yet — drawn disabled on a section's root.
+                        if $state.mode == "browse" && $state.subPage == "" {
+                            Button { label: @t("search.inSection"), variant: "glass", size: "sm" }
+                                .disabled(true)
+                        } else {
+                            Stack { }
+                        }
+                    }
                     body {
                         Stack {
                             if $state.mode == "overview" {
                                 OverviewGrid { }
+                            } else if $state.mode == "search" {
+                                SearchPage { }
                             } else {
                                 SectionView { }
                             }

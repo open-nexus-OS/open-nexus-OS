@@ -12,7 +12,7 @@
 // filter and hidden-file switch from their own stores.
 //
 // `fileCount` is the folder's entry count (svc.files.count) with the SAME
-// filter pair, so "N items" can never disagree with the rows. 1 is the
+// filter (query, hidden files, kind — RFC-0133), so "N items" can never disagree with the rows. 1 is the
 // "unknown, non-empty" sentinel until the count lands; 0 is a genuinely empty
 // folder and drives the empty state.
 
@@ -60,14 +60,14 @@ reduce ListingEvent {
 }
 
 @effect on Reload {
-    match svc.files.list(state.path, 0, state.sortBy, state.searchQuery, state.showHidden) {
+    match svc.files.list(state.path, 0, state.sortBy, state.findQuery, state.showHidden, state.kindFilter) {
         Ok(files) => dispatch(FilesLoaded(files)),
         Err(e) => dispatch(FilesFailed(e)),
     }
 }
 
 @effect on Relist {
-    match svc.files.list(state.path, 0, state.sortBy, state.searchQuery, state.showHidden) {
+    match svc.files.list(state.path, 0, state.sortBy, state.findQuery, state.showHidden, state.kindFilter) {
         Ok(files) => dispatch(FilesLoaded(files)),
         Err(e) => dispatch(FilesFailed(e)),
     }
@@ -76,7 +76,7 @@ reduce ListingEvent {
 // Every completed listing resolves the folder's entry count. A count failure
 // stays at the nonzero sentinel.
 @effect on FilesLoaded(files) {
-    match svc.files.count(state.path, state.searchQuery, state.showHidden) {
+    match svc.files.count(state.path, state.findQuery, state.showHidden, state.kindFilter) {
         Ok(n) => dispatch(CountLoaded(n)),
         Err(e) => dispatch(CountLoaded(1)),
     }

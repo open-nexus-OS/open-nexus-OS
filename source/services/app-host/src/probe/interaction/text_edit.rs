@@ -9,7 +9,9 @@
 //! the newest item (clipboardd allows it because this app's window has focus) and inserts it
 //! at the caret. A password field never yields its text (`View::selected_text`). Markers
 //! never carry text, and each fires once per process (like `apphost: text commit applied`):
-//! a line per copy would log when the user copies.
+//! a line per copy would log when the user copies. A chord that finds effect calls in flight
+//! on the shared reply inbox waits its turn: it is owed (`svc_calls::Owe`) and runs on the
+//! reply that leaves the table idle (`probe/calls.rs`) — a wait would take that reply.
 
 use super::super::*;
 use nexus_dsl_runtime::{Damage, EditCommand, EditResult};
@@ -50,6 +52,17 @@ fn command_of(action: u8) -> Option<EditCommand> {
     })
 }
 
+/// The owed form of a clipboard chord (`None`: not one — it never waits on the inbox).
+fn owed_chord(action: u8) -> Option<crate::svc_calls::Owe> {
+    use crate::svc_calls::Owe;
+    match action {
+        ime::ACTION_COPY => Some(Owe::Copy),
+        ime::ACTION_CUT => Some(Owe::Cut),
+        ime::ACTION_PASTE => Some(Owe::Paste),
+        _ => None,
+    }
+}
+
 impl DslApp {
     /// One editing action on the focused field; returns re-render need.
     pub(crate) fn edit_action(&mut self, action: u8) -> bool {
@@ -57,6 +70,13 @@ impl DslApp {
         let device =
             device_for(self.shell_profile, self.w, &self.locale_tag, &self.keymap, self.theme_mode);
         let locale = super::super::app_locale!(self);
+        if let Some(work) = owed_chord(action) {
+            if crate::svc_call::calls_out() {
+                self.host.replay.calls.borrow_mut().owe(work);
+                crate::ui_wait::note_deferred();
+                return false;
+            }
+        }
         let result = match (command_of(action), action) {
             (Some(cmd), _) => self.view.edit_text(tokens, &device, &locale, &mut self.host, cmd),
             (None, ime::ACTION_COPY | ime::ACTION_CUT) => {

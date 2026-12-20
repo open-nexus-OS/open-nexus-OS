@@ -1,0 +1,76 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The search under the pane's header (design artifacts: Stash's `.search` block; RFC-0133): the
+// kit's field (size sm, cancel beside it) over the kit's `FindStore`, the scope bar — this
+// folder lit, "Überall" drawn disabled (operator 2026-12-20: a filter of the open folder, no
+// search over every place yet) — then the kind chips under "Art" (Alle · Ordner · Bilder · Videos ·
+// Dokumente · Audio: the listing's kind filter) and, while the field is empty, the last five
+// searches as chips under "Zuletzt" (a tap searches again). Closed, it draws nothing. The design
+// wraps the row; the layout engine has no wrap (`settings/…/OverviewGrid.nx`), so the row is
+// one line — the chips are short. No `.transition`: a window's in-flow panel entering as a
+// motion layer stayed unseen at rest on the board (2026-12-20; its space and its hits were there),
+// so it is painted in the base, as Settings' search is.
+
+Component SearchPanel {
+    if $state.findOpen == 1 {
+        Stack {
+            WinSearchBar {
+                size: "sm",
+                placeholder: @t("stash.searchHint"),
+                cancel: @t("stash.cancel"),
+                scopeA: @t("stash.scopeHere"),
+                scopeB: @t("stash.scopeAll"),
+                litA: true,
+                offA: false,
+                offB: true,
+            }
+            Stack {
+                Text(@t("stash.kind")).textStyle(caption).fontWeight(semibold).fg(labelSecondary)
+                KindChip { label: @t("stash.kindAll"), kind: "" }
+                KindChip { label: @t("stash.kindDir"), kind: "dir" }
+                KindChip { label: @t("stash.kindImage"), kind: "image" }
+                KindChip { label: @t("stash.kindVideo"), kind: "video" }
+                KindChip { label: @t("stash.kindDoc"), kind: "doc" }
+                KindChip { label: @t("stash.kindAudio"), kind: "audio" }
+                if $state.findQuery == "" && len($state.findRecent) > 0 {
+                    Stack {
+                        Text(@t("stash.recentSearches")).textStyle(caption).fontWeight(semibold).fg(labelSecondary)
+                    }
+                    .paddingLeading(6)
+                    List($state.findRecent) { r in
+                        Stack {
+                            Chip { label: r, size: "sm" }
+                        }
+                        .key(r)
+                        on Tap -> dispatch(FindPickRecent(r))
+                    }
+                    .direction(row)
+                    .gap(6)
+                } else {
+                    Stack { }
+                }
+            }
+            .direction(row)
+            .align(center)
+            .gap(6)
+        }
+        .gap(8)
+        .paddingX(12)
+        .paddingY(8)
+    } else {
+        Stack { }
+    }
+}
+
+// One kind chip: lit when it is the listing's kind filter; a tap picks it.
+Component KindChip {
+    props: {
+        label: Str,
+        kind: Str,
+    }
+    Stack {
+        Chip { label: $props.label, size: "sm", selected: $state.kindFilter == $props.kind }
+    }
+    on Tap -> dispatch(KindPick($props.kind))
+}

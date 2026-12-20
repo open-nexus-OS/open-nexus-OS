@@ -295,6 +295,50 @@ running) is `ERR_SVC_DENIED`.
 changes nothing. The network itself has no `svc.*` namespace: its state arrives as the host
 event `NetEvent` ([runtime.md](runtime.md)).
 
+## Files (`svc.files`, RFC-0073 / RFC-0123 / RFC-0133)
+
+vfsd over the nxfs home; the manifest permission is `nexus.permission.FILES`, ceiling-gated to
+the `filemanager` role (Stash) — the Images app reads `pictures:` with it too.
+
+| Method | Answers | What it does |
+|---|---|---|
+| `list(path, cursor, sort, query, showHidden, kind)` | `List<FileEntry>` | one page of a folder, folders first, then by `sort`: `"name"` (any other value too), `"date"`, `"kind"` |
+| `count(path, query, showHidden, kind)` | `Int` | the same filter's entry count — the counter never disagrees with the rows |
+| `stat(path)` | `FileEntry` | one entry |
+| `summary(paths)` | `FileSummary` | the properties of a selection (reads only) |
+| `mkdir(path)` · `remove(path)` · `rename(from, to)` · `copy(from, to)` | `Bool` | one entry |
+| `trash(paths)` · `restore(paths)` · `purge(paths)` | `FileBatch` | many entries into, out of, or from `/Papierkorb` |
+| `copyInto(paths, dir)` · `moveInto(paths, dir)` | `FileBatch` | many entries into a folder |
+
+- **The filter.** `query` is a case-insensitive substring of the name (`""` = none);
+  `showHidden` admits dot-files and system entries; `kind` is `""` (all), `"dir"`, or a class of
+  the mime SSOT — `"image"`, `"video"`, `"audio"`, `"doc"` (PDF, text, office) — which admits
+  files only; an unknown kind admits nothing. The pseudo-paths `recent:` and `pictures:` list
+  across the home's folders.
+- **`FileEntry`** — `id` and `name` (the name), `kind` (`"file"` or `"dir"`), `size` (bytes) and
+  `sizeText`, `date`, `icon`, `path` (the full path: the identity a selection keeps, so it
+  survives a sort and spans `recent:`) and `picture` (the path again for a PNG or JPEG file, `""`
+  otherwise — `Image { file: }` shows it).
+- **`FileSummary`** — `count` (the entries found), `name` (the one entry's, `""` for several),
+  `kind` (the kind all share, `""` when mixed), `sizeText` (the files' total), `date` / `oldest`
+  (the newest / oldest date). An empty list answers zeros without a request.
+- **`FileBatch`** — `done`, `failed`, `paths` (where the done entries are now). A batch takes at
+  most 64 paths; the rest count as failed. An entry that fails — refused, missing, a move into
+  itself or below, a folder given to `copyInto` (copy is file-only) — counts in `failed` and the
+  batch goes on: the call is `Ok` whenever the service answered. A name already taken in the
+  destination gets ` Kopie` before the extension (` Kopie 2` … after eight tries the entry
+  fails); nothing is ever overwritten. Moving an entry into the folder it is in is done and
+  changes nothing.
+- **The trash remembers.** `trash` writes where each entry came from next to it
+  (`/Papierkorb/.origin/`), then moves it; `restore` puts it back there — or in the home root when
+  the record is missing or refused (the record is checked like any untrusted input: absolute,
+  bounded, no `..`, not inside the trash). `purge` removes the entry and its record.
+- **Effects and records.** An app that wants every reducer arm driven by the smoke test's
+  neutral payloads takes a record apart in the effect — `Ok(b) => dispatch(Trashed(b.done,
+  b.failed, b.paths))` — so the event carries plain values.
+- **Markers** carry numbers only: one per batch, `apphost: dsl svc files.<method> ok (done=N
+  failed=M)`. File names, paths and queries are the user's data and never reach a log line.
+
 ## The shortcut registry (`svc.shortcuts`, RFC-0113 §7)
 
 `list(category, locale)` → `List<ShortcutRow>` (`id: Str`, `keys: Str`, `alt: Str`,
@@ -309,6 +353,10 @@ row from its language files by `id` (`sc.<id>`; `@t` takes literal keys, so one 
 the settings app's `ScName`). Rebinding is a later phase.
 
 ## Changelog
+
+- **2026-12-20 (RFC-0133)** — `svc.files`: `list`/`count` take the `kind` filter, `FileEntry`
+  carries `path`; `summary`, and the many-files methods `trash`, `restore`, `purge`, `copyInto`,
+  `moveInto` answering `FileBatch`.
 
 - **2026-10-30 (TASK-0346 P3)** — `svc.shortcuts.list(category, locale)`: the shortcut
   registry's rows for the settings page's Keyboard shortcuts.

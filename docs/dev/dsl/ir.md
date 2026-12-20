@@ -60,11 +60,21 @@ no fuel counter.
 |---|---|
 | Statements | `set` (`=`, `+=`, `-=` on a state path), `let`, `if/else`, `match` over an enum |
 | Expressions | literals (bool, int, Q32.32 fixed, string, enum case, list), `fieldGet`, `localGet`, `paramGet`, unary and binary operators (`+ - * / %`, comparisons, `&& ||`, string concat), record field read, `fmtI18n`, `deviceGet` |
-| List operations | `len`, `tail`, `skip`, `take` (the ones the compiler lowers and the runtime evaluates); `+` concatenates strings and lists |
+| List operations | `len`, `tail`, `skip`, `take`, `contains`, `without`, `mru`, `matches` (the ones the compiler lowers and the runtime evaluates, below); `+` concatenates strings and lists |
 
-The schema also declares `get`, `append`, `removeWhere`, `map`, `filter`, `findFirst`,
-`isEmpty` and `contains` list operations; the runtime does not evaluate them and the
-compiler does not emit them. The runtime evaluates `recordMake` and `optionSome` /
+| Call | Result |
+|---|---|
+| `len(x)` | a list's elements or a text's characters |
+| `tail(list, n)` · `skip(list, n)` · `take(list, n)` | the last n · all but the first n · the first n; a negative n is 0, an n past the end is empty or whole |
+| `contains(list, x)` | `Bool`: an element equals `x` (a selection's membership) |
+| `without(list, x)` | the list without every element equal to `x` (a selection's removal) |
+| `mru(list, text)` | `text` trimmed and cut to 48 characters first, the entries equal to it (ASCII case and surrounding blanks ignored) dropped; a blank text returns the list — `take(mru(state.recent, q), 5)` keeps five recent searches |
+| `matches(text, query)` | `Bool`: the trimmed query is a substring of the text, ASCII case folded; an empty query matches — the platform's one search fold (app-host's file filter uses the same function) |
+
+A wrong operand type is `TypeMismatch`. The schema also declares `get`, `append`,
+`removeWhere`, `map`, `filter`, `findFirst` and `isEmpty`; they need lambdas the surface
+syntax has not got, so the runtime does not evaluate them and the compiler does not emit
+them (RFC-0133 chose `without` over `removeWhere` for that reason). The runtime evaluates `recordMake` and `optionSome` /
 `optionNone`, which the compiler does not emit either. There are no loops: iteration is a
 list operation.
 
@@ -205,4 +215,6 @@ widget kind would be a second answer to one question, and changing the runtime c
 silently change what an already compiled `.nxir` does.
 
 `WindowIntent.width`, `height`, `minWidth` and `minHeight` (RFC-0117) are additive;
-`lib.rs` lists no minor of their own for them, so the writer stays at 1.8.
+`lib.rs` lists no minor of their own for them, so the writer stays at 1.8. The list operations
+`without`, `mru` and `matches` (`ListOpKind` 12–14, RFC-0133) are additive in the same way, as
+`tail`, `skip` and `take` were: a program and its runtime ship in one image.

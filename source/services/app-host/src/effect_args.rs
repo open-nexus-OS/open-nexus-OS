@@ -32,6 +32,17 @@ pub(crate) fn bool_of(v: &Value) -> Option<bool> {
     }
 }
 
+/// The trailing optional filter of `files.list` / `files.count` — `query`, `showHidden`, `kind`
+/// (RFC-0084 Phase 6, RFC-0133): absent ones default to no filter; a wrong type is the default
+/// too (the strict readers above).
+pub(crate) fn list_filter(args: &[Value]) -> crate::file_filter::ListFilter<'_> {
+    crate::file_filter::ListFilter {
+        query: args.first().and_then(str_of).unwrap_or(""),
+        show_hidden: args.get(1).and_then(bool_of).unwrap_or(false),
+        kind: args.get(2).and_then(str_of).unwrap_or(""),
+    }
+}
+
 /// Bounded fire-and-forget send on a provisioned SEND slot (no reply awaited).
 pub(crate) fn send_fire_and_forget(send_slot: u32, req: &[u8]) -> bool {
     let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, req.len() as u32);

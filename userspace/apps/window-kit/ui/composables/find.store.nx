@@ -1,0 +1,83 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The search field's state (design artifacts: SearchBar; RFC-0133) — what `WinSearchBar` reads
+// and dispatches: whether the field is open, its text, and the last five searches. An app that
+// uses the field gets this store with it (the compiler adds a library's composable when the app
+// reads a field of its store) and declares none of it. The search is a FILTER of the list that
+// is open (operator 2026-12-20: no global search yet): the app reacts with an effect of its own —
+// `@effect on FindChanged { dispatch(Relist); }` — and reads `state.findQuery` there.
+//
+// The names are `find*` because store fields and events are program-global: the shell's own
+// global search keeps `search*` (`desktop-shell/ui/composables/search.store.nx`), and a kit store
+// joins every app that reads one of its fields.
+//
+//   findOpen    1 while the field is shown (the toolbar's magnifier toggles it)
+//   findQuery   the field's text, written by the field's two-way bind
+//   findRecent  the last five searches, newest first (`mru`: trimmed, at most 48 characters,
+//               the same search ignoring ASCII case once) — `@persist`, so they live in the
+//               app's own statefs record across launches; never in a log line
+//
+// A search is remembered on Enter (`FindSubmit`), on cancel, and when a recent one is picked;
+// "Verlauf löschen" forgets them all (`FindForget`). `FindToggle` is the toolbar's magnifier
+// (`FindTool(t)` the same for an app that forwards every tool press);
+// `FindClose` closes and clears without remembering (every other way out of a search mode).
+
+Store FindStore {
+    findOpen: Int = 0,
+    findQuery: Str = "",
+    findRecent: List<Str> = [] @persist,
+}
+
+Event FindEvent {
+    FindToggle,
+    FindTool(Str),
+    FindClose,
+    FindChanged,
+    FindSubmit,
+    FindCancel,
+    FindPickRecent(Str),
+    FindForget,
+}
+
+reduce FindEvent {
+    FindToggle => {
+        if state.findOpen == 1 {
+            state.findOpen = 0;
+            state.findQuery = "";
+        } else {
+            state.findOpen = 1;
+        }
+    },
+    // A top-bar tool was pressed (`WinTool(t)` carries its symbol): the magnifier toggles the
+    // field, any other tool leaves it — so an app with several tools forwards every press.
+    FindTool(tool) => {
+        if tool == "magnifyingglass" {
+            if state.findOpen == 1 {
+                state.findOpen = 0;
+                state.findQuery = "";
+            } else {
+                state.findOpen = 1;
+            }
+        }
+    },
+    // Closed without remembering: a page that leaves its search mode (Settings' toolbar, a
+    // section picked) — idempotent, so an app may dispatch it on every way out.
+    FindClose => {
+        state.findOpen = 0;
+        state.findQuery = "";
+    },
+    // The bind already wrote the text; the app's effect filters.
+    FindChanged => state.findOpen = state.findOpen,
+    FindSubmit => state.findRecent = take(mru(state.findRecent, state.findQuery), 5),
+    FindCancel => {
+        state.findRecent = take(mru(state.findRecent, state.findQuery), 5);
+        state.findOpen = 0;
+        state.findQuery = "";
+    },
+    FindPickRecent(text) => {
+        state.findQuery = text;
+        state.findRecent = take(mru(state.findRecent, text), 5);
+    },
+    FindForget => state.findRecent = [],
+}

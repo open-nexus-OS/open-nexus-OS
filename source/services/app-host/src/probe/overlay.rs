@@ -68,7 +68,9 @@ impl super::DslApp {
         let pictures = self.pictures_deadline();
         // A page owed its track's pair after a re-layout (`scroll/paged.rs`).
         let pager = self.pager_deadline();
-        let all = [clock, transient, self.ghost_deadline_ns(), hops, pictures, pager];
+        // A held press that becomes a `LongPress` (RFC-0133, `drag/paged_press.rs`).
+        let long = self.long_press_deadline();
+        let all = [clock, transient, self.ghost_deadline_ns(), hops, pictures, pager, long];
         all.into_iter().flatten().min().unwrap_or(0)
     }
 
@@ -88,7 +90,9 @@ impl super::DslApp {
         let dropped = self.drop_due_ghosts(super::boot_env::nsec_now());
         self.hop_idle_fired(super::boot_env::nsec_now());
         let paged = self.pager_deadline().is_some() && self.dispatched(Self::pager_tell_owed);
-        ticked || timed_out || dropped || paged
+        // The press held to its deadline: its `LongPress`, and the press is over.
+        let long = self.long_press_due(now) && self.dispatched(Self::long_press_fire);
+        ticked || timed_out || dropped || paged || long
     }
 
     /// The transient layer's declared lifetime ran out: fire its `on Dismiss` (reason

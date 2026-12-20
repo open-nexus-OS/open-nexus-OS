@@ -1,0 +1,41 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// One "Häufig gesucht" card (design `.sg-card`): a 32 px circle with the accent glyph, the label
+// (footnote 600) over where it leads (caption2, `labelSecondary`), on the glass card with its
+// hairline edge, radius lg, padding 12, gap 12. The design's circle is the accent at 16 %; the
+// theme has no such token, so the circle is `fill` and the glyph carries the accent.
+
+Component FrequentCard {
+    props: {
+        title: Str,
+        detail: Str,
+        icon: Str,
+    }
+    Stack {
+        Stack {
+            Icon { symbol: $props.icon, size: 16 }
+                .fg(accent)
+        }
+        .width(32)
+        .height(32)
+        .shrink(0)
+        .rounded(full)
+        .align(center)
+        .justify(center)
+        .bg(fill)
+        Stack {
+            Text($props.title).textStyle(footnote).fontWeight(semibold).fg(label)
+            Text($props.detail).textStyle(caption2).fg(labelSecondary).truncate(true)
+        }
+        .gap(0)
+        .grow(1)
+    }
+    .direction(row)
+    .align(center)
+    .gap(12)
+    .padding(12)
+    .grow(1)
+    .rounded(lg)
+    .material(card)
+}

@@ -1,0 +1,74 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// SECTION SEARCH domain (RFC-0133; operator 2026-12-20: the search is a FILTER of a list, not a
+// global search yet): which of the twelve sections the search page shows. The list it filters is
+// the overview's — each section by its title and its description (the description names what the
+// section holds: "WLAN, Internet, Bluetooth, VPN"), matched with `matches`, the platform's one
+// search fold (ASCII case folded, an empty query matches all). The hit rows, the "N Treffer" count
+// and the empty state all read this ONE list, so they cannot disagree.
+//
+// The query lives in the kit's `FindStore`; it reaches this reducer as the event's payload from
+// the effects below (a reducer writes and reads its own store).
+
+Store SectionSearchStore {
+    hitIds: List<Str> = ["connections", "devices", "sound", "display", "notif", "personal", "apps", "general", "accounts", "privacy", "power", "info"],
+}
+
+Event SectionSearchEvent {
+    SectionsFilter(Str),
+}
+
+reduce SectionSearchEvent {
+    SectionsFilter(query) => {
+        state.hitIds = [];
+        if matches(@t("sec.connections") + " " + @t("sec.connections.d"), query) {
+            state.hitIds = state.hitIds + ["connections"];
+        }
+        if matches(@t("sec.devices") + " " + @t("sec.devices.d"), query) {
+            state.hitIds = state.hitIds + ["devices"];
+        }
+        if matches(@t("sec.sound") + " " + @t("sec.sound.d"), query) {
+            state.hitIds = state.hitIds + ["sound"];
+        }
+        if matches(@t("sec.display") + " " + @t("sec.display.d"), query) {
+            state.hitIds = state.hitIds + ["display"];
+        }
+        if matches(@t("sec.notif") + " " + @t("sec.notif.d"), query) {
+            state.hitIds = state.hitIds + ["notif"];
+        }
+        if matches(@t("sec.personal") + " " + @t("sec.personal.d"), query) {
+            state.hitIds = state.hitIds + ["personal"];
+        }
+        if matches(@t("sec.apps") + " " + @t("sec.apps.d"), query) {
+            state.hitIds = state.hitIds + ["apps"];
+        }
+        if matches(@t("sec.general") + " " + @t("sec.general.d"), query) {
+            state.hitIds = state.hitIds + ["general"];
+        }
+        if matches(@t("sec.accounts") + " " + @t("sec.accounts.d"), query) {
+            state.hitIds = state.hitIds + ["accounts"];
+        }
+        if matches(@t("sec.privacy") + " " + @t("sec.privacy.d"), query) {
+            state.hitIds = state.hitIds + ["privacy"];
+        }
+        if matches(@t("sec.power") + " " + @t("sec.power.d"), query) {
+            state.hitIds = state.hitIds + ["power"];
+        }
+        if matches(@t("sec.info") + " " + @t("sec.info.d"), query) {
+            state.hitIds = state.hitIds + ["info"];
+        }
+    },
+}
+
+@effect on FindChanged {
+    dispatch(SectionsFilter(state.findQuery));
+}
+
+@effect on FindPickRecent(text) {
+    dispatch(SectionsFilter(text));
+}
+
+@effect on FindClose {
+    dispatch(SectionsFilter(""));
+}

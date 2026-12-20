@@ -124,6 +124,14 @@ impl Contract for WindowdContract {
         bus.emit_marker(id, "apphost: dsl svc clipboard.restore ok (seq=7)");
         bus.emit_marker(id, "clipboardd: restore ok (seq=7)");
         bus.emit_marker(id, "SELFTEST: ui v7 clipboard ok");
+        // RFC-0133: Stash's selection went to app-host as one batch each — trashed, restored by
+        // the toast's undo, copied and moved into a folder, purged in the trash. String-identical
+        // to app-host `effect_file_batch.rs` (numbers only).
+        bus.emit_marker(id, "apphost: dsl svc files.trash ok (done=2 failed=0)");
+        bus.emit_marker(id, "apphost: dsl svc files.restore ok (done=2 failed=0)");
+        bus.emit_marker(id, "apphost: dsl svc files.copyInto ok (done=1 failed=0)");
+        bus.emit_marker(id, "apphost: dsl svc files.moveInto ok (done=1 failed=0)");
+        bus.emit_marker(id, "apphost: dsl svc files.purge ok (done=1 failed=0)");
         // TASK-0068 / RFC-0095: Print opened the screenshot UI over a frozen frame and a
         // dragged selection became a file. String-identical to screencapd `os_lite.rs` and
         // windowd `compositor/runtime/capture.rs`.

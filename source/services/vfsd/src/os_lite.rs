@@ -4,8 +4,9 @@
 //! CONTEXT: OS-lite backend for the vfsd (virtual filesystem daemon). Provides stat, open,
 //! read, and close operations over kernel IPC, forwarding pkg:/ resolution to packagefsd
 //! for real data and enforcing namespace view constraints. The VMO data plane lives beside
-//! it: `splice_os.rs` (reads), `write_vmo_os.rs` (whole-file writes, TASK-0068). The loop
-//! is `nexus_ipc::service_loop` (request endpoint only).
+//! it: `splice_os.rs` (reads), `write_vmo_os.rs` (whole-file writes, TASK-0068). A small home
+//! file is read whole in one answer (`OP_READ_TEXT`, RFC-0133: the trash's origin record). The
+//! loop is `nexus_ipc::service_loop` (request endpoint only).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -271,6 +272,13 @@ fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responde
         );
         return;
     }
+    // A small home file whole (RFC-0133): ALWAYS answered — a `pkg:` or malformed path gets
+    // `Invalid`, never the silence of an unknown pkg op (the caller waits on this answer).
+    if opcode == nexus_vfs_types::fileops::OP_READ_TEXT {
+        let reply = read_text_reply(state, frame, sender_service_id);
+        answer(state, responder, &reply);
+        return;
+    }
     // Writable `/data` mount: route to the in-process nxfs store (RFC-0072 Phase 2).
     // Everything else is the read-only pkg path.
     let reply = if targets_home(frame) {
@@ -321,6 +329,21 @@ fn home_reply(state: &mut State, opcode: u8, frame: &[u8], sender_service_id: u6
         }
         None => data_unavailable(opcode),
     }
+}
+
+/// `OP_READ_TEXT` (RFC-0133): the path bounded first (`MAX_PATH_LEN`), the home only, then the
+/// store's whole-file read — nxfs `OP_READ` with the path, at most `MAX_INLINE_TEXT` bytes from
+/// offset 0, answered `[CODE_OK][bytes]` or a status. A store not mounted yet answers its status.
+fn read_text_reply(state: &mut State, frame: &[u8], sender_service_id: u64) -> Vec<u8> {
+    use nexus_vfs_types::fileops::{decode_path_request, encode_status_reply, OP_READ};
+    let path = decode_path_request(frame.get(1..).unwrap_or(&[]));
+    let Some(path) = path.filter(|path| is_home_path(path)) else {
+        return encode_status_reply(nexus_vfs_types::VfsError::Invalid.code());
+    };
+    let mut inner = Vec::with_capacity(1 + path.len());
+    inner.push(OP_READ);
+    inner.extend_from_slice(path.as_bytes());
+    home_reply(state, OP_READ, &inner, sender_service_id)
 }
 
 /// A read-only `pkg:/` op; `None` = malformed or unknown (no answer).

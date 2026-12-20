@@ -1,49 +1,125 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// SELECTION domain: the one selected entry. It drives the properties pane
-// and the action bar's item set (a selection swaps create/sort for the file
-// operations). Opening a folder is NOT here — a selected folder's next tap
-// dispatches `OpenDir` (navigation), chosen at the row by its `opens` prop.
+// SELECTION domain (RFC-0133; design artifacts: Stash's selection): which entries are selected —
+// their full paths (`FileEntry.path`, so a selection survives a sort and spans the `recent:`
+// aggregate's folders) — and what the properties pane says about them.
 //
-// Navigation, deletes and moves clear the selection through an effect that
-// dispatches `ClearSelection`.
+//   sel         the selected paths, in the order they were picked
+//   selMode     1 = selection mode: every tap adds or removes (entered by a long press, a second
+//               pick with Ctrl, or a selection circle); left when the selection empties
+//   confirmDel  1 = the trash bar's "Endgültig löschen" asked once and now reads "Wirklich
+//               löschen?" — any other selection change takes the question back
+//   focus*      `svc.files.summary(sel)`: one entry's facts, or the selection's count, total size
+//               and oldest date (the effect takes the `FileSummary` apart, so the reducer arm
+//               sees plain values)
+//
+// A plain tap selects one entry (a second tap on it clears); with Ctrl held (`device.pressCtrl`)
+// or in selection mode it toggles. A selected FOLDER's next plain tap opens it — decided where the
+// row is used (`opens`), because an effect cannot branch. Navigation, deletes and moves clear the
+// selection through effects that dispatch `ClearSelection`.
 
 Store SelectionStore {
-    selection: Str = "",
-    selName: Str = "",
-    selKind: Str = "",
-    selSize: Str = "",
-    selDate: Str = "",
+    sel: List<Str> = [],
+    selMode: Int = 0,
+    confirmDel: Int = 0,
+    focusCount: Int = 0,
+    focusName: Str = "",
+    focusKind: Str = "",
+    focusSize: Str = "",
+    focusDate: Str = "",
+    focusOldest: Str = "",
 }
 
 Event SelectionEvent {
-    Pick(Str, Str, Str, Str, Str),
+    Pick(Str),
+    LongHold(Str),
+    Toggle(Str),
     ClearSelection,
+    ConfirmPurge,
+    SummaryLoaded(Int, Str, Str, Str, Str, Str),
+    SummaryFailed(Int),
 }
 
 reduce SelectionEvent {
-    // Files toggle selection.
-    Pick(id, name, kind, size, date) => {
-        if state.selection == id {
-            state.selection = "";
-            state.selName = "";
-            state.selKind = "";
-            state.selSize = "";
-            state.selDate = "";
+    Pick(path) => {
+        if device.pressCtrl == 1 || state.selMode == 1 {
+            if contains(state.sel, path) {
+                state.sel = without(state.sel, path);
+            } else {
+                state.sel = state.sel + [path];
+            }
+        } else if state.sel == [path] {
+            state.sel = [];
         } else {
-            state.selection = id;
-            state.selName = name;
-            state.selKind = kind;
-            state.selSize = size;
-            state.selDate = date;
+            state.sel = [path];
         }
+        if len(state.sel) > 1 {
+            state.selMode = 1;
+        }
+        if len(state.sel) == 0 {
+            state.selMode = 0;
+        }
+        state.confirmDel = 0;
+    },
+    // A press held 480 ms: selection mode, the entry added (never removed).
+    LongHold(path) => {
+        state.selMode = 1;
+        if !contains(state.sel, path) {
+            state.sel = state.sel + [path];
+        }
+        state.confirmDel = 0;
+    },
+    // The selection circle: always a toggle.
+    Toggle(path) => {
+        if contains(state.sel, path) {
+            state.sel = without(state.sel, path);
+        } else {
+            state.sel = state.sel + [path];
+        }
+        if len(state.sel) > 0 {
+            state.selMode = 1;
+        } else {
+            state.selMode = 0;
+        }
+        state.confirmDel = 0;
     },
     ClearSelection => {
-        state.selection = "";
-        state.selName = "";
-        state.selKind = "";
-        state.selSize = "";
-        state.selDate = "";
+        state.sel = [];
+        state.selMode = 0;
+        state.confirmDel = 0;
+        state.focusCount = 0;
     },
+    ConfirmPurge => state.confirmDel = 1,
+    SummaryLoaded(count, name, kind, size, date, oldest) => {
+        state.focusCount = count;
+        state.focusName = name;
+        state.focusKind = kind;
+        state.focusSize = size;
+        state.focusDate = date;
+        state.focusOldest = oldest;
+    },
+    SummaryFailed(code) => state.focusCount = 0,
+}
+
+// Every change of the selection asks for its summary (the properties pane, the count).
+@effect on Pick(path) {
+    match svc.files.summary(state.sel) {
+        Ok(s) => dispatch(SummaryLoaded(s.count, s.name, s.kind, s.sizeText, s.date, s.oldest)),
+        Err(e) => dispatch(SummaryFailed(e)),
+    }
+}
+
+@effect on LongHold(path) {
+    match svc.files.summary(state.sel) {
+        Ok(s) => dispatch(SummaryLoaded(s.count, s.name, s.kind, s.sizeText, s.date, s.oldest)),
+        Err(e) => dispatch(SummaryFailed(e)),
+    }
+}
+
+@effect on Toggle(path) {
+    match svc.files.summary(state.sel) {
+        Ok(s) => dispatch(SummaryLoaded(s.count, s.name, s.kind, s.sizeText, s.date, s.oldest)),
+        Err(e) => dispatch(SummaryFailed(e)),
+    }
 }

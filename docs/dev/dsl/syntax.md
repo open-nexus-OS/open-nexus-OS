@@ -413,6 +413,31 @@ Page SelectPage {
 }
 ```
 
+### The long press (`LongPress`, RFC-0133)
+
+`on LongPress` fires on the node under a press held 480 ms without moving past the slop. A
+press on such a node ends as exactly one of: `LongPress` (the deadline passed with the button
+down; the release fires nothing), `Tap` at the release (it came first — dispatched at the press
+point), a drag (the pointer moved past the slop first), or nothing (the pointer left). So a node
+that declares `LongPress` hears its `Tap` at the release; a node that does not keeps its `Tap`
+at the press. `device.pressCtrl` (`profiles.md`) says whether the press held Ctrl.
+
+```nx
+Store S { sel: List<Str> = [], selMode: Int = 0, }
+Event E { Pick(Str), LongHold(Str), }
+reduce E {
+    Pick(path) => state.sel = [path],
+    LongHold(path) => state.selMode = 1,
+}
+
+Component FileRow {
+    props: { path: Str, name: Str, }
+    Stack { Text($props.name) }
+    on Tap -> dispatch(Pick($props.path))            // a click selects; Ctrl+click adds
+    on LongPress -> dispatch(LongHold($props.path))  // a held press enters the selection mode
+}
+```
+
 
 ## Escape hatch: `NativeWidget`
 

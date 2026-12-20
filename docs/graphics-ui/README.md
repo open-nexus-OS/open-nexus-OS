@@ -5,7 +5,7 @@ role: guide
 subsystem: ui
 sources: [source/services/windowd, source/drivers/gpud, source/services/app-host, userspace/apps/window-kit, source/services/imed, source/services/memd]
 contracts: [RFC-0067, RFC-0108, RFC-0109, RFC-0110, RFC-0113, RFC-0114, ADR-0068, ADR-0069, ADR-0071, ADR-0072, ADR-0075, ADR-0076, ADR-0078, ADR-0083, ADR-0086, ADR-0090, ADR-0092]
-verified: 2026-12-19
+verified: 2026-12-20
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -40,7 +40,7 @@ hidrawd ──HID batch──► inputd ──pointer / keys──► windowd �
 | windowd (`source/services/windowd/`) | client surfaces, layer tree, damage, z-order and focus, input routing, the present to gpud, the caret layer, window transitions, motion layers, window sizes | RFC-0067, RFC-0109, RFC-0114, RFC-0117, ADR-0075, ADR-0076 |
 | gpud (`source/drivers/gpud/`) | the display device and mode, scanout memory, GPU contexts, the command ring, app surface buffers, readback | RFC-0101, ADR-0032, ADR-0072, ADR-0078, ADR-0092 |
 | app-host (`source/services/app-host/`) | one process per app: mounts an `.nxir` program, runs layout, scroll physics, hover and DSL animation, draws into its surface buffer | RFC-0109, RFC-0114 |
-| window-kit (`userspace/apps/window-kit/`) | the shared DSL component library for window chrome (`WinAppWindow`, `WinAppMenu`, `WinModal`, `WinAlert`, `WinToast`) | ADR-0068, ADR-0069 |
+| window-kit (`userspace/apps/window-kit/`) | shared DSL components for window chrome (`WinAppWindow`, `WinAppMenu`, `WinModal`, `WinAlert`, `WinToast`, `WinSearchBar`) | ADR-0068, ADR-0069, RFC-0133 |
 | DSL `.nx` apps (`userspace/apps/`) | app and shell UI (launcher, desktop-shell, settings, …) | see [../dev/dsl/](../dev/dsl/overview.md), [../dev/ui/](../dev/ui/overview.md) |
 | hidrawd (`source/services/hidrawd/`) | HID ingress: virtio-input and USB HID boot interfaces, batched to inputd | RFC-0053 |
 | inputd (`source/services/inputd/`) | pointer state in display space, motion samples, keymaps and dead keys, the key channel to windowd | RFC-0113, ADR-0090 |

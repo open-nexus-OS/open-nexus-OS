@@ -1,8 +1,8 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// File ▸: New folder is real (NewFolder → svc.files.mkdir); "To trash" acts
-// on the selection and is disabled without one. New window, Open and Compress
+// File ▸: New folder is real (NewFolder → svc.files.mkdir); "To trash" moves the selection to
+// /Papierkorb (`TrashSel`, the whole selection) and is disabled without one or inside the trash. New window, Open and Compress
 // have no service behind them yet and are shown disabled.
 
 Component FileMenu {
@@ -16,7 +16,7 @@ Component FileMenu {
             WinMenuRow { label: @t("win.open"), icon: "folder", kind: "disabled", shortcut: @t("win.keyOpen"), selected: false }
             WinMenuDivider { }
             WinMenuRow { label: @t("stash.compress"), icon: "archivebox", kind: "disabled", shortcut: "", selected: false }
-            if $state.selection == "" {
+            if len($state.sel) == 0 || $state.path == "/Papierkorb" {
                 WinMenuRow { label: @t("stash.toTrash"), icon: "trash", kind: "disabled", shortcut: @t("win.keyTrash"), selected: false }
             } else {
                 Stack {

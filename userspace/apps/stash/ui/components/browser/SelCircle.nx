@@ -1,0 +1,33 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The selection circle (design artifacts: Stash's `.selc`): 20 px, a 1 px `labelTertiary` ring on
+// the `background`; selected, the `accent` disc with a 12 px check in `onAccent`. Drawn in front
+// of every row and tile while the selection holds more than one entry or selection mode is on;
+// its own tap (the use site's) toggles that one entry.
+
+Component SelCircle {
+    props: {
+        checked: Bool,
+    }
+    if $props.checked {
+        Stack {
+            Icon { symbol: "checkmark", size: 12 }
+                .fg(onAccent)
+        }
+        .width(20)
+        .height(20)
+        .rounded(full)
+        .align(center)
+        .justify(center)
+        .bg(accent)
+    } else {
+        Stack { }
+            .width(20)
+            .height(20)
+            .rounded(full)
+            .bg(background)
+            .border(hairline)
+            .borderColor(labelTertiary)
+    }
+}

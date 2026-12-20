@@ -9,10 +9,14 @@
 //! frame; the decisions live here so host tests reach them (`probe/` is RISC-V-only). The
 //! offsets these produce may leave `[0, max]` by at most one viewport: windowd intersects any
 //! offset with the band's valid range (RFC-0109).
+//! Beside them the press's own decisions (RFC-0133, `Press`): a press with a `LongPress` in its
+//! chain holds its Tap and arms a 480 ms deadline; it ends as exactly one of a Tap, a
+//! `LongPress`, a drag, a track turn, or nothing — and `device.pressCtrl`'s cell.
 //! OWNERS: @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: `pager_math/tests.rs` (the spec's numbers, named)
+//! TEST_COVERAGE: `pager_math/tests.rs` (the spec's numbers, named), `pager_math/press_tests.rs`
+//!   (every end of a press)
 
 /// The pointer travel (px) before a press in a paged viewport decides its axis.
 pub(crate) const AXIS_LOCK_PX: i32 = 6;
@@ -135,6 +139,85 @@ pub(crate) fn gesture_end(lock: Lock, held_tap: bool) -> GestureEnd {
     }
 }
 
+/// Pointer travel (px, either axis) at which a held press is a drag: no Tap, no long press.
+pub(crate) const PRESS_SLOP_PX: i32 = 3;
+/// A press held this long within the slop is a `LongPress` (RFC-0133).
+pub(crate) const LONG_PRESS_NS: u64 = 480_000_000;
+
+/// Whether a pointer `(dx, dy)` from its press point is still within the slop.
+pub(crate) fn within_slop(dx: i32, dy: i32) -> bool {
+    dx.unsigned_abs().max(dy.unsigned_abs()) < PRESS_SLOP_PX.unsigned_abs()
+}
+
+/// What a press holds while its button is down — the decisions of `probe/drag.rs`'s `Drag`.
+/// It ends as exactly one of a Tap (at the press when none is held, else at the release), a
+/// `LongPress`, a drag, a track turn, or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Press {
+    /// The axis a press in a paged viewport locked to (`Undecided` outside one).
+    pub(crate) lock: Lock,
+    /// The Tap waits for the release (`false`: it fired at the press, or there is none).
+    pub(crate) held_tap: bool,
+    /// The long press's deadline is armed.
+    pub(crate) long_armed: bool,
+}
+
+impl Press {
+    /// The press as it lands: in a paged viewport (`paged`) or not, on a `Tap` handler
+    /// (`tap_hit`) or not, with a `LongPress` handler in its chain (`long`) or not, on a slider's
+    /// track (`slider`) or not. A `LongPress` in the chain holds the Tap and arms the deadline —
+    /// never on a slider's track, whose press places the thumb. Without one the Tap is held as
+    /// ever: in a paged viewport when a handler was hit, else it fires at the press.
+    pub(crate) fn at_press(paged: bool, tap_hit: bool, long: bool, slider: bool) -> Self {
+        let long_armed = long && !slider;
+        Self { lock: Lock::Undecided, held_tap: long_armed || (paged && tap_hit), long_armed }
+    }
+
+    /// The pointer is `(dx, dy)` from the press point. Past the slop the deadline is disarmed for
+    /// good, and outside a paged viewport the held Tap is dropped — the press is a drag (the
+    /// `DragStart` rule); inside one the Tap waits for the axis lock as ever.
+    pub(crate) fn moved(self, paged: bool, dx: i32, dy: i32) -> Self {
+        if within_slop(dx, dy) {
+            return self;
+        }
+        Self { held_tap: self.held_tap && paged, long_armed: false, ..self }
+    }
+
+    /// The pointer left the surface: no Tap, no long press.
+    pub(crate) fn left(self) -> Self {
+        Self { held_tap: false, long_armed: false, ..self }
+    }
+
+    /// Whether the press, held for `held_ns` with its button still down, is a `LongPress` now.
+    pub(crate) fn long_press_due(self, held_ns: u64) -> bool {
+        self.long_armed && self.lock == Lock::Undecided && held_ns >= LONG_PRESS_NS
+    }
+
+    /// The button went up (`gesture_end`, the paged cases unchanged).
+    pub(crate) fn released(self) -> GestureEnd {
+        gesture_end(self.lock, self.held_tap)
+    }
+}
+
+/// `device.pressCtrl` (RFC-0133): whether the press whose `Tap` or `LongPress` is being
+/// dispatched held Ctrl. One app-host per process, so a process-wide cell is its honest home
+/// (the pattern of `device.dragX`); it is set inside [`with_press_ctrl`] only.
+static PRESS_CTRL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// What the device env carries as `pressCtrl`; `false` outside a press's dispatch.
+pub(crate) fn press_ctrl() -> bool {
+    PRESS_CTRL.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Runs `run` — the dispatch of a press's `Tap` or `LongPress` — with `pressCtrl` saying whether
+/// that press held Ctrl (`ctrl`), and clears it when the dispatch returns.
+pub(crate) fn with_press_ctrl<R>(ctrl: bool, run: impl FnOnce() -> R) -> R {
+    PRESS_CTRL.store(ctrl, core::sync::atomic::Ordering::Relaxed);
+    let out = run();
+    PRESS_CTRL.store(false, core::sync::atomic::Ordering::Relaxed);
+    out
+}
+
 /// A turn or a return on its way: from `from_px` to `to_px`, started at `start_ns`, over
 /// `dur_ns` (the theme's `slow` step; 0 under reduced motion — it lands at once).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,5 +282,7 @@ pub(crate) fn last_page(max_x: i32, view_w: i32) -> i32 {
     (max_x + view_w - 1) / view_w
 }
 
+#[cfg(test)]
+mod press_tests;
 #[cfg(test)]
 mod tests;

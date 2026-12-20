@@ -5,6 +5,8 @@
 //! effects asked go out before the loop sleeps, a reply on the `@reply` inbox ends the call its
 //! sender has in flight (`svc_calls.rs`), the effect runs on to its value or its next call
 //! (`effect_replay.rs`) and the plan resumes in the view — its damage settles like a dispatch's.
+//! A waiting exchange that found calls in flight left its work owed (`svc_calls::Owe`): it runs
+//! here, on the reply that leaves the table idle — never on a timer.
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -13,7 +15,7 @@
 
 use super::DslApp;
 use crate::effect_host::{raw_marker, FILES_REPLY_BUF};
-use crate::svc_calls::Ended;
+use crate::svc_calls::{Ended, Owe};
 use alloc::vec::Vec;
 use nexus_dsl_runtime::{ResumeAnswer, Ticket, Value};
 
@@ -26,8 +28,13 @@ impl DslApp {
         self.host.replay.calls.borrow().owed()
     }
 
-    /// Reads the replies that arrived, sends what waits, and resumes every plan whose effect came
-    /// to its value. `true` when the model changed.
+    /// Reads the replies that arrived, runs the work owed to an idle call table, sends what
+    /// waits, and resumes every plan whose effect came to its value. `true` when the model
+    /// changed.
+    ///
+    /// The flight list changes only here (`answer`, `pump`), and after each change its state is
+    /// mirrored into `svc_call::note_table`: a waiting exchange starts only while no call is in
+    /// flight on the shared inbox (`svc_calls.rs`).
     pub(super) fn calls_woke(&mut self) -> bool {
         let mut ended: Vec<Ended<crate::effect_replay::Job>> = Vec::new();
         let mut buf = alloc::vec![0u8; FILES_REPLY_BUF];
@@ -41,9 +48,12 @@ impl DslApp {
                 }
             }
         }
-        let mut changed = false;
+        self.note_table();
+        // The replies are read and nothing is sent yet: the one moment the table can be idle.
+        let mut changed = self.owed_run();
         loop {
             self.host.replay.calls.borrow_mut().pump(crate::svc_call::send_call, &mut ended);
+            self.note_table();
             if ended.is_empty() {
                 break;
             }
@@ -58,6 +68,36 @@ impl DslApp {
         }
         crate::ui_wait::note_pending(self.view.pending_plans());
         changed
+    }
+
+    /// Mirrors whether a call is in flight for the waiting exchange's gate (`svc_call.rs`).
+    fn note_table(&self) {
+        crate::svc_call::note_table(self.host.replay.calls.borrow().idle());
+    }
+
+    /// Runs the work a waiting exchange put off while calls were in flight — once each, and
+    /// only now that the table is idle (`Calls::due`): the app record's write (one write of
+    /// the newest snapshot, named by the latest reason), the clipboard's chords (copy and cut
+    /// before paste, as typed), the clock's tick. `true` when the model changed.
+    fn owed_run(&mut self) -> bool {
+        use nexus_wire::imed as ime;
+        let due = self.host.replay.calls.borrow_mut().due();
+        if due.has(Owe::SaveCompositor) {
+            super::persist::save(self, super::persist::Reason::Compositor);
+        } else if due.has(Owe::SaveHidden) {
+            super::persist::save(self, super::persist::Reason::Hidden);
+        }
+        let mut changed = false;
+        for (work, action) in [
+            (Owe::Copy, ime::ACTION_COPY),
+            (Owe::Cut, ime::ACTION_CUT),
+            (Owe::Paste, ime::ACTION_PASTE),
+        ] {
+            if due.has(work) {
+                changed |= self.edit_action(action);
+            }
+        }
+        changed | (due.has(Owe::Tick) && self.dispatched(Self::clock_tick))
     }
 
     /// The plan waiting on `ticket` resumes with `result`; the layout waits for `settle`.

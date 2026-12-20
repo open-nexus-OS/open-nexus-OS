@@ -1,0 +1,52 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The app's toast (design artifacts: Toast, `position: 'bottom'`, 4 s; RFC-0133): the kit's
+// `Toast` capsule — opaque, at most 440 px, the message and an optional action at its trailing
+// edge — centred 16 px above the window's bottom, rising in on the spring (`slideUp`). It says
+// what an operation did ("3 Objekte in den Papierkorb gelegt") and offers to take it back
+// ("Rückgängig"). A transient layer: it confines nothing; the host's one-shot timer fires
+// `on Dismiss` after 4 s. `WinToast` is the other design component — the SYSTEM toast at the
+// left edge, glyph and title, no action.
+//
+// The capsule has one tap target, so a tap anywhere on a toast with an action IS the action; a
+// tap on one without an action dismisses it early.
+//
+// STORE CONTRACT (the consuming app declares these — the kit dispatches):
+//   events  ToastAction(Str)   the action was taken (the app runs it and hides the toast)
+//           ToastDismiss(Str)  the timeout, or a tap on a toast without an action
+//   props   id       the toast's id, carried by both events
+//           message  the line
+//           action   the action's label; "" draws none
+
+Component WinAppToast {
+    props: {
+        id: Str,
+        message: Str,
+        action: Str,
+    }
+    Stack {
+        Spacer
+        Stack {
+            if $props.action != "" {
+                Stack {
+                    Toast { message: $props.message, action: $props.action }
+                }
+                on Tap -> dispatch(ToastAction($props.id))
+            } else {
+                Stack {
+                    Toast { message: $props.message }
+                }
+                on Tap -> dispatch(ToastDismiss($props.id))
+            }
+        }
+        .direction(row)
+        .justify(center)
+        .paddingBottom(16)
+    }
+    .grow(1)
+    .overlay(transient)
+    .dismissAfter(4000)
+    .transition(slideUp)
+    on Dismiss -> dispatch(ToastDismiss($props.id))
+}

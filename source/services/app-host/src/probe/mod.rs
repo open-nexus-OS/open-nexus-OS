@@ -479,7 +479,7 @@ pub(super) fn run() -> Result<(), &'static str> {
                 }
             } else if kind == wire::INPUT_KIND_TAP {
                 if let Some(dsl) = app.as_mut() {
-                    let outcome = dsl.tap(i32::from(x), i32::from(y));
+                    let outcome = dsl.tap(i32::from(x), i32::from(y), facts);
                     dsl.announce_text_focus(&client, surface_id, i32::from(x), i32::from(y));
                     // TASK-0346 P2: the caret where the press landed on the focused field — its
                     // selection is the field's rows.

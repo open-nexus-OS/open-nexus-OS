@@ -4,8 +4,8 @@ title: Storage
 role: guide
 subsystem: storage
 sources: [source/services/vfsd, source/services/packagefsd, source/services/statefsd, source/services/nxfsd, source/services/blkd, userspace/nexus-vfs]
-contracts: [ADR-0043, ADR-0044, ADR-0067, RFC-0072, RFC-0097, RFC-0042]
-verified: 2026-12-09
+contracts: [ADR-0043, ADR-0044, ADR-0067, RFC-0072, RFC-0097, RFC-0042, RFC-0133]
+verified: 2026-12-20
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -83,6 +83,7 @@ The entry size picks the path, not the caller (RFC-0072, RFC-0097):
 | size | path | who writes the bytes |
 |---|---|---|
 | ≤ `INLINE_IO_MAX` (4096 B) | inline read, one bounded reply frame | the provider |
+| a small home file whole (≤ `MAX_INLINE_TEXT`, 4096 B) | `OP_READ_TEXT` (RFC-0133): the path in, `[CODE_OK][bytes]` or a status out — one frame, no handle; a `pkg:` path is answered `Invalid` | vfsd (nxfs `OP_READ`) |
 | > 4096 B, home | `OP_ARM_VMO` then `OP_READ_VMO` (moves the reply cap): vfsd streams 64 KiB windows into the armed VMO and answers with the header | vfsd (nxfs) |
 | > 4096 B, `pkg:/` | `OP_ARM_VMO` then `OP_READ_VMO`: the armed VMO is cap-moved vfsd → packagefsd → bundlemgrd; vfsd answers with the header bundlemgrd wrote | bundlemgrd only, after the entry hashes to its index digest |
 | write, home | `OP_ARM_VMO` then `OP_WRITE_VMO`: nxfs pulls the content out of the VMO in one transaction | vfsd (nxfs) |
@@ -98,6 +99,9 @@ The entry size picks the path, not the caller (RFC-0072, RFC-0097):
 - A load (`load_os.rs`, wire `nexus_vfs_types::load`) is bounded the same way (`LOAD_MAX_BYTES` =
   64 MiB) and never waits for its caller: an answer that finds the caller's queue full or gone is
   dropped with its object. First consumer: app-host reading a picture's file (RFC-0123 §4).
+- `OP_READ_TEXT` is always answered (a malformed or `pkg:` path gets `Invalid`, never the silence
+  of an unknown op) and adds no authority: a sender that reaches the home can load a home file
+  whole already. First consumer: app-host reading the trash's origin record (RFC-0133).
 
 Header and table details: [vmo.md](vmo.md).
 

@@ -1,0 +1,27 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The toast that says what the last batch did (RFC-0133; design artifacts: Stash's toast): the
+// kit's `WinAppToast` — 4 s, bottom centre — with the line its kind names (`OpsStore.toastKind`;
+// a reducer formats no text). The trash's toast offers "Rückgängig". A batch with failures says
+// both numbers.
+
+Component StashToast {
+    if $state.toastKind == "" {
+        Stack { }
+    } else if $state.toastFailed > 0 {
+        WinAppToast { id: "ops", message: @t("stash.toastPartial", $state.toastCount, $state.toastFailed), action: "" }
+    } else if $state.toastKind == "trashed" {
+        WinAppToast { id: "ops", message: @t("stash.toastTrashed", $state.toastCount), action: @t("stash.undo") }
+    } else if $state.toastKind == "restored" {
+        WinAppToast { id: "ops", message: @t("stash.toastRestored", $state.toastCount), action: "" }
+    } else if $state.toastKind == "purged" {
+        WinAppToast { id: "ops", message: @t("stash.toastPurged", $state.toastCount), action: "" }
+    } else if $state.toastKind == "moved" {
+        WinAppToast { id: "ops", message: @t("stash.toastMoved", $state.toastCount), action: "" }
+    } else if $state.toastKind == "copied" {
+        WinAppToast { id: "ops", message: @t("stash.toastCopied", $state.toastCount), action: "" }
+    } else {
+        WinAppToast { id: "ops", message: @t("stash.toastFailed"), action: "" }
+    }
+}

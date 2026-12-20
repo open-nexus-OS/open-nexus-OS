@@ -53,6 +53,7 @@ const STORE: &str = r#"Store S {
     paneL: Int = 0,
     paneR: Int = 0,
     shown: Bool = true,
+    findQuery: Str = "",
 }
 
 Event E {
@@ -69,7 +70,11 @@ Event E {
     AlertConfirm(Str),
     AlertCancel(Str),
     ToastDismiss(Str),
+    ToastAction(Str),
     SheetCancel(Str),
+    FindChanged,
+    FindSubmit,
+    FindCancel,
 }
 
 reduce E {
@@ -86,7 +91,11 @@ reduce E {
     AlertConfirm(id) => state.x = 5,
     AlertCancel(id) => state.shown = false,
     ToastDismiss(id) => state.shown = false,
+    ToastAction(id) => state.shown = false,
     SheetCancel(id) => state.shown = false,
+    FindChanged => state.x = 6,
+    FindSubmit => state.x = 7,
+    FindCancel => state.findQuery = "",
 }"#;
 
 fn compile(page: &str) -> Vec<u8> {
@@ -762,10 +771,11 @@ fn the_action_bar_floats_12_px_above_the_content_and_marks_the_active_item() {
     let boxes = kit.boxes(1280, 800);
     let bar = &material_boxes(&boxes, Material::Overlay)[0];
     let (x, y, w, h) = r(bar);
-    assert_eq!((y + h, h, 2 * x + w), (792 - 12, 4 + 49 + 4, 256 + 256 + 768), "centred");
+    assert_eq!((y + h, h, 2 * x + w), (792 - 12, 4 + 36 + 4, 256 + 256 + 768), "centred");
     assert_eq!(bar.visual.corner_radius.top_left.as_i32(), 9999, "a capsule");
     let new = r(&kit.handler_boxes(&boxes, "WinAct", Some("new"))[0]);
-    assert!(new.3 == 49 && new.2 >= 60, "TabBar items: 49 tall, at least 60 wide");
+    // Compact items (operator 2026-12-20): one line, 36 tall, at least 36 wide.
+    assert!(new.3 == 36 && new.2 >= 36, "compact items: 36 tall, at least 36 wide");
     assert!(pinned(&kit, &boxes, "WinAct", Some("new")), "the indicator marks the active item");
     assert!(!pinned(&kit, &boxes, "WinAct", Some("del")));
 }

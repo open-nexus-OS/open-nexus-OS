@@ -11,6 +11,10 @@
 //! ([`crate::file_filter::name_visible`], host-tested) so the object counter
 //! can never disagree with the rows on screen.
 //!
+//! The single-path writes and `stat` share the quiet request/reply of each op
+//! with the many-files loop (`file_batch_run.rs`, RFC-0133); the per-op markers
+//! fire here only, never per item of a batch.
+//!
 //! OWNERS: @ui @runtime
 //! STATUS: Functional (RFC-0073, filter RFC-0084 Phase 6)
 //! API_STABILITY: Unstable
@@ -20,10 +24,11 @@
 #![cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 
 use super::effect_host::{
-    raw_marker, AppEffectHost, ERR_SVC_SHAPE, ERR_SVC_UNAVAILABLE, ERR_SVC_UNKNOWN,
-    FILES_REPLY_BUF, REPLY_BUF,
+    raw_marker, AppEffectHost, ERR_SVC_SHAPE, ERR_SVC_UNAVAILABLE, ERR_SVC_UNKNOWN, FILES_REPLY_BUF,
 };
 use crate::effect_replay::SUSPENDED;
+use crate::file_batch_run::{op_stat, op_status};
+use crate::file_filter::ListFilter;
 use alloc::string::String;
 use alloc::vec::Vec;
 use nexus_dsl_runtime::Value;
@@ -34,7 +39,8 @@ impl AppEffectHost {
     /// resolve to the directory stem, files to their extension's icon stem via
     /// the mime SSOT. The DSL `Image` primitive turns it into a baked sprite.
     /// `picture` is the entry's path in `dir` when it names a picture file (`Image { file }`
-    /// shows it — RFC-0123), `""` for everything else.
+    /// shows it — RFC-0123), `""` for everything else; `path` is its path in `dir` always (the
+    /// selection's identity, RFC-0133).
     fn file_entry_record(
         &self,
         name_sym: u32,
@@ -60,6 +66,9 @@ impl AppEffectHost {
         }
         if let Some(sym) = self.date_sym {
             fields.push((sym, Value::Str(stub_date(&entry.name, entry.kind))));
+        }
+        if let Some(sym) = self.path_sym {
+            fields.push((sym, Value::Str(crate::file_filter::path_in(dir, &entry.name))));
         }
         if let Some(sym) = self.picture_sym {
             let shown = entry.kind == nexus_vfs_types::FileKind::File
@@ -183,8 +192,8 @@ impl AppEffectHost {
     /// page, continuation via the page's next cursor). The pseudo-path
     /// `"recent:"` aggregates files across the home folders, newest first.
     /// Thin adapter over the host-tested predicate in [`crate::file_filter`].
-    fn entry_visible(entry: &nexus_vfs_types::DirEntry, query: &str, show_hidden: bool) -> bool {
-        crate::file_filter::name_visible(entry.name.as_str(), query, show_hidden)
+    fn entry_visible(entry: &nexus_vfs_types::DirEntry, filter: ListFilter<'_>) -> bool {
+        filter.admits(entry.name.as_str(), entry.kind == nexus_vfs_types::FileKind::Dir)
     }
 
     pub(crate) fn files_list(
@@ -192,8 +201,7 @@ impl AppEffectHost {
         path: &str,
         cursor: i64,
         sort: &str,
-        query: &str,
-        show_hidden: bool,
+        filter: ListFilter<'_>,
     ) -> Result<Value, u32> {
         let Some(name_sym) = self.name_sym else {
             raw_marker("apphost: dsl svc files.list FAIL (no name symbol)");
@@ -203,7 +211,7 @@ impl AppEffectHost {
             let rows: Vec<Value> = self
                 .collect_pictures()?
                 .iter()
-                .filter(|(_, entry)| Self::entry_visible(entry, query, show_hidden))
+                .filter(|(_, entry)| Self::entry_visible(entry, filter))
                 .map(|(dir, entry)| self.file_entry_record(name_sym, entry, dir))
                 .collect();
             let mut line = String::from("apphost: dsl svc files.list ok (n=");
@@ -215,7 +223,7 @@ impl AppEffectHost {
             let entries = self.collect_recent()?;
             let rows: Vec<Value> = entries
                 .iter()
-                .filter(|entry| Self::entry_visible(entry, query, show_hidden))
+                .filter(|entry| Self::entry_visible(entry, filter))
                 .map(|entry| self.file_entry_record(name_sym, entry, ""))
                 .collect();
             let mut line = String::from("apphost: dsl svc files.list ok (n=");
@@ -229,11 +237,8 @@ impl AppEffectHost {
         // before files; ties break by name. "date" uses the stub key.
         let dir_first =
             |e: &nexus_vfs_types::DirEntry| u8::from(e.kind != nexus_vfs_types::FileKind::Dir);
-        let mut entries: Vec<&nexus_vfs_types::DirEntry> = page
-            .entries
-            .iter()
-            .filter(|entry| Self::entry_visible(entry, query, show_hidden))
-            .collect();
+        let mut entries: Vec<&nexus_vfs_types::DirEntry> =
+            page.entries.iter().filter(|entry| Self::entry_visible(entry, filter)).collect();
         match sort {
             "kind" => entries.sort_by(|a, b| {
                 dir_first(a)
@@ -277,38 +282,27 @@ impl AppEffectHost {
 
     /// `svc.files.count(path)` → `Int` — the entry count of a folder (or the
     /// recent aggregation). Drives the honest empty-folder state in the UI.
-    pub(crate) fn files_count(
-        &mut self,
-        path: &str,
-        query: &str,
-        show_hidden: bool,
-    ) -> Result<Value, u32> {
+    pub(crate) fn files_count(&mut self, path: &str, filter: ListFilter<'_>) -> Result<Value, u32> {
         // Same predicate as `files_list` — see `entry_visible`.
         let n = if path == "pictures:" {
             self.collect_pictures()?
                 .iter()
-                .filter(|(_, entry)| Self::entry_visible(entry, query, show_hidden))
+                .filter(|(_, entry)| Self::entry_visible(entry, filter))
                 .count()
         } else if path == "recent:" {
-            self.collect_recent()?
-                .iter()
-                .filter(|entry| Self::entry_visible(entry, query, show_hidden))
-                .count()
+            self.collect_recent()?.iter().filter(|entry| Self::entry_visible(entry, filter)).count()
         } else if let Some(page) = self.cached_page(path) {
             // The page `files_list` just read. Every `FilesLoaded` dispatches
             // a count, so this used to be a SECOND blocking ReadDir of the same
             // directory — a second kernel-parked round trip on the UI thread
             // and a second 7 KB reply buffer, per keystroke once the filter
             // runs live. The two answers also could not disagree any more.
-            page.entries
-                .iter()
-                .filter(|entry| Self::entry_visible(entry, query, show_hidden))
-                .count()
+            page.entries.iter().filter(|entry| Self::entry_visible(entry, filter)).count()
         } else {
             self.readdir_page(path, 0)?
                 .entries
                 .iter()
-                .filter(|entry| Self::entry_visible(entry, query, show_hidden))
+                .filter(|entry| Self::entry_visible(entry, filter))
                 .count()
         };
         Ok(Value::Int(n as i64))
@@ -340,97 +334,46 @@ impl AppEffectHost {
         marker: &str,
     ) -> Result<Value, u32> {
         self.invalidate_readdir_cache();
-        let send_slot = Self::svc_send_slot("files").ok_or(ERR_SVC_UNKNOWN)?;
+        let link = self.files_link()?;
         let payload = nexus_vfs_types::fileops::encode_path_request(path).ok_or(ERR_SVC_SHAPE)?;
-        let mut req = Vec::with_capacity(1 + payload.len());
-        req.push(opcode);
-        req.extend_from_slice(&payload);
-        let mut resp = [0u8; 16];
-        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
-            raw_marker("apphost: dsl svc files write FAIL (vfsd unreachable)");
-            return Err(ERR_SVC_UNAVAILABLE);
+        let status = op_status(&link, opcode, &payload)
+            .map_err(|code| gone(code, "apphost: dsl svc files write FAIL (vfsd unreachable)"))?;
+        status_value(status, marker, "apphost: dsl svc files write deny (")
+    }
+
+    /// One `(from, to)` op (rename/copy) through the quiet helper, with the single-path markers.
+    fn files_pair_op(
+        &mut self,
+        opcode: u8,
+        from: &str,
+        to: &str,
+        name: &str,
+    ) -> Result<Value, u32> {
+        self.invalidate_readdir_cache();
+        let link = self.files_link()?;
+        let payload = nexus_vfs_types::fileops::encode_rename(from, to).ok_or(ERR_SVC_SHAPE)?;
+        let line = |tail: &str| {
+            let mut line = String::from("apphost: dsl svc files.");
+            line.push_str(name);
+            line.push_str(tail);
+            line
         };
-        match nexus_vfs_types::fileops::decode_status_reply(&resp[..len]) {
-            Some(code) if code == nexus_vfs_types::CODE_OK => {
-                raw_marker(marker);
-                Ok(Value::Bool(true))
-            }
-            Some(code) => {
-                let mut line = String::from("apphost: dsl svc files write deny (");
-                if let Some(err) = nexus_vfs_types::VfsError::from_code(code) {
-                    line.push_str(err.name());
-                }
-                line.push(')');
-                raw_marker(&line);
-                Ok(Value::Bool(false))
-            }
-            None => Err(ERR_SVC_SHAPE),
-        }
+        let status = op_status(&link, opcode, &payload)
+            .map_err(|code| gone(code, &line(" FAIL (vfsd unreachable)")))?;
+        status_value(status, &line(" ok"), &line(" deny ("))
     }
 
     /// `svc.files.rename(from, to)` → `Bool` (RFC-0073). Powers both in-place
     /// rename and MOVE (a rename across directories); nxfs `Op::Rename` handles
     /// the cross-directory case.
     pub(crate) fn files_rename(&mut self, from: &str, to: &str) -> Result<Value, u32> {
-        self.invalidate_readdir_cache();
-        let send_slot = Self::svc_send_slot("files").ok_or(ERR_SVC_UNKNOWN)?;
-        let payload = nexus_vfs_types::fileops::encode_rename(from, to).ok_or(ERR_SVC_SHAPE)?;
-        let mut req = Vec::with_capacity(1 + payload.len());
-        req.push(nexus_vfs_types::fileops::OP_RENAME);
-        req.extend_from_slice(&payload);
-        let mut resp = [0u8; 16];
-        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
-            raw_marker("apphost: dsl svc files.rename FAIL (vfsd unreachable)");
-            return Err(ERR_SVC_UNAVAILABLE);
-        };
-        match nexus_vfs_types::fileops::decode_status_reply(&resp[..len]) {
-            Some(code) if code == nexus_vfs_types::CODE_OK => {
-                raw_marker("apphost: dsl svc files.rename ok");
-                Ok(Value::Bool(true))
-            }
-            Some(code) => {
-                let mut line = String::from("apphost: dsl svc files.rename deny (");
-                if let Some(err) = nexus_vfs_types::VfsError::from_code(code) {
-                    line.push_str(err.name());
-                }
-                line.push(')');
-                raw_marker(&line);
-                Ok(Value::Bool(false))
-            }
-            None => Err(ERR_SVC_SHAPE),
-        }
+        self.files_pair_op(nexus_vfs_types::fileops::OP_RENAME, from, to, "rename")
     }
 
     /// `svc.files.copy(from, to)` → `Bool` — copy a file (nxfs read + create +
     /// write behind OP_COPY; a directory source fails honestly).
     pub(crate) fn files_copy(&mut self, from: &str, to: &str) -> Result<Value, u32> {
-        self.invalidate_readdir_cache();
-        let send_slot = Self::svc_send_slot("files").ok_or(ERR_SVC_UNKNOWN)?;
-        let payload = nexus_vfs_types::fileops::encode_rename(from, to).ok_or(ERR_SVC_SHAPE)?;
-        let mut req = Vec::with_capacity(1 + payload.len());
-        req.push(nexus_vfs_types::fileops::OP_COPY);
-        req.extend_from_slice(&payload);
-        let mut resp = [0u8; 16];
-        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
-            raw_marker("apphost: dsl svc files.copy FAIL (vfsd unreachable)");
-            return Err(ERR_SVC_UNAVAILABLE);
-        };
-        match nexus_vfs_types::fileops::decode_status_reply(&resp[..len]) {
-            Some(code) if code == nexus_vfs_types::CODE_OK => {
-                raw_marker("apphost: dsl svc files.copy ok");
-                Ok(Value::Bool(true))
-            }
-            Some(code) => {
-                let mut line = String::from("apphost: dsl svc files.copy deny (");
-                if let Some(err) = nexus_vfs_types::VfsError::from_code(code) {
-                    line.push_str(err.name());
-                }
-                line.push(')');
-                raw_marker(&line);
-                Ok(Value::Bool(false))
-            }
-            None => Err(ERR_SVC_SHAPE),
-        }
+        self.files_pair_op(nexus_vfs_types::fileops::OP_COPY, from, to, "copy")
     }
 
     /// `svc.files.stat(path)` → `FileEntry` for a single path.
@@ -439,27 +382,12 @@ impl AppEffectHost {
             raw_marker("apphost: dsl svc files.stat FAIL (no name symbol)");
             return Err(ERR_SVC_SHAPE);
         };
-        let send_slot = Self::svc_send_slot("files").ok_or(ERR_SVC_UNKNOWN)?;
-        let mut req = Vec::with_capacity(1 + path.len());
-        req.push(nexus_vfs_types::fileops::OP_STAT);
-        req.extend_from_slice(path.as_bytes());
-        let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
-            raw_marker("apphost: dsl svc files.stat FAIL (vfsd unreachable)");
-            return Err(ERR_SVC_UNAVAILABLE);
-        };
-        // vfsd bring-up stat reply: [1, size u64 LE, kind u16 LE] | [0].
-        let frame = &resp[..len];
-        if frame.len() < 1 + 8 + 2 || frame[0] != 1 {
+        let link = self.files_link()?;
+        let found = op_stat(&link, path)
+            .map_err(|code| gone(code, "apphost: dsl svc files.stat FAIL (vfsd unreachable)"))?;
+        let Some((kind, size)) = found else {
             raw_marker("apphost: dsl svc files.stat deny (ENOTFOUND)");
             return Err(100 + u32::from(nexus_vfs_types::VfsError::NotFound.code()));
-        }
-        let size = u64::from_le_bytes([
-            frame[1], frame[2], frame[3], frame[4], frame[5], frame[6], frame[7], frame[8],
-        ]);
-        let kind = match u16::from_le_bytes([frame[9], frame[10]]) {
-            1 => nexus_vfs_types::FileKind::Dir,
-            _ => nexus_vfs_types::FileKind::File,
         };
         let name = path.rsplit('/').next().unwrap_or(path);
         let entry = nexus_vfs_types::DirEntry { name: String::from(name), kind, size };
@@ -472,12 +400,42 @@ impl AppEffectHost {
     }
 }
 
+/// The code of a stopped exchange, with the single-path FAIL line when the service is gone (a
+/// reply still owed under replay says nothing).
+fn gone(code: u32, line: &str) -> u32 {
+    if code == ERR_SVC_UNAVAILABLE {
+        raw_marker(line);
+    }
+    code
+}
+
+/// A single-path write's answer from its status: `true` with the ok marker, `false` with the
+/// deny marker and the error's name, `ERR_SVC_SHAPE` for a reply that is no status frame.
+fn status_value(status: Option<u16>, ok: &str, deny: &str) -> Result<Value, u32> {
+    match status {
+        Some(code) if code == nexus_vfs_types::CODE_OK => {
+            raw_marker(ok);
+            Ok(Value::Bool(true))
+        }
+        Some(code) => {
+            let mut line = String::from(deny);
+            if let Some(err) = nexus_vfs_types::VfsError::from_code(code) {
+                line.push_str(err.name());
+            }
+            line.push(')');
+            raw_marker(&line);
+            Ok(Value::Bool(false))
+        }
+        None => Err(ERR_SVC_SHAPE),
+    }
+}
+
 /// A deterministic STUB modified-date for a listing entry. The OS has no
 /// real-time clock yet, so timestamps are demo values derived from the name —
 /// stable per file (so re-listing shows the same date) and varied enough that
 /// date-sort is meaningful. Directories carry no date ("-"), matching the
 /// design. Real per-file stored timestamps land once an RTC service exists.
-fn stub_date(name: &str, kind: nexus_vfs_types::FileKind) -> String {
+pub(crate) fn stub_date(name: &str, kind: nexus_vfs_types::FileKind) -> String {
     if kind == nexus_vfs_types::FileKind::Dir {
         return String::from("-");
     }
@@ -506,7 +464,7 @@ fn stub_ymd(name: &str) -> (u32, u32, u32) {
 }
 
 /// A sortable key for the stub date (directories sort first with key 0).
-fn stub_date_key(name: &str, kind: nexus_vfs_types::FileKind) -> u32 {
+pub(crate) fn stub_date_key(name: &str, kind: nexus_vfs_types::FileKind) -> u32 {
     if kind == nexus_vfs_types::FileKind::Dir {
         return 0;
     }
@@ -537,7 +495,7 @@ fn entry_icon_stem(entry: &nexus_vfs_types::DirEntry) -> &'static str {
 /// Human-readable size for direct UI binding (`12 B` / `4.2 KB` / `3.8 MB`);
 /// directories render as a plain dash (ASCII — the baked UI font has no
 /// em-dash glyph; it renders as `?`). Integer math only (no_std, no floats).
-fn format_size(size: u64, kind: nexus_vfs_types::FileKind) -> String {
+pub(crate) fn format_size(size: u64, kind: nexus_vfs_types::FileKind) -> String {
     if kind == nexus_vfs_types::FileKind::Dir {
         return String::from("-");
     }

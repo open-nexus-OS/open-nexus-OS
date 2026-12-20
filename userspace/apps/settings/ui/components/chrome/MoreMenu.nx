@@ -7,7 +7,7 @@
 //
 //   Ansicht (header)   Beschreibungen anzeigen · Sidebar kompakt · Erweiterte Optionen — each a
 //                      check bound to `ViewStore` (`MenuCheck`)
-//   Alle Einstellungen durchsuchen   DRAWN DISABLED: there is no search mode yet
+//   Alle Einstellungen durchsuchen   the search page (`EnterSearch`; a filter of the sections)
 //   Übersicht                        the overview grid
 //   Zu Bereich springen ◂            the submenu (`JumpMenu`) flies out to the LEFT, level with it
 //   Hilfe · Einstellungen zurücksetzen   DRAWN DISABLED: no help pages and no reset exist yet
@@ -39,7 +39,10 @@ Component MoreMenu {
                 }
                 on Tap -> dispatch(ToggleAdvanced)
                 WinMenuDivider { }
-                WinMenuRow { label: @t("win.search"), icon: "magnifyingglass", kind: "disabled", shortcut: @t("win.keySearch"), selected: false }
+                Stack {
+                    WinMenuRow { label: @t("win.search"), icon: "magnifyingglass", kind: "", shortcut: @t("win.keySearch"), selected: false }
+                }
+                on Tap -> dispatch(EnterSearch)
                 Stack {
                     WinMenuRow { label: @t("win.overview"), icon: "square.grid.2x2", kind: "", shortcut: @t("win.keyOverview"), selected: false }
                 }

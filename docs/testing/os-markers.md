@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest/markers, source/apps/selftest-client/proof-manifest/phases.toml, tools/nx/chains/markers.txt, tools/nx/chains/net-lease.txt, scripts/qemu-test.sh, scripts/check-chain-markers.sh, scripts/check-net-lease-chain.sh, config/fail-marker-allow.txt, config/fail-marker-allow-mttcg.txt]
 contracts: [RFC-0013, RFC-0014, RFC-0038, RFC-0108]
-verified: 2026-12-18
+verified: 2026-12-20
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -46,9 +46,9 @@ verified: 2026-12-18
 | 9 | `vfs` | 29 | vfs.toml |
 | 10 | `net` | 69 | board.toml, net.toml |
 | 11 | `remote` | 52 | remote.toml |
-| 12 | `end` | 218 | board.toml, end.toml, ui.toml, usb.toml |
+| 12 | `end` | 221 | board.toml, end.toml, ui.toml, usb.toml |
 
-1437 markers in 15 files.
+1440 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker
@@ -95,7 +95,10 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 | Evidence seal | `scripts/qemu-test.sh` post-pass | assemble/seal fails when sealing is required ([evidence-bundle.md](evidence-bundle.md)) | `NEXUS_EVIDENCE_DISABLE=1` (rejected under `CI=1`) |
 
 Check a chain group against any log: `just check-markers build/logs/<run>/uart.log` or
-`bash scripts/check-chain-markers.sh --log <uart.log> --groups input-live`. The lease path, hop by hop with
+`bash scripts/check-chain-markers.sh --log <uart.log> --groups input-live`. A group a lane covers only in part is
+checked this way on an interactive or board boot: `files-batch` (RFC-0133) — `apphost: dsl svc files.<method> ok
+(done=N failed=M)`, one per many-files batch of Stash, numbers only; `usb-visible` requires trash and restore.
+The lease path, hop by hop with
 times and the first divergence: `scripts/check-net-lease-chain.sh --log <uart.log>` (`--self-test` proves the checker).
 What the stack last said of each interface — switch, link, state, where the address came from, the states
 it went through — with no value that identifies the device or its network: `nx net status [<uart.log>]`.

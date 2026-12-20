@@ -19,7 +19,9 @@
 //! root moved. The release carries the gesture's last position (windowd parks on it), so a drag
 //! whose motion frames were lost still starts, moves and ends where the pointer let go. One
 //! bounded trace line per gesture (`apphost: drag …`, the tap trace's sibling) — never in the
-//! keyboard overlay, where a press is a keystroke. It counts the gesture's pointer history
+//! keyboard overlay, where a press is a keystroke. A press whose chain holds a `LongPress`
+//! (RFC-0133) holds its Tap and arms a deadline instead — `drag/paged_press.rs`; the slop
+//! crossing that starts a drag disarms it (`press_moved`). It counts the gesture's pointer history
 //! (RFC-0113 §2: a DRAG carries every sample since the last one): frames, samples, the most in
 //! one frame, the folded ones — at a 1000 Hz device several per frame.
 //!
@@ -35,6 +37,7 @@
 
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
+use crate::pager_math::Press;
 use nexus_display_proto::client_surface as wire;
 use nexus_display_proto::surface_input::{decode_surface_motion, PointerFacts};
 use nexus_display_proto::surface_motion::MotionBatch;
@@ -44,7 +47,7 @@ use nexus_ipc::{Client as _, KernelClient, Wait};
 mod paged_press;
 
 /// Pointer travel (pixels, either axis) before a held press becomes a drag.
-const SLOP: i32 = 3;
+const SLOP: i32 = crate::pager_math::PRESS_SLOP_PX;
 
 /// A press a drag may grow from.
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +68,28 @@ pub(super) struct Drag {
     lock: crate::pager_math::Lock,
     held: Option<(Option<usize>, Option<usize>)>,
     t0: u64,
+    /// The press point resolved a `LongPress` handler and the deadline `t0 + LONG_PRESS_NS` is
+    /// armed (RFC-0133, `drag/paged_press.rs`); cleared by the slop crossing and a leave.
+    long: bool,
+    /// The press held Ctrl: `device.pressCtrl` while its Tap or LongPress is dispatched.
+    ctrl: bool,
+}
+
+impl Drag {
+    /// The press's decisions (`pager_math::Press`, the host-tested part).
+    fn press(&self) -> Press {
+        Press { lock: self.lock, held_tap: self.held.is_some(), long_armed: self.long }
+    }
+
+    /// Whether the press held Ctrl (`device.pressCtrl` for its Tap at the press).
+    pub(super) fn held_ctrl(&self) -> bool {
+        self.ctrl
+    }
+
+    /// This press after `press` decided: a dropped Tap and a disarmed deadline stay so.
+    fn decided(self, press: Press) -> Self {
+        Self { held: self.held.filter(|_| press.held_tap), long: press.long_armed, ..self }
+    }
 }
 
 /// A pointer frame that is not a tap's facts alone: `(surface, kind, x, y, facts, motion)` — a
@@ -102,8 +127,9 @@ pub(crate) fn current() -> (i32, i32, i32, i32) {
 }
 
 impl super::DslApp {
-    /// A primary press landed on this surface (the tap): a drag may grow from it.
-    pub(super) fn arm_drag(&mut self, x: i32, y: i32) {
+    /// A primary press landed on this surface (the tap): a drag may grow from it. `ctrl`: the
+    /// press held Ctrl (`device.pressCtrl` while its Tap or LongPress is dispatched).
+    pub(super) fn arm_drag(&mut self, x: i32, y: i32, ctrl: bool) {
         let (views, nv) = self.hit_views();
         let px = nexus_layout_types::FxPx::new;
         let track = self.view.track_at(&self.layout.boxes, px(x), px(y), &views[..nv]);
@@ -117,7 +143,19 @@ impl super::DslApp {
             lock: crate::pager_math::Lock::Undecided,
             held: None,
             t0: super::nsec_now(),
+            long: false,
+            ctrl,
         });
+    }
+
+    /// The pointer of the held press is at `(x, y)`: past the slop its deadline is disarmed and,
+    /// outside a paged viewport, its held Tap dropped (`Press::moved`) — at once, before the
+    /// deadline could run on a position the present loop has not computed yet.
+    fn press_moved(&mut self, x: i32, y: i32) {
+        if let Some(drag) = self.drag {
+            let (dx, dy) = (x - drag.start.0, y - drag.start.1);
+            self.drag = Some(drag.decided(drag.press().moved(drag.paged.is_some(), dx, dy)));
+        }
     }
 
     /// A DRAG's pointer samples, counted for the gesture's trace line.
@@ -141,8 +179,9 @@ impl super::DslApp {
         x: i32,
         y: i32,
     ) {
-        // A press in a paged viewport may leave its track gliding (release, leave): the pulse.
-        let paged = self.drag.is_some_and(|d| d.paged.is_some());
+        // A press in a paged viewport may leave its track gliding (release, leave), and so may a
+        // held Tap dispatched at the release (a pager verb): the pulse.
+        let paged = self.drag.is_some_and(|d| d.paged.is_some() || d.held.is_some());
         let mut glide = false;
         let repaint = match kind {
             wire::INPUT_KIND_DRAG => {
@@ -150,6 +189,7 @@ impl super::DslApp {
                 if let Some(drag) = self.drag.as_mut() {
                     drag.pending = Some((x, y));
                 }
+                self.press_moved(x, y);
                 self.pointer = Some((x, y));
                 // The pointer left the pressed control: its press lets go (RFC-0116) — a
                 // slider's holds through its drag, wherever the pointer goes.
@@ -281,6 +321,8 @@ impl super::DslApp {
         if let Some(drag) = self.drag.as_mut() {
             drag.pending = None;
         }
+        // Motion frames may have been lost: a release past the slop is no Tap either.
+        self.press_moved(x, y);
         // A selection drag ends where the pointer let go (TASK-0346 P2).
         if let Some(repaint) = self.drag_text(x, y) {
             self.release_text();

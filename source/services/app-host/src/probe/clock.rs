@@ -238,8 +238,11 @@ impl super::DslApp {
     /// When the app's clock timer must fire (absolute monotonic ns): the next minute
     /// boundary, or "now" before the first tick. `None` = the app declares no clock event —
     /// nothing to arm (TASK-0324 P7-d: the clock is a one-shot timer, not a recv timeout).
+    /// While a tick is owed (`CLOCK_OWED`) nothing is armed: the reply that empties the call
+    /// table runs it (`probe/calls.rs`).
     pub(super) fn clock_deadline_ns(&self) -> Option<u64> {
-        self.clock_supported().then_some(self.clock_deadline_ns.max(1))
+        let armed = self.clock_supported() && self.clock_deadline_ns != CLOCK_OWED;
+        armed.then_some(self.clock_deadline_ns.max(1))
     }
 
     /// Queries walltime, converts, dispatches `ClockEvent::Tick(time, date)` and, when the
@@ -252,7 +255,14 @@ impl super::DslApp {
             return false;
         }
         #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
-        let wall = crate::time_client::walltime_now();
+        let Ok(wall) = crate::time_client::walltime_now() else {
+            // Effect calls are in flight on the shared inbox: the wall clock is not asked now.
+            // The tick is OWED — its timer disarmed, the reply that empties the call table
+            // runs it (`probe/calls.rs`), never a retry on a timer.
+            self.clock_deadline_ns = CLOCK_OWED;
+            self.host.replay.calls.borrow_mut().owe(crate::svc_calls::Owe::Tick);
+            return false;
+        };
         #[cfg(not(all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
         let wall: Option<u64> = None;
         let Some(epoch_ns) = wall else {
@@ -336,6 +346,10 @@ pub(super) fn date_text(locale: &str, civil: &tz_lite::Civil) -> alloc::string::
         DateFormat::MonthDayWeekday => alloc::format!("{month}{}日 {weekday}", civil.day),
     }
 }
+
+/// The clock's deadline while its tick is owed: no timer (`clock_deadline_ns`), and a fired
+/// one-shot never finds it due.
+const CLOCK_OWED: u64 = u64::MAX;
 
 /// The monotonic clock the timer deadlines are expressed in (0 off-target).
 pub(super) fn mono_now_ns() -> u64 {

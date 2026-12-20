@@ -1,51 +1,124 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// FILE OPERATIONS domain: the writes — new folder, soft delete (to
-// /Papierkorb), restore, hard delete, copy and move — each a real nxfs
-// operation through svc.files.*. `selName` (SelectionStore) is still set
-// while the operation runs and is cleared only by the completion bridge, which
-// also reloads the folder.
+// FILE OPERATIONS domain (RFC-0133; design artifacts: Stash's action bars and toast): the writes,
+// each a real nxfs operation through `svc.files.*`, on the whole selection at once.
 //
-//   moveOpen  the move-destination dialog (WinModal, closed by ModalClose)
+//   clipOp / clipPaths / clipFrom   "Verschieben" / "Kopieren" took the selection: the paste bar
+//                                   stays while the user browses until "Hier einfügen" or
+//                                   "Abbrechen" ("" = no clip)
+//   busy                            1 from the tap until the batch answered: the bars' items carry
+//                                   no handler meanwhile (one tap, one batch)
+//   toastKind / toastCount / toastFailed
+//                                   the toast that says what the last batch did ("" = none; the
+//                                   view picks the line by kind — a reducer formats no text)
+//   undoPaths                       where the last trash put its entries: "Rückgängig" restores
+//                                   them (the trash's origin record knows where they came from)
 //
-// The reducers only own `moveOpen`; closing the menu, clearing the selection
-// and reloading cross into other domains through effects.
+// Delete outside the trash moves to /Papierkorb (with undo); inside it the bar restores, or
+// purges after asking once (`confirmDel`, SelectionStore). Every completion clears the selection
+// and reloads the folder through effects. A completion carries the batch's numbers (and the
+// trash its new paths) as plain values, not the `FileBatch` record: the effect takes them apart,
+// so every reducer arm is driven by the app smoke test's neutral payloads.
 
 Store OpsStore {
-    moveOpen: Int = 0,
+    clipOp: Str = "",
+    clipPaths: List<Str> = [],
+    clipFrom: Str = "",
+    busy: Int = 0,
+    toastKind: Str = "",
+    toastCount: Int = 0,
+    toastFailed: Int = 0,
+    undoPaths: List<Str> = [],
 }
 
 Event OpsEvent {
     NewFolder,
     FolderCreated(Bool),
+    ClipStart(Str, List<Str>, Str),
+    ClipCancel,
+    PasteMove,
+    PasteCopy,
+    Pasted(Int, Int),
     TrashSel,
+    Trashed(Int, Int, List<Str>),
     RestoreSel,
-    DeleteSel,
-    Deleted(Bool),
-    CopySel,
-    Copied(Bool),
-    MoveStart,
-    MoveTo(Str, Str),
-    ModalClose(Str),
-    Moved(Bool),
+    Restored(Int, Int),
+    PurgeSel,
+    Purged(Int, Int),
+    OpFailed(Int),
+    ShowProps,
+    ToastAction(Str),
+    ToastDismiss(Str),
 }
 
 reduce OpsEvent {
-    NewFolder => state.moveOpen = state.moveOpen,
-    FolderCreated(ok) => state.moveOpen = state.moveOpen,
-    TrashSel => state.moveOpen = state.moveOpen,
-    RestoreSel => state.moveOpen = state.moveOpen,
-    DeleteSel => state.moveOpen = state.moveOpen,
-    Deleted(ok) => state.moveOpen = state.moveOpen,
-    CopySel => state.moveOpen = state.moveOpen,
-    Copied(ok) => state.moveOpen = state.moveOpen,
-    MoveStart => state.moveOpen = 1,
-    // Keep selName for the rename effect; close the dialog.
-    MoveTo(dest, label) => state.moveOpen = 0,
-    // The dialog's close glyph, the backdrop and ESC.
-    ModalClose(id) => state.moveOpen = 0,
-    Moved(ok) => state.moveOpen = state.moveOpen,
+    NewFolder => state.busy = state.busy,
+    FolderCreated(ok) => state.busy = state.busy,
+    ClipStart(op, paths, from) => {
+        state.clipOp = op;
+        state.clipPaths = paths;
+        state.clipFrom = from;
+    },
+    ClipCancel => {
+        state.clipOp = "";
+        state.clipPaths = [];
+        state.clipFrom = "";
+    },
+    PasteMove => state.busy = 1,
+    PasteCopy => state.busy = 1,
+    Pasted(done, failed) => {
+        state.busy = 0;
+        if state.clipOp == "move" {
+            state.toastKind = "moved";
+        } else {
+            state.toastKind = "copied";
+        }
+        state.toastCount = done;
+        state.toastFailed = failed;
+        state.clipOp = "";
+        state.clipPaths = [];
+        state.clipFrom = "";
+    },
+    TrashSel => state.busy = 1,
+    Trashed(done, failed, paths) => {
+        state.busy = 0;
+        state.toastKind = "trashed";
+        state.toastCount = done;
+        state.toastFailed = failed;
+        state.undoPaths = paths;
+    },
+    RestoreSel => state.busy = 1,
+    Restored(done, failed) => {
+        state.busy = 0;
+        state.toastKind = "restored";
+        state.toastCount = done;
+        state.toastFailed = failed;
+        state.undoPaths = [];
+    },
+    PurgeSel => state.busy = 1,
+    Purged(done, failed) => {
+        state.busy = 0;
+        state.toastKind = "purged";
+        state.toastCount = done;
+        state.toastFailed = failed;
+    },
+    OpFailed(code) => {
+        state.busy = 0;
+        state.toastKind = "failed";
+        state.toastCount = 0;
+        state.toastFailed = 0;
+    },
+    ShowProps => state.busy = state.busy,
+    // "Rückgängig": the toast goes, the restore below runs.
+    ToastAction(id) => {
+        state.toastKind = "";
+        state.busy = 1;
+    },
+    ToastDismiss(id) => {
+        state.toastKind = "";
+        state.undoPaths = [];
+    },
 }
 
 // New folder: a real nxfs home write.
@@ -61,66 +134,80 @@ reduce OpsEvent {
     dispatch(Reload);
 }
 
-// Soft delete: move the selection to /Papierkorb. Emptying / hard delete
-// happens inside /Papierkorb.
+// The paste bar took the selection; the selection itself is free again.
+@effect on ClipStart(op, paths, from) {
+    dispatch(WinMenu(""));
+    dispatch(ClearSelection);
+}
+
+@effect on PasteMove {
+    match svc.files.moveInto(state.clipPaths, state.path) {
+        Ok(b) => dispatch(Pasted(b.done, b.failed)),
+        Err(e) => dispatch(OpFailed(e)),
+    }
+}
+
+@effect on PasteCopy {
+    match svc.files.copyInto(state.clipPaths, state.path) {
+        Ok(b) => dispatch(Pasted(b.done, b.failed)),
+        Err(e) => dispatch(OpFailed(e)),
+    }
+}
+
+@effect on Pasted(done, failed) {
+    dispatch(Reload);
+}
+
+// Delete outside the trash: into /Papierkorb, each with its origin (undo, restore).
 @effect on TrashSel {
     dispatch(WinMenu(""));
-    match svc.files.rename(state.path + "/" + state.selName, "/Papierkorb/" + state.selName) {
-        Ok(ok) => dispatch(Deleted(ok)),
-        Err(e) => dispatch(FilesFailed(e)),
+    match svc.files.trash(state.sel) {
+        Ok(b) => dispatch(Trashed(b.done, b.failed, b.paths)),
+        Err(e) => dispatch(OpFailed(e)),
     }
 }
 
-// Restore from /Papierkorb → back to the home root.
+@effect on Trashed(done, failed, paths) {
+    dispatch(ClearSelection);
+    dispatch(Reload);
+}
+
 @effect on RestoreSel {
     dispatch(WinMenu(""));
-    match svc.files.rename("/Papierkorb/" + state.selName, "/" + state.selName) {
-        Ok(ok) => dispatch(Deleted(ok)),
-        Err(e) => dispatch(FilesFailed(e)),
+    match svc.files.restore(state.sel) {
+        Ok(b) => dispatch(Restored(b.done, b.failed)),
+        Err(e) => dispatch(OpFailed(e)),
     }
 }
 
-@effect on DeleteSel {
-    dispatch(WinMenu(""));
-    match svc.files.remove(state.path + "/" + state.selName) {
-        Ok(ok) => dispatch(Deleted(ok)),
-        Err(e) => dispatch(FilesFailed(e)),
-    }
-}
-
-// The entry is gone: forget the selection, reload the folder.
-@effect on Deleted(ok) {
+@effect on Restored(done, failed) {
     dispatch(ClearSelection);
     dispatch(Reload);
 }
 
-// Copy the selection in place ("Kopie von <name>"), then reload.
-@effect on CopySel {
+@effect on PurgeSel {
     dispatch(WinMenu(""));
-    match svc.files.copy(state.path + "/" + state.selName, state.path + "/Kopie von " + state.selName) {
-        Ok(ok) => dispatch(Copied(ok)),
-        Err(e) => dispatch(FilesFailed(e)),
+    match svc.files.purge(state.sel) {
+        Ok(b) => dispatch(Purged(b.done, b.failed)),
+        Err(e) => dispatch(OpFailed(e)),
     }
 }
 
-@effect on Copied(ok) {
-    dispatch(Reload);
-}
-
-// Opening the destination dialog closes the menu it was started from.
-@effect on MoveStart {
-    dispatch(WinMenu(""));
-}
-
-// Move the selection into `dest` (a rename across directories).
-@effect on MoveTo(dest, label) {
-    match svc.files.rename(state.path + "/" + state.selName, dest + "/" + state.selName) {
-        Ok(ok) => dispatch(Moved(ok)),
-        Err(e) => dispatch(FilesFailed(e)),
-    }
-}
-
-@effect on Moved(ok) {
+@effect on Purged(done, failed) {
     dispatch(ClearSelection);
     dispatch(Reload);
+}
+
+// "Rückgängig" on the trash toast: the entries go back where they came from.
+@effect on ToastAction(id) {
+    match svc.files.restore(state.undoPaths) {
+        Ok(b) => dispatch(Restored(b.done, b.failed)),
+        Err(e) => dispatch(OpFailed(e)),
+    }
+}
+
+// The ⋯ menu's "Eigenschaften": the properties pane opens, the menu closes.
+@effect on ShowProps {
+    dispatch(WinMenu(""));
+    dispatch(WinRight);
 }

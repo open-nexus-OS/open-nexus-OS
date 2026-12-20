@@ -159,9 +159,9 @@ text), `out` (a neighbouring month's day) and `today`. Seven columns lay it out:
 `List(days) { d in … }.key(d.cell)` in `.columns(7)`.
 
 ```nx
-Store NetworkStore { netIfaces: List<NetIface> = [] }
-Event NetEvent { Changed(List<NetIface>) }
-reduce NetEvent { Changed(rows) => state.netIfaces = rows }
+Store NetworkStore { netIfaces: List<NetIface> = [], }
+Event NetEvent { Changed(List<NetIface>), }
+reduce NetEvent { Changed(rows) => state.netIfaces = rows, }
 ```
 
 ## Memory over a session: the frame arena (ADR-0065)

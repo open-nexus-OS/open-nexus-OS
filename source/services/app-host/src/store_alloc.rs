@@ -178,9 +178,30 @@ impl StoreAlloc {
     }
 }
 
+/// What a re-create asks for `(rows, store width)`: the plan's need, and — at the height the
+/// surface was made (`held`: its rows and store width then) — never less than it holds, so a
+/// store that shrank and grew again is not made twice. Never a store wider than the surface
+/// (`surface_w`): windowd refuses such a create as malformed (the board, 2026-12-20: the full
+/// screen held a 1648-wide store at height 1024, the right half asked 960 wide at the same
+/// height with that width — refused, the window frozen without a surface).
+pub(crate) fn create_ask(plan: (u32, u16), held: Option<(u32, u16)>, surface_w: u32) -> (u32, u16) {
+    let (rows, width) = held.map_or(plan, |(r, w)| (plan.0.max(r), plan.1.max(w)));
+    (rows, width.min(u16::try_from(surface_w).unwrap_or(u16::MAX)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_reject_a_held_store_wider_than_a_narrower_surface_at_one_height() {
+        // The board's freeze: full screen 1920 wide held 2744 rows × 1648, the right half 960.
+        assert_eq!(create_ask((1400, 900), Some((2744, 1648)), 960), (2744, 960));
+        // At the same width it keeps what it held; at another height only the plan counts.
+        assert_eq!(create_ask((1400, 900), Some((2744, 1648)), 1920), (2744, 1648));
+        assert_eq!(create_ask((1400, 900), None, 960), (1400, 900));
+        assert_eq!(create_ask((1400, 0), Some((1024, 0)), 960), (1400, 0), "no store stays none");
+    }
 
     fn item(key: u32, w: u32, h: u32) -> Item {
         Item { key, w, h }

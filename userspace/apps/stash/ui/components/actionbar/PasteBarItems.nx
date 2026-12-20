@@ -1,0 +1,52 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The paste bar (design: "N Objekte verschieben/kopieren" · | · Abbrechen · Hier einfügen): it
+// holds what "Verschieben"/"Kopieren" took and stays while the user browses. "Hier einfügen"
+// moves or copies the held entries into the open folder — a clash gets " Kopie" before the
+// extension. In the folder the entries came from a move has nothing to do: the item reads
+// "Zielordner öffnen" and carries no handler, as the design draws it. The list across folders
+// ("Aktuelle Dateien", `recent:`) is no place to paste into: the item is drawn disabled there. While a
+// batch runs (`busy`) the items carry no handler.
+
+Component PasteBarItems {
+    Stack {
+        if $state.clipOp == "move" {
+            BarFace { label: @t("stash.clipMove", len($state.clipPaths)), icon: "move", kind: "muted", active: false }
+        } else {
+            BarFace { label: @t("stash.clipCopy", len($state.clipPaths)), icon: "doc.on.doc", kind: "muted", active: false }
+        }
+        WinActionDivider { }
+        if $state.busy == 0 {
+            Stack {
+                BarFace { label: @t("stash.cancel"), icon: "xmark", kind: "", active: false }
+            }
+            on Tap -> dispatch(ClipCancel)
+        } else {
+            BarFace { label: @t("stash.cancel"), icon: "xmark", kind: "", active: false }
+        }
+        if $state.clipOp == "move" && $state.clipFrom == $state.path {
+            BarFace { label: @t("stash.openTarget"), icon: "doc.on.clipboard", kind: "primary", active: true }
+        } else if $state.path == "recent:" {
+            Stack {
+                BarFace { label: @t("stash.pasteHere"), icon: "doc.on.clipboard", kind: "primary", active: false }
+            }
+            .opacity(102)
+        } else if $state.busy == 1 {
+            BarFace { label: @t("stash.pasteHere"), icon: "doc.on.clipboard", kind: "primary", active: true }
+        } else if $state.clipOp == "move" {
+            Stack {
+                BarFace { label: @t("stash.pasteHere"), icon: "doc.on.clipboard", kind: "primary", active: true }
+            }
+            on Tap -> dispatch(PasteMove)
+        } else {
+            Stack {
+                BarFace { label: @t("stash.pasteHere"), icon: "doc.on.clipboard", kind: "primary", active: true }
+            }
+            on Tap -> dispatch(PasteCopy)
+        }
+    }
+    .direction(row)
+    .align(center)
+    .gap(2)
+}

@@ -334,7 +334,8 @@ impl super::DslApp {
     /// The store a re-create asks for: one refused before is asked for again — its layers back
     /// from flat.
     /// At the height the surface was made a re-create never asks for less than it holds (a
-    /// store that shrank and grew again was made twice). A surface whose page base is clear —
+    /// store that shrank and grew again was made twice) — and never wider than the surface
+    /// (`store_alloc::create_ask`). A surface whose page base is clear —
     /// the desktop, where every entrance is a motion layer — asks for the most rows at its width
     /// once, so opening a layer never makes it again (TASK-0354 P8: a re-create cost 0.3-0.45 s
     /// on the board); a `QUOTA` answer to that asks for the plan alone (`reserve_refused`).
@@ -343,8 +344,9 @@ impl super::DslApp {
             let _ = self.sync_layers();
         }
         let plan = self.plan_store();
-        let held = if self.h == self.created_h { (self.store_rows, self.store_w) } else { (0, 0) };
-        let plan = StorePlan { rows: plan.rows.max(held.0), width: plan.width.max(held.1) };
+        let held = (self.h == self.created_h).then_some((self.store_rows, self.store_w));
+        let (rows, width) = crate::store_alloc::create_ask((plan.rows, plan.width), held, self.w);
+        let plan = StorePlan { rows, width };
         if self.page_base_alpha() != 0 || self.reserve_refused || self.store_refused {
             return plan;
         }

@@ -558,6 +558,14 @@ proves = "a hardware Ctrl+V read the history's newest item — clipboardd allowe
 phase = "end"
 proves = "a DSL page's svc.clipboard.restore crossed app-host → clipboardd and came back OK (the shell's search card or the keyboard)"
 
+[marker."apphost: dsl svc files.trash ok (done="]
+phase = "end"
+proves = "Stash's selection went to the trash as one batch (RFC-0133): app-host renamed each entry into /Papierkorb through vfsd and wrote where it came from; the line counts what moved and what failed, never a name"
+
+[marker."apphost: dsl svc files.restore ok (done="]
+phase = "end"
+proves = "the trash toast's Undo put the batch back from its origin records (RFC-0133); numbers only"
+
 [marker."apphost: dsl svc ime.insert ok"]
 phase = "end"
 proves = "the keyboard inserted a clipboard card into the focused field through imed's osk endpoint (commit-sized pieces)"
@@ -757,6 +765,10 @@ proves = "the lifecycle authority launched the settings app (a fresh instance)"
 [marker."abilitymgr: launch (app=images"]
 phase = "end"
 proves = "the lifecycle authority launched the Images app from its launcher tile"
+
+[marker."abilitymgr: launch (app=stash"]
+phase = "end"
+proves = "the lifecycle authority launched Stash from its launcher tile (RFC-0133's lane round)"
 
 [marker."images: pieces (n="]
 phase = "end"

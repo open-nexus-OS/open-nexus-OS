@@ -3,7 +3,7 @@
 //
 // stash — the platform file manager, built on the window kit (RFC-0084). The
 // page only composes: the kit's top bar and three-zone body, one feature
-// component per zone, and the dialogs. State lives in the stores under
+// component per zone, and the layers over it (the selection menu, the toast). State lives in the stores under
 // `ui/composables/` (window, nav, listing, selection, toolbar, view, file
 // operations); see the README for the map.
 
@@ -27,7 +27,7 @@ Page StashPage {
             tool1: "magnifyingglass",
             tool2: "square.grid.2x2",
             tool3: "list.bullet",
-            tool1Active: $state.searchOpen == 1,
+            tool1Active: $state.findOpen == 1,
             tool2Active: $state.viewMode == "grid",
             tool3Active: $state.viewMode == "list",
             tool4: "",
@@ -78,11 +78,7 @@ Page StashPage {
                 MoreMenu { }
             }
         }
-        if $state.moveOpen == 1 {
-            MovePicker { }
-        } else {
-            Stack { }
-        }
+        StashToast { }
         if $state.menu == "ctx" {
             SelectionMenu { }
         } else {

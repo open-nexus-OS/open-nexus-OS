@@ -115,3 +115,10 @@ page it rests on or glides to (from 0) and how many pages it holds (at least 1).
 the trigger whenever the pair changes — a turn, or a re-layout that changed the count; the store
 mirrors it (`Paged => { state.page = device.pageIndex; state.pages = device.pageCount; }`,
 `modifiers.md`, `.scroll(paged)`).
+
+## Press axis: `device.pressCtrl` (RFC-0133)
+
+1 when the press whose `on Tap` or `on LongPress` is being dispatched held Ctrl, 0 in every
+other dispatch (Int). A file manager's row adds to its selection on Ctrl+click
+(`Pick(path) => { if device.pressCtrl == 1 { … } }`); a touch press never sets it — the long
+press is the touch path into a selection (`syntax.md`, `LongPress`).

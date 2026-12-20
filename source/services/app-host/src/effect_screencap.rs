@@ -67,9 +67,11 @@ impl CaptureSyms {
 }
 
 /// `stem` and the local time, ` YYYY-MM-DD HH-MM-SS`, when the wall clock and the zone are
-/// known and the result fits the wire's bound; the bare stem otherwise (never a made-up time).
+/// known and the result fits the wire's bound; the bare stem otherwise (never a made-up time) —
+/// also while effect calls are in flight, when the wall clock is not asked (`svc_call::exchange`).
 fn stamped(stem: &str, zone: Option<&'static tz_lite::Zone>) -> String {
-    let (Some(zone), Some(epoch_ns)) = (zone, crate::time_client::walltime_now()) else {
+    let Some(zone) = zone else { return String::from(stem) };
+    let Ok(Some(epoch_ns)) = crate::time_client::walltime_now() else {
         return String::from(stem);
     };
     let c = tz_lite::to_civil(epoch_ns, zone);

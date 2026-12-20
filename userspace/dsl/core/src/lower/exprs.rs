@@ -169,14 +169,21 @@ pub(super) fn lower_expr(
             }
         }
         Expr::Call { path, args, span } => {
-            // Expression-position calls are the LIST builtins only —
+            // Expression-position calls are the LIST and TEXT builtins only —
             // `tail(list, n)` (store window), `skip(list, n)` / `take(list, n)`
             // (the launcher pager's page-cell slices), `len(list)` (page-dot
-            // count). Everything else (svc.*) is lowered at effect-step level.
+            // count), `contains(list, x)` / `without(list, x)` (a selection),
+            // `mru(list, text)` (recent searches), `matches(text, query)` (the
+            // search fold, RFC-0133). Everything else (svc.*) is lowered at
+            // effect-step level.
             let builtin2 = |name: &str| match name {
                 "tail" => Some(ir::ListOpKind::Tail),
                 "skip" => Some(ir::ListOpKind::Skip),
                 "take" => Some(ir::ListOpKind::Take),
+                "contains" => Some(ir::ListOpKind::Contains),
+                "without" => Some(ir::ListOpKind::Without),
+                "mru" => Some(ir::ListOpKind::Mru),
+                "matches" => Some(ir::ListOpKind::Matches),
                 _ => None,
             };
             if path.len() == 1 && args.len() == 2 && builtin2(&path[0].text).is_some() {

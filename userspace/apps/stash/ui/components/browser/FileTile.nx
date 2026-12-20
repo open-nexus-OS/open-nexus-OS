@@ -1,29 +1,32 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// One grid tile — the same interaction as `FileRow`: a tap selects; the tap
-// of a selected folder opens it (`opens`, decided at the use site).
+// One grid tile — the same interaction as `FileRow`: a tap selects (toggles with Ctrl or in
+// selection mode), a press held 480 ms enters selection mode, the circle toggles; the tap of the
+// one selected folder opens it (`opens`, decided at the use site).
 
 Component FileTile {
     props: {
-        id: Str,
+        path: Str,
         name: Str,
-        kind: Str,
         size: Str,
         icon: Str,
         picture: Str,
         active: Bool,
         opens: Bool,
+        dots: Bool,
     }
     if $props.opens {
         Stack {
-            FileTileBody { name: $props.name, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active }
+            FileTileBody { path: $props.path, name: $props.name, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active, dots: $props.dots }
         }
         on Tap -> dispatch(OpenDir($props.name))
+        on LongPress -> dispatch(LongHold($props.path))
     } else {
         Stack {
-            FileTileBody { name: $props.name, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active }
+            FileTileBody { path: $props.path, name: $props.name, size: $props.size, icon: $props.icon, picture: $props.picture, active: $props.active, dots: $props.dots }
         }
-        on Tap -> dispatch(Pick($props.id, $props.name, $props.kind, $props.size, ""))
+        on Tap -> dispatch(Pick($props.path))
+        on LongPress -> dispatch(LongHold($props.path))
     }
 }

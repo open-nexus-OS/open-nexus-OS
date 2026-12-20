@@ -5,7 +5,7 @@ role: guide
 subsystem: ui
 sources: [source/drivers/gpud/src/backend, source/drivers/gpud/src/service.rs, source/drivers/gpud/src/present_chain.rs, source/services/windowd/src/compositor, source/libs/nexus-display-proto/src]
 contracts: [RFC-0093, RFC-0098, RFC-0101, RFC-0110, RFC-0114, ADR-0038, ADR-0078, ADR-0092]
-verified: 2026-12-19
+verified: 2026-12-20
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -56,7 +56,7 @@ On the board the ring is one contiguous object made for the controller (it canno
 
 ## A present
 
-1. windowd sends `OP_PRESENT_DAMAGE`: `[op, seq u32]` + a serialized `nexus_gfx::CommittedBuffer` — `CompositeLayer` per layer back to front, `LayerTransform` per moving window or layer, `Damage` keyed by the topmost layer drawing it (RFC-0101 §8). A longer one leaves in parts (`OP_PRESENT_PART`, RFC-0101 §8e). One is in flight, one gate for its flush and its send, tied to the ring's slots by a const-assert (`compositor/runtime/gpud.rs`, RFC-0101 §8). The ack window (`present_acks.rs`) credits outstanding seqs only. A window wholly under opaque bodies is left out (`compositor/runtime/occlusion.rs`, RFC-0101 §8; `windowd: windows occluded (n=`) and stated hidden (ADR-0083) — GPU path only.
+1. windowd sends `OP_PRESENT_DAMAGE`: `[op, seq u32]` + a serialized `nexus_gfx::CommittedBuffer` — `CompositeLayer` per layer back to front, `LayerTransform` per moving window or layer, `Damage` keyed by the topmost layer drawing it (RFC-0101 §8). A longer one leaves in parts (`OP_PRESENT_PART`, RFC-0101 §8e). One is in flight, one gate for flush and send, tied to the ring's slots by a const-assert (`compositor/runtime/gpud.rs`, RFC-0101 §8). The ack window (`present_acks.rs`) credits only outstanding seqs. A window wholly under opaque bodies is left out (`compositor/runtime/occlusion.rs`, RFC-0101 §8; `windowd: windows occluded (n=`) and stated hidden (ADR-0083), a covered base — GPU path only.
 2. gpud validates the commands (`nexus_gfx::command::validation`), executes them into the display and scans out (`present_chain.rs`). Hops: `G1`…`G4`; virgl adds `G3b`/`G3c` ([gpud-ring.md](gpud-ring.md)).
 3. The ack echoes the seq and status and carries `frame_time::Shown`: shown time, refresh period, cadence. windowd's `frame_clock.rs` predicts the next shown time from it; clients waiting on `OP_SURFACE_FRAME_REQ` get that time. gpud also reports a present drawn (`STATUS_DRAWN`) when its reads of client slots are done; it is no ack, and windowd frees a client's other slots at that read floor, not at the landing (RFC-0114 §5). A slow frame prints its hops once the process is idle (`gpud: hops one/hist/cost`); `nx hops` joins them (RFC-0108).
 4. A present the device lost (`present_lost`) is NACKed and re-sent.

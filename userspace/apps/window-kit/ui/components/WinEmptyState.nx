@@ -1,0 +1,41 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// What a list says when it has nothing to show (design artifacts: EmptyState, size md): the
+// icon (48, `labelSecondary`; a spinner while `busy`), the title (title2, `label`), the line
+// under it (body, `labelSecondary`, at most 320 px, centred), gap 8, padding 24 × 20. The search
+// variant is the same element with the magnifier and "Keine Treffer für „…“" — the caller names
+// the texts. An action (a button under the line, 12 px above it) belongs to the caller: it wraps
+// this element and adds its own button with its own tap.
+//
+//   props   icon   a symbol of the theme's icon set
+//           title  the first line
+//           body   the second line; "" draws none
+//           busy   a spinner in place of the icon (the list is still loading)
+
+Component WinEmptyState {
+    props: {
+        icon: Str,
+        title: Str,
+        body: Str,
+        busy: Bool,
+    }
+    Stack {
+        if $props.busy {
+            Spinner { size: 28 }
+        } else {
+            Icon { symbol: $props.icon, size: 48 }
+                .fg(labelSecondary)
+        }
+        Text($props.title).textStyle(title2).fg(label).textAlign(center)
+        if $props.body != "" {
+            Text($props.body).textStyle(body).fg(labelSecondary).textAlign(center).maxWidth(320)
+        } else {
+            Stack { }
+        }
+    }
+    .align(center)
+    .gap(8)
+    .paddingX(20)
+    .paddingY(24)
+}

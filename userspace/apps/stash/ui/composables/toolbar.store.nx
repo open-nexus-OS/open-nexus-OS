@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // TOOLBAR domain: the top bar's tools — the view switch (grid / list) and the
-// search field. `WinTool(t)` is the kit's one tool event, so everything it
-// writes lives here: `viewMode`, the open search field and its live query.
-// The magnifier toggles the field, and closing it clears the query.
+// search field. `WinTool(t)` is the kit's one tool event: the view switch is written here, the
+// magnifier goes to the kit's `FindStore` (`FindTool(t)` toggles the field; closing clears
+// the query). The search is a filter of the open folder (RFC-0133; operator 2026-12-20).
 //
-// Typing re-issues the listing with the query. `SearchChanged` carries NO
-// payload: `TextField`'s auto-bind has already written `searchQuery`, and the
-// handler only reports that it moved. The count rides the SAME filter pair
-// (ListingStore), so the "N items" line can never disagree with the rows.
+// Typing re-issues the listing with the query (`state.findQuery`, the kit store's field). The
+// count rides the SAME filter pair (ListingStore), so the "N items" line can never disagree with
+// the rows.
 //
 // A tool press also closes any chrome menu (the View submenu dispatches the
 // same event to switch the layout).
@@ -19,14 +18,14 @@ Store ToolbarStore {
     tool: Str = "",
     // View mode: "list" (rows) | "grid" (tiles).
     viewMode: Str = "list",
-    searchOpen: Int = 0,
-    searchQuery: Str = "",
+    // The search's kind chips (RFC-0133): "" Alle · "dir" · "image" · "video" · "doc" · "audio" —
+    // the trailing filter of `files.list`/`files.count` (ListingStore), reset by cancel.
+    kindFilter: Str = "",
 }
 
 Event ToolbarEvent {
     ToolPick(Str),
-    SearchChanged,
-    SearchClear,
+    KindPick(Str),
 }
 
 reduce ToolbarEvent {
@@ -36,20 +35,15 @@ reduce ToolbarEvent {
         } else if t == "list.bullet" {
             state.viewMode = "list";
         } else if t == "magnifyingglass" {
-            if state.searchOpen == 1 {
-                state.searchOpen = 0;
-                state.searchQuery = "";
-            } else {
-                state.searchOpen = 1;
-            }
+            // The field opens or closes (`FindTool`): no kind filter outlives its chips.
+            state.kindFilter = "";
         } else if state.tool == t {
             state.tool = "";
         } else {
             state.tool = t;
         }
     },
-    SearchChanged => state.searchQuery = state.searchQuery,
-    SearchClear => state.searchQuery = "",
+    KindPick(k) => state.kindFilter = k,
 }
 
 // The magnifier closing the field clears the query, so the listing must come
@@ -58,6 +52,7 @@ reduce ToolbarEvent {
 // runs at mount, reducer arm included).
 // The window kit's tool press (its store closes the menu): the tool it names.
 @effect on WinTool(t) {
+    dispatch(FindTool(t));
     dispatch(ToolPick(t));
 }
 
@@ -65,10 +60,18 @@ reduce ToolbarEvent {
     dispatch(Relist);
 }
 
-@effect on SearchChanged {
+@effect on FindChanged {
     dispatch(Reload);
 }
 
-@effect on SearchClear {
-    dispatch(Relist);
+@effect on FindPickRecent(text) {
+    dispatch(Reload);
+}
+
+@effect on FindCancel {
+    dispatch(KindPick(""));
+}
+
+@effect on KindPick(k) {
+    dispatch(Reload);
 }

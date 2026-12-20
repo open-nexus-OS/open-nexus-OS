@@ -149,6 +149,7 @@ pub(crate) fn device_for(
     };
     env.tile_preview = tile_preview_name();
     env.drag = super::drag::current();
+    env.press_ctrl = crate::pager_math::press_ctrl();
     env.picture = super::pictures::current();
     env.page = super::scroll::told_page();
     env

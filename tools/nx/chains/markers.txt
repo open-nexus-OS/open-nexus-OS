@@ -71,6 +71,18 @@ apphost: dsl svc clipboard.restore ok (seq=
 clipboardd: restore ok (seq=
 SELFTEST: ui v7 clipboard ok
 
+# group: files-batch — RFC-0133 many files at once: Stash's selection went to app-host as one batch
+# (`svc.files.trash`/`restore`/`purge`/`copyInto`/`moveInto`), each a loop over vfsd's ops with the
+# trash's origin record; one line per batch, numbers only (names and paths are the user's data).
+# The usb-visible lane requires the trash and its undo (scripts/qemu-test.sh); the whole group is
+# checked on interactive and board boots after deleting, undoing, pasting and purging:
+# just check-markers with --groups files-batch
+apphost: dsl svc files.trash ok (done=
+apphost: dsl svc files.restore ok (done=
+apphost: dsl svc files.purge ok (done=
+apphost: dsl svc files.copyInto ok (done=
+apphost: dsl svc files.moveInto ok (done=
+
 # group: capture — TASK-0068 / RFC-0095 screen capture: Print (inputd's one-shot fact, windowd's
 # push to the shell) opened the screenshot UI, screencapd froze the screen (windowd took the
 # pointer out of the frame, gpud read the display back into screencapd's VMO, windowd froze on

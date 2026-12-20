@@ -87,6 +87,9 @@ nexus-scene-raster = { path = "../../../userspace/ui/scene_raster", default-feat
 nexus-workpool = { path = "../../libs/nexus-workpool" }
 nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }
 nexus-text-baked = { path = "../../../userspace/ui/text-baked", default-features = false, features = ["layout", "embedded-atlas"] }
+# RFC-0133: the host tests of `file_filter` (the kind class) and `file_batch` (the vfs bounds).
+nexus-mime-icons = { path = "../../../userspace/ui/mime-icons", default-features = false }
+nexus-vfs-types = { path = "../../../userspace/vfs-types" }
 
 [build-dependencies]
 

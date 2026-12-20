@@ -19,7 +19,7 @@
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: resolution chain + sprite presence + filename extraction
+//! TEST_COVERAGE: resolution chain + sprite presence + filename extraction + filter class
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/mime_icons.rs"));
@@ -117,9 +117,82 @@ fn with_lowercased(s: &str, f: fn(&str) -> &'static str) -> Option<&'static str>
     core::str::from_utf8(&buf[..s.len()]).ok().map(f)
 }
 
+/// The kind a file manager filters by (RFC-0133: Stash's chips Bilder · Videos · Dokumente ·
+/// Audio), read off the icon stem so the mime SSOT stays the one table: the stem keeps its mime
+/// class through the whole resolution chain (`image/heic` → `image-x-generic`). A document is
+/// text (`text-*`: prose and code), a PDF or an office file (`application-msword`,
+/// `x-office-*`); everything else — archives, data, fonts, programs — is `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileClass {
+    Image,
+    Video,
+    Audio,
+    Document,
+    Other,
+}
+
+impl FileClass {
+    /// The token the DSL's `files.list(…, kind)` names: `"image"`, `"video"`, `"audio"`,
+    /// `"doc"`, `"other"`.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Document => "doc",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The kind of an icon stem (see [`FileClass`]).
+#[must_use]
+pub fn class_for_stem(stem: &str) -> FileClass {
+    if stem.starts_with("image-") {
+        FileClass::Image
+    } else if stem.starts_with("video-") {
+        FileClass::Video
+    } else if stem.starts_with("audio-") {
+        FileClass::Audio
+    } else if stem.starts_with("text-")
+        || stem.starts_with("x-office-")
+        || stem == "application-pdf"
+        || stem == "application-msword"
+    {
+        FileClass::Document
+    } else {
+        FileClass::Other
+    }
+}
+
+/// The kind of a file NAME by its extension (a directory is the caller's concern).
+#[must_use]
+pub fn class_for_file_name(name: &str) -> FileClass {
+    class_for_stem(stem_for_file_name(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_file_name_resolves_to_its_filter_class() {
+        assert_eq!(class_for_file_name("a.PNG"), FileClass::Image);
+        assert_eq!(
+            class_for_file_name("a.heic"),
+            FileClass::Image,
+            "class kept through the fallback"
+        );
+        assert_eq!(class_for_file_name("clip.mkv"), FileClass::Video);
+        assert_eq!(class_for_file_name("song.mp3"), FileClass::Audio);
+        for doc in ["a.pdf", "a.docx", "a.ods", "a.pptx", "a.txt", "a.md", "a.rs", "a.csv"] {
+            assert_eq!(class_for_file_name(doc), FileClass::Document, "{doc}");
+        }
+        for other in ["a.zip", "a.json", "a.ttf", "README", ".bashrc"] {
+            assert_eq!(class_for_file_name(other), FileClass::Other, "{other}");
+        }
+        assert_eq!(FileClass::Document.token(), "doc");
+    }
 
     #[test]
     fn resolution_chain_hits_expected_stems() {

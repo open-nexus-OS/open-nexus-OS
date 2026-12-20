@@ -115,11 +115,17 @@ produces no value either.
 put the handler on the WRAPPER, never on the bound field itself:
 
 ```nx
-Stack {
-    SearchBar { value: $state.query, placeholder: @t("find") }
+Store S { query: Str = "", }
+Event E { QueryChanged, }
+reduce E { QueryChanged => state.query = state.query, }
+
+Page FindPage {
+    Stack {
+        SearchBar { value: $state.query, placeholder: @t("find") }
+    }
+    .grow(1)
+    on Change -> dispatch(QueryChanged) // fires after the bind wrote the text
 }
-.grow(1)
-on Change -> dispatch(QueryChanged) // fires after the bind wrote the text
 ```
 
 On the field's own node an `on Change` takes the press from the bind and the field never takes

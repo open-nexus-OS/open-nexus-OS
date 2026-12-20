@@ -370,6 +370,9 @@ pub const DEVICE_FIELDS: &[(&str, &[&str])] = &[
     // rests on (from 0) and how many pages its content fills (at least 1).
     ("pageIndex", &[]),
     ("pageCount", &[]),
+    // RFC-0133: the press whose `Tap` or `LongPress` is being dispatched held Ctrl (Int 1|0) —
+    // a file manager's Ctrl+click adds to its selection.
+    ("pressCtrl", &[]),
 ];
 
 #[must_use]

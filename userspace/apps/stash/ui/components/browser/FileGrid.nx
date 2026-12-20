@@ -8,9 +8,9 @@ Component FileGrid {
     Stack {
         List($state.files) { f in
             Stack {
-                FileTile { id: f.name, name: f.name, kind: f.kind, size: f.sizeText, icon: f.icon, picture: f.picture, active: $state.selection == f.name, opens: $state.selection == f.name && f.kind == "dir" }
+                FileTile { path: f.path, name: f.name, size: f.sizeText, icon: f.icon, picture: f.picture, active: contains($state.sel, f.path), opens: $state.selMode == 0 && $state.sel == [f.path] && f.kind == "dir", dots: $state.selMode == 1 || len($state.sel) > 1 }
             }
-            .key(f.name)
+            .key(f.path)
             .grow(1)
         }
         .columns(4)

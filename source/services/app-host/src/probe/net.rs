@@ -199,7 +199,9 @@ impl super::DslApp {
     }
 
     /// The lease's end in the user's zone: its time of day within a day, else its date as the
-    /// clock writes it. Empty without a lease or without wall time (never a made-up time).
+    /// clock writes it. Empty without a lease or without wall time (never a made-up time) —
+    /// also while effect calls are in flight and nothing is cached: the wall clock is not asked
+    /// then (`svc_call::exchange`), the next net event derives it again.
     fn lease_until(&mut self, info: &IfInfo) -> String {
         let Some(left_s) = lease_left_s(info) else { return String::new() };
         if let Some(net) = self.net.as_ref() {
@@ -207,9 +209,8 @@ impl super::DslApp {
                 return net.until.1.clone();
             }
         }
-        let (Some(now_ns), Some(zone)) =
-            (crate::time_client::walltime_now(), tz_lite::zone(&self.clock_tz))
-        else {
+        let Some(zone) = tz_lite::zone(&self.clock_tz) else { return String::new() };
+        let Ok(Some(now_ns)) = crate::time_client::walltime_now() else {
             return String::new();
         };
         let civil =
