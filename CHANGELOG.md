@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed - 2026-12-19 (the launcher's hits at once, its grid from the top left; the taskbar under a fullscreen window)
+
+- **A search shows its hits with the key that asked**: a service's reply arrives on a wake that is
+  no event, and that wake presented the base alone; what only the loop's tail draws — a motion
+  layer's rows, a band, the motion — waited for the next event. The compact launcher (always a
+  motion layer) and the touch sheet showed each key's hits one key late, an emptied field the
+  last hits. The wake now asks the compositor's frame pulse for a change only the tail shows
+  (`tail_owed`: a motion layer's changed rows, a band to fill, the motion — never a debt that
+  stays, such as a motion layer without a place), and the pulse runs the tail. A change inside a
+  motion layer also redraws the bands' rows there: the compact launcher's grid is a scroll layer
+  in its motion layer, and a tile the search removed stayed while the rows kept their count.
+- **The paged grid fills each page from its top-left corner**: the rows start at the top, the
+  cells of a row at the first column — five apps are one row at the top left, not centred
+  (operator decision 2026-12-19, desktop full launcher and tablet).
+- **A fullscreen window keeps the desktop base beneath it**: the window order dropped the base
+  with the covered floating windows, and on the desktop a fullscreen window ends above the
+  taskbar, so the taskbar's rows went black. The base stays in the order (and in the hit order,
+  so the taskbar takes presses) and draws only its rows outside a fullscreen window at rest
+  (`body_ink::outside_rows`, `scene/base.rs`) — under the window it showed through the glass; the
+  scene leaves it out when the windows cover the whole display (`occlusion::cull`) — a fullscreen
+  window on a tablet, which reaches the bottom.
+
 ### Changed - 2026-12-19 (the launcher: search, pages, the whole screen; reduce transparency keeps the order)
 
 - **The launcher's search field takes focus**: a tap shows the cursor and typing filters the

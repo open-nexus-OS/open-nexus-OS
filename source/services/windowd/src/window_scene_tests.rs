@@ -288,6 +288,37 @@ fn fullscreen_excludes_covered_floating_windows() {
 }
 
 #[test]
+fn a_fullscreen_window_keeps_the_desktop_base_beneath() {
+    // On the desktop a fullscreen window ends above the taskbar: the base under it holds the
+    // taskbar's rows, and a press there reaches the shell. The order dropped the base with the
+    // floating windows — a maximized window took the taskbar with it (board 2026-12-19).
+    let mut s = WindowStack::new(&[WindowId::Desktop, WindowId::App(1), WindowId::App(0)]);
+    for id in [WindowId::Desktop, WindowId::App(1), WindowId::App(0)] {
+        s.show(id);
+    }
+    s.set_fullscreen(WindowId::App(0), true);
+    let (order, n) = s.order(false);
+    assert_eq!(&order[..n], &[WindowId::Desktop, WindowId::App(0)]);
+    let (hits, hn) = s.hit_order(false);
+    assert_eq!(&hits[..hn], &[WindowId::App(0), WindowId::Desktop]);
+}
+
+#[test]
+fn test_reject_a_floating_window_beside_the_base_under_a_fullscreen_one() {
+    // Keeping the base keeps nothing else: the covered floating window stays out of the frame
+    // and out of the hit order.
+    let mut s = WindowStack::new(&[WindowId::Desktop, WindowId::App(1), WindowId::App(0)]);
+    for id in [WindowId::Desktop, WindowId::App(0), WindowId::App(1)] {
+        s.show(id);
+    }
+    s.set_fullscreen(WindowId::App(0), true);
+    let (order, n) = s.order(false);
+    assert!(!order[..n].contains(&WindowId::App(1)), "{:?}", &order[..n]);
+    let (hits, hn) = s.hit_order(false);
+    assert!(!hits[..hn].contains(&WindowId::App(1)), "{:?}", &hits[..hn]);
+}
+
+#[test]
 fn minimized_fullscreen_window_is_not_active_until_restored() {
     let mut s = stack();
     s.show(WindowId::App(0));

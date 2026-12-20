@@ -306,14 +306,17 @@ impl WindowStack {
     /// On-screen windows back-to-front (composite order), alloc-free: the topmost
     /// [`ORDER_MAX`] of them. Minimized windows are excluded; fullscreen windows group on top —
     /// and while one is on screen, FLOATING windows are excluded entirely (they are fully
-    /// covered: compositing them would be wasted work, and only the wallpaper base remains
-    /// beneath the fullscreen surface).
+    /// covered: compositing them would be wasted work), and only the desktop base remains
+    /// beneath the fullscreen surface — on the desktop a fullscreen window leaves the taskbar's
+    /// rows to it; the scene leaves out a base the windows cover whole (`occlusion::cull`).
     pub fn order(&self, frozen: bool) -> ([WindowId; ORDER_MAX], usize) {
         let fullscreen_on_screen = self.entries.iter().any(|w| w.showable(frozen) && w.fullscreen);
         let mut out = [WindowId::App(0); ORDER_MAX];
         let mut keys = [0i32; ORDER_MAX];
-        let drawn =
-            |w: &&WindowState| w.showable(frozen) && (!fullscreen_on_screen || w.fullscreen);
+        let drawn = |w: &&WindowState| {
+            w.showable(frozen)
+                && (!fullscreen_on_screen || w.fullscreen || w.id == WindowId::Desktop)
+        };
         // The desktop base, when drawn, is first and never gives way.
         let base = self.entries.iter().filter(drawn).any(|w| w.id == WindowId::Desktop);
         if base {

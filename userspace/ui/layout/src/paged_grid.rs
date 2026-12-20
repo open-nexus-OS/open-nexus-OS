@@ -5,8 +5,9 @@
 //! launcher §11: "columns and rows are measured, not set"). The grid takes the box its parent
 //! gives it and fits `max(2, ⌊W/w⌋)` columns × `max(1, ⌊H/h⌋)` rows a page — never more rows
 //! than the measured row height fits — and lays the cells out page by page, the pages side by
-//! side along X: cell `i` lands on page `i / per`. The rows a page holds are centred in its
-//! height (`align-content: center` with implicit rows: one row of five apps sits in the middle).
+//! side along X: cell `i` lands on page `i / per`. Every page fills from its top-left corner:
+//! the rows start at its top, the cells of a row at its first column (operator 2026-12-19: one
+//! row of five apps sits at the top left, never in the middle of the page).
 //! A page exists only if a cell lies on it, so the content reaches exactly `pages × W`.
 //! OWNERS: @ui
 //! STATUS: Functional
@@ -120,11 +121,6 @@ impl LayoutEngine {
         for (i, child) in children.iter().enumerate() {
             let (p, j) = (i / page.per, i % page.per);
             let (row, col) = (j / page.cols, j % page.cols);
-            // The rows THIS page holds, centred in the height.
-            let on_page = (children.len() - p * page.per).min(page.per);
-            let present = on_page.div_ceil(page.cols) as i32;
-            let block = row_h.0 * present + row_gap.0 * (present - 1).max(0);
-            let top = (at.height.0 - block).max(0) / 2;
             let col_x: i32 = col_widths.iter().take(col).map(|w| w.0 + grid.gap.0).sum();
             let item = child.item();
             let width = col_widths[col].saturating_sub(item.margin.horizontal());
@@ -134,7 +130,7 @@ impl LayoutEngine {
                 child_constraints(inner, *item, width, None)
             };
             let x = at.x + FxPx::new(p as i32 * at.width.0 + col_x) - at.scroll.0;
-            let y = at.y + FxPx::new(top + row as i32 * (row_h.0 + row_gap.0)) - at.scroll.1;
+            let y = at.y + FxPx::new(row as i32 * (row_h.0 + row_gap.0)) - at.scroll.1;
             self.place_node(
                 child,
                 x + item.margin.left,
@@ -227,23 +223,35 @@ mod tests {
     }
 
     #[test]
-    fn pages_sit_side_by_side_and_their_rows_are_centred() {
+    fn pages_sit_side_by_side_and_fill_from_the_top_left() {
         let tiles = placed(40);
         let (one, two): (Vec<_>, Vec<_>) = tiles.iter().partition(|(x, _)| *x < 1232);
         assert_eq!((one.len(), two.len()), (24, 16));
-        // Page one: three rows of 136 + 20, centred in 541: (541 − 448) / 2 = 46.
+        // Page one: three rows of 136 + 20 from the top.
         let mut rows: Vec<i32> = one.iter().map(|(_, y)| *y).collect();
         rows.sort_unstable();
         rows.dedup();
-        assert_eq!(rows, [46, 202, 358]);
-        // Page two holds two rows (16 cells): centred on their own, (541 − 292) / 2 = 124.
+        assert_eq!(rows, [0, 156, 312]);
+        // Page two holds two rows (16 cells), also from its top.
         let mut rows_two: Vec<i32> = two.iter().map(|(_, y)| *y).collect();
         rows_two.sort_unstable();
         rows_two.dedup();
-        assert_eq!(rows_two, [124, 280]);
+        assert_eq!(rows_two, [0, 156]);
         assert!(two.iter().all(|(x, _)| *x < 2 * 1232), "no third page");
-        // One row of five apps sits in the middle: (541 − 136) / 2 = 202.
-        assert!(placed(5).iter().all(|&(x, y)| y == 202 && x < 1232));
+        // Page two starts at its own left edge, in its first column.
+        assert_eq!(two.iter().map(|(x, _)| *x).min(), one.iter().map(|(x, _)| *x + 1232).min());
+    }
+
+    #[test]
+    fn test_reject_centring_a_short_page() {
+        // One row of five apps: at the top, in the first five columns from the left — never
+        // moved down into the middle of the page or across it.
+        let five = placed(5);
+        assert!(five.iter().all(|&(_, y)| y == 0), "{five:?}");
+        let xs: Vec<i32> = five.iter().map(|(x, _)| *x).collect();
+        let full = placed(8);
+        let first_row: Vec<i32> = full.iter().map(|(x, _)| *x).take(5).collect();
+        assert_eq!(xs, first_row, "the five sit where a full row's first five sit");
     }
 
     const XL: (FxPx, FxPx) = (FxPx(144), FxPx(154));

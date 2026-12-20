@@ -31,7 +31,7 @@ Two INDEPENDENT axes decide the whole layout:
   taskbar — bare launcher glyph left · app icons xs DIRECTLY on the bar +
   divider + mini player centre · bare nav right; top bar = time pill + bell +
   FOUR separate status pills; top-left icon field. Launcher = WINDOWED
-  720×520 panel (`platform/desktop/pages/LauncherPage.nx`) with "All apps" +
+  720×520 panel (`components/launcher/LauncherWindow.nx`) with "All apps" +
   search + grid + identity footer.
 - **Wide touch** (`pages/ShellPage.nx`, wide arm): three floating glass
   elements — round launcher button left · dock pill (44px tiles + divider +
@@ -42,8 +42,8 @@ Two INDEPENDENT axes decide the whole layout:
   below (back · launcher glyph · home · overview); merged time+bell pill.
 
 Launcher (touch) = fullscreen panel-glass overlay: greeting + date, search,
-centred grid (`pages/LauncherPage.nx`); phone keeps the single-column list
-override.
+the paged grid filled from the top left (`components/launcher/LauncherPager.nx`); phone keeps
+the single-column list override.
 
 ## App tiles
 
@@ -184,8 +184,8 @@ Two states, selected by `panel`:
 `.cells(144, 154).rowGap(20).gap(12).scroll(paged)` (phone: `.cells(84, 112).rowGap(16)`): the
 layout engine measures the box it is given and fits `max(2, ⌊W / 144⌋)` columns ×
 `max(1, ⌊H / 154⌋)` rows a page — the board's 1920×1080 desktop is 8 × 3, 24 a page — and lays
-the apps out page by page, the pages side by side, the rows a page holds centred in its height
-(five apps are one row in the middle). There are exactly as many pages as the apps fill, at
+the apps out page by page, the pages side by side, each page filled from its top-left corner
+(five apps are one row at the top left; operator 2026-12-19, not centred). There are exactly as many pages as the apps fill, at
 least one, never an empty one. The HOST runs the track (`probe/scroll/paged.rs` + the pure
 `pager_math`: 1:1 drag, rubber band, 16 % / flick turn, wheel with cooldown, 500 ms glide), its
 extent in whole pages, and fires `PageChange` whenever the pair (page, page count) changes —

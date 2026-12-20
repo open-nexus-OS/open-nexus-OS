@@ -21,8 +21,9 @@ use crate::layer_quota::LayerQuota;
 use crate::surface_regions::SurfaceRegions;
 use crate::window_scene::WindowId;
 
+mod base;
 mod quotas;
-use quotas::{body_pieces, layer_quotas};
+use quotas::layer_quotas;
 
 /// The frame-bound line was said (once per windowd: a heavy frame recurs every frame).
 static LAYER_BOUND_SAID: core::sync::atomic::AtomicBool =
@@ -293,7 +294,7 @@ impl DisplayServerRuntime {
         // A window covered by the windows above it is left out of the frame (TASK-0351 P1,
         // `occlusion.rs`): walked front to back, each body at its transform.
         let culled = &mut scratch.culled;
-        let occluded = super::occlusion::cull(
+        let (occluded, base_hidden) = super::occlusion::cull(
             win_order[..win_n].iter().rev().filter_map(|wid| {
                 let WindowId::App(slot) = *wid else { return None };
                 let sn = &app_snaps[usize::from(slot)];
@@ -306,6 +307,8 @@ impl DisplayServerRuntime {
             culled,
             &mut scratch.occluders,
         );
+        // The rows a fullscreen window at rest covers: the base under it shows only outside them.
+        let base_cover = base::cover(fullscreen_id, app_snaps, transforms, mode.width);
         // What this frame reads (RFC-0114 §5): every drawn window's shown surface, the desktop's.
         for wid in &win_order[..win_n] {
             let read = match *wid {
@@ -441,33 +444,19 @@ impl DisplayServerRuntime {
                         // Damage economy lives in the OTHER stages: the band
                         // blit copies only the presented row span, and clients
                         // present paint-only spans — the composite itself is a
-                        // band→display draw, not a client repaint.
-                        if let Some((sh, (w, h))) = desktop_layer {
+                        // band→display draw, not a client repaint. A base the windows
+                        // cover whole shows nothing (`occlusion::cull`).
+                        if let Some(shown) = desktop_layer.filter(|_| !base_hidden) {
                             // RFC-0121: only where the base holds pixels — one piece per ink
-                            // rectangle, each cut to the surface; the whole base as the one
-                            // full-screen piece when it declares none or the share is short.
-                            let mut pieces =
-                                [(0, 0, 0, 0); nexus_display_proto::surface_layers::MAX_INK];
-                            let n = match desktop_surface.as_ref() {
-                                Some(l) => body_pieces(l, &mut quotas[desktop_quota], &mut pieces),
-                                None => crate::body_ink::pieces(None, (w, h), &mut pieces),
-                            };
-                            for (i, &(x, y, pw, ph)) in pieces[..n].iter().enumerate() {
-                                let _ = encoder.composite_layer_full(
-                                    &Layer {
-                                        content_epoch: sh.generation,
-                                        source: sh.buffer.source,
-                                        slot: sh.slot,
-                                        key: super::surface_layers_encode::key(
-                                            super::surface_layers_encode::DESKTOP_OWNER,
-                                            super::surface_layers_encode::KIND_BODY,
-                                            i as u32,
-                                        ),
-                                        ..Layer::opaque(y, x, pw, ph, x, y)
-                                    },
-                                    (mode.width, mode.height),
-                                );
-                            }
+                            // rectangle, the whole base as the one piece when it declares none or
+                            // the share is short; under a fullscreen window only outside its rows.
+                            base::encode_body(
+                                &mut encoder,
+                                shown,
+                                (desktop_surface.as_ref(), &mut quotas[desktop_quota]),
+                                base_cover,
+                                (mode.width, mode.height),
+                            );
                             // Frosted regions: blur the wallpaper behind each declared glass
                             // rect, then draw the band content (tint + text) over it — the
                             // liquid-glass look. The shell's PANEL-level glass composites above

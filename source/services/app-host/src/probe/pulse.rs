@@ -6,7 +6,8 @@
 //! the damage they owe is merged, the next pulse is asked for while motion is live — and the
 //! motion chain's hop is kept (RFC-0108 §hops, TASK-0354 P1: `nexus_ux_budgets::chains::
 //! MotionHops`; its line when an episode falls silent). Split out of the event loop
-//! (`probe/mod.rs`, structure ratchet).
+//! (`probe/mod.rs`, structure ratchet). A wake that is no event — a service's reply, the timer —
+//! asks a pulse for what only the loop's tail shows (`tail_owed`).
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -50,6 +51,20 @@ impl DslApp {
         if let Some(line) = self.motion_hops.settled(still) {
             say_motion(line);
         }
+    }
+
+    /// What a wake that is no event CHANGED that only the loop's tail shows — a motion layer's
+    /// changed rows, a band to fill, the motion — with no present in flight (its ack runs the tail
+    /// anyway) and nothing for the wake's own present (the base's damage, the tree). The pulse
+    /// asked for then wakes the tail. Without it a service's reply into a motion layer waited for
+    /// the next event: the compact launcher showed each key's hits one key late (QEMU,
+    /// 2026-12-19). A change, never a debt that stays: a motion layer without a place stays
+    /// unpainted (`motion_paint_owed`), and a pulse for it would ask the next one forever.
+    pub(super) fn tail_owed(&self, in_flight: bool) -> bool {
+        !in_flight
+            && self.pending.is_empty()
+            && !self.tree_dirty
+            && (self.motion_rows.is_some() || self.fills_owed() || self.motion_dirty)
     }
 
     /// A present or a motion frame left: the pending pulse's hop ends (`band.rs`).

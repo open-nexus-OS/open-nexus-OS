@@ -7,7 +7,8 @@
 //! (`INK_WHOLE`), no piece for an empty ink. Every piece is cut to the surface's base and the
 //! display — a declaration can only leave the app's own pixels out, never sample past its
 //! surface. The pieces join the desktop's layer share all or none (`scene/quotas.rs`): short of
-//! it, the one full-screen piece. Pure, host-TESTED; the OS-only scene builder draws the pieces
+//! it, the one full-screen piece. Under a fullscreen window the pieces keep only their rows
+//! outside it (`outside_rows`). Pure, host-TESTED; the OS-only scene builder draws the pieces
 //! and the present path says the line.
 //! OWNERS: @ui
 //! STATUS: Functional
@@ -58,6 +59,33 @@ pub(crate) fn pieces(ink: Option<&[Rect16]>, base: (u32, u32), out: &mut Pieces)
     n
 }
 
+/// The pieces of `out[..n]` outside the rows `[top, bottom)` a fullscreen window covers across
+/// the display, in place: a piece keeps its part below the window, else its part above it — one
+/// part a piece, as the share counted them (a fullscreen window starts at the top edge: nothing
+/// above it is lost there) — and a piece wholly under the window goes. Returns how many are left.
+/// On the desktop the window ends above the taskbar, whose rows the base holds; drawn under the
+/// window too, the base showed through the window's translucent glass.
+pub(crate) fn outside_rows(out: &mut Pieces, n: usize, (top, bottom): (u32, u32)) -> usize {
+    let mut kept = 0;
+    for i in 0..n.min(out.len()) {
+        let (x, y, w, h) = out[i];
+        let end = y.saturating_add(h);
+        let part = if end > bottom {
+            let from = y.max(bottom);
+            Some((x, from, w, end - from))
+        } else if y < top {
+            Some((x, y, w, end.min(top) - y))
+        } else {
+            None
+        };
+        if let Some(piece) = part {
+            out[kept] = piece;
+            kept += 1;
+        }
+    }
+    kept
+}
+
 /// The layers the pieces take beyond the body slot every frame keeps: what the desktop's share
 /// must also cover for them to be drawn (all or none).
 pub(crate) fn extra(ink: Option<&[Rect16]>, base: (u32, u32)) -> usize {
@@ -96,6 +124,32 @@ mod tests {
         let mut out = [(0, 0, 0, 0); MAX_INK];
         let n = pieces(ink, base, &mut out);
         out[..n].to_vec()
+    }
+
+    fn outside(ink: Option<&[Rect16]>, rows: (u32, u32)) -> alloc::vec::Vec<Rect> {
+        let mut out = [(0, 0, 0, 0); MAX_INK];
+        let n = pieces(ink, BASE, &mut out);
+        let n = outside_rows(&mut out, n, rows);
+        out[..n].to_vec()
+    }
+
+    #[test]
+    fn a_fullscreen_window_leaves_the_base_the_taskbar_rows() {
+        // The desktop's fullscreen window spans rows 0..1024: the whole base keeps the 56 rows
+        // below it, the taskbar's.
+        assert_eq!(outside(None, (0, 1024)), [(0, 1024, 1920, 56)]);
+        // Inked: the icons' column under the window goes, the taskbar stays whole.
+        let ink = [r(20, 56, 72, 500), r(0, 1024, 1920, 56)];
+        assert_eq!(outside(Some(&ink), (0, 1024)), [(0, 1024, 1920, 56)]);
+        // A window that starts lower leaves a piece above it its rows above.
+        assert_eq!(outside(Some(&[r(0, 0, 1920, 300)]), (36, 1080)), [(0, 0, 1920, 36)]);
+    }
+
+    #[test]
+    fn test_reject_a_base_piece_under_a_fullscreen_window() {
+        // Nothing of a piece the window covers is drawn — it would show through the glass.
+        assert!(outside(Some(&[r(20, 56, 72, 500)]), (0, 1024)).is_empty());
+        assert!(outside(None, (0, 1080)).is_empty(), "a window over the whole display");
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! The launcher (design artifacts: launcher §10/§11). The full launcher is a PAGE sheet — the
 //! whole screen, from the top edge behind the bar to the bottom edge behind the taskbar or the
 //! dock, which stay above it in box order — and its grid is MEASURED: at the board's 1280×800
-//! desktop 8 columns × 3 rows of xl icons a page, the rows a page holds centred between the
-//! search row and the page dots, further pages BESIDE the first, never an empty one; one dot per
+//! desktop 8 columns × 3 rows of xl icons a page, each page filled from its top-left corner
+//! under the search row, further pages BESIDE the first, never an empty one; one dot per
 //! page, a single page included. On the touch fixtures the sheet's chrome rows equal the real
 //! bar and dock, the content keeps the previews' paddings and the dock's bare nav row is lifted
 //! above the sheet. The compact launcher is the 720×520 panel with a four-column grid and its
@@ -170,10 +170,9 @@ fn track(boxes: &[LayoutBox]) -> (i32, i32) {
     (strip.rect.y.0, strip.rect.y.0 + strip.rect.height.0)
 }
 
-/// The rows `rows` (tile tops, 8 px under their 136 px cells) are centred in `y0..y1` (±1).
-fn centred(rows: &[i32], (y0, y1): (i32, i32)) -> bool {
-    let (top, bottom) = (rows[0] - 8, rows[rows.len() - 1] - 8 + 136);
-    ((top - y0) - (y1 - bottom)).abs() <= 1
+/// The rows `rows` (tile tops, 8 px under their 136 px cells) start at the track's top `y0`.
+fn at_top(rows: &[i32], (y0, _): (i32, i32)) -> bool {
+    rows[0] - 8 == y0
 }
 
 #[test]
@@ -192,14 +191,14 @@ fn the_full_screen_grid_is_measured_and_pages_sit_side_by_side() {
     // The search row (the 36 px round buttons) is at y 114: the content starts 48 from the top.
     let buttons = sized(&boxes, 36, 36);
     assert!(buttons.iter().any(|(_, y)| *y == 114), "search row at y 114: {buttons:?}");
-    // The track spans the area between the search row and the dots; page one's three rows are
-    // centred in it, page two's two rows on their own.
+    // The track spans the area between the search row and the dots; every page fills from its
+    // top: page one's three rows and page two's two rows start at the track's top.
     let (y0, y1) = track(&boxes);
     assert!(y0 >= 150 + 16, "the grid starts under the search row: {y0}");
-    assert!(centred(&rows, (y0, y1)), "page one centred in {y0}..{y1}: {rows:?}");
+    assert!(at_top(&rows, (y0, y1)), "page one at the top of {y0}..{y1}: {rows:?}");
     let rows_two = distinct(second.iter().map(|(_, y)| *y).collect());
     assert_eq!(rows_two.len(), 2, "{rows_two:?}");
-    assert!(centred(&rows_two, (y0, y1)), "page two centred in {y0}..{y1}: {rows_two:?}");
+    assert!(at_top(&rows_two, (y0, y1)), "page two at the top of {y0}..{y1}: {rows_two:?}");
     // The dots sit under the track, inside the content's bottom padding (800 − 56 − 16).
     let dots = sized(&boxes, 20, 8);
     assert_eq!(dots.len(), 1, "one active page dot: {dots:?}");
@@ -219,13 +218,19 @@ fn the_page_dots_follow_the_track() {
 }
 
 #[test]
-fn five_apps_are_one_centred_row_on_one_page_with_one_dot() {
+fn five_apps_are_one_row_at_the_top_left_on_one_page_with_one_dot() {
     let boxes = shell(5, "launcher-big");
     let tiles = sized(&boxes, 88, 88);
     assert_eq!(tiles.len(), 5, "{tiles:?}");
     let rows = distinct(tiles.iter().map(|(_, y)| *y).collect());
     assert_eq!(rows.len(), 1, "one row: {tiles:?}");
-    assert!(centred(&rows, track(&boxes)), "the row in the middle: {rows:?}");
+    assert!(at_top(&rows, track(&boxes)), "the row at the top, never in the middle: {rows:?}");
+    // The five sit in the first five columns of a full page, from the left.
+    let full = shell(40, "launcher-big");
+    let cols =
+        distinct(sized(&full, 88, 88).iter().filter(|(x, _)| *x < 1280).map(|(x, _)| *x).collect());
+    let five = distinct(tiles.iter().map(|(x, _)| *x).collect());
+    assert_eq!(five, cols[..5], "the first five columns: {five:?} of {cols:?}");
     // No second page: nothing of the grid reaches past the first page.
     let strip = boxes
         .iter()

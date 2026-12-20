@@ -13,7 +13,10 @@
 //! The coverage test is exact (`occlude::covered`: the union, never one occluder); what lies off
 //! the display counts for nothing (the extent is clipped to it). On the CPU path (no GPU context:
 //! the headless lanes) a glass body is blended by the executor and hides nothing, so nothing is
-//! culled there — the line is the GPU path's (virgl, the board).
+//! culled there — the line is the GPU path's (virgl, the board). The desktop base follows the
+//! same rule: the windows' opaque rectangles cover the whole display (a fullscreen window on a
+//! tablet) — the base shows no pixel and is left out; a fullscreen window on the desktop ends
+//! above the taskbar, so the base under it is drawn.
 //! OWNERS: @ui @gpu
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -70,14 +73,15 @@ impl Footprint {
 /// Walks the windows FRONT TO BACK (`front_to_back`: the body and its transform per window, the
 /// topmost first) and marks in `culled` (one flag per window slot, cleared here) every window
 /// whose extent the windows above it cover on the `display`. `occluders` is the scratch of
-/// opaque rectangles. Returns how many were left out.
+/// opaque rectangles. Returns how many were left out, and whether the windows cover the whole
+/// display — then the desktop base beneath them is left out too.
 pub(super) fn cull<'a>(
     front_to_back: impl Iterator<Item = (usize, &'a GlassCompositeParams, FrameTransform)>,
     display: (u32, u32),
     slots: usize,
     culled: &mut Vec<bool>,
     occluders: &mut Vec<Px>,
-) -> usize {
+) -> (usize, bool) {
     culled.clear();
     culled.resize(slots, false);
     occluders.clear();
@@ -93,5 +97,5 @@ pub(super) fn cull<'a>(
         }
         occluders.extend(fp.occluder.into_iter().flatten());
     }
-    n
+    (n, occlude::covered((0, 0, display.0, display.1), occluders))
 }

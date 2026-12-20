@@ -351,10 +351,10 @@ pub(super) fn run() -> Result<(), &'static str> {
                     if !dsl.woke(fired) {
                         continue;
                     }
-                    // A grown store waits for the re-create (a pulse wakes the loop's tail).
+                    // A grown store, and what only the tail shows, wait for a pulse to the tail.
                     if surface_lost {
                         // Nothing to show it on until the rejoin made the surface again.
-                    } else if dsl.replan_owed() {
+                    } else if dsl.replan_owed() || dsl.tail_owed(present_in_flight) {
                         let req = wire::encode_surface_frame_req(surface_id);
                         let _ = client.send(&req, Wait::Blocking);
                     } else if (!dsl.pending.is_empty() || dsl.tree_dirty) && !present_in_flight {

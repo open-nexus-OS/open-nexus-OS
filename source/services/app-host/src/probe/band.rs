@@ -74,8 +74,12 @@ impl super::DslApp {
     /// Whether a band still has content to draw (the loop keeps the pulse armed, a pass at a
     /// time).
     pub(super) fn bands_pending(&self) -> bool {
+        self.fills_owed() || self.motion_paint_owed()
+    }
+
+    /// Whether a scroll layer's band still owes rows: its visible window, or its margins.
+    pub(super) fn fills_owed(&self) -> bool {
         self.scroll_layers.iter().flatten().any(|l| layer_fill(l).is_some())
-            || self.motion_paint_owed()
     }
 
     /// One fill pass: each uncovered layer's band grows toward its target — the visible window
@@ -233,10 +237,15 @@ impl super::DslApp {
                 return Err("apphost: FAIL interactive render");
             }
         }
-        // A change inside the motion layers: their store rows (TASK-0354 P5). A motion layer that
+        // A change inside the motion layers: their store rows (TASK-0354 P5) and the bands' rows
+        // there, as `redraw` does for the base's — a scroll layer inside a motion layer (the
+        // compact launcher's grid) holds its content in its band, not in the store: a tile the
+        // search removed stayed on screen while the rows kept their count. A motion layer that
         // does not hold its subtree yet: painted once, here (P2).
         if let Some(span) = self.motion_rows.take() {
-            if !self.redraw_motion_rows(mem, span, &mut damage) {
+            if !self.redraw_motion_rows(mem, span, &mut damage)
+                || !self.redraw_band_rows(mem, span, &mut damage)
+            {
                 return Err("apphost: FAIL interactive render");
             }
         }
