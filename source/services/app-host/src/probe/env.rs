@@ -1,10 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: app-host render environment — the static theme-token sets (base/
-//! dark/light + accent snapshots) and the pushed-profile → `FixtureEnv`
+//! CONTEXT: app-host render environment — the pushed-profile → `FixtureEnv`
 //! mapping every mount/dispatch site shares (moved out of `main.rs`,
-//! structure gate).
+//! structure gate); the theme-token sets live in `crate::theme_sets`.
 //! OWNERS: @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -13,91 +12,8 @@
 
 use super::wire;
 
-// Static theme token sets (ZSTs) → a runtime-selectable `&'static dyn Tokens`.
-static BASE_TOKENS: nexus_dsl_runtime::theme_tokens::BaseTokens =
-    nexus_dsl_runtime::theme_tokens::BaseTokens;
-static DARK_TOKENS: nexus_dsl_runtime::theme_tokens::DarkTokens =
-    nexus_dsl_runtime::theme_tokens::DarkTokens;
-static LIGHT_TOKENS: nexus_dsl_runtime::theme_tokens::LightTokens =
-    nexus_dsl_runtime::theme_tokens::LightTokens;
-
-/// One accent-overridden snapshot per palette entry × mode (alloc-free —
-/// `tokens_for` returns `&'static`). Index = palette index − 1.
-const fn accented(
-    base: &'static (dyn nexus_dsl_runtime::theme_tokens::Tokens + Sync),
-    idx: u8,
-    dark: bool,
-) -> nexus_dsl_runtime::theme_tokens::AccentTokens {
-    let accent = match nexus_dsl_runtime::theme_tokens::accent_color(idx, dark) {
-        Some(c) => c,
-        // Unreachable for 1..=5; keep the built-in blue as a safe value.
-        None => nexus_layout_types::Rgba8::new(59, 130, 246, 255),
-    };
-    nexus_dsl_runtime::theme_tokens::AccentTokens { base, accent }
-}
-static ACCENTED_DARK: [nexus_dsl_runtime::theme_tokens::AccentTokens; 5] = [
-    accented(&DARK_TOKENS, 1, true),
-    accented(&DARK_TOKENS, 2, true),
-    accented(&DARK_TOKENS, 3, true),
-    accented(&DARK_TOKENS, 4, true),
-    accented(&DARK_TOKENS, 5, true),
-];
-static ACCENTED_LIGHT: [nexus_dsl_runtime::theme_tokens::AccentTokens; 5] = [
-    accented(&LIGHT_TOKENS, 1, false),
-    accented(&LIGHT_TOKENS, 2, false),
-    accented(&LIGHT_TOKENS, 3, false),
-    accented(&LIGHT_TOKENS, 4, false),
-    accented(&LIGHT_TOKENS, 5, false),
-];
-
-/// The solid-materials variant of every set above (TASK-0337, `THEME_SOLID`: reduce
-/// transparency) — the same alloc-free statics, each wrapping its translucent twin.
-type Solid = nexus_dsl_runtime::theme_tokens::SolidTokens;
-static SOLID_BASE: Solid = Solid { base: &BASE_TOKENS };
-static SOLID_DARK: Solid = Solid { base: &DARK_TOKENS };
-static SOLID_LIGHT: Solid = Solid { base: &LIGHT_TOKENS };
-static SOLID_ACCENTED_DARK: [Solid; 5] = [
-    Solid { base: &ACCENTED_DARK[0] },
-    Solid { base: &ACCENTED_DARK[1] },
-    Solid { base: &ACCENTED_DARK[2] },
-    Solid { base: &ACCENTED_DARK[3] },
-    Solid { base: &ACCENTED_DARK[4] },
-];
-static SOLID_ACCENTED_LIGHT: [Solid; 5] = [
-    Solid { base: &ACCENTED_LIGHT[0] },
-    Solid { base: &ACCENTED_LIGHT[1] },
-    Solid { base: &ACCENTED_LIGHT[2] },
-    Solid { base: &ACCENTED_LIGHT[3] },
-    Solid { base: &ACCENTED_LIGHT[4] },
-];
-
-/// The token set for a PACKED wire theme byte (`mode | accent << 4`) — the
-/// app renders with the SAME tokens the compositor pushed (dark desktop ⇒
-/// dark app; user accent ⇒ accented widgets). The packed byte flows
-/// through `theme_mode` unchanged, so an accent switch re-mounts via the
-/// same `mode != theme_mode` path as a light/dark toggle.
-pub(crate) fn tokens_for(packed: u8) -> &'static dyn nexus_dsl_runtime::theme_tokens::Tokens {
-    let (mode, accent) = wire::unpack_theme(packed);
-    let accent_slot = (accent as usize).checked_sub(1);
-    if wire::theme_is_solid(packed) {
-        return match (mode, accent_slot) {
-            (wire::THEME_DARK, Some(i)) if i < SOLID_ACCENTED_DARK.len() => &SOLID_ACCENTED_DARK[i],
-            (wire::THEME_LIGHT, Some(i)) if i < SOLID_ACCENTED_LIGHT.len() => {
-                &SOLID_ACCENTED_LIGHT[i]
-            }
-            (wire::THEME_DARK, _) => &SOLID_DARK,
-            (wire::THEME_LIGHT, _) => &SOLID_LIGHT,
-            _ => &SOLID_BASE,
-        };
-    }
-    match (mode, accent_slot) {
-        (wire::THEME_DARK, Some(i)) if i < ACCENTED_DARK.len() => &ACCENTED_DARK[i],
-        (wire::THEME_LIGHT, Some(i)) if i < ACCENTED_LIGHT.len() => &ACCENTED_LIGHT[i],
-        (wire::THEME_DARK, _) => &DARK_TOKENS,
-        (wire::THEME_LIGHT, _) => &LIGHT_TOKENS,
-        _ => &BASE_TOKENS,
-    }
-}
+// The theme-token sets and their pick live in `crate::theme_sets` (host-tested).
+pub(crate) use crate::theme_sets::tokens_for;
 
 /// The width class of the TOUCH axis (design artifacts: launcher: mode ⟂
 /// width — `desktopMode` is an explicit toggle, width only picks between
@@ -147,12 +63,32 @@ pub(crate) fn device_for(
         wire::THEME_LIGHT => "light",
         _ => "dark",
     };
+    // The appearance axes from the same byte (RFC-0083 amendment 2026-12-20): Settings names the
+    // accent and the material it shows selected from here, never from a store of its own.
+    env.accent = nexus_theme_tokens::accent_name(wire::unpack_theme(theme).1);
+    env.material = if wire::theme_is_solid(theme) { "solid" } else { "glass" };
+    // The icon style and folder colour (the snapshot's `icons` byte, same amendment): Settings
+    // shows them selected and the Image widget resolves every icon from them. An index past a
+    // table is the default name — never a refusal.
+    (env.icon_style, env.folder_color) =
+        crate::theme_sets::icon_names(ICONS.load(core::sync::atomic::Ordering::Relaxed));
     env.tile_preview = tile_preview_name();
     env.drag = super::drag::current();
     env.press_ctrl = crate::pager_math::press_ctrl();
     env.picture = super::pictures::current();
     env.page = super::scroll::told_page();
     env
+}
+
+/// The icons byte of the latest presentation snapshot (RFC-0083 amendment 2026-12-20: icon style
+/// + folder colour). One app-host per process, so the cell is process-wide like `TILE_PREVIEW`:
+/// written before the first mount (the boot handshake) and by every snapshot after it, read by
+/// every `device_for`. 0 = the defaults (`default` icons, `teal` folders).
+static ICONS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Records the snapshot's icons byte; returns whether it changed (a re-emit is due).
+pub(crate) fn set_icons(byte: u8) -> bool {
+    ICONS.swap(byte, core::sync::atomic::Ordering::Relaxed) != byte
 }
 
 /// The tile-preview axis (`device.tilePreview`, TASK-0066): the zone windowd says a title-bar

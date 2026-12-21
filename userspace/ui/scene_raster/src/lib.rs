@@ -37,6 +37,7 @@ mod runs;
 mod runs_identity;
 mod shapes;
 use shapes::{ceil_i32, floor_i32, sqrt_f32};
+mod planes;
 #[cfg(test)]
 mod span_identity;
 mod strokes;
@@ -327,6 +328,7 @@ pub(crate) fn paint_box_row_at(
                     }
                 }
             }
+            ShapeKind::Planes(art) => planes::paint_row(canvas, art, (x, y, w, h), op as u8),
             ShapeKind::Picture { id, cover, zoom } => {
                 let radius = (b.visual.corner_radius.top_left.0.max(0) as i64
                     * radius_pct.max(1) as i64

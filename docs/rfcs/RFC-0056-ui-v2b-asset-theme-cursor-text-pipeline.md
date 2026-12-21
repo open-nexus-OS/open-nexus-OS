@@ -5,7 +5,7 @@ title: "UI v2b asset pipeline + theme system + cursor/text contract seed"
 status: done
 owners: ["@ui", "@runtime"]
 created: 2026-05-12
-updated: 2026-05-15
+updated: 2026-12-20
 subsystem: ui
 tasks: [TASK-0057]
 links:
@@ -190,6 +190,26 @@ production quality. The normalized cursor preserves the Mocu colors
 (`#0a0b0c` shadow, `#1a1b1c` stroke, `#fafbfc` fill), uses a 32x32 canvas, and
 keeps the source hotspot at `(2, 2)` after scaling. The golden test must reject a
 32px canvas that contains a collapsed glyph.
+
+#### Amendment 2026-12-20: icon layers, the app-icon contract, plane output
+
+- **SVG subset:** `data-layer` on a `<g>` is a filter tag, never paint input — a plain render is
+  byte-identical with and without it. Build-time code may render one layer only
+  (`nexus_svg::retain_layer`) and map every paint to a solid colour or skip it
+  (`nexus_svg::map_paints`, generalising `render_svg_tinted`).
+- **App-icon asset contract:** an app ships `assets/icon.svg` (`0 0 1024 1024`),
+  `icon.micro.svg` and `icon.symbolic.svg` (`0 0 24 24`); layers `background` (optional, the
+  tile) and `symbol` (required); the Rams family's palette; a viewBox origin other than `0 0` is
+  refused (the renderer ignores an origin). The build is the gate (`userspace/ui/app-icons/
+  build/gate.rs`) — the rules: `docs/dev/ui/foundations/visual/icon-guidelines.md`.
+- **Plane output:** a Rams icon and the folder are baked as per-role coverage planes (the tile
+  and the rim as their own coverage, the symbol's roles as visible weights) and painted as
+  `ShapeKind::Planes`, coloured per style at paint time with one source-over per pixel; a
+  self-check at build time composes the Standard look from the planes against the direct render
+  (≤ 2 per channel inside the tile).
+- **The folder** (`resources/mimetypes/inode-directory.svg`, `0 0 920 700`, back and front paints
+  only) is fitted into its boxes by aspect (contain, centred) and coloured by the system folder
+  colour.
 
 #### Text shaping API
 

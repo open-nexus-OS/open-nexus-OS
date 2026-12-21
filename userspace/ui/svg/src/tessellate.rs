@@ -62,7 +62,7 @@ fn tessellate_element(
     doc: &SvgDocument,
 ) {
     match elem {
-        SvgElement::Group { children, transform, opacity } => {
+        SvgElement::Group { children, transform, opacity, .. } => {
             let tf = combine_transform(parent_tf, transform);
             let op = parent_opacity * opacity.clamp(0.0, 1.0);
             for child in children {

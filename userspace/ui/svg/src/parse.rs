@@ -242,16 +242,15 @@ pub(crate) fn parse_svg_tinted(input: &str, tint: Color) -> SvgResult<SvgDocumen
     let mut node_count = 0;
     let mut segments = 0;
 
-    // One entry per currently-open container (`<svg>`/`<g>`/`<defs>`): the children
-    // accumulated so far plus the group transform/opacity and the resolved style its
-    // subtree inherits. A `<g>` pushes a frame on open and, on close, becomes a
-    // `Group` carrying that transform/opacity — so nested groups compose correctly and
-    // the cascade flows down through them (flat icons and grouped assets alike).
+    // One entry per open container (`<svg>`/`<g>`/`<defs>`): the children so far, the
+    // group's transform/opacity/layer tag and the style its subtree inherits. A `<g>`
+    // closes into a `Group` with them, so nested groups compose and the cascade flows.
     struct ParseFrame {
         children: Vec<SvgElement>,
         transform: Option<Transform>,
         opacity: f32,
         style: StyleContext,
+        layer: Option<String>,
     }
 
     let mut root: Option<SvgDocument> = None;
@@ -289,6 +288,7 @@ pub(crate) fn parse_svg_tinted(input: &str, tint: Color) -> SvgResult<SvgDocumen
                             transform: None,
                             opacity: 1.0,
                             style: root_style.clone(),
+                            layer: None,
                         });
                     }
                     "defs" => {
@@ -301,19 +301,20 @@ pub(crate) fn parse_svg_tinted(input: &str, tint: Color) -> SvgResult<SvgDocumen
                             transform: None,
                             opacity: 1.0,
                             style,
+                            layer: None,
                         });
                     }
                     "g" => {
-                        // A group nests: resolve its style from the parent, capture its
-                        // own transform/opacity, and push a frame its children collect
-                        // into. The transform is applied when the group closes.
+                        // A group nests: its style resolves from the parent; its transform,
+                        // opacity and `data-layer` tag ride the frame until it closes.
                         let style = resolve_context(
                             &attrs,
                             stack.last().map(|f| &f.style).unwrap_or(&root_style),
                         );
                         let transform = parse_transform_attr(&attrs);
-                        let opacity = parse_opacity_attr(&attrs);
-                        stack.push(ParseFrame { children: Vec::new(), transform, opacity, style });
+                        let (opacity, children) = (parse_opacity_attr(&attrs), Vec::new());
+                        let layer = get_attr(&attrs, "data-layer").map(String::from);
+                        stack.push(ParseFrame { children, transform, opacity, style, layer });
                     }
                     _ => {
                         let elem = {
@@ -384,6 +385,7 @@ pub(crate) fn parse_svg_tinted(input: &str, tint: Color) -> SvgResult<SvgDocumen
                                 children: frame.children,
                                 transform: frame.transform,
                                 opacity: frame.opacity,
+                                layer: frame.layer,
                             };
                             if let Some(parent) = stack.last_mut() {
                                 parent.children.push(group);
@@ -499,18 +501,15 @@ fn check_attrs(tag: &str, attrs: &[(String, String)], line: usize) -> SvgResult<
             continue;
         }
 
-        // Ignore namespaced metadata attributes (e.g. `xml:space`, and the
-        // vendor-prefixed export metadata that vector editors emit). These carry no
-        // rendering semantics, so a strict allowlist over *rendering* attributes must
-        // not reject an otherwise-valid asset over editor cruft. Downstream parsing
-        // still reads any meaningful namespaced attr directly if it supports one.
+        // Ignore namespaced metadata attributes (`xml:space`, editors' export metadata):
+        // no rendering semantics, so the rendering allowlist must not reject an asset
+        // over them. Downstream parsing reads a meaningful one directly if supported.
         if name.contains(':') {
             continue;
         }
 
-        // `data-*` attributes are author metadata by spec — never rendering
-        // input. The app-icon set tags layers with `data-layer`; skip them
-        // instead of failing the whole document.
+        // `data-*` attributes are author metadata, never paint input (a `<g>`'s
+        // `data-layer` is kept as its tag — `layers.rs`); the rest are skipped.
         if name.starts_with("data-") {
             continue;
         }
@@ -566,7 +565,7 @@ fn parse_element(
     let stroke_style = eff.stroke_style;
 
     match tag {
-        "g" => Ok(SvgElement::Group { children: AVec::new(), transform, opacity }),
+        "g" => Ok(SvgElement::Group { children: AVec::new(), transform, opacity, layer: None }),
         "path" => {
             let d_str = get_attr(attrs, "d").unwrap_or("");
             let data = parse_path_data(d_str, segments)?;

@@ -196,5 +196,9 @@ mod time_client;
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod ui_wait;
 
+// The theme-token sets and their pick (`tokens_for`) — the same one-cfg shape: the probe
+// renders with them, every palette accent is tested on the host.
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod probe;
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod theme_sets;

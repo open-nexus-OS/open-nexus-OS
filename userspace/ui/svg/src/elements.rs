@@ -22,6 +22,9 @@ pub enum SvgElement {
         children: AVec<SvgElement>,
         transform: Option<Transform>,
         opacity: f32,
+        /// The group's `data-layer` tag (the app-icon contract: `background`, `symbol`) — a
+        /// filter tag for `layers::retain_layer`, never paint input.
+        layer: Option<AString>,
     },
     Path {
         data: PathData,

@@ -7,5 +7,15 @@ license = "Apache-2.0"
 [lib]
 name = "nexus_app_icons"
 
+[dependencies]
+nexus-layout-types = { path = "../layout-types" }
+nexus-theme-tokens = { path = "../theme-tokens" }
+
 [build-dependencies]
 nexus-svg = { path = "../svg" }
+nexus-paint-kernels = { path = "../paint-kernels" }
+
+# The asset gate's tests (`src/tests.rs` includes `build/gate.rs`).
+[dev-dependencies]
+nexus-svg = { path = "../svg" }
+nexus-paint-kernels = { path = "../paint-kernels" }

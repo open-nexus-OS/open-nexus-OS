@@ -116,6 +116,17 @@ the trigger whenever the pair changes — a turn, or a re-layout that changed th
 mirrors it (`Paged => { state.page = device.pageIndex; state.pages = device.pageCount; }`,
 `modifiers.md`, `.scroll(paged)`).
 
+## Appearance axes: `device.accent` / `iconStyle` / `folderColor` / `material` (RFC-0083, 2026-12-20)
+
+The appearance the user chose in Settings › Personalisierung › Erscheinungsbild, pushed with the
+presentation snapshot and re-selected on reemit: the accent's palette name (`blue` · `violet` ·
+`pink` · `red` · `orange` · `green` · `teal` · `amber` · `graphite` · `crimson`; `blue` is the
+built-in), the app-icon style (`default` · `dark` · `clear` · `tinted`), the folder colour (`teal`
+· `accent` · `violet` · `amber` · `rose` · `graphite`) and the material (`glass` · `solid`). The
+lists are `nexus-theme-tokens`' own. A page never needs them to be drawn in the look — tokens and
+the baked `Image` do that on their own (`widgets.md`, `Image`); they exist for the controls that
+must NAME the selection, as Settings' rings do, so there is one truth and no store mirror.
+
 ## Press axis: `device.pressCtrl` (RFC-0133)
 
 1 when the press whose `on Tap` or `on LongPress` is being dispatched held Ctrl, 0 in every

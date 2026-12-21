@@ -346,11 +346,26 @@ Icon { symbol: "checkmark", size: 14, stroke: 2.6 }.fg(accent)
 
 ### `Image`
 
-A picture: a baked one (`source` — an application's icon, the icon of a file type), or one
-from a file (`file` — a PNG or a JPEG the user has).
+A picture: a baked one (`source` — an application's icon, the icon of a file type, the folder),
+or one from a file (`file` — a PNG or a JPEG the user has).
+
+A baked application icon is drawn in the system's look: the icon style the user chose in
+Settings (Standard, Dunkel, Glas, Getönt — `device.iconStyle`), tinted with the live accent, and
+at 24 px and below as the application's micro icon. A folder (`mime:inode-directory`) is drawn in
+the system folder colour (`device.folderColor`). `style:` and `folder:` draw one node in a look
+of its own (the Settings previews); an icon without layers (a free-standing one) and the icons of
+file types look the same in every style.
 
 ```nx-view
 Image { source: "mime:inode-directory", size: 32 }
+```
+
+```nx-view
+Image { source: "chat", size: 34, style: "tinted" }
+```
+
+```nx-view
+Image { source: "mime:inode-directory", size: 44, height: 34, folder: "violet" }
 ```
 
 ```nx-view
@@ -365,7 +380,10 @@ Image { file: "/Pictures/lake.jpg" }
 | `file` | `Str` | — | the path of a PNG or JPEG file; given, the node shows that file and `source` is not read. `""` shows the baked `source` when there is one (a file row: the picture's thumbnail, else the type's icon), else nothing in the same box |
 | `fit` | `Str` | `"contain"` | with `file`: `"contain"` — all of the picture, centred, never enlarged; `"cover"` — the box filled, the overhang cut in the middle (a thumbnail) |
 | `zoom` | `Int` | `100` | with `file`: percent of the FITTED size (`100` is fitted, `200` twice that), up to 6400. The size at which one pixel of the picture is one of the screen is `device.pictureActual` |
-| `size` | `Int` | `64` (baked) · none (`file`) | the side of a square box in px — the baked size, clamped to 8–256; with `file` it pins a square of 8–1024, and without it the modifiers size the box |
+| `size` | `Int` | `64` (baked) · none (`file`) | the side of a square box in px — the baked size, clamped to 8–256 (24 and below take an application's micro icon); with `file` it pins a square of 8–1024, and without it the modifiers size the box |
+| `height` | `Int` | `size` | baked: the box's height in px, 8–256 — the folder fits itself into a `size` × `height` box by its own aspect |
+| `style` | `Str` | the system's (`device.iconStyle`) | baked application icon: `"default"` · `"dark"` · `"clear"` · `"tinted"` — this node in that style; an unknown name is the system's |
+| `folder` | `Str` | the system's (`device.folderColor`) | `mime:inode-directory`: `"teal"` · `"accent"` (the live accent, its back at half) · `"violet"` · `"amber"` · `"rose"` · `"graphite"`; an unknown name is the system's |
 
 | | |
 |---|---|
@@ -374,7 +392,7 @@ Image { file: "/Pictures/lake.jpg" }
 | Interactive | no; an `on Tap` handler makes it a hit target |
 | Triggers (`file`) | `on Load` — the picture's own size is known; `on Change` — the zoom of one pixel to one moved (the box changed size); `on Error` — the file is no picture, too large, or cannot be read |
 
-**Modifiers** — a baked picture: flex only; the box is a fixed `size` square. A radius, a shadow
+**Modifiers** — a baked picture: flex only; the box is a fixed `size` × `height` box. A radius, a shadow
 or an opacity on it goes on a wrapping `Stack` (`Stack { Image { … } }.rounded(16).shadow(shadow2)`,
 as the shell's app icons do): it draws the raster and nothing else. A picture from a file: the
 size modifiers (`.width`, `.height`, `.grow`), `.rounded` (the corners cut the picture) and `.bg`

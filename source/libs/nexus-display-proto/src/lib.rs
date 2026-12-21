@@ -88,6 +88,8 @@ pub mod surface_settings;
 pub mod surface_text;
 pub mod surface_windows;
 pub use surface_windows::{OP_SURFACE_TASKBAR, OP_SURFACE_WINDOWS};
+/// The icons byte of the presentation snapshot (icon style + folder colour, RFC-0083).
+pub mod icon_byte;
 pub mod theme_byte;
 
 // ── Opcodes (frame byte 0) ───────────────────────────────────────────────────

@@ -405,9 +405,10 @@ pub(crate) struct DisplayServerRuntime {
     /// baked snapshot (`theme()`); a switch is a const swap + full redraw. Boot
     /// default = Dark until settingsd's `ui.theme.mode` is applied (Phase 10).
     theme_mode: crate::theme::ThemeMode,
-    /// Accent-palette index (`ui.theme.accent`, 0 = built-in); rides the theme push's high
-    /// nibble, app-hosts resolve it via `nexus-theme-tokens::accent_color`.
+    /// Accent-palette index (`ui.theme.accent`, 0 = built-in) — the theme byte's high nibble —
+    /// and the `icons` byte (`ui.icon.style` + `ui.folder.color` indices, `pack_icons`).
     pub(crate) theme_accent: u8,
+    pub(crate) icons: u8,
     /// Solid materials (`ui.material = solid`, TASK-0337): the theme byte's `THEME_SOLID`.
     pub(crate) solid_materials: bool,
     /// The cross-process app-client windows (ADR-0042 R1 → RFC-0065 multi-window): one SLOT
@@ -779,7 +780,8 @@ impl DisplayServerRuntime {
             gl_cursor_active: false,
             shape_cache_pushed: false,
             theme_mode: crate::theme::ThemeMode::Dark,
-            theme_accent: 0,
+            theme_accent: presentation::boot_accent(),
+            icons: 0,
             solid_materials: false,
             session_resolved: false,
             presentation: crate::presentation_state::PresentationState::new(),

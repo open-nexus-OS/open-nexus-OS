@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-20 (Erscheinungsbild: icon styles, folder colour, one theme truth)
+
+- **App icons take the style picked in Settings** (Standard, Dunkel, Glas, Getönt), tinted with
+  the live accent: a Rams icon is baked as per-role planes (tile, rim, ink, accent, ground) and
+  coloured per style at paint time with one source-over per pixel (`ShapeKind::Planes`, 1.85×
+  a sprite of the same icon). Below 24 px an app's micro icon is drawn (the window chip, 22).
+  Every app ships `icon.svg`, `icon.micro.svg` and `icon.symbolic.svg`; the build gates them and
+  proves every bake against the direct render (`icon-guidelines.md`, RFC-0056 amendment).
+- **Folders take the folder colour picked in Settings**: one design folder for Stash's rows and
+  tiles and the Settings tiles, fitted by aspect, two coloured planes; "Akzent" follows the live
+  accent. The old catalog `resources/app-icons/` is gone.
+- **Settings shows what the system is set to**: the mode, the accent, the icon style, the folder
+  colour and the material are read from the device env — the Control Center switches the mode
+  and Settings follows, and back; no second truth in the app's store. "Automatisch" is drawn
+  disabled. A tenth accent, Karmin `#d4183d`, sits beside Rot.
+
+### Fixed - 2026-12-20 (accents)
+
+- **Teal, amber, graphite and every newer accent paint their own colour**: app-host's accent
+  token tables held five entries while the palette has nine — any later accent fell back to blue.
+  The tables are sized by the palette now (a test walks every accent in both modes and solid).
+- **Teal is the default accent** (settingsd, windowd at boot, theme tokens); the built-in blue
+  stays a choice and is written as `"blue"`.
+
 ### Added - 2026-12-20 (Super+Space opens the search)
 
 - **Super+Space opens the shell's search and closes it again**: a new registry entry

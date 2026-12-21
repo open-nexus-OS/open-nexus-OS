@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Modus: light / dark / automatic tiles in a Grid of three columns (gap 12), single selection
-// (design §2.9). Automatic is local-only, see AppearanceView. The tiles' preview colours are
-// content, passed as hex per mode: the preview gradient, the mock window's fill and its bars.
+// (design §2.9). The ring follows `device.theme` — the mode the system is in, set here or in the
+// Control Center. Automatic is drawn disabled and never selected (`ApAutoTile`). The tiles'
+// preview colours are content, passed as hex per mode: the preview gradient, the mock window's
+// fill and its bars.
 
 Component ApModeBlock {
     Stack {
@@ -12,28 +14,21 @@ Component ApModeBlock {
         }
         Grid(3) {
             Stack {
-                ApModeTile { label: @t("ap.light"), top: "#eef3fb", bottom: "#cdd9ee", win: "#ffffffd1", bar: "#0f172a2e", selected: $state.apMode == "light" }
+                ApModeTile { label: @t("ap.light"), top: "#eef3fb", bottom: "#cdd9ee", win: "#ffffffd1", bar: "#0f172a2e", selected: device.theme == "light" }
             }
             .grow(1)
             on Tap -> dispatch(SetTheme("light"))
             Stack {
-                ApModeTile { label: @t("ap.dark"), top: "#0d1117", bottom: "#1a2744", win: "#ffffff1a", bar: "#ffffff42", selected: $state.apMode == "dark" }
+                ApModeTile { label: @t("ap.dark"), top: "#0d1117", bottom: "#1a2744", win: "#ffffff1a", bar: "#ffffff42", selected: device.theme == "dark" }
             }
             .grow(1)
             on Tap -> dispatch(SetTheme("dark"))
             Stack {
-                ApModeTile { label: @t("ap.auto"), top: "#eef3fb", bottom: "#101a2e", win: "#ffffff6b", bar: "#5a698266", selected: $state.apMode == "auto" }
+                ApAutoTile { label: @t("ap.auto") }
             }
             .grow(1)
-            on Tap -> dispatch(SetModeAuto)
         }
         .gap(12)
-        if $state.apMode == "auto" {
-            Text(@t("ap.autoNote")).textStyle(footnote).fg(labelSecondary)
-                .paddingX(16)
-        } else {
-            Stack { }
-        }
     }
     .gap(8)
 }

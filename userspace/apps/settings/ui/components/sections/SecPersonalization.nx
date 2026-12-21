@@ -58,8 +58,8 @@ Component SecPersonalization {
             rows {
                 // The one control of `ui.material` (TASK-0353, reduce transparency): windowd and
                 // every app-host switch to the solid theme live — grey panels and windows,
-                // lighter cards, nothing blurred. The row dispatches; the toggle shows the state.
-                if $state.apMaterial == "solid" {
+                // lighter cards, nothing blurred. The row dispatches; the toggle shows `device.material`.
+                if device.material == "solid" {
                     Stack {
                         SetRow { title: @t("per.reduceTransparency"), subtitle: "", icon: "", showChevron: false } {
                             trailing { Toggle { checked: true, label: @t("per.reduceTransparency") } }

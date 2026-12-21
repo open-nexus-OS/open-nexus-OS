@@ -4,7 +4,8 @@
 // A section header of the appearance page (design §2.9): the overline title inset 16 and, at the
 // trailing edge, the current choice in footnote 12/500 `labelSecondary` (`headerTrailing` —
 // the accent's or the icon style's name; empty for a section that has none). The caller passes
-// the trailing text, resolved from the store by `ApAccentName` / `ApStyleName`.
+// the trailing text, resolved from the device env (`device.accent`, `device.iconStyle`) by
+// `ApAccentName` / `ApStyleName`.
 
 Component ApHeader {
     props: {
@@ -22,21 +23,23 @@ Component ApHeader {
 }
 
 Component ApAccentName {
-    if $state.apAccent == "teal" {
+    if device.accent == "teal" {
         Text(@t("ap.accTeal")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apAccent == "green" {
+    } else if device.accent == "green" {
         Text(@t("ap.accGreen")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apAccent == "amber" {
+    } else if device.accent == "amber" {
         Text(@t("ap.accAmber")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apAccent == "orange" {
+    } else if device.accent == "orange" {
         Text(@t("ap.accOrange")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apAccent == "red" {
+    } else if device.accent == "red" {
         Text(@t("ap.accRed")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apAccent == "pink" {
+    } else if device.accent == "crimson" {
+        Text(@t("ap.accCrimson")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
+    } else if device.accent == "pink" {
         Text(@t("ap.accPink")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apAccent == "violet" {
+    } else if device.accent == "violet" {
         Text(@t("ap.accViolet")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apAccent == "graphite" {
+    } else if device.accent == "graphite" {
         Text(@t("ap.accGraphite")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
     } else {
         Text(@t("ap.accDefault")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
@@ -44,11 +47,11 @@ Component ApAccentName {
 }
 
 Component ApStyleName {
-    if $state.apIconStyle == "dark" {
+    if device.iconStyle == "dark" {
         Text(@t("ap.iconDark")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apIconStyle == "clear" {
+    } else if device.iconStyle == "clear" {
         Text(@t("ap.iconClear")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
-    } else if $state.apIconStyle == "tinted" {
+    } else if device.iconStyle == "tinted" {
         Text(@t("ap.iconTinted")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)
     } else {
         Text(@t("ap.iconDefault")).textStyle(footnote).fontWeight(medium).fg(labelSecondary)

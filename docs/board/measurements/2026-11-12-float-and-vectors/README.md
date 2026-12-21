@@ -39,7 +39,8 @@ The row painter's scenes are a band of 240 rows at 1920 px: `fill` (one opaque b
 opaque, each with a 24 px drop shadow), `circles` (twelve round buttons), `strokes` and
 `filled` (24 line icons, 24 filled symbols), `page` (a gradient, the shadowed cards, the
 icons). The SVG workloads are the logo (`resources/icons/logos/open-nexus.svg`) and an app icon
-(`resources/app-icons/productivity/recipes.svg`) from their text to pixels.
+(`rasterbench/recipes.svg`, from the icon catalog deleted on 2026-12-20, byte for byte) from their
+text to pixels.
 
 The harts' instruction sets: `riscv,isa`, `riscv,isa-base` and `riscv,isa-extensions` of the
 trees, and the kernel's own line `KINIT: isa from hart=`.

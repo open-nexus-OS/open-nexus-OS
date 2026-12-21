@@ -15,14 +15,21 @@
 //! The authoring side (`resources/themes/*.nxtheme.toml`, the `nexus-theme` std crate) is
 //! compiled into these snapshots by `build.rs`.
 
+mod appearance;
 mod color_token;
 mod design;
+mod mix;
+pub use appearance::{
+    folder_color, folder_color_index, folder_plates, icon_style_index, icon_style_name,
+    FolderColor, FOLDER_COLORS, ICON_STYLES,
+};
 pub use color_token::ColorToken;
 pub use design::{
     concentric, on_spacing_grid, recipe, Backdrop, BackdropToken, ControlSize, MaterialRecipe,
     RadiusToken, ShadowSpec, ShadowToken, SpaceToken, TextStyleSpec, TextStyleToken, HAIRLINE,
     SPACING_GRID,
 };
+pub use mix::{mix_oklab, mix_srgb};
 use nexus_layout_types::{FontWeight, FxPx, Rgba8};
 
 /// Motion duration step (design motion scale, ms). Themable so a
@@ -169,7 +176,7 @@ impl Tokens for HighContrastTokens {
 /// `ui.theme.accent`. Appending is safe because the persisted value is the
 /// NAME; the index is recomputed on every apply.
 ///
-/// The nine entries are the settings design artifacts's palette; its "Nexus
+/// The entries with the built-in one are the settings design artifacts's palette; its "Nexus
 /// Blau" IS the theme's built-in accent, so it rides index 0 (`"default"`,
 /// also spelled `"blue"` — see `accent_index`).
 pub const ACCENT_PALETTE: &[(&str, Rgba8, Rgba8)] = &[
@@ -181,7 +188,15 @@ pub const ACCENT_PALETTE: &[(&str, Rgba8, Rgba8)] = &[
     ("teal", Rgba8::new(45, 212, 191, 255), Rgba8::new(20, 184, 166, 255)),
     ("amber", Rgba8::new(251, 191, 36, 255), Rgba8::new(245, 158, 11, 255)),
     ("graphite", Rgba8::new(148, 163, 184, 255), Rgba8::new(100, 116, 139, 255)),
+    // Operator 2026-12-20: both reds stay — `red` (#ef4444) and the design's deeper `crimson`
+    // (#d4183d, "Karmin"); the dark value one step lighter, like every entry.
+    ("crimson", Rgba8::new(221, 70, 100, 255), Rgba8::new(212, 24, 61, 255)),
 ];
+
+/// The accent a fresh system starts with (operator 2026-12-20: teal) — settingsd's default for
+/// `ui.theme.accent`, windowd's accent before settingsd's first push. A palette NAME; the
+/// built-in blue stays a choice (`"default"`, index 0).
+pub const DEFAULT_ACCENT: &str = "teal";
 
 /// The accent override for palette index `1..=ACCENT_PALETTE.len()` in the
 /// given mode; `None` for 0/out-of-range (= the theme's built-in accent).
@@ -192,6 +207,17 @@ pub const fn accent_color(index: u8, dark: bool) -> Option<Rgba8> {
     }
     let (_, d, l) = ACCENT_PALETTE[index as usize - 1];
     Some(if dark { d } else { l })
+}
+
+/// The palette NAME at a wire index: `"blue"` for 0 (the built-in accent) and past the table.
+#[must_use]
+pub fn accent_name(index: u8) -> &'static str {
+    match index {
+        1.. if usize::from(index) <= ACCENT_PALETTE.len() => {
+            ACCENT_PALETTE[usize::from(index) - 1].0
+        }
+        _ => "blue",
+    }
 }
 
 /// Palette index for an accent NAME (`"violet"` → 1); `None` for unknown

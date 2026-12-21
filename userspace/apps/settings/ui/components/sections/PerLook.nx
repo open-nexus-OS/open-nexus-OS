@@ -5,18 +5,16 @@
 // "<Modus> · <Akzentname> · Icons <Stil>" (design §2.6). The DSL joins strings through
 // `@t("per.look", a, b, c)` (the template's `{0}`..`{2}`), but it has no expression-level
 // conditional — a localized NAME must come from an `if` chain, and a chain per combination would
-// be 3 x 9 x 4 branches. So the chain runs in three links that pass what they resolved on as a
+// be 2 x 10 x 4 branches. So the chain runs in three links that pass what they resolved on as a
 // prop: `PerLookRow` resolves the mode, `PerLookAccent` the accent, `PerLookIcons` the icon style
-// and draws the row — 3 + 9 + 4 branches, and each name is looked up in the view, where `@t` is
+// and draws the row — 2 + 10 + 4 branches, and each name is looked up in the view, where `@t` is
 // resolved on every emit (a baked label would not re-translate when `ui.locale` changes).
 //
 // A tap pushes the appearance sub-page, as before.
 
 Component PerLookRow {
-    if $state.apMode == "light" {
+    if device.theme == "light" {
         PerLookAccent { mode: @t("ap.light") }
-    } else if $state.apMode == "auto" {
-        PerLookAccent { mode: @t("ap.auto") }
     } else {
         PerLookAccent { mode: @t("ap.dark") }
     }
@@ -26,21 +24,23 @@ Component PerLookAccent {
     props: {
         mode: Str,
     }
-    if $state.apAccent == "teal" {
+    if device.accent == "teal" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accTeal") }
-    } else if $state.apAccent == "green" {
+    } else if device.accent == "green" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accGreen") }
-    } else if $state.apAccent == "amber" {
+    } else if device.accent == "amber" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accAmber") }
-    } else if $state.apAccent == "orange" {
+    } else if device.accent == "orange" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accOrange") }
-    } else if $state.apAccent == "red" {
+    } else if device.accent == "red" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accRed") }
-    } else if $state.apAccent == "pink" {
+    } else if device.accent == "crimson" {
+        PerLookIcons { mode: $props.mode, accent: @t("ap.accCrimson") }
+    } else if device.accent == "pink" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accPink") }
-    } else if $state.apAccent == "violet" {
+    } else if device.accent == "violet" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accViolet") }
-    } else if $state.apAccent == "graphite" {
+    } else if device.accent == "graphite" {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accGraphite") }
     } else {
         PerLookIcons { mode: $props.mode, accent: @t("ap.accDefault") }
@@ -52,21 +52,21 @@ Component PerLookIcons {
         mode: Str,
         accent: Str,
     }
-    if $state.apIconStyle == "dark" {
+    if device.iconStyle == "dark" {
         Stack {
             SetRow { title: @t("per.appearance"), subtitle: @t("per.look", $props.mode, $props.accent, @t("ap.iconDark")), icon: "paintpalette", showChevron: true } {
                 trailing { }
             }
         }
         on Tap -> dispatch(OpenSub("appearance"))
-    } else if $state.apIconStyle == "clear" {
+    } else if device.iconStyle == "clear" {
         Stack {
             SetRow { title: @t("per.appearance"), subtitle: @t("per.look", $props.mode, $props.accent, @t("ap.iconClear")), icon: "paintpalette", showChevron: true } {
                 trailing { }
             }
         }
         on Tap -> dispatch(OpenSub("appearance"))
-    } else if $state.apIconStyle == "tinted" {
+    } else if device.iconStyle == "tinted" {
         Stack {
             SetRow { title: @t("per.appearance"), subtitle: @t("per.look", $props.mode, $props.accent, @t("ap.iconTinted")), icon: "paintpalette", showChevron: true } {
                 trailing { }

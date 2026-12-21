@@ -190,6 +190,10 @@ pub enum ShapeKind {
         h: u16,
         rgba: &'static [u8],
     },
+    /// A plane-coloured art (the app-icon styles, the folder colour; `PlaneArt`): one baked
+    /// coverage plane per colour role, coloured per layer at paint time and laid over the box in
+    /// one source-over per pixel. Sampled nearest like `Raster`.
+    Planes(alloc::boxed::Box<crate::PlaneArt>),
     /// A picture from a file (RFC-0123 §5): `id` is its number in the app's picture store,
     /// which knows what of it is decoded. Fitted into the box (`cover`: the box filled, the
     /// overhang cut; else all of it, never enlarged), then shown at `zoom` percent of that

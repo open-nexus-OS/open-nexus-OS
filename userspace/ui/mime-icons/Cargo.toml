@@ -14,5 +14,16 @@ name = "nexus_mime_icons"
 default = []
 std = []
 
+[dependencies]
+nexus-layout-types = { path = "../layout-types" }
+nexus-theme-tokens = { path = "../theme-tokens" }
+
 [build-dependencies]
 nexus-svg = { path = "../svg" }
+nexus-paint-kernels = { path = "../paint-kernels" }
+nexus-theme-tokens = { path = "../theme-tokens" }
+
+# The folder gate's tests (`src/folder.rs` includes `build/bake.rs`).
+[dev-dependencies]
+nexus-svg = { path = "../svg" }
+nexus-paint-kernels = { path = "../paint-kernels" }

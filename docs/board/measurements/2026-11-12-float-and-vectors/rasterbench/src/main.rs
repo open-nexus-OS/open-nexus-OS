@@ -382,7 +382,9 @@ fn paint_scene(scene: &str, boxes: &[LayoutBox], surface: &mut [u8]) {
 // ——— the SVG raster ———
 
 const LOGO: &str = include_str!("../../../../../../resources/icons/logos/open-nexus.svg");
-const APP_ICON: &str = include_str!("../../../../../../resources/app-icons/productivity/recipes.svg");
+// The app icon measured on 2026-11-12, kept beside the bench byte for byte when the old icon
+// catalog was deleted (2026-12-20).
+const APP_ICON: &str = include_str!("../recipes.svg");
 
 /// Parse, plan and rasterise `src` at `size` × `size` — what one icon costs from its text. A
 /// second line names the three stages of the fastest run.

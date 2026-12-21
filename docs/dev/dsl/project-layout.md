@@ -37,7 +37,7 @@ field names are program-global, so keep them unique across stores.
 <app>/
   manifest.toml               # identity, bundle type, payload kind, capabilities, dependencies
   i18n/en.json                # authored catalogs: <locale>.json
-  assets/                     # artwork the manifest names (icon_svg = "assets/icon.svg")
+  assets/                     # icon.svg (named by the manifest's icon_svg), icon.micro.svg, icon.symbolic.svg
   native/                     # optional companion crate (below)
   ui/
     pages/                    # Page declarations, plus Routes.nx

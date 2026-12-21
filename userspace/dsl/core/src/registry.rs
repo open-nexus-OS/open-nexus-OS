@@ -376,6 +376,20 @@ pub const DEVICE_FIELDS: &[(&str, &[&str])] = &[
     // RFC-0133: the press whose `Tap` or `LongPress` is being dispatched held Ctrl (Int 1|0) —
     // a file manager's Ctrl+click adds to its selection.
     ("pressCtrl", &[]),
+    // The appearance (RFC-0083 amendment 2026-12-20), from the presentation push: the accent's
+    // palette name ("blue" = the built-in), the app-icon style, the folder colour and the
+    // material. Settings names the selection; the `Image` widget draws in the look. The lists
+    // are `nexus-theme-tokens`' own (pinned by the runtime's tests).
+    (
+        "accent",
+        &[
+            "blue", "violet", "pink", "red", "orange", "green", "teal", "amber", "graphite",
+            "crimson",
+        ],
+    ),
+    ("iconStyle", &["default", "dark", "clear", "tinted"]),
+    ("folderColor", &["teal", "accent", "violet", "amber", "rose", "graphite"]),
+    ("material", &["glass", "solid"]),
 ];
 
 #[must_use]

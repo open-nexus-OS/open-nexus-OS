@@ -1,7 +1,8 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Ordnerfarbe (design §2.9): six folder-colour tiles in a `glassCard` panel (padding 12 16,
+// Ordnerfarbe (design §2.9): six folder-colour tiles (the real folder icon in each colour,
+// the selection from `device.folderColor` — every folder in the system takes it) in a `glassCard` panel (padding 12 16,
 // gap 12, radius 16) and the footnote below it. Each tile's ring sits 4 px outside its glyph
 // (see `ApFolderTile`), so the panel pays that out of its padding and gap: padding 8 12,
 // gap 4 — the glyphs keep their 12/16 inset and 12 spacing.
@@ -13,27 +14,27 @@ Component ApFolderBlock {
         }
         Stack {
             Stack {
-                ApFolderTile { light: "#7af8d8", base: "#14b8a6", label: @t("ap.folderTeal"), live: false, selected: $state.apFolder == "teal" }
+                ApFolderTile { color: "teal", label: @t("ap.folderTeal"), selected: device.folderColor == "teal" }
             }
             on Tap -> dispatch(SetFolder("teal"))
             Stack {
-                ApFolderTile { light: "", base: "", label: @t("ap.folderAccent"), live: true, selected: $state.apFolder == "accent" }
+                ApFolderTile { color: "accent", label: @t("ap.folderAccent"), selected: device.folderColor == "accent" }
             }
             on Tap -> dispatch(SetFolder("accent"))
             Stack {
-                ApFolderTile { light: "#c4b0fd", base: "#8b5cf6", label: @t("ap.folderViolet"), live: false, selected: $state.apFolder == "violet" }
+                ApFolderTile { color: "violet", label: @t("ap.folderViolet"), selected: device.folderColor == "violet" }
             }
             on Tap -> dispatch(SetFolder("violet"))
             Stack {
-                ApFolderTile { light: "#fcd68a", base: "#f59e0b", label: @t("ap.folderAmber"), live: false, selected: $state.apFolder == "amber" }
+                ApFolderTile { color: "amber", label: @t("ap.folderAmber"), selected: device.folderColor == "amber" }
             }
             on Tap -> dispatch(SetFolder("amber"))
             Stack {
-                ApFolderTile { light: "#f9a8d0", base: "#ec4899", label: @t("ap.folderRose"), live: false, selected: $state.apFolder == "rose" }
+                ApFolderTile { color: "rose", label: @t("ap.folderRose"), selected: device.folderColor == "rose" }
             }
             on Tap -> dispatch(SetFolder("rose"))
             Stack {
-                ApFolderTile { light: "#a8b3c4", base: "#64748b", label: @t("ap.folderGraphite"), live: false, selected: $state.apFolder == "graphite" }
+                ApFolderTile { color: "graphite", label: @t("ap.folderGraphite"), selected: device.folderColor == "graphite" }
             }
             on Tap -> dispatch(SetFolder("graphite"))
         }

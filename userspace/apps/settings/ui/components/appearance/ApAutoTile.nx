@@ -1,0 +1,97 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The "Automatisch" mode tile (design §2.9), drawn as the design draws it and DISABLED: windowd's
+// mode is `dark|light`, so there is no automatic mode to select. `.disabled(true)` gives the house
+// dim and takes no input; the tile is never selected (no ring, an empty radio) and has no footnote
+// — "Folgt dem Nachtmodus" would describe a mode that works.
+//
+// The preview is the light and the dark backdrop side by side with a hard edge at 50 %, the mock
+// window across both (#ffffff6b, bars #5a698266). Each half draws its part of the window, the
+// outer corners rounded, so the seam has no notch; the bars run on across it (52 / 78 / 64 % of
+// the window: the left half full, the right half 4 / 56 / 28 % of its part).
+// KNOWN NON-PARITY: the design's edge is tilted 105°; the painter's gradients are vertical, so
+// the edge is straight (operator 2026-12-20).
+
+Component ApAutoTile {
+    props: {
+        label: Str,
+    }
+    Stack {
+        Stack {
+            ApAutoHalf { back: "#eef3fb", left: true }
+            ApAutoHalf { back: "#101a2e", left: false }
+        }
+        .direction(row)
+        .height(86)
+        .rounded(sm)
+        .overflow(hidden)
+        ApModeFooter { label: $props.label, selected: false }
+    }
+    .gap(8)
+    .padding(8)
+    .rounded(lg)
+    .material(card)
+    .disabled(true)
+}
+
+Component ApAutoHalf {
+    props: {
+        back: Str,
+        left: Bool,
+    }
+    Stack {
+        Stack { }
+            .basis(0)
+            .grow(18)
+        if $props.left {
+            Stack {
+                Stack { }
+                    .basis(0)
+                    .grow(13)
+                Stack {
+                    ApModeBar { share: 100, bar: "#5a698266" }
+                    ApModeBar { share: 100, bar: "#5a698266" }
+                    ApModeBar { share: 100, bar: "#5a698266" }
+                }
+                .gap(4)
+                .paddingY(8)
+                .paddingLeading(8)
+                .corners(sm, 0, 0, sm)
+                .basis(0)
+                .grow(37)
+                .bgGradient("#ffffff6b", "#ffffff6b")
+            }
+            .direction(row)
+            .basis(0)
+            .grow(62)
+        } else {
+            Stack {
+                Stack {
+                    ApModeBar { share: 4, bar: "#5a698266" }
+                    ApModeBar { share: 56, bar: "#5a698266" }
+                    ApModeBar { share: 28, bar: "#5a698266" }
+                }
+                .gap(4)
+                .paddingY(8)
+                .paddingTrailing(8)
+                .corners(0, sm, sm, 0)
+                .basis(0)
+                .grow(37)
+                .bgGradient("#ffffff6b", "#ffffff6b")
+                Stack { }
+                    .basis(0)
+                    .grow(13)
+            }
+            .direction(row)
+            .basis(0)
+            .grow(62)
+        }
+        Stack { }
+            .basis(0)
+            .grow(20)
+    }
+    .basis(0)
+    .grow(1)
+    .bgGradient($props.back, $props.back)
+}

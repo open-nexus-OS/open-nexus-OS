@@ -208,7 +208,7 @@ fn ghost(b: &LayoutBox) -> bool {
         && b.visual.material.is_none()
 }
 
-/// The app icon tile inside handler box `h`: an image (a raster sprite) that is most of the
+/// The app icon tile inside handler box `h`: an image (a sprite or a styled plane art) that is most of the
 /// control — square, at least an `xs` tile, at least a third of the control's width (a 24-px file
 /// icon in a row is decoration, not the control).
 fn app_icon_tile(boxes: &[LayoutBox], h: &LayoutBox) -> Option<usize> {
@@ -218,7 +218,7 @@ fn app_icon_tile(boxes: &[LayoutBox], h: &LayoutBox) -> Option<usize> {
         .find(|b| {
             let (x, y, w, bh) = (b.rect.x.0, b.rect.y.0, b.rect.width.0, b.rect.height.0);
             b.node_id >= h.node_id
-                && matches!(b.visual.shape, ShapeKind::Raster { .. })
+                && matches!(b.visual.shape, ShapeKind::Raster { .. } | ShapeKind::Planes(_))
                 && x >= hx
                 && y >= hy
                 && x + w <= hx + hw
@@ -322,6 +322,22 @@ mod tests {
         let icon = Easing::Curve(MotionCurveToken::SpringIcon);
         assert_eq!(p.kind.down(), (MotionDurationToken::Quick, icon));
         assert_eq!(p.kind.up(), (MotionDurationToken::Quick, icon));
+    }
+
+    /// A styled app icon (plane art, the icon styles of 2026-12-20) is an app icon like a sprite.
+    #[test]
+    fn a_styled_plane_icon_dips_like_a_sprite() {
+        let mut icon = sprite(3, (53, 0, 56));
+        icon.visual.shape = ShapeKind::Planes(Box::new(nexus_layout_types::PlaneArt {
+            w: 1,
+            h: 1,
+            coverage: &[255],
+            layers: [nexus_layout_types::PlaneLayerSpec::EMPTY;
+                nexus_layout_types::MAX_PLANE_LAYERS],
+            len: 0,
+        }));
+        let boxes = [boxed(1, (0, 0, 162, 92), 0), boxed(2, (53, 0, 56, 92), 0), icon];
+        assert_eq!(plan(&boxes, 1, false, false, None).kind, PressKind::AppIcon);
     }
 
     /// The taskbar's app button: a rounded button around the icon shows the layers, and the

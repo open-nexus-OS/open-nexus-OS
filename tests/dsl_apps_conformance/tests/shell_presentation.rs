@@ -97,6 +97,53 @@ fn a_token_swap_reemit_recolors_without_losing_state() {
     assert_eq!(host.calls, calls_before, "a re-theme runs ZERO service effects");
 }
 
+/// The layer colours of every styled app icon (`ShapeKind::Planes`) in the laid-out scene.
+fn icon_plane_colours(view: &View) -> Vec<Vec<Rgba8>> {
+    common::layout_boxes(view)
+        .iter()
+        .filter_map(|b| match &b.visual.shape {
+            nexus_layout_types::ShapeKind::Planes(art) => {
+                Some(art.used().iter().map(|l| l.top).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Icon style change (the snapshot's `icons` byte, RFC-0083 amendment 2026-12-20) = a REEMIT:
+/// every app icon the shell draws takes the new style, the open panel survives, no effect runs.
+#[test]
+fn an_icons_reemit_restyles_every_app_icon_without_losing_state() {
+    let nxir = common::compile("desktop-shell");
+    let device = FixtureEnv::tablet("landscape");
+    let base = nexus_theme_tokens::BaseTokens;
+    let (mut view, symbols) = mount(&device, &base, &nxir);
+    let mut host = CountingHost { calls: 0 };
+    common::dispatch(
+        &mut view,
+        &device,
+        &mut host,
+        &symbols,
+        "PanelEvent",
+        "SetPanel",
+        vec![Value::Str("notifications".to_string())],
+    );
+    let before = icon_plane_colours(&view);
+    assert!(!before.is_empty(), "precondition: the open notification cards draw app icons");
+
+    let mut dark = FixtureEnv::tablet("landscape");
+    dark.icon_style = "dark";
+    let keys: Vec<u32> = Vec::new();
+    let locale = IdentityLocale { symbols: &symbols, keys: &keys };
+    let calls_before = host.calls;
+    view.reemit(&base, &dark, &locale).expect("reemit succeeds");
+
+    let after = icon_plane_colours(&view);
+    assert_eq!(after.len(), before.len(), "the same icons, the panel still open");
+    assert!(before.iter().zip(&after).all(|(b, a)| b != a), "every app icon took the dark style");
+    assert_eq!(host.calls, calls_before, "a restyle runs ZERO service effects");
+}
+
 /// Profile switch = structure re-selection via reemit (the size-class
 /// mechanism), with ZERO service effects. The legacy remount re-ran initial
 /// effects and re-fetched services on every desktop⇄tablet flip.

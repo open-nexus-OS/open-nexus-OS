@@ -15,15 +15,21 @@
 //! Two consumers share this one crate so the SSOT is never duplicated: the
 //! app-host resolves a listing entry's name/kind to a stem (`stem_for_file_name`
 //! / [`DIRECTORY`]) and emits `icon = "mime:<stem>"`; the DSL `Image` primitive
-//! turns a `"mime:<token>"` source into a sprite via [`sprite_for_source`].
+//! turns a `"mime:<token>"` source into a sprite via [`sprite_for_source`]. The folder
+//! ([`DIRECTORY`]) is no sprite: it is two planes coloured in the system folder colour
+//! ([`folder_art`], [`folder_look`]; `build/bake.rs`).
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: resolution chain + sprite presence + filename extraction + filter class
+//! TEST_COVERAGE: resolution chain + sprite presence + filename extraction + filter class + the
+//! folder's planes, fit, colours and its asset gate (`folder.rs`)
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/mime_icons.rs"));
 }
+mod folder;
+
+pub use folder::{folder_art, folder_look, FolderArt, FOLDER_PLANES};
 
 /// Ultimate fallback stem (a real SVG); returned for anything unrecognised.
 pub const UNKNOWN: &str = "application-octet-stream";
@@ -240,8 +246,10 @@ mod tests {
         assert!(sprite_for_source("pdf", 24).is_some());
         // full mime
         assert!(sprite_for_source("application/pdf", 24).is_some());
-        // directory stem
-        assert!(sprite_for_source(DIRECTORY, 24).is_some());
+        // the directory stem resolves, and is drawn as the folder's planes (no sprite)
+        assert_eq!(resolve_stem(DIRECTORY), DIRECTORY);
+        assert!(sprite_for_source(DIRECTORY, 24).is_none());
+        assert!(folder_art(24, 24).is_some());
     }
 
     #[test]

@@ -141,6 +141,9 @@ pub(super) fn stash_region(frame: &[u8], slot: &mut Option<RegionPush>) -> bool 
     let Some(snap) = nexus_display_proto::surface_settings::decode_surface_settings(frame) else {
         return false;
     };
+    // The icons byte goes to its process-wide cell (latest wins, like the region): read by the
+    // next emit — the mount, or the re-emit `apply_region` runs.
+    let _ = super::env::set_icons(snap.icons);
     *slot = Some(RegionPush {
         hour_fmt: snap.hour_fmt,
         locale: alloc::string::String::from(snap.locale),
@@ -206,6 +209,8 @@ pub(super) fn wait_for_boot_pushes(
             nexus_display_proto::surface_settings::decode_surface_settings(&frame[..len])
         {
             raw_marker("APPHOST: settings received");
+            // Before the first mount: its `device_for` names the first snapshot's icons.
+            let _ = super::env::set_icons(snap.icons);
             *region = Some(RegionPush {
                 hour_fmt: snap.hour_fmt,
                 locale: alloc::string::String::from(snap.locale),

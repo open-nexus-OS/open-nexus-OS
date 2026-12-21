@@ -21,7 +21,7 @@ use crate::{DeviceEnv, Value};
 /// 0 profile, 1 posture, 2 orientation, 3 shellMode, 4 sizeClass,
 /// 5 dpiClass, 6 input, 7 locale, 8 keymap, 9 theme, 10 tilePreview, 11 dragX, 12 dragY,
 /// 13 dragStartX, 14 dragStartY, 15 pictureWidth, 16 pictureHeight, 17 pictureActual,
-/// 18 pageIndex, 19 pageCount, 20 pressCtrl.
+/// 18 pageIndex, 19 pageCount, 20 pressCtrl, 21 accent, 22 iconStyle, 23 folderColor, 24 material.
 pub struct FixtureEnv {
     pub profile: &'static str,
     pub posture: &'static str,
@@ -61,6 +61,13 @@ pub struct FixtureEnv {
     /// The press whose `Tap` or `LongPress` is being dispatched held Ctrl (RFC-0133) — the host
     /// fills it for that dispatch, false otherwise.
     pub press_ctrl: bool,
+    /// The appearance (RFC-0083 amendment 2026-12-20), from the presentation push: the accent's
+    /// palette name (`blue` = the built-in), the app-icon style, the folder colour and the
+    /// material (`glass`|`solid`). Defaults = settingsd's: teal, default, teal, glass.
+    pub accent: &'static str,
+    pub icon_style: &'static str,
+    pub folder_color: &'static str,
+    pub material: &'static str,
 }
 
 impl Default for FixtureEnv {
@@ -88,6 +95,10 @@ impl FixtureEnv {
             picture: (0, 0, 0),
             page: (0, 0),
             press_ctrl: false,
+            accent: "teal",
+            icon_style: "default",
+            folder_color: "teal",
+            material: "glass",
         }
     }
 
@@ -109,6 +120,10 @@ impl FixtureEnv {
             picture: (0, 0, 0),
             page: (0, 0),
             press_ctrl: false,
+            accent: "teal",
+            icon_style: "default",
+            folder_color: "teal",
+            material: "glass",
         }
     }
 
@@ -133,6 +148,10 @@ impl FixtureEnv {
             picture: (0, 0, 0),
             page: (0, 0),
             press_ctrl: false,
+            accent: "teal",
+            icon_style: "default",
+            folder_color: "teal",
+            material: "glass",
         }
     }
 
@@ -155,6 +174,10 @@ impl FixtureEnv {
             picture: (0, 0, 0),
             page: (0, 0),
             press_ctrl: false,
+            accent: "teal",
+            icon_style: "default",
+            folder_color: "teal",
+            material: "glass",
         }
     }
 }
@@ -185,6 +208,10 @@ impl DeviceEnv for FixtureEnv {
             18 => Value::Int(i64::from(self.page.0)),
             19 => Value::Int(i64::from(self.page.1)),
             20 => Value::Int(i64::from(self.press_ctrl)),
+            21 => Value::Str(String::from(self.accent)),
+            22 => Value::Str(String::from(self.icon_style)),
+            23 => Value::Str(String::from(self.folder_color)),
+            24 => Value::Str(String::from(self.material)),
             _ => Value::Str(String::new()),
         }
     }

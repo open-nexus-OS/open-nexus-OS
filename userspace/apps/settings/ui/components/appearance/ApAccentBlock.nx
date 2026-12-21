@@ -1,9 +1,10 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Akzentfarbe (design §2.9): the nine palette swatches in a `glassCard` panel, radius 16, and the
+// Akzentfarbe (design §2.9): the ten swatches in the design's order (blue — the built-in accent,
+// written as "blue" — then the palette, both reds: Rot and Karmin) in a `glassCard` panel, radius 16, and the
 // accent's NAME at the header's trailing edge (so there is no separate "live" row — the swatch
-// ring and the name say what is applied), then the apply-failed note.
+// ring and the name say what is applied, from `device.accent`), then the apply-failed note.
 //
 // The panel is padding 12 16 with 16 between swatches in the design, where the selection ring
 // sits 4 px OUTSIDE a 28 px swatch. Every swatch cell is therefore its 36 px ring box (the ring
@@ -17,39 +18,43 @@ Component ApAccentBlock {
         }
         Stack {
             Stack {
-                ApSwatch { hex: "#3b82f6", selected: $state.apAccent == "default" }
+                ApSwatch { hex: "#3b82f6", selected: device.accent == "blue" }
             }
-            on Tap -> dispatch(SetAccent("default"))
+            on Tap -> dispatch(SetAccent("blue"))
             Stack {
-                ApSwatch { hex: "#14b8a6", selected: $state.apAccent == "teal" }
+                ApSwatch { hex: "#14b8a6", selected: device.accent == "teal" }
             }
             on Tap -> dispatch(SetAccent("teal"))
             Stack {
-                ApSwatch { hex: "#22c55e", selected: $state.apAccent == "green" }
+                ApSwatch { hex: "#22c55e", selected: device.accent == "green" }
             }
             on Tap -> dispatch(SetAccent("green"))
             Stack {
-                ApSwatch { hex: "#f59e0b", selected: $state.apAccent == "amber" }
+                ApSwatch { hex: "#f59e0b", selected: device.accent == "amber" }
             }
             on Tap -> dispatch(SetAccent("amber"))
             Stack {
-                ApSwatch { hex: "#f97316", selected: $state.apAccent == "orange" }
+                ApSwatch { hex: "#f97316", selected: device.accent == "orange" }
             }
             on Tap -> dispatch(SetAccent("orange"))
             Stack {
-                ApSwatch { hex: "#ef4444", selected: $state.apAccent == "red" }
+                ApSwatch { hex: "#ef4444", selected: device.accent == "red" }
             }
             on Tap -> dispatch(SetAccent("red"))
             Stack {
-                ApSwatch { hex: "#ec4899", selected: $state.apAccent == "pink" }
+                ApSwatch { hex: "#d4183d", selected: device.accent == "crimson" }
+            }
+            on Tap -> dispatch(SetAccent("crimson"))
+            Stack {
+                ApSwatch { hex: "#ec4899", selected: device.accent == "pink" }
             }
             on Tap -> dispatch(SetAccent("pink"))
             Stack {
-                ApSwatch { hex: "#8b5cf6", selected: $state.apAccent == "violet" }
+                ApSwatch { hex: "#8b5cf6", selected: device.accent == "violet" }
             }
             on Tap -> dispatch(SetAccent("violet"))
             Stack {
-                ApSwatch { hex: "#64748b", selected: $state.apAccent == "graphite" }
+                ApSwatch { hex: "#64748b", selected: device.accent == "graphite" }
             }
             on Tap -> dispatch(SetAccent("graphite"))
         }

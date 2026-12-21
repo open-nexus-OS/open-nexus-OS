@@ -133,6 +133,8 @@ impl LayerDesc {
 /// standalone theme push. Theme mode + accent now travel in the versioned
 /// presentation snapshot (`surface_settings::OP_SURFACE_SETTINGS = 26`).
 pub const OP_SURFACE_THEME: u8 = 16;
+/// The icons byte (icon style, folder colour) — its own module (`icon_byte.rs`).
+pub use crate::icon_byte::{pack_icons, unpack_icons};
 /// The theme byte (mode, accent, solid materials) — its own module (`theme_byte.rs`).
 pub use crate::theme_byte::{
     pack_theme, theme_is_solid, unpack_theme, THEME_ACCENT_SHIFT, THEME_DARK, THEME_LIGHT,

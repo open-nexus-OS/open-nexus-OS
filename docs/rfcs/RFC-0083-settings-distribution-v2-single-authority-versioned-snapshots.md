@@ -137,18 +137,39 @@ app (DSL svc.settings.set) ──► settingsd  (validate → apply live → rep
 
 ```
 [hdr:4][gen:u32 LE][theme:u8 = pack_theme(mode, accent)][profile:u8][hour_fmt:u8]
-[locale_len:u8][locale ≤16][tz_len:u8][tz ≤32][keymap_len:u8][keymap ≤8]
+[locale_len:u8][locale ≤16][tz_len:u8][tz ≤32][keymap_len:u8][keymap ≤8][icons:u8]
 ```
 
-Max frame 70 bytes. `theme` reuses the existing packed byte (low nibble mode, high
+Max frame 71 bytes (70 before the `icons` tail). `theme` reuses the existing packed byte (low nibble mode, high
 nibble accent index); bit 3 of the mode nibble is `THEME_SOLID` (2026-10-21, TASK-0337:
 `ui.material = solid`, reduce transparency — every material its tint at full opacity, nothing
 blurred), a theme variant like dark or light, so a flip re-resolves every surface on the same
 path (`unpack_theme` returns the mode without it, `theme_is_solid` reads it). Decode is fail-closed (bounds + UTF-8); future fields append
-as optional tails (the keymap-tail precedent). The generation is **windowd-local**,
+as tails (the keymap-tail precedent, then `icons` below). The generation is **windowd-local**,
 monotonic wrapping u32 — kernel IPC is FIFO per channel, so ordering is structural;
 gen serves as a short-circuit and dedupe token only. The settingsd `OP_EVENT` frame
 stays **byte-identical** (three deployed decoders; a gen there buys nothing).
+
+**Amendment 2026-12-20 — the `icons` tail.** One byte is appended after `keymap`.
+- Bits 0–1 carry the app-icon style: an index into `nexus-theme-tokens::ICON_STYLES` (`default|dark|clear|tinted`).
+- Bits 2–4 carry the folder colour: an index into `FOLDER_COLORS` (`teal|accent|violet|amber|rose|graphite`).
+- Bits 5–7 are reserved. They are sent as 0 and ignored on receive (`client_surface::pack_icons` / `unpack_icons`).
+
+Both tables are append-only, and an entry's position is its wire index, like the accent palette.
+
+settingsd owns the two keys `ui.icon.style` (default `default`) and `ui.folder.color` (default `teal`). Both have `write_cap: None`. settingsd's validator is the only place a value is refused.
+
+windowd forwards the keys as indices and does not refuse them. It boots with both at 0, which are settingsd's defaults. On an unknown name it keeps the current index.
+
+app-host keeps the byte in one process-wide cell:
+- The boot handshake writes the cell before the first mount.
+- After the mount, each change writes the cell and re-emits, exactly like a theme change.
+- Programs read the values as `device.iconStyle` / `device.folderColor`.
+- An index past a table resolves to the default name.
+
+One image ships both ends, so the decode stays exact-length: a snapshot without the tail, or with a byte more, is refused.
+
+The same amendment names the accent: `"blue"` is the canonical name of the built-in accent (index 0). `"default"` stays accepted as its legacy spelling, and the boot accent is `DEFAULT_ACCENT` (teal).
 
 Ops 16 (`OP_SURFACE_THEME`), 17 (`OP_SURFACE_PROFILE`) and 23 (`OP_SURFACE_REGION`)
 are retired after the migration and their numbers reserved forever. The control

@@ -139,7 +139,7 @@ pub(crate) fn emit_view<'p>(
                 ctx.path.pop();
                 children.push(emitted);
             }
-            Ok(registry::build_widget("Stack", &[], &Mods::default(), ctx.tokens, children))
+            Ok(registry::plain_container(ctx.tokens, children))
         }
         Which::ForEach(for_each) => {
             // Standalone collection (no widget parent): a plain column wraps
@@ -149,7 +149,7 @@ pub(crate) fn emit_view<'p>(
             let for_each = for_each.map_err(|_| RtError::Malformed)?;
             let mut children = Vec::new();
             emit_for_each_items(ctx, for_each, &[], 0, &mut children)?;
-            Ok(registry::build_widget("Stack", &[], &Mods::default(), ctx.tokens, children))
+            Ok(registry::plain_container(ctx.tokens, children))
         }
         Which::ComponentRef(component_ref) => {
             let component_ref = component_ref.map_err(|_| RtError::Malformed)?;
@@ -231,7 +231,7 @@ pub(crate) fn emit_view<'p>(
             if nodes.len() == 1 {
                 return Ok(nodes.remove(0));
             }
-            Ok(registry::build_widget("Stack", &[], &Mods::default(), ctx.tokens, nodes))
+            Ok(registry::plain_container(ctx.tokens, nodes))
         }
     }
 }
@@ -444,7 +444,8 @@ fn emit_widget<'p>(
     ctx.on_opaque = on_opaque;
     let pane = registry::PaneTokens(ctx.tokens);
     let tokens: &dyn nexus_theme_tokens::Tokens = if on_opaque { &pane } else { ctx.tokens };
-    Ok(registry::build_widget(&kind, &props, &mods, tokens, children))
+    let look = registry::Look::for_widget(&kind, ctx.device);
+    Ok(registry::build_widget(&kind, &props, &mods, tokens, &look, children))
 }
 
 /// Continuous-loop sub-kind for inherently-animated kit widgets (None = the

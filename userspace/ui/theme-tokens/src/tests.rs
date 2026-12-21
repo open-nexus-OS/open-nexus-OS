@@ -225,3 +225,88 @@ fn a_theme_is_swappable_behind_the_trait() {
     }
     assert_ne!(label(&BaseTokens), label(&Brand));
 }
+
+// ── appearance vocabularies + colour mixes (2026-12-20) ─────────────────────
+
+fn rgb(c: Rgba8) -> (u8, u8, u8) {
+    (c.r, c.g, c.b)
+}
+
+fn near(got: Rgba8, want: (u8, u8, u8)) -> bool {
+    let d = |a: u8, b: u8| a.abs_diff(b) <= 1;
+    d(got.r, want.0) && d(got.g, want.1) && d(got.b, want.2)
+}
+
+/// The folder colours are the design's six, in its order, teal first ("Standard").
+#[test]
+fn folder_colors_match_the_design_table() {
+    let names: Vec<&str> = FOLDER_COLORS.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, ["teal", "accent", "violet", "amber", "rose", "graphite"]);
+    let teal = folder_color(0).1.expect("teal is a fixed pair");
+    assert_eq!((rgb(teal.0), rgb(teal.1)), ((0x7A, 0xF8, 0xD8), (0x14, 0xB8, 0xA6)));
+    // "Akzent" takes the live accent, the back at half its alpha.
+    let accent = Rgba8::new(10, 20, 30, 255);
+    assert_eq!(folder_plates(folder_color(1), accent), (Rgba8::new(10, 20, 30, 127), accent));
+    // Past the table degrades to teal, never refuses.
+    assert_eq!(folder_color(7).0, "teal");
+    assert_eq!(folder_color_index("rose"), Some(4));
+    assert_eq!(folder_color_index("chartreuse"), None);
+}
+
+/// Four icon styles, appended only: the index is the wire's.
+#[test]
+fn icon_styles_are_four_and_append_only() {
+    assert_eq!(ICON_STYLES, ["default", "dark", "clear", "tinted"]);
+    assert_eq!(icon_style_index("tinted"), Some(3));
+    assert_eq!(icon_style_name(9), "default");
+}
+
+/// Teal is the default accent; both reds are in the palette (operator 2026-12-20).
+#[test]
+fn default_accent_is_teal_and_both_reds_are_named() {
+    assert_eq!(DEFAULT_ACCENT, "teal");
+    assert_eq!(accent_index(DEFAULT_ACCENT), Some(6));
+    assert_eq!(accent_index("red"), Some(3), "red keeps its wire index");
+    assert_eq!(
+        accent_color(accent_index("crimson").expect("crimson"), false).map(rgb),
+        Some((212, 24, 61))
+    );
+    assert_eq!(accent_index("blue"), Some(0));
+}
+
+/// `color-mix(in srgb, …)` as the icon styles use it, against the CSS formula for teal.
+#[test]
+fn mix_srgb_matches_reference() {
+    let t = Rgba8::new(0x14, 0xB8, 0xA6, 255);
+    let white = Rgba8::new(255, 255, 255, 255);
+    let black = Rgba8::new(0, 0, 0, 255);
+    assert!(near(mix_srgb(t, 84, white), (58, 195, 180)));
+    assert!(near(mix_srgb(t, 12, black), (2, 22, 20)));
+    assert!(near(mix_srgb(t, 12, white), (227, 246, 244)));
+    assert!(near(mix_srgb(t, 13, Rgba8::new(0x2E, 0x30, 0x40, 255)), (43, 66, 77)));
+    assert!(near(mix_srgb(t, 8, Rgba8::new(0x12, 0x13, 0x19, 255)), (18, 32, 36)));
+    assert_eq!(mix_srgb(t, 100, white), t);
+}
+
+/// `color-mix(in oklab, …)` as the Dunkel style uses it, against the CSS formula for teal.
+#[test]
+fn mix_oklab_matches_reference() {
+    let light = Rgba8::new(0x14, 0xB8, 0xA6, 255);
+    let dark = Rgba8::new(0x2D, 0xD4, 0xBF, 255);
+    let warm = Rgba8::new(0xF4, 0xF1, 0xEA, 255);
+    let white = Rgba8::new(255, 255, 255, 255);
+    assert!(near(mix_oklab(light, 6, warm), (234, 238, 230)));
+    assert!(near(mix_oklab(light, 78, white), (101, 200, 185)));
+    assert!(near(mix_oklab(dark, 6, warm), (235, 240, 231)));
+    assert!(near(mix_oklab(dark, 78, white), (114, 222, 205)));
+}
+
+#[test]
+fn accent_names_round_trip_and_blue_is_the_built_in() {
+    assert_eq!(crate::accent_name(0), "blue");
+    assert_eq!(crate::accent_name(200), "blue", "past the table");
+    for i in 1..=crate::ACCENT_PALETTE.len() as u8 {
+        assert_eq!(crate::accent_index(crate::accent_name(i)), Some(i));
+    }
+    assert_eq!(crate::accent_index("blue"), Some(0));
+}

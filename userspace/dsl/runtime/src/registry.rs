@@ -7,6 +7,7 @@
 //! widget kind lives here, so promoting a kind to a richer kit component (or
 //! adding one) never touches the walker.
 
+mod baked_image;
 mod controls;
 mod motion_parts;
 pub use motion_parts::{motion_parts, PartMotion, MAX_PARTS};
@@ -14,6 +15,8 @@ mod pane;
 mod picture;
 mod tokens;
 mod widgets;
+
+pub use baked_image::{Look, FOLDER_COLOR_FIELD, ICON_STYLE_FIELD};
 
 pub(crate) use pane::PaneTokens;
 
@@ -476,16 +479,23 @@ fn value_text(value: &Value) -> String {
     }
 }
 
+/// A plain `Stack` around `children` (a control-flow node's container).
+pub fn plain_container(tokens: &dyn Tokens, children: alloc::vec::Vec<LayoutNode>) -> LayoutNode {
+    build_widget("Stack", &[], &Mods::default(), tokens, &Look::STANDARD, children)
+}
+
 /// Builds one widget kind. `primary` = the `value`-like prop (resolved),
-/// `props` = (name symbol text, value), `children` already emitted.
+/// `props` = (name symbol text, value), `look` = the system's look for baked art
+/// ([`Look::for_widget`]), `children` already emitted.
 pub fn build_widget(
     kind: &str,
     props: &[(String, Value)],
     mods: &Mods,
     tokens: &dyn Tokens,
+    look: &Look,
     children: alloc::vec::Vec<LayoutNode>,
 ) -> LayoutNode {
-    let mut node = widgets::build_widget_inner(kind, props, mods, tokens, children);
+    let mut node = widgets::build_widget_inner(kind, props, mods, tokens, look, children);
     // FLEX participation applies to EVERY kind. `plain_stack` sets it from
     // `mods` itself; the kit arms build their own node and would otherwise
     // drop `.grow()`/`.shrink()` on the floor — which is how a `.grow(1)`

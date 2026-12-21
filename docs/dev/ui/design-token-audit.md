@@ -174,12 +174,13 @@ DSL-Registry). Die BEHOBENEN Punkte sind markiert; der Rest ist die offene Arbei
 
 | Design | Umsetzung | Grund |
 |---|---|---|
-| Modus „Automatisch" schaltet | Kachel wird gezeichnet, schreibt NICHTS | `windowd::ThemeMode` ist `dark\|light` — es gibt keinen Auto-Modus zu setzen |
+| Modus „Automatisch" schaltet | Kachel wird gezeichnet und ist deaktiviert (gedimmt, nie gewählt, keine Fußnote) | `windowd::ThemeMode` ist `dark\|light` — es gibt keinen Auto-Modus zu setzen |
+| Auto-Vorschau mit 105°-Kante | gerade Kante bei 50 % | Der Painter kennt nur vertikale Verläufe (Operator 2026-12-20) |
 | Krumen einzeln anklickbar (`onNavigate`) | Trail zeigt den Pfad, ein Tap geht EINE Ebene hoch | Ein Widget = eine Node = ein Handler; per-Krume bräuchte Multi-Handler-Widgets |
-| Icon-Stile über `mix-blend-mode: screen/luminosity` + Filter | Basisfüllung je Variante, Blend angenähert | Der Zeilen-Painter hat weder Blend-Modes noch eine Filterstufe |
+| Icon-Stile über `mix-blend-mode` + Filter auf einem Quell-SVG | Die Rams-Rollen (Fläche, Rand, Tinte, Akzent, Grund) als Ebenen gebakt und je Stil nach den Formeln des Designs gefärbt (`icon-guidelines.md` §4) | Kein Blend-Modus im Painter; die Formeln ergeben dieselben Farben |
 | Gruppenlabel 10,5 px | `xs` (11 px) | Kleinste gebackene Typstufe (wie TASK-0308) |
 | Breakpoints 560/820 | Plattform-Tiers 640/1024 | ADR-0035, bereits entschieden |
-| Akzent „Rot" `#d4183d` | `#ef4444` | Der Swatch zeigt, was `ACCENT_PALETTE` wirklich anwendet |
+| Akzent „Rot" `#d4183d` | Beide Rot: „Rot" `#ef4444` und „Karmin" `#d4183d` (Operator 2026-12-20, auch im Design ergänzt) | — |
 
 ## Offen — Token-Abweichungen
 

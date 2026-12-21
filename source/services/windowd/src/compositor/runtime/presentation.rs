@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //! CONTEXT: RFC-0083 presentation-snapshot distribution — windowd folds the
-//! settings it subscribes to (theme, accent, shell profile, region) into ONE
+//! settings it subscribes to (theme, accent, shell profile, region, icon
+//! style + folder colour) into ONE
 //! versioned `OP_SURFACE_SETTINGS` frame and delivers it retained-latest-wins:
 //! a NONBLOCK attempt per due channel per frame, retried until it lands or
 //! the channel dies (`presentation_state.rs` holds the pure core + tests).
@@ -43,6 +44,7 @@ impl DisplayServerRuntime {
             locale: self.region.locale_str(),
             tz: self.region.tz_str(),
             keymap: self.region.keymap_str(),
+            icons: self.icons,
         })
     }
 
@@ -120,7 +122,9 @@ impl DisplayServerRuntime {
                     }
                 }
                 "ui.theme.accent" => {
-                    let idx = accent_index(value);
+                    // theme-tokens' table is the one accent truth; an unknown name keeps the
+                    // current accent (settingsd validated it — only a hand-crafted frame).
+                    let idx = nexus_theme_tokens::accent_index(value).unwrap_or(self.theme_accent);
                     if idx != self.theme_accent {
                         self.theme_accent = idx;
                         self.presentation_changed();
@@ -136,6 +140,28 @@ impl DisplayServerRuntime {
                         self.solid_materials = solid;
                         self.presentation_changed();
                         self.queue_full_frame_damage();
+                    }
+                }
+                // RFC-0083 amendment 2026-12-20: the icon style and folder colour ride the
+                // snapshot's `icons` byte as indices; windowd draws no app icon, it only forwards.
+                // An unknown name keeps the current index (settingsd validated it).
+                "ui.icon.style" | "ui.folder.color" => {
+                    use nexus_display_proto::client_surface::{pack_icons, unpack_icons};
+                    let (style, folder) = unpack_icons(self.icons);
+                    let icons = if key == "ui.icon.style" {
+                        pack_icons(
+                            nexus_theme_tokens::icon_style_index(value).unwrap_or(style),
+                            folder,
+                        )
+                    } else {
+                        pack_icons(
+                            style,
+                            nexus_theme_tokens::folder_color_index(value).unwrap_or(folder),
+                        )
+                    };
+                    if icons != self.icons {
+                        self.icons = icons;
+                        self.presentation_changed();
                     }
                 }
                 // TASK-0066 tiling settings — apply-only, settingsd validated them.
@@ -175,13 +201,9 @@ impl DisplayServerRuntime {
     }
 }
 
-/// Accent NAME (the settingsd vocabulary) → palette index; `default`/unknown
-/// = 0 (the theme's built-in accent). Inverse of `settings_client`'s
-/// index→name mapping over the same `ACCENT_PALETTE` SSOT.
-#[cfg(nexus_env = "os")]
-fn accent_index(name: &str) -> u8 {
-    nexus_theme_tokens::ACCENT_PALETTE
-        .iter()
-        .position(|(n, _, _)| *n == name)
-        .map_or(0, |i| (i + 1) as u8)
+/// The accent windowd boots with: settingsd's default (`DEFAULT_ACCENT`, teal) until its first
+/// push names the user's pick. The boot `icons` byte is 0 — the first icon style and folder
+/// colour, settingsd's defaults too.
+pub(super) fn boot_accent() -> u8 {
+    nexus_theme_tokens::accent_index(nexus_theme_tokens::DEFAULT_ACCENT).unwrap_or(0)
 }

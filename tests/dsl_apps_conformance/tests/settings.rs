@@ -319,15 +319,15 @@ fn appearance_mode_tiles_reach_settings_set() {
     assert!(h.tap_content_until("ui.theme.mode"), "no theme set reached the host");
 }
 
-/// All NINE design accents write, not just the six the palette had before
-/// this app existed. A swatch whose name settingsd refuses would tap dead, so
-/// the set of names is asserted here and mirrored by settingsd's own
-/// `theme_accent_validator_pins_the_curated_palette`.
+/// All TEN design accents write: the built-in blue (as "blue"), the palette and both reds. A
+/// swatch whose name settingsd refuses would tap dead, so the set of names is asserted here and
+/// mirrored by settingsd's own validator tests.
 #[test]
-fn all_nine_accents_reach_settings_set() {
-    for accent in
-        ["default", "teal", "green", "amber", "orange", "red", "pink", "violet", "graphite"]
-    {
+fn all_ten_accents_reach_settings_set() {
+    let accents = [
+        "blue", "teal", "green", "amber", "orange", "red", "crimson", "pink", "violet", "graphite",
+    ];
+    for accent in accents {
         let mut h = Harness::new();
         h.send("AppearanceEvent", "SetAccent", vec![Value::Str(accent.into())]);
         assert!(
@@ -338,20 +338,74 @@ fn all_nine_accents_reach_settings_set() {
     }
 }
 
-/// "Automatisch" is drawn but writes NOTHING — windowd has no auto mode. The
-/// tile has to move the local selection (so it can show as picked) without
-/// touching the theme chain; anything else would be a control that lies.
+/// The app-icon style and the folder colour write their settingsd keys (RFC-0083 amendment
+/// 2026-12-20): windowd pushes them to every app-host, so every icon and folder follows.
 #[test]
-fn auto_mode_selects_locally_and_writes_nothing() {
+fn icon_style_and_folder_picks_reach_their_keys() {
     let mut h = Harness::new();
-    h.send("AppearanceEvent", "SetModeAuto", vec![]);
-    assert!(h.host.sets.is_empty(), "the auto tile must not write a theme mode: {:?}", h.host.sets);
+    h.send("AppearanceEvent", "SetIconStyle", vec![Value::Str("tinted".into())]);
+    h.send("AppearanceEvent", "SetFolder", vec![Value::Str("violet".into())]);
+    let set = |k: &str, v: &str| h.host.sets.iter().any(|(sk, sv)| sk == k && sv == v);
+    assert!(set("ui.icon.style", "tinted"), "{:?}", h.host.sets);
+    assert!(set("ui.folder.color", "violet"), "{:?}", h.host.sets);
+}
+
+/// "Automatisch" is drawn disabled and never selected: windowd has no auto mode. Every control
+/// of the page tapped, no write names a mode other than light or dark, and the section row names
+/// the mode the device is in.
+#[test]
+fn the_auto_tile_is_disabled_and_never_selected() {
+    let mut h = Harness::new();
     h.send("WindowEvent", "WinMenuPick", vec![Value::Str("personal".into())]);
     assert!(
-        h.texts().iter().any(|t| t.starts_with("Automatic · ")),
-        "the section row does not reflect the auto pick: {:?}",
+        h.texts().iter().any(|t| t.starts_with("Dark · Teal · ")),
+        "the row names the device's mode and accent: {:?}",
         h.texts()
     );
+    h.send("NavEvent", "OpenSub", vec![Value::Str("appearance".into())]);
+    let _ = h.tap_content_until("no-such-key");
+    let modes: Vec<&str> =
+        h.host.sets.iter().filter(|(k, _)| k == "ui.theme.mode").map(|(_, v)| v.as_str()).collect();
+    assert!(modes.iter().all(|m| *m == "light" || *m == "dark"), "{modes:?}");
+}
+
+/// The page's rings and names read the device env — the truth the Control Center writes too —
+/// never a copy in the app's store.
+#[test]
+fn settings_rings_follow_device_fields() {
+    let mut h = Harness::new();
+    h.device.theme = "light";
+    h.device.accent = "violet";
+    h.device.icon_style = "tinted";
+    h.send("WindowEvent", "WinMenuPick", vec![Value::Str("personal".into())]);
+    assert!(h.shows("Light · Violet · Icons Tinted"), "{:?}", h.texts());
+    h.send("NavEvent", "OpenSub", vec![Value::Str("appearance".into())]);
+    assert!(h.shows("Violet") && h.shows("Tinted"), "the header names: {:?}", h.texts());
+}
+
+/// The style tiles draw three REAL app icons each, in the tile's style; the folder tiles draw
+/// the real folder icon in six colours — the same plane art Stash's folders are.
+#[test]
+fn the_folder_tiles_draw_the_folder_glyph_in_six_colours() {
+    use nexus_layout_types::ShapeKind;
+    let mut h = Harness::new();
+    h.send("WindowEvent", "WinMenuPick", vec![Value::Str("personal".into())]);
+    h.send("NavEvent", "OpenSub", vec![Value::Str("appearance".into())]);
+    let boxes = common::layout_boxes(&h.view);
+    let arts: Vec<_> = boxes
+        .iter()
+        .filter_map(|b| match &b.visual.shape {
+            ShapeKind::Planes(art) => Some(art),
+            _ => None,
+        })
+        .collect();
+    let folders: Vec<_> = arts.iter().filter(|a| (a.w, a.h) == (44, 34)).collect();
+    assert_eq!(folders.len(), 6, "six folder tiles");
+    let mut fronts: Vec<_> = folders.iter().map(|a| a.used()[1].top).collect();
+    fronts.dedup();
+    assert_eq!(fronts.len(), 6, "six colours: {fronts:?}");
+    let icons = arts.iter().filter(|a| (a.w, a.h) == (34, 34)).count();
+    assert_eq!(icons, 12, "four style tiles of three real icons");
 }
 
 /// The region pickers are the second real area: language, time zone and

@@ -2304,7 +2304,10 @@ version = "0.1.0"
 name = "nexus-app-icons"
 version = "0.1.0"
 dependencies = [
+ "nexus-layout-types",
+ "nexus-paint-kernels",
  "nexus-svg",
+ "nexus-theme-tokens",
 ]
 
 [[package]]
@@ -2572,7 +2575,10 @@ dependencies = [
 name = "nexus-mime-icons"
 version = "0.1.0"
 dependencies = [
+ "nexus-layout-types",
+ "nexus-paint-kernels",
  "nexus-svg",
+ "nexus-theme-tokens",
 ]
 
 [[package]]
@@ -2647,6 +2653,7 @@ version = "0.1.0"
 name = "nexus-scene-raster"
 version = "0.1.0"
 dependencies = [
+ "nexus-app-icons",
  "nexus-layout",
  "nexus-layout-types",
  "nexus-paint-kernels",
@@ -2763,6 +2770,7 @@ dependencies = [
 name = "nexus-theme-tokens"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "nexus-layout-types",
  "nexus-theme",
 ]

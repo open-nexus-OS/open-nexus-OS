@@ -23,6 +23,7 @@ pub mod color;
 pub mod direction;
 pub mod measure;
 pub mod node;
+pub mod planes;
 pub mod text;
 pub mod types;
 
@@ -36,5 +37,6 @@ pub use node::{
     FlexItem, Fraction, Grid, GridTracks, LayoutNode, Spacer, Stack, TextContent, TextFit,
     TextInputNode, TextNode,
 };
+pub use planes::{PlaneArt, PlaneLayerSpec, MAX_PLANE_LAYERS};
 pub use text::{FontWeight, LineHeight, TextAlign, TextStyle, WhiteSpace};
 pub use types::{EdgeInsets, FxPx, Rect};

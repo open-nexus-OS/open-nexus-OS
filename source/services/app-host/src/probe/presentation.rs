@@ -3,7 +3,8 @@
 
 //! CONTEXT: RFC-0083 presentation-snapshot receive (`OP_SURFACE_SETTINGS`) —
 //! ONE idempotent frame carries theme, accent, shell profile, hour format,
-//! locale, timezone and keymap. Every change is a REEMIT, never a remount:
+//! locale, timezone, keymap and the icons byte (icon style + folder colour).
+//! Every change is a REEMIT, never a remount:
 //! colors resolve at emit time from the Tokens trait, and `if device.*` arms
 //! re-select page structure (the size-class precedent) — store state survives
 //! by construction and `@effect on Load` does NOT re-run. Programs that load
@@ -32,7 +33,15 @@ impl super::DslApp {
         let mut changed = self.apply_region(snap.hour_fmt, snap.locale, snap.tz, snap.keymap);
         changed |= self.apply_theme(snap.theme);
         changed |= self.apply_profile(snap.profile);
+        changed |= self.apply_icons(snap.icons);
         changed
+    }
+
+    /// Icon style / folder colour change (the snapshot's `icons` byte) = a REPAINT like a theme
+    /// change: the process-wide cell takes the byte, the re-emit resolves every Image through
+    /// `device.iconStyle` / `device.folderColor` — store state survives, nothing remounts.
+    fn apply_icons(&mut self, icons: u8) -> bool {
+        super::env::set_icons(icons) && self.reemit_current("icons")
     }
 
     /// Theme/accent change = a REPAINT: swap the token set and re-emit.
@@ -160,6 +169,9 @@ pub(super) fn absorb_snapshot(
     }
     *last_gen = Some(snap.gen);
     let dirty = app.is_some_and(|d| d.apply_settings(snap));
+    // Without a mounted app the cell still takes the byte (a no-op after `apply_icons`): the
+    // next mount's `device_for` reads it, as it reads `theme_mode` below.
+    let _ = super::env::set_icons(snap.icons);
     *theme_mode = snap.theme;
     *shell_profile = snap.profile;
     *last_region = Some(super::boot::RegionPush {

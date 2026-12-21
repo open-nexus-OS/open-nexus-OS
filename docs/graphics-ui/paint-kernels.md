@@ -5,7 +5,7 @@ role: guide
 subsystem: ui
 sources: [userspace/ui/paint-kernels, userspace/ui/scene_raster/src/shapes.rs, source/services/app-host/src/probe/boot_env.rs, source/services/app-host/src/probe/paint.rs, source/services/app-host/src/pass_plan.rs, source/apps/selftest-client/src/os_lite/probes/paintkernels.rs]
 contracts: [ADR-0099, RFC-0119]
-verified: 2026-12-18
+verified: 2026-12-20
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -30,6 +30,7 @@ A kernel is a loop a frame spends its pixels in, as one function of a span of a 
 | `cover(row, bgr, alpha)` | the colour over pixel `i` at the alpha `alpha[i]` a caller's coverage left | scene_raster's shadow, circle and polygon loops (`cover_run`) |
 | `over(row, src)` | the straight sprite pixels (red lowest) over the BGRA pixels, source over | scene_raster's 1:1 sprites (`over_run`) |
 | `unpremultiply(span)` | a premultiplied BGRA span turned straight, in place | the stage every row leaves app-host through |
+| `planes_over(row, weights, layers, opacity)` | the colour planes of a baked icon composed into one premultiplied pixel (`planes_pixel`: each layer's colour at its plane's weight, a group laid over the one before), faded by the opacity (`faded`) and laid over the pixel (`lay_premul`: skipped when clear, copied when opaque) | scene_raster's `ShapeKind::Planes` rows (`planes.rs`: a run of equal weights composed once): the styled app icons and the folder |
 
 Apps, motion layers and animations are painted row by row through `nexus-scene-raster`, so
 they reach the kernels without knowing them; app-host paints a pass's bands on every hart (`nexus-workpool`'s `paint_bands`: bands taken by load, the caller painting too, `apphost: workpool on (workers=)`). What a row computes per pixel — a corner's

@@ -182,7 +182,11 @@ pub(crate) fn paint_rotated_shape_row(
 ) -> bool {
     let fixed = matches!(
         shape,
-        ShapeKind::Rect | ShapeKind::Circle | ShapeKind::Raster { .. } | ShapeKind::Picture { .. }
+        ShapeKind::Rect
+            | ShapeKind::Circle
+            | ShapeKind::Raster { .. }
+            | ShapeKind::Planes(_)
+            | ShapeKind::Picture { .. }
     );
     if fixed {
         return false;
@@ -227,6 +231,7 @@ pub(crate) fn paint_rotated_shape_row(
         ShapeKind::Rect
         | ShapeKind::Circle
         | ShapeKind::Raster { .. }
+        | ShapeKind::Planes(_)
         | ShapeKind::Picture { .. } => {}
     }
     canvas.clip_x = clip0;

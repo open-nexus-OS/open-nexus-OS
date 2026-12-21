@@ -313,7 +313,7 @@ fn a_rotation_of_0_is_byte_identical() {
                 ShapeKind::Stroke { paths, width_milli } => {
                     c.stroke_paths_row(paths, (xf, yf, wf, hf), *width_milli, INK)
                 }
-                ShapeKind::Raster { .. } | ShapeKind::Picture { .. } => {}
+                ShapeKind::Raster { .. } | ShapeKind::Planes(_) | ShapeKind::Picture { .. } => {}
             }
         }
         assert!(today.iter().any(|v| *v != 9), "{shape:?} paints");

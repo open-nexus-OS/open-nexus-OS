@@ -44,7 +44,17 @@ fn is_theme_accent(v: &str) -> bool {
     // windowd-independent and the palette is append-only.
     matches!(
         v,
-        "default" | "violet" | "pink" | "red" | "orange" | "green" | "teal" | "amber" | "graphite"
+        "default"
+            | "blue"
+            | "violet"
+            | "pink"
+            | "red"
+            | "orange"
+            | "green"
+            | "teal"
+            | "amber"
+            | "graphite"
+            | "crimson"
     )
 }
 
@@ -122,7 +132,9 @@ const SPECS: &[KeySpec] = &[
     KeySpec { key: "ui.theme.mode", default: "dark", validate: is_theme_mode, write_cap: None },
     KeySpec {
         key: "ui.theme.accent",
-        default: "default",
+        // Teal (operator 2026-12-20) — `nexus-theme-tokens::DEFAULT_ACCENT`, pinned by a test
+        // (this crate keeps the palette as a literal, see `is_theme_accent`).
+        default: "teal",
         validate: is_theme_accent,
         write_cap: None,
     },
@@ -149,6 +161,10 @@ const SPECS: &[KeySpec] = &[
     // TASK-0337 materials (Settings → Personalisierung → Darstellung, "Transparenz
     // reduzieren"): `solid` paints every material at its tint's full opacity, blurs nothing.
     KeySpec { key: "ui.material", default: "glass", validate: is_material, write_cap: None },
+    // Settings → Personalisierung → Erscheinungsbild (RFC-0083 amendment 2026-12-20): windowd
+    // forwards both as indices in the presentation snapshot's `icons` byte.
+    KeySpec { key: "ui.icon.style", default: "default", validate: is_icon_style, write_cap: None },
+    KeySpec { key: "ui.folder.color", default: "teal", validate: is_folder_color, write_cap: None },
     // TASK-0139 (RFC-0105 amendment 2026-12-17): the wired interface's switch. The stack
     // follows it by a watch and sends no frame while it is off; writing it needs
     // `net.configure`.
@@ -159,6 +175,18 @@ const SPECS: &[KeySpec] = &[
         write_cap: Some("net.configure"),
     },
 ];
+
+/// `ui.icon.style`: the app-icon styles (`nexus-theme-tokens::ICON_STYLES`, append-only), kept
+/// as a literal like the accent palette and pinned by a test.
+fn is_icon_style(v: &str) -> bool {
+    matches!(v, "default" | "dark" | "clear" | "tinted")
+}
+
+/// `ui.folder.color`: the folder colours (`nexus-theme-tokens::FOLDER_COLORS`, append-only),
+/// kept as a literal and pinned by a test.
+fn is_folder_color(v: &str) -> bool {
+    matches!(v, "teal" | "accent" | "violet" | "amber" | "rose" | "graphite")
+}
 
 /// `ui.material`: glass (translucent, blurred) or solid (reduce transparency).
 fn is_material(v: &str) -> bool {
@@ -374,13 +402,69 @@ mod tests {
         assert_eq!(r.set("ui.theme.accent", "default"), Ok(true));
     }
 
+    /// `is_icon_style` / `is_folder_color` mirror theme-tokens' tables exactly: every entry is
+    /// accepted, and nothing beyond them (a swatch the user taps that nothing draws, or a name
+    /// windowd cannot index, is a drift).
+    #[test]
+    fn icon_style_validator_pins_the_icon_styles() {
+        for name in nexus_theme_tokens::ICON_STYLES {
+            assert!(is_icon_style(name), "icon style {name} refused");
+        }
+        let accepted = ["default", "dark", "clear", "tinted"];
+        assert_eq!(nexus_theme_tokens::ICON_STYLES, accepted.as_slice());
+    }
+
+    #[test]
+    fn folder_color_validator_pins_the_folder_colors() {
+        for (name, _) in nexus_theme_tokens::FOLDER_COLORS {
+            assert!(is_folder_color(name), "folder colour {name} refused");
+        }
+        let names: std::vec::Vec<&str> =
+            nexus_theme_tokens::FOLDER_COLORS.iter().map(|(n, _)| *n).collect();
+        let accepted = ["teal", "accent", "violet", "amber", "rose", "graphite"];
+        assert_eq!(names, accepted);
+    }
+
+    /// A fresh system shows the designed icons and teal folders — index 0 of both tables, the
+    /// values windowd boots with before settingsd's first push.
+    #[test]
+    fn icon_style_and_folder_color_defaults() {
+        let r = SettingsRegistry::new();
+        assert_eq!(r.get("ui.icon.style"), Some(nexus_theme_tokens::ICON_STYLES[0]));
+        assert_eq!(r.get("ui.folder.color"), Some(nexus_theme_tokens::FOLDER_COLORS[0].0));
+    }
+
+    #[test]
+    fn test_reject_unknown_icon_style_and_folder_color() {
+        let mut r = SettingsRegistry::new();
+        for bad in ["", "Default", "glass", "light", "0", "default "] {
+            assert_eq!(r.set("ui.icon.style", bad), Err(SetError::InvalidValue), "{bad:?}");
+        }
+        for bad in ["", "blue", "Teal", "#14b8a6", "2", "crimson"] {
+            assert_eq!(r.set("ui.folder.color", bad), Err(SetError::InvalidValue), "{bad:?}");
+        }
+        assert_eq!(r.get("ui.icon.style"), Some("default"));
+        assert_eq!(r.get("ui.folder.color"), Some("teal"));
+    }
+
+    /// A fresh system starts teal — the palette's `DEFAULT_ACCENT`, which windowd also boots with.
+    #[test]
+    fn the_default_accent_is_the_palette_default() {
+        let r = SettingsRegistry::new();
+        assert_eq!(r.get("ui.theme.accent"), Some(nexus_theme_tokens::DEFAULT_ACCENT));
+    }
+
     #[test]
     fn test_reject_unknown_theme_accent() {
         let mut r = SettingsRegistry::new();
         assert_eq!(r.set("ui.theme.accent", "chartreuse"), Err(SetError::InvalidValue));
         assert_eq!(r.set("ui.theme.accent", "#3b82f6"), Err(SetError::InvalidValue));
         assert_eq!(r.set("ui.theme.accent", ""), Err(SetError::InvalidValue));
-        assert_eq!(r.get("ui.theme.accent"), Some("default"), "failed sets never mutate");
+        assert_eq!(
+            r.get("ui.theme.accent"),
+            Some(nexus_theme_tokens::DEFAULT_ACCENT),
+            "failed sets never mutate"
+        );
     }
 
     #[test]

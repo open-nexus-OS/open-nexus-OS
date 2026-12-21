@@ -28,7 +28,7 @@ This document also defines the “Finder-like” **display + preferences contrac
 
 See also:
 
-- Folder icon theming via template + emblem overlay: `docs/dev/ui/foundations/visual/icon-guidelines.md`
+- The folder icon and its colours: `docs/dev/ui/foundations/visual/icon-guidelines.md` (§5)
 - Icon sizes/strokes: `docs/dev/ui/foundations/visual/icons.md`
 
 ## View modes (Finder-like)
@@ -142,9 +142,7 @@ that listing.
 
 ## Icon customization for folders
 
-We support:
-
-- folder color theming (user-chosen),
-- and a per-folder emblem overlay (symbolic icon), composed at render-time.
-
-See the contract: `docs/dev/ui/foundations/visual/icon-guidelines.md` (“Folder icons” section).
+Every folder is drawn in the folder colour the user picks in Settings (`ui.folder.color`: teal,
+the live accent, violet, amber, rosé, graphite) — one artwork, two coloured planes, recoloured
+live. Per-folder colours and emblems are not drawn yet. The contract:
+`docs/dev/ui/foundations/visual/icon-guidelines.md` (§5).

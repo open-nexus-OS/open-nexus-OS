@@ -23,14 +23,18 @@ extern crate alloc;
 mod elements;
 mod error;
 mod gradient;
+mod layers;
 mod limits;
 mod math;
 mod parse;
 mod raster;
 mod tessellate;
 
-pub use elements::{PathCommand, PathData, SvgDocument, SvgElement, Transform};
+pub use elements::{
+    Color, GradientStop, Paint, PathCommand, PathData, SvgDocument, SvgElement, Transform,
+};
 pub use error::{SvgError, SvgResult};
+pub use layers::{layer_tags, map_paints, retain_layer, PaintSlot, PaintView};
 pub use limits::{MAX_PATH_SEGMENTS, MAX_SVG_DIMENSION, MAX_SVG_NODES, OUTPUT_BYTES_PER_PIXEL};
 pub use parse::parse_svg;
 pub use raster::{

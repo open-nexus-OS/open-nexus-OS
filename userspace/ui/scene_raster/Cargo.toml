@@ -17,3 +17,7 @@ nexus-paint-kernels = { path = "../paint-kernels" }
 picture-store = { path = "../../picture-store" }
 # The text shadow's blur reach (`blur_reach`) — the glyph painter's kernel is its SSOT.
 nexus-text-baked = { path = "../text-baked", default-features = false }
+
+# The plane painter's timing test measures a real baked icon (`planes_vs_raster_88px`).
+[dev-dependencies]
+nexus-app-icons = { path = "../app-icons" }

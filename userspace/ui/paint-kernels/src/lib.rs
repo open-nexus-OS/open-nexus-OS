@@ -4,7 +4,8 @@
 //! CONTEXT: the painter's kernels — the loops a frame spends its pixels in: a span set to one
 //! pixel ([`fill`]), one colour laid over a span, source over ([`blend`]), one colour through a
 //! row of alphas ([`cover`]), a row of straight pixels laid over a span ([`over`]), and the
-//! division into straight alpha every row leaves through ([`unpremultiply`], TASK-0367 P4).
+//! division into straight alpha every row leaves through ([`unpremultiply`], TASK-0367 P4), and
+//! one pixel of a plane-coloured icon ([`planes::planes_over`], the app-icon styles).
 //! Each is a scalar function ([`reference`]) and, on a hart with the vector unit, a vector form
 //! that leaves the same bytes (ADR-0099 rule 4). A program states once what the kernel reported
 //! ([`choose`]); until it does, and on every other machine, the scalar form runs.
@@ -33,6 +34,7 @@
 // `deny` (not `forbid`) so ONLY `riscv.rs` — the assembly and its two calls — may opt in.
 #![deny(unsafe_code)]
 
+pub mod planes;
 pub mod proof;
 pub mod reference;
 #[cfg(target_arch = "riscv64")]
