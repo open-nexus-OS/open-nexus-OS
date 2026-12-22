@@ -12,7 +12,7 @@
 id = "kiosk"
 profile = "tablet"
 shell = "kiosk"
-theme = "acme-industrial"
+theme = "iot-company"
 policy_preset = "locked-down"
 deployment = "warehouse-floor"
 # Kiosk boots STRAIGHT into its shell app — no greeter (TASK-0081 boot TOML).

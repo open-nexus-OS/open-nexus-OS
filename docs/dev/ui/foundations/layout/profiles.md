@@ -155,11 +155,11 @@ settings_entry = false
 Product/deployment manifest:
 
 ```toml
-id = "acme-floor-terminal"
+id = "iot-floor-terminal"
 profile = "tablet"
 shell = "companyNameShell"
 deployment = "warehouse-floor"
-theme = "acme-industrial"
+theme = "iot-company"
 policy_preset = "locked-down"
 ```
 
