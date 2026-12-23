@@ -183,6 +183,11 @@ proves = "two spaces loaded from ONE sealed image map the SAME frames for its re
 phase = "bringup"
 proves = "the loader refuses a segment off the page grid and two segments on one file page; a seal is refused for a lazy object, a device-named object and a writably mapped object (allowed once unmapped); exec_vmo of an unsealed object is refused before any space exists and, sealed, reaches the loader"
 
+# ADR-0109, RFC-0134 (TASK-0377): memory a dead driver named to its device waits for the next one.
+[marker."KSELFTEST: device tenure ok ("]
+phase = "bringup"
+proves = "two processes hold one device: the first claims it and names an object to it; beside the living steward the other's claim and naming are refused; the steward exits through the real funnel and is reaped — its object answers to no id and its frames stay out of the pool (parked); the other is still refused until it claims, and that claim answers exactly the parked bytes and gives the pool exactly those frames (parked = freed); a set flag bit and a slot that holds no device are refused"
+
 # ADR-0102 (TASK-0330 P2): a syscall off the kernel lock copies user memory by its own walk.
 [marker."KSELFTEST: user copy ok"]
 phase = "bringup"
@@ -1246,7 +1251,7 @@ phase = "bringup"
 proves = "active per-hart timer mechanism is SBI set_timer (SSTC follow-up pending)"
 
 # RFC-0098 C4 (TASK-0286 P4b): user-mode cache maintenance comes from the tree — the
-# harts' Zicbom and `riscv,cbom-block-size`; `SELFTEST: dma buffer ok (` proves it runs.
+# harts' Zicbom and `riscv,cbom-block-size`; the drivers of non-coherent devices run it.
 [marker."KINIT: user cache maintenance zicbom block="]
 phase = "bringup"
 proves = "senvcfg.CBCFE=1 and CBIE=01 (inval runs as flush) on every hart, block size from the device tree"

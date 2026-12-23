@@ -102,6 +102,11 @@ has, with the GPU in the same pool.
   event: the parent's bound endpoint (`child_exit_bind`, syscall 62) receives one
   `OP_CHILD_EXITED` frame per dead child; a receiver's EOF verdict never depends on its wait
   mode; a send into an endpoint no RECV capability names returns `PeerClosed`.
+- **Memory named to a device waits for that device (RFC-0134, 2026-12-22).** When an object whose
+  pages `vmo_runs` named reaches its end and the device has no living steward, the frames are parked:
+  no capability, no mapping and no id, but not in the pool. The next driver's `device_claim`, made
+  after its own reset was read back, frees them. With a living steward nothing changes: the driver
+  answers for its own device.
 - Invariant and proof: `test_reject_reclaim_shared_vmo`, `test_reject_reclaim_mapped_vmo`, the
   `ipc_eof` truth tables; `KSELFTEST: vm reclaim (vmos= bytes= endpoints=)`,
   `KSELFTEST: task exit releases ok (…)`, `KSELFTEST: child exit notify ok (…)`,

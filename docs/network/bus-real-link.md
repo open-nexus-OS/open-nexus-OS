@@ -5,7 +5,7 @@ role: guide
 subsystem: distributed
 sources: [tools/nx/src/lab_peer, scripts/board-test.sh, source/apps/selftest-client/src/os_lite/phases/remote.rs, source/apps/selftest-client/proof-manifest/markers/remote.toml, policies/overlays, source/services/policyd/build.rs, source/drivers/net/emacd/src/device/start.rs]
 contracts: [RFC-0128, ADR-0107, RFC-0105]
-verified: 2026-12-18
+verified: 2026-12-23
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

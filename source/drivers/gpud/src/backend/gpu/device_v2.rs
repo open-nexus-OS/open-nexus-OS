@@ -143,7 +143,8 @@ impl Device {
         let render = Render::create(&mut self.gpu, setup, tiles, fw_mem_ctx, ctx.0, priority, ids)?;
         slot.render = Some(render);
         let block = self.gpu.mem.block();
-        let written = (0..2).all(|list| slot.write_entries(&mut self.bos, list, block));
+        let written =
+            (0..2).all(|list| slot.write_entries(&self.gpu.tenure, &mut self.bos, list, block));
         if !written {
             // The firmware never ran on them: their cleanup answers at once.
             let _ = self.contexts.drop_render(index, &mut self.gpu, &mut self.bos);
@@ -353,7 +354,7 @@ impl GfxDevice for Device {
         }
         self.hold(len)?;
         let backing = match mode {
-            CacheMode::CpuCached => DmaVmo::anonymous(DEVICE_MMIO_SLOT, len).ok().map(Backing::Vmo),
+            CacheMode::CpuCached => DmaVmo::anonymous(&self.gpu.tenure, len).ok().map(Backing::Vmo),
             CacheMode::GpuPrivate => GpuVmo::new(DEVICE_MMIO_SLOT, len).map(Backing::Gpu),
             // Refused above, before anything was held.
             CacheMode::Uncached => None,
@@ -403,7 +404,7 @@ impl GfxDevice for Device {
         };
         // The buffer's pages walked while the tables are written, nothing collected.
         let mut mapped = 0u64;
-        let walked = b.walk(m.offset, m.len, |phys| {
+        let walked = b.walk(&gpu.tenure, m.offset, m.len, |phys| {
             let va = m.va.0 + mapped * PAGE;
             if mmu.tables.map(&mut Tables(&mut gpu.mem), va, phys, flags).is_err() {
                 return false;

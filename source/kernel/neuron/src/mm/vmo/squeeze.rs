@@ -117,7 +117,7 @@ pub fn facts(
     with(id, |o| SqueezeFacts {
         lazy: o.kind == VmoKind::Lazy,
         sealed: o.sealed,
-        device_named: o.device_named,
+        device_named: !o.named.is_empty(),
         unlocked: o.purgeable,
         regions_here,
         mapped_elsewhere,
@@ -318,7 +318,7 @@ pub fn inflated() -> u64 {
 /// object (`MmStats` v5).
 pub fn stats() -> (u64, u64, u64) {
     let table = TABLE.lock();
-    table.objects.iter().flatten().filter_map(|o| o.lazy.as_ref()).fold(
+    table.objects.iter().filter_map(|slot| slot.live()?.lazy.as_ref()).fold(
         (0, 0, 0),
         |(pages, bytes, frames), p| {
             let (_, b, f) = p.store_stats();

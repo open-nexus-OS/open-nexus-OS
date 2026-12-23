@@ -18,8 +18,10 @@
 //! ADR: docs/adr/0027-selftest-client-two-axis-architecture.md
 
 use crate::markers::emit_line;
+use crate::os_lite::boot_cfg;
 use crate::os_lite::context::PhaseCtx;
 use crate::os_lite::net;
+use crate::runtime_mode::RuntimeProfile;
 
 pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     if ctx.board {
@@ -70,6 +72,13 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             // ADR-0112 (TASK-0194 P2): fetchd fetches from the lane's lab server over TLS — after
             // the clock is known, since a certificate's dates are checked against it.
             crate::os_lite::tls_fetch::tls_proofs(false);
+            // RFC-0134 (TASK-0377 P2), the kill lane alone: the driver ends under a transfer and
+            // comes back. Last: everything above ran on the driver of the boot.
+            if boot_cfg::runtime_profile() == Some(RuntimeProfile::NetKill) {
+                if let Some(peer) = net::driver_restart::peer(false) {
+                    net::driver_restart::driver_restart_proof(n, false, peer);
+                }
+            }
         }
         Some(_) => {}
         None if !ctx.os2vm => {
@@ -126,6 +135,11 @@ fn board(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     // TASK-0194 P2: the same fetches over Ethernet, from the desk's lab server (an image built
     // without its address says `skipped`).
     crate::os_lite::tls_fetch::tls_proofs(true);
+    // TASK-0377 P2: an image built with the desk's stream address ends the MAC's driver under
+    // it; any other board image leaves the driver alone and prints nothing.
+    if let (Some(n), Some(peer)) = (session.as_mut(), net::driver_restart::peer(true)) {
+        net::driver_restart::driver_restart_proof(n, true, peer);
+    }
     if let Some(n) = session {
         n.finish();
     }

@@ -13,15 +13,33 @@ use nexus_driverkit::{CacheOps, DmaMemory, DmaShared};
 /// The largest region (a ring segment must not cross 64 KiB).
 pub const REGION_MAX: usize = 64 * 1024;
 
-/// Makes the controller's memory.
+/// Proof that the controller's reset (HCRST) was read back complete: it holds no ring's address
+/// of a driver before this one. What the driver claims it with (RFC-0134).
+#[derive(Debug)]
+pub struct HcReset(());
+
+impl HcReset {
+    /// Made by the bring-up alone, at the read that showed HCRST and CNR clear.
+    pub(crate) const fn observed() -> Self {
+        Self(())
+    }
+}
+
+impl nexus_abi::Quiesced for HcReset {}
+
+/// Claims the controller and makes its memory.
 pub trait DmaAlloc {
     /// The memory.
     type Mem: DmaMemory;
     /// The cache instructions.
     type Cache: CacheOps;
 
+    /// Claims the controller after its reset, before any memory is made for it (RFC-0134);
+    /// `false` when another process drives it.
+    fn claim(&mut self, done: &HcReset) -> bool;
+
     /// Zeroed, physically contiguous memory of `len` bytes (a power of two of at most
-    /// [`REGION_MAX`]) the controller can reach.
+    /// [`REGION_MAX`]) the controller can reach; `None` before [`Self::claim`] too.
     fn shared(&mut self, len: usize) -> Option<DmaShared<Self::Mem, Self::Cache>>;
 }
 

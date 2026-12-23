@@ -5,7 +5,7 @@ role: guide
 subsystem: devx
 sources: [scripts/qemu-test.sh, source/apps/selftest-client/proof-manifest, tests, ".github/workflows/ci.yml"]
 contracts: [RFC-0013, RFC-0014, RFC-0038, ADR-0025, ADR-0063]
-verified: 2026-12-20
+verified: 2026-12-23
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -64,6 +64,7 @@ Each `ci-os-*` recipe wraps one profile with its timeout. Profiles live in
 | `just ci-os-sdhci` | `sdhci` | system image on eMMC behind SDHCI, no virtio disk |
 | `just ci-os-reset`, `ci-os-ota*` | `reset`, `ota-*` | reboot, A/B flip, bundles, tamper/downgrade/fallback |
 | `just ci-os-dhcp`, `ci-os-dhcp-strict`, `ci-os-os2vm` | `dhcp*`, `os2vm` | network proofs (`ci-network`, in `test-all`) |
+| `just ci-os-net-kill` | `net-kill` | the network driver killed under traffic, and back |
 | `just input-flood` | `visible` | ~900 pointer moves/s for 45 s; asserts no `alloc-fail` |
 
 Triage helpers: `RUN_PHASE=<phase> just test-os` stops after a phase
@@ -104,12 +105,12 @@ integration is proven by a `KSELFTEST:` marker. The type gate for the rest is
 `.github/workflows/ci.yml` runs `just check`, `just test-host` + `just test-e2e`, Miri,
 `just deadcode`, the kernel build/lint/tests, and a QEMU job (`scripts/qemu-test.sh --profile=headless`
 then `just ci-os-smp`) that uploads `build/logs/` on failure. `.github/workflows/cla-check.yml` is
-the CLA bot. The full ladder (`test-all`) runs locally; CI is the authority for the lanes it runs.
+the CLA bot. The full ladder (`test-all`) runs locally.
 
 ## Environment
 
 `make initial-setup` provisions the host; `make doctor` (`scripts/check-deps.sh`) checks it and
-names each fix. The toolchain is pinned in `rust-toolchain.toml` (targets
+names each fix. `rust-toolchain.toml` pins it (targets
 `riscv64gc-unknown-none-elf` for userspace and `riscv64imac-unknown-none-elf` for the kernel, `miri` for `test-all`). Headless lanes need no display stack;
 `just start` and the virgl lanes need QEMU with GTK/EGL. Add a host package to
 `scripts/install-deps.sh` and `podman/Containerfile` together.

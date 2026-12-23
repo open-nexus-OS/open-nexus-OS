@@ -12,8 +12,11 @@
 //! | 2 `NOTIFY` | `4E 44 01 02` | the driver's reply inbox (a call) | `4E 44 01 82 st 00 00 00` + the SEND half of the stack's `DEVICE_NOTIFY` (`st` = 0), no capability otherwise |
 //! | 3 `RING`   | `4E 44 01 03` | the SEND half of the driver's `RING_NOTIFY` | none: the stack sends one notify on it |
 //! | 4 `STATS`  | `4E 44 01 04` | a reply inbox, or none | `4E 44 01 84 00 00 00 00` when one moved; the driver prints its stats line |
+//! | 5 `SELFTEST_CRASH` | `4E 44 01 05` | none | none: the driver ends at once, its device left as it runs (RFC-0134) |
 //!
-//! Ops 1..=3 go driver → stack, in this order; op 4 goes to the DRIVER's request endpoint.
+//! Ops 1..=3 go driver → stack, in this order; ops 4 and 5 go to the DRIVER's request endpoint.
+//! Op 5 is the proof harness's alone ([`from_harness`]): a driver ends itself and touches no
+//! register before it does, so the device goes on as it does when a driver faults.
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional
 //! API_STABILITY: Unstable (RFC-0105 draft)
@@ -31,6 +34,10 @@ pub const OP_NOTIFY: u8 = 2;
 pub const OP_RING: u8 = 3;
 /// Asks the driver to print its stats line.
 pub const OP_STATS: u8 = 4;
+/// Ends the driver with its device running; honoured only [`from_harness`].
+pub const OP_SELFTEST_CRASH: u8 = 5;
+/// The exit code of a driver that was asked to end ([`OP_SELFTEST_CRASH`]).
+pub const CRASH_EXIT: i32 = 101;
 /// Set in the op byte of an answer.
 pub const ANSWER: u8 = 0x80;
 /// The answer's status: done.
@@ -56,6 +63,15 @@ pub enum WireError {
     Op,
     /// A reserved byte is not 0.
     Reserved,
+}
+
+/// Whether the kernel attributes a request to the proof harness: its service id, or the alias
+/// the kernel gives it at bring-up (the rule execd and pinched use). An image without the harness
+/// has no process with either, and no route to a driver but the harness's.
+pub fn from_harness(sender_service_id: u64) -> bool {
+    const BRING_UP_ALIAS: u64 = 0x68c1_66c3_7bcd_7154;
+    sender_service_id == BRING_UP_ALIAS
+        || sender_service_id == nexus_abi::service_id_from_name(b"selftest-client")
 }
 
 /// The request frame of `op`.

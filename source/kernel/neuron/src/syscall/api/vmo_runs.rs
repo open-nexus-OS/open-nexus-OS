@@ -4,7 +4,8 @@
 //! CONTEXT: `SYSCALL_VMO_RUNS` (60) — the one door a physical address leaves the
 //! kernel by (RFC-0098 C4, TASK-0286 P4a), device-scoped since TASK-0246 P1: the
 //! caller names the VMO AND the device it programs, and the answer is in that
-//! device's bus addresses. Resolves both capabilities, applies the authority rule and
+//! device's bus addresses — and only the device's steward is answered (RFC-0134: the process
+//! that claimed it, `mm::devices`). Resolves both capabilities, applies the authority rule and
 //! the clip-then-translate of `crate::dma_runs` (pure, host-tested) to the object's
 //! runs and the device's reach (`mm::devices`), and copies the answer out. A driver
 //! uses it for a queue's one base (a contiguous object answers with one run) and for
@@ -15,16 +16,17 @@
 //! STATUS: Functional
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: `dma_runs` host tests (reject matrix); `KSELFTEST: vmo runs ok (…)`
-//!   and `KSELFTEST: vmo reach ok (…)` drive `resolve_runs` on QEMU; every virtio
+//!   and `KSELFTEST: vmo reach ok (…)` drive `resolve_runs` on QEMU, `KSELFTEST: device tenure
+//!   ok (…)` its refusal of a process that is not the steward; every virtio
 //!   driver and gpud take their bases through it on every boot
 
 use super::ipc_ctx::{locked, Ipc, IpcResult, Outcome};
 use super::*;
-use crate::dma_runs::{self, Holding, RunsError, MAX_RUNS, RUN_BYTES};
+use crate::dma_runs::{self, Device, Holding, RunsError, MAX_RUNS, RUN_BYTES};
 
 fn runs_error(err: RunsError) -> Error {
     match err {
-        RunsError::NotVmo | RunsError::ReadOnly | RunsError::NoDevice => {
+        RunsError::NotVmo | RunsError::ReadOnly | RunsError::NoDevice | RunsError::NotSteward => {
             Error::Capability(CapError::PermissionDenied)
         }
         RunsError::Range | RunsError::TooMany | RunsError::OutOfReach => {
@@ -52,12 +54,15 @@ pub(crate) fn resolve_runs(
 /// P3). The object is the caller's for the whole call — the capability is held, counted,
 /// until the answer is made (a sibling thread closing the slot meanwhile frees nothing).
 ///
-/// The device learns the runs only of an object claimed for it (`vmo::name_for_device`: not
-/// sealed, not unlocked for purging, and neither from then on). A lazy object is claimed before
+/// Only the device's steward is answered (RFC-0134): the caller's process claimed the device,
+/// after its own reset — asked first, before the object is marked, committed or read.
+///
+/// The device learns the runs only of an object marked for it (`vmo::name_for_device`: not
+/// sealed, not unlocked for purging, and neither from then on). A lazy object is marked before
 /// its pages are committed and named — a purge between the two would take them back; an eager
 /// one after its runs passed the range and the reach, so a refused call leaves it sealable.
-/// A lazy object's call refused after the claim (no frame, out of the device's reach) leaves
-/// it claimed: fail-closed.
+/// A lazy object's call refused after the mark (no frame, out of the device's reach) leaves
+/// it marked: fail-closed.
 fn runs_for(
     ipc: &Ipc<'_>,
     vmo_slot: usize,
@@ -71,12 +76,17 @@ fn runs_for(
         let caps = ipc.caps();
         (caps.device(device_slot).ok(), super::pinned::pin(&caps, vmo_slot, Rights::MAP, "runs")?)
     };
+    // The steward is the process, whichever of its threads asks (ADR-0105). A tenure that ends
+    // after this look changes nothing: the object's end reads who has a steward then.
+    let process = ipc.process().as_raw();
+    let device = device.map(|dev| (dev, crate::mm::devices::may_name(dev, process)));
     runs_of(pinned.cap, device, offset, len, out)
 }
 
+/// `device`: the record the caller's slot names, and whether its process is the steward.
 fn runs_of(
     cap: Capability,
-    device: Option<u16>,
+    device: Option<(u16, bool)>,
     offset: usize,
     len: usize,
     out: &mut [(u64, u64)],
@@ -86,10 +96,15 @@ fn runs_of(
         CapabilityKind::VmoRo { id, len } => (Holding::ReadOnlyAlias, id, len),
         _ => (Holding::Other, 0, 0),
     };
-    dma_runs::authorize(device.is_some(), holding).map_err(runs_error)?;
-    let reach = device
-        .and_then(crate::mm::devices::reach)
-        .ok_or(Error::Capability(CapError::PermissionDenied))?;
+    let standing = match device {
+        None => Device::None,
+        Some((_, false)) => Device::Held,
+        Some((_, true)) => Device::Claimed,
+    };
+    dma_runs::authorize(standing, holding).map_err(runs_error)?;
+    let (dev, _) = device.ok_or(Error::Capability(CapError::PermissionDenied))?;
+    let reach =
+        crate::mm::devices::reach(dev).ok_or(Error::Capability(CapError::PermissionDenied))?;
     if crate::mm::vmo::is_sealed(id) {
         // ADR-0080: a sealed object has no writer — a device told its runs could write them.
         return Err(Error::Capability(CapError::PermissionDenied));
@@ -99,15 +114,15 @@ fn runs_of(
         // device told its runs would read frames a purge takes back.
         return Err(Error::Capability(CapError::PermissionDenied));
     }
-    let claim = || {
-        crate::mm::vmo::name_for_device(id)
+    let mark = || {
+        crate::mm::vmo::name_for_device(id, dev)
             .then_some(())
             .ok_or(Error::Capability(CapError::PermissionDenied))
     };
     let count = if crate::mm::vmo::is_lazy(id) {
         // A device cannot fault: the range is committed before it is named (ADR-0078), at most
         // `MAX_NAMED_PAGES` pages a call, and answered as an object of its own from byte 0.
-        claim()?;
+        mark()?;
         let runs = crate::mm::vmo::named_runs(id, offset, len).map_err(|e| match e {
             crate::mm::vmo::VmoError::Exhausted => {
                 Error::AddressSpace(AddressSpaceError::OutOfFrames)
@@ -120,7 +135,7 @@ fn runs_of(
         let count = dma_runs::device_runs(runs, object_len, offset, len, &reach, out)
             .map_err(runs_error)?;
         // The device has the runs from here on: the object can never be sealed (ADR-0080).
-        claim()?;
+        mark()?;
         count
     };
     Ok(count)

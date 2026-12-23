@@ -106,10 +106,9 @@ pub const SUPERVISION: &[(ServiceId, Criticality, RestartPolicy)] = &[
     // RFC-0105 §1 (TASK-0375): the NIC's driver — a restart ATTACHes again and the stack
     // replaces the device (lent buffers forgotten, sockets live on).
     (ServiceId::Virtionetd, Criticality::Standard, RestartPolicy::OnFailure),
-    // TASK-0138: the board MAC's driver is NOT restarted until a dead driver's DMA memory has
-    // a rule (TASK-0377, RFC-0105 §1): its device would write into freed, reused pages. i2cd
-    // holds no DMA; it follows the input-class owners and comes back.
-    (ServiceId::Emacd, Criticality::Standard, RestartPolicy::Never),
+    // TASK-0138: the board MAC's driver, as virtio-net's. The memory a dead one had named to
+    // the MAC is reused only after the next one reset and claimed it (RFC-0134).
+    (ServiceId::Emacd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::I2cd, Criticality::Standard, RestartPolicy::OnFailure),
     // RFC-0131 (TASK-0299): the time sources; timed keeps its last anchor meanwhile.
     (ServiceId::TimeSyncd, Criticality::Standard, RestartPolicy::OnFailure),

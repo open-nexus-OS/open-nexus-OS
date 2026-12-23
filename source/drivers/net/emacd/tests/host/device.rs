@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The device against the model MAC: the reset-first start on a device a previous owner left
-//! running, the pass rule on a level and an edge line, a status bit that never clears, the link
+//! running, the second reset at the first link up, the pass rule on a level and an edge line, a status bit that never clears, the link
 //! edges and their generation, and the idle gate (RFC-0105 §1). [`World`] is the service loop:
 //! it delivers the line, the stack's doorbell and the `Device` deadline exactly as the handlers
 //! would record them, runs passes until the device parks, and lets the engine and the stack run
@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use emacd::device::{
-    link_word, Device, Fault, Pass, Stats, Wake, MAX_ROUNDS, RESET_CHECKS, RESET_HOLD_NS,
+    link_word, Device, Found, Pass, ResetDone, RxFilter, Stats, Wake, MAX_ROUNDS, RESET_HOLD_NS,
     STUCK_PASSES,
 };
 use emacd::phy::SILENCE_NS;
@@ -30,6 +30,12 @@ use super::model::{Chaos, Layout, Model, ModelPhy, Rig};
 /// The group filter's tests over the same [`World`].
 #[path = "filter.rs"]
 mod filter;
+/// The second reset, at the first link up.
+#[path = "link_reset.rs"]
+mod link_reset;
+/// The reset before it (RFC-0134).
+#[path = "reset.rs"]
+mod reset;
 
 type Dev = Device<MacBus, RingMem, RingCache, BufMem, BufCache>;
 
@@ -46,12 +52,11 @@ fn frame(seq: u32) -> Vec<u8> {
     f
 }
 
-/// A write the device acts on: a ring base, a poll demand, a run bit, the DMA configuration.
+/// A write that lets the device reach memory: a ring base, a poll demand, a run bit.
 fn dma_visible(access: &Access) -> bool {
     match *access {
-        Access::Write(TX_RING_BASE | RX_RING_BASE | TX_POLL_DEMAND | RX_POLL_DEMAND, _) => true,
-        Access::Write(DMA_CONTROL, value) => value != 0,
-        Access::Write(DMA_CONFIG, value) => value & !DMA_CONFIG_SOFT_RESET != 0,
+        Access::Write(TX_POLL_DEMAND | RX_POLL_DEMAND, _) => true,
+        Access::Write(TX_RING_BASE | RX_RING_BASE | DMA_CONTROL, value) => value != 0,
         _ => false,
     }
 }
@@ -67,36 +72,51 @@ struct World {
     passes: Vec<Pass>,
     /// The engine does not run between passes.
     paused: bool,
+    /// The pass the loop owes a device it just started: what the stack queued before the start
+    /// rang no bell the driver had asked for.
+    owed: bool,
 }
 
 impl World {
-    fn new(line: Line, reset_reads: Option<u32>) -> Self {
-        let rig = Rig::new(Layout::new(7, Chaos::default())).expect("the rig");
-        let Rig { m, rings, mut stack, .. } = rig;
-        let mut phy = ModelPhy::board(1);
-        phy.negotiate_reads = 0;
-        let mac = Rc::new(Mac::new(Model::new(phy), m, line, reset_reads));
-        let dev = Device::new(MacBus(mac.clone()), rings, MAC, 1);
-        let doorbell = stack.rx_fill(RX_LENT).expect("the stack lends");
+    /// The device on `mac` once its reset was observed complete at `now`: the memory made, the
+    /// stack attached (it lends, and queues `early`), then the MAC started.
+    fn start(mac: Rc<Mac>, done: ResetDone<MacBus>, now: u64, early: &[Vec<u8>]) -> Self {
+        let rig = Rig::on(mac.m.clone(), Layout::new(7, Chaos::default())).expect("the rig");
+        let Rig { rings, mut stack, .. } = rig;
+        let mut doorbell = stack.rx_fill(RX_LENT).expect("the stack lends");
+        for f in early {
+            doorbell |= stack.tx_send(f).expect("tx_send").expect("a free buffer");
+        }
+        let dev = Device::start(done, rings, MAC, 1, now);
         World {
             mac,
             dev,
             stack,
-            now: 0,
+            now,
             doorbell,
             got: Vec::new(),
             passes: Vec::new(),
             paused: false,
+            owed: true,
         }
     }
 
-    /// A world whose link came up (1000 full), begun at 0.
+    /// A world whose link came up (1000 full), its reset begun at 0.
     fn up(line: Line) -> Self {
-        let mut w = World::new(line, Some(0));
-        w.dev.begin(0);
+        let mac = reset::board_mac(line, Some(0));
+        let (done, now) = reset::run(&mac).expect("the reset completes");
+        let mut w = World::start(mac, done, now, &[]);
         w.run_while(|w| !w.dev.link_up(), 10 * SEC);
         assert_eq!(w.stack.link(), link_word(1, Speed::Mbit1000));
         w
+    }
+
+    /// The receive filter as read back in the one pass that programmed the MAC.
+    fn filter(&self) -> RxFilter {
+        let mut programmed = self.passes.iter().filter_map(|p| p.filter);
+        let filter = programmed.next().expect("the MAC was programmed");
+        assert_eq!(programmed.next(), None, "programmed twice");
+        filter
     }
 
     fn stats(&self) -> Stats {
@@ -117,7 +137,8 @@ impl World {
         let irq = self.mac.deliver();
         let ring = std::mem::take(&mut self.doorbell);
         let deadline = self.dev.next_deadline().is_some_and(|at| at <= self.now);
-        if !(irq || ring || deadline) {
+        let owed = std::mem::take(&mut self.owed);
+        if !(irq || ring || deadline || owed) {
             return false;
         }
         let mut wake = Wake { irq, ring, deadline };
@@ -212,60 +233,6 @@ impl World {
 }
 
 #[test]
-fn test_start_names_nothing_before_the_reset_completed() {
-    // The reset bit reads set twice more after the holds; the stack lends and queues frames
-    // before and during the reset; a previous owner's engine runs on the same ring bases.
-    let mut w = World::new(Line::Level, Some(2));
-    assert!(w.mac.dma_running(), "the previous owner's engine runs");
-    w.send(&frame(1));
-    w.dev.begin(0);
-    w.send(&frame(2));
-    while !w.dev.running() {
-        assert_eq!(w.dev.rings().rx_armed(), 0, "a receive descriptor armed during the reset");
-        assert_eq!(w.dev.rings().tx_in_flight(), 0, "a frame handed over during the reset");
-        assert!(!w.mac.dma_running(), "the engine runs during the reset");
-        assert!(w.dev.sleep_arm().expect("arm"), "the reset parks on its deadline");
-        w.now = w.dev.next_deadline().expect("a hold");
-        assert!(w.wake());
-    }
-    assert_eq!(w.now, (2 + 2) * RESET_HOLD_NS, "two holds, then three reads one hold apart");
-    let done = w.mac.reset_done().expect("the reset was observed complete");
-    let log = w.mac.log();
-    assert!(!log[..done].iter().any(dma_visible), "a DMA-visible write before the reset");
-    assert!(log[done..].iter().any(|a| matches!(a, Access::Write(TX_RING_BASE, _))));
-    assert!(w.dev.rings().rx_armed() >= 1020 && w.mac.dma_running());
-    // Both frames went back unsent (the link is down), none reached the wire.
-    w.settle();
-    assert_eq!(w.stats().drops.tx_unsent, 2);
-    assert_eq!(w.wire(), 0);
-    assert!(w.passes.iter().filter(|p| p.started).count() == 1);
-}
-
-#[test]
-fn test_reject_reset_that_never_completes() {
-    let mut w = World::new(Line::Level, None);
-    w.dev.begin(0);
-    let mut fault = None;
-    for _ in 0..=RESET_CHECKS {
-        w.now = w.dev.next_deadline().expect("a hold");
-        assert!(!w.dev.running(), "a reset bit that reads set was taken as complete");
-        let wake = Wake { deadline: true, ..Wake::default() };
-        if let Err(f) = w.dev.pass(w.now, wake, |_| panic!("no line to complete")) {
-            fault = Some(f);
-            break;
-        }
-    }
-    assert_eq!(fault, Some(Fault::Reset));
-    assert!(w.dev.closed() && w.dev.next_deadline().is_none());
-    assert_eq!(w.now, (1 + RESET_CHECKS as u64) * RESET_HOLD_NS);
-    let log = w.mac.log();
-    assert!(!log.iter().any(dma_visible), "a DMA-visible write without a completed reset");
-    let reads = log.iter().filter(|a| matches!(a, Access::Read(DMA_CONFIG, _))).count();
-    assert_eq!(reads, RESET_CHECKS as usize);
-    assert!(!w.mac.dma_running());
-}
-
-#[test]
 fn start_reproduces_the_measured_idle_words() {
     let w = World::up(Line::Level);
     // emac0-regs-idle-a.txt (the ring bases are the model's, at the stock addresses).
@@ -302,6 +269,19 @@ fn start_reproduces_the_measured_idle_words() {
         assert_eq!(w.mac.word(addr), 0xffff, "hash word {addr:#x}");
     }
     assert_eq!(w.mac.word(MAC_ADDRESS_CONTROL), MAC_ADDRESS_FILTER1, "never promiscuous");
+}
+
+/// What the driver looks at before it ends on the harness's request: the DMA runs on, and no
+/// register was written. (After the exit there is no driver to write one.)
+#[test]
+fn the_crash_request_writes_no_register() {
+    let mut w = World::up(Line::Level);
+    let before = w.mac.log_len();
+    assert!(w.dev.running());
+    assert!(w.mac.log()[before..].iter().all(|a| matches!(a, Access::Read(..))));
+    assert!(w.mac.dma_running());
+    w.dev.close();
+    assert!(!w.dev.running());
 }
 
 #[test]

@@ -14,7 +14,7 @@
 //! TEST_COVERAGE: every QEMU lane (`init: <plane> none`, the owners' markers) and the board lanes
 
 use crate::bootstrap::core_plane::{
-    grant_display_plane, grant_mmio_with_wait, GrantStats, UsbPlane,
+    grant_display_plane, grant_mmio_waited, grant_mmio_with_wait, GrantStats, UsbPlane,
 };
 use crate::bootstrap::device_tree::VirtioDevices;
 use crate::bootstrap::diag::iw;
@@ -59,6 +59,31 @@ impl PlaneOwners {
     }
 }
 
+/// The net plane's window to its driver — at boot, and to the instance that takes over from a
+/// dead one (`plane_respawn`): the same window, the same class, policyd asked each time. `false`:
+/// policyd denied it (said by the grant), or the tree names no device of this driver.
+pub(crate) fn grant_net_plane(
+    stats: &GrantStats,
+    pol_route: (u32, u32),
+    pid: u32,
+    driver: ServiceId,
+    devices: &VirtioDevices,
+) -> Result<bool> {
+    let Some(window) = crate::respawn_plan::net_window(driver, devices.net, devices.emac) else {
+        return Ok(false);
+    };
+    let class = "device.mmio.net";
+    grant_mmio_waited(stats, pol_route, pid, driver.name(), class, window, DEVICE_MMIO_CAP_SLOT)
+}
+
+/// A device whose driver the image lacks is nobody's: said once per driver.
+fn driver_absent(name: &str) {
+    crate::bootstrap::diag::emit_marker_atomic(
+        &[b"init: ", name.as_bytes(), b" not in the image (its device stays unused)"],
+        None,
+    );
+}
+
 /// Every device plane to its owner, in the order the orchestrator granted them.
 pub(crate) fn grant_device_planes(
     stats: &GrantStats,
@@ -69,46 +94,35 @@ pub(crate) fn grant_device_planes(
     (init_wire, init_fold): (&mut nexus_event::SpanTally, bool),
 ) -> Result<()> {
     match devices.net {
-        Some(net) => grant_mmio_with_wait(
-            stats,
-            pol_route,
-            o.virtionetd,
-            "virtionetd",
-            "device.mmio.net",
-            net,
-            DEVICE_MMIO_CAP_SLOT,
-        )?,
+        Some(_) => {
+            grant_net_plane(stats, pol_route, o.virtionetd, ServiceId::Virtionetd, devices)?;
+        }
         None => debug_write_bytes(b"init: net plane none (no device in the tree)\n"),
     }
     // TASK-0138: the board's MAC to emacd (the same class: the tree binds one net driver per
-    // device), every I2C controller to i2cd (RFC-0130; TASK-0299 P2: the n-th enabled one into
-    // its n-th declared window slot, each grant carrying its own line). A device whose driver
-    // the image lacks is nobody's, named once per driver.
-    let i2c_slots = crate::service_topology::slots::i2cd::MMIO;
-    let windows = [(devices.emac, o.emacd, "emacd", "device.mmio.net", DEVICE_MMIO_CAP_SLOT)]
-        .into_iter()
-        .chain(
-            devices
-                .i2c
-                .into_iter()
-                .zip(i2c_slots)
-                .map(|(window, slot)| (window, o.i2cd, "i2cd", "device.mmio.i2c", slot)),
-        );
-    let mut named_absent = "";
-    for (window, owner, name, class, slot) in windows {
-        match (window, owner) {
-            (Some(window), Some(pid)) => {
-                grant_mmio_with_wait(stats, pol_route, pid, name, class, window, slot)?
-            }
-            (Some(_), None) if named_absent != name => {
-                named_absent = name;
-                crate::bootstrap::diag::emit_marker_atomic(
-                    &[b"init: ", name.as_bytes(), b" not in the image (its device stays unused)"],
-                    None,
-                );
-            }
-            _ => {}
+    // device).
+    match (devices.emac, o.emacd) {
+        (Some(_), Some(pid)) => {
+            grant_net_plane(stats, pol_route, pid, ServiceId::Emacd, devices)?;
         }
+        (Some(_), None) => driver_absent("emacd"),
+        (None, _) => {}
+    }
+    // Every I2C controller to i2cd (RFC-0130; TASK-0299 P2: the n-th enabled one into its n-th
+    // declared window slot, each grant carrying its own line).
+    let class = "device.mmio.i2c";
+    match o.i2cd {
+        Some(pid) => {
+            for (window, slot) in
+                devices.i2c.into_iter().zip(crate::service_topology::slots::i2cd::MMIO)
+            {
+                if let Some(window) = window {
+                    grant_mmio_with_wait(stats, pol_route, pid, "i2cd", class, window, slot)?;
+                }
+            }
+        }
+        None if devices.i2c.iter().any(Option::is_some) => driver_absent("i2cd"),
+        None => {}
     }
     match devices.rng {
         Some(rng) => grant_mmio_with_wait(

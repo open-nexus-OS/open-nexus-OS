@@ -8,7 +8,7 @@
 //! dataset's memory are such buffers: the CPU never reads or writes them. The kernel zeroes the
 //! object at create; drop destroys it.
 
-use nexus_abi::{Cap, DmaRun, Handle};
+use nexus_abi::{Cap, DmaRun, Handle, Tenure};
 
 const PAGE: usize = 4096;
 /// Runs one query holds; a chunk of as many pages never needs more.
@@ -45,22 +45,22 @@ impl GpuVmo {
     /// query or `page` stopped the walk.
     pub(super) fn walk(
         &self,
-        device: Cap,
+        tenure: &Tenure,
         offset: usize,
         len: usize,
         page: impl FnMut(u64) -> bool,
     ) -> bool {
-        walk_object((self.handle, self.len), device, (offset, len), CHUNK_MAX, page)
+        walk_object((self.handle, self.len), tenure, (offset, len), CHUNK_MAX, page)
     }
 }
 
 /// Calls `page` with the bus address of every page of `offset..offset + len` of the object
-/// `(handle, object_len)`, as `device` addresses it, in order — a chunk of at most `chunk_max`
+/// `(handle, object_len)`, as the claimed device addresses it, in order — a chunk of at most `chunk_max`
 /// bytes a query, halved while the kernel answers that it needs more runs. A lazy object's
 /// pages are committed as they are named (ADR-0078).
 pub(super) fn walk_object(
     (handle, object_len): (Handle, usize),
-    device: Cap,
+    tenure: &Tenure,
     (offset, len): (usize, usize),
     chunk_max: usize,
     mut page: impl FnMut(u64) -> bool,
@@ -73,7 +73,7 @@ pub(super) fn walk_object(
     while at < end {
         let take = chunk.min(end - at);
         let mut runs = [DmaRun::default(); RUNS];
-        match nexus_abi::vmo_runs(handle, device, at, take, &mut runs) {
+        match nexus_abi::vmo_runs(handle, tenure, at, take, &mut runs) {
             Ok(n) => {
                 for run in &runs[..n] {
                     for i in 0..run.len / PAGE as u64 {

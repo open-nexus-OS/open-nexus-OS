@@ -131,7 +131,14 @@ pub enum VirtioError {
     DeviceRejectedFeatures,
     /// The requested operation is not supported (e.g. queue too large).
     Unsupported,
+    /// The status register did not read 0 after the reset: the device may still hold the
+    /// addresses it was told, so it is not this driver's to claim (RFC-0134).
+    ResetIncomplete,
 }
+
+/// Reads of the status register a reset gets to complete in. A virtio-mmio device answers the
+/// first; the bound keeps a broken one from holding its driver's start.
+const RESET_READS: u32 = 1000;
 
 /// MMIO identity read during [`VirtioMmio::probe`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +158,38 @@ pub struct QueueSetup {
 }
 
 // ── Transport ────────────────────────────────────────────────────────────────
+
+/// Proof that a virtio-mmio device's status read 0 after its reset: it holds no address of a
+/// driver before this one. What a driver claims the device with (RFC-0134); made by [`reset`]
+/// alone.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StatusZero {
+    found: u32,
+}
+
+impl StatusZero {
+    /// The status word as it was before the reset: 0 at a cold start, DRIVER_OK set when a
+    /// driver before this one left the device running.
+    #[must_use]
+    pub fn found(&self) -> u32 {
+        self.found
+    }
+}
+
+impl nexus_abi::Quiesced for StatusZero {}
+
+/// Resets the virtio-mmio device behind `bus` and reads the reset back complete — the one reset
+/// of the family, also of a driver that keeps its own transport.
+pub fn reset<B: Bus>(bus: &B) -> Result<StatusZero, VirtioError> {
+    let found = bus.read(REG_STATUS);
+    bus.write(REG_STATUS, 0);
+    for _ in 0..RESET_READS {
+        if bus.read(REG_STATUS) == 0 {
+            return Ok(StatusZero { found });
+        }
+    }
+    Err(VirtioError::ResetIncomplete)
+}
 
 /// A virtio-mmio device transport over a [`Bus`]. Owns only the bus handle; the
 /// device-init handshake and queue programming are its methods.
@@ -194,9 +233,9 @@ impl<B: Bus> VirtioMmio<B> {
         Ok(DeviceInfo { version, device_id, vendor_id })
     }
 
-    /// Reset the device (status register → 0).
-    pub fn reset(&self) {
-        self.bus.write(REG_STATUS, 0);
+    /// [`reset`] of this device.
+    pub fn reset(&self) -> Result<StatusZero, VirtioError> {
+        reset(&self.bus)
     }
 
     /// Run the feature-negotiation handshake, accepting `driver_features`, and
@@ -248,6 +287,11 @@ impl<B: Bus> VirtioMmio<B> {
     pub fn driver_ok(&self) {
         let st = self.bus.read(REG_STATUS);
         self.bus.write(REG_STATUS, st | STATUS_DRIVER_OK);
+    }
+
+    /// Whether the device runs on its queues (DRIVER_OK reads set). Only reads.
+    pub fn running(&self) -> bool {
+        self.bus.read(REG_STATUS) & STATUS_DRIVER_OK != 0
     }
 
     /// Program a queue's descriptor/avail/used addresses (physical) and mark it
@@ -347,6 +391,21 @@ mod tests {
         let dev = VirtioMmio::new(MockBus::new(2, VIRTIO_MMIO_VERSION_MODERN));
         assert_eq!(dev.probe(2).map(|i| i.device_id), Ok(2));
         assert_eq!(dev.probe(99), Err(VirtioError::WrongDeviceId));
+    }
+
+    #[test]
+    fn a_reset_read_back_zero_yields_the_proof() {
+        let dev = VirtioMmio::new(MockBus::new(1, VIRTIO_MMIO_VERSION_MODERN));
+        assert_eq!(dev.reset().map(|zero| zero.found()), Ok(0));
+        assert_eq!(*dev.bus().writes.borrow(), [(REG_STATUS, 0)], "the reset and nothing else");
+    }
+
+    #[test]
+    fn test_reject_reset_that_reads_nonzero() {
+        let dev = VirtioMmio::new(MockBus::new(1, VIRTIO_MMIO_VERSION_MODERN));
+        // This mock reports FEATURES_OK from here on, whatever is written.
+        dev.bus().write(REG_STATUS, STATUS_FEATURES_OK);
+        assert_eq!(dev.reset(), Err(VirtioError::ResetIncomplete));
     }
 
     #[test]

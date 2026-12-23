@@ -298,7 +298,8 @@ argument registers, `device_cap_create` takes a versioned descriptor. A VMO made
 is allocated within its reach, and `vmo_runs` names the device it answers for: the runs come
 back in that device's BUS addresses, a run outside its reach is refused (never truncated, never
 silently wrong), and the caller must hold THAT device's capability (tighter than P4a's "any
-device").
+device"). Amended 2026-12-22 (RFC-0134): holding it is not enough; the caller's process must have
+claimed the device after its own reset (`device_claim`).
 
 **Implemented 2026-09-24 (TASK-0246 P1).** The board tree carries the measured buses:
 `storage-bus` (the three SD hosts, the DWC3, an EHCI host and the USB device controller) with
@@ -529,7 +530,7 @@ is deleted; RFC-0074's authority statement is amended to point here.
 | `KSELFTEST: mm frames (banks=… total=… free=…)` | the allocator owns the FDT's memory | 2 |
 | `KSELFTEST: vmo runs ok (runs=… deny=4)` | an address leaves the kernel only through `vmo_runs`, only to the holder of the named device, never for a read-only alias or past the object | 2 |
 | `KSELFTEST: vmo reach ok (window=… bus=… runs=… deny=2)` | an object made for a device lies in its DMA reach and its runs come back in the device's bus addresses; out of reach and contiguous-without-device are refused | 2 |
-| `SELFTEST: dma buffer ok (device=… block=… runs=…)` | the device capability carries its coherence; user-mode Zicbom runs through a `DmaBuffer` with every byte intact | 2 |
+| `SELFTEST: dma buffer ok (device=… block=… runs=…)` | the device capability carries its coherence; user-mode Zicbom runs through a `DmaBuffer` with every byte intact. (Removed 2026-12-22, RFC-0134: the harness drives no device, so it can claim none and name none memory; the contract is proven by `drivers/dma-model`'s suites and the drivers' ready lines) | 2 |
 | `init: devices from pci ok (hosts=… functions=… sd=…)` | every ECAM host of the tree planned by the shared planner; the SD host's BAR decodes where it was placed | 3 |
 | `blkd: backend=<compatible> …` | the block owner bound the FDT-selected device | 3 |
 | `nxboot: platform=<root compatible> tree=0x<a1> size=<bytes>` | nxboot ran — on the board as the FIT payload — and parsed the tree that reached `a1`; the line says where that tree lies (R1). The loader's first line, as soon as it has a console, so it is also the first line of the boot trace (RFC-0107). (Amended 2026-09-27, TASK-0260B: the slot, first planned on this line, is only known after the BSB and is on `nxboot: jump slot=<s>`.) | 4 |

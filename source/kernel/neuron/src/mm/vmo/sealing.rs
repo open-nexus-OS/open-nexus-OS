@@ -11,9 +11,11 @@
 //! API_STABILITY: Internal (the syscall is `SYSCALL_VMO_SEAL`, 64)
 //! TEST_COVERAGE: `KSELFTEST: exec image …` (`selftest/exec_image.rs`: the seal, the lazy and
 //!   device-named refusals, a sealed object never mapped writable)
-//! INVARIANTS: a sealed object stays sealed; a device-named object is never sealed
+//! INVARIANTS: a sealed object stays sealed; an object named to any device is never sealed
 
 use super::{with, VmoId, VmoKind, TABLE};
+use crate::device_tenure::DeviceMask;
+use crate::dma_reach::DeviceId;
 
 /// Why a seal was refused (ADR-0080).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +40,7 @@ pub fn seal(id: VmoId) -> Result<(), SealError> {
     if object.lazy.is_some() || object.kind == VmoKind::Fixed {
         return Err(SealError::Kind);
     }
-    if object.device_named {
+    if !object.named.is_empty() {
         return Err(SealError::DeviceNamed);
     }
     if object.held.as_ref().is_some_and(|counts| counts.mapped_writable() > 0) {
@@ -53,17 +55,20 @@ pub fn is_sealed(id: VmoId) -> bool {
     with(id, |o| o.sealed).unwrap_or(false)
 }
 
-/// A device is about to be told `id`'s runs (`vmo_runs`): refused (`false`) for a sealed object
-/// (ADR-0080: it has no writer, and the device could write) and for one unlocked for purging
-/// (RFC-0100 §4: a purge would take back frames the device reads); from here on the object is
-/// never sealable, never unlockable, never squeezed. The check and the mark are one hold of
-/// the table: the syscall runs without the kernel lock (TASK-0330 P3), so neither a seal nor
-/// an unlock may slip between them.
+/// The device `dev` is about to be told `id`'s runs (`vmo_runs`): refused (`false`) for a sealed
+/// object (ADR-0080: it has no writer, and the device could write), for one unlocked for
+/// purging (RFC-0100 §4: a purge would take back frames the device reads) and for an id no
+/// device record can have; from here on the object is never sealable, never unlockable, never
+/// squeezed, and at its end it waits for `dev` if `dev` has no steward then (ADR-0109). The
+/// check and the mark are one hold of the table: the syscall runs without the kernel lock
+/// (TASK-0330 P3), so neither a seal nor an unlock may slip between them. Who may name memory
+/// to `dev` is the caller's question (`devices::may_name`), asked before this.
 #[must_use]
-pub fn name_for_device(id: VmoId) -> bool {
+pub fn name_for_device(id: VmoId, dev: DeviceId) -> bool {
+    let to = DeviceMask::of(dev);
     match TABLE.lock().get_mut(id) {
-        Some(object) if !object.sealed && !object.purgeable => {
-            object.device_named = true;
+        Some(object) if !object.sealed && !object.purgeable && !to.is_empty() => {
+            object.named = object.named.with(dev);
             true
         }
         _ => false,

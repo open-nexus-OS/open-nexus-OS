@@ -62,7 +62,7 @@ pub mod timeouts {
 pub use card::{Card, Ceiling, InitFailure, Mode};
 pub use disk::Disk;
 pub use error::{Error, Stage};
-pub use host::{Host, HostConfig, Layer, Timing};
+pub use host::{Host, HostConfig, HostReset, Layer, Timing};
 
 /// What the core needs from where it runs: time, and a way to wait for the controller.
 pub trait Platform {

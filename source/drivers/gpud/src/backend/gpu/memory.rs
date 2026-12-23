@@ -17,7 +17,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use nexus_abi::{Cap, DmaVmo};
+use nexus_abi::{DmaVmo, Tenure};
 use nexus_gfx::backend::gpu::mips_boot::{self, HeapMap, HEAP_SIZE, PAGE};
 
 /// Bytes of one page.
@@ -74,13 +74,13 @@ fn set_bit(words: &mut [u64], i: usize, on: bool) {
 }
 
 impl FwMemory {
-    /// `pages` backing pages for the device behind `device`; `block` is the device's cache
+    /// `pages` backing pages for the claimed device; `block` is the device's cache
     /// block (0 for a coherent one).
-    pub(super) fn new(device: Cap, pages: usize, block: usize) -> Result<Self, &'static str> {
+    pub(super) fn new(tenure: &Tenure, pages: usize, block: usize) -> Result<Self, &'static str> {
         if pages >= usize::from(UNBACKED) {
             return Err("backing pages beyond the heap map's index");
         }
-        let vmo = DmaVmo::anonymous(device, pages * PAGE_BYTES).map_err(|_| "dma vmo")?;
+        let vmo = DmaVmo::anonymous(tenure, pages * PAGE_BYTES).map_err(|_| "dma vmo")?;
         let mut phys = Vec::with_capacity(pages);
         for run in vmo.runs() {
             let n = (run.len / PAGE as u64) as usize;

@@ -19,6 +19,7 @@
 
 use alloc::vec::Vec;
 
+use nexus_abi::Tenure;
 use nexus_driverkit::gpu::{GpuVa, Priority, TimelinePoint, VmSpace};
 use nexus_gfx::backend::gpu::fwif;
 use nexus_gfx::backend::gpu::mmu::TableStorage;
@@ -122,10 +123,16 @@ impl Slot {
     /// Free list `list`'s entries written into the client's list buffer — each parameter
     /// page's number, the list filled from its end — the lines cleaned (CPU → device): when the
     /// render objects are made, and again when the firmware's recovery asks for the list.
-    pub(super) fn write_entries(&self, bos: &mut Bos, list: usize, block: usize) -> bool {
+    pub(super) fn write_entries(
+        &self,
+        tenure: &Tenure,
+        bos: &mut Bos,
+        list: usize,
+        block: usize,
+    ) -> bool {
         let Some(render) = self.render.as_ref() else { return false };
         let (space, client) = (&self.space, self.owner);
-        render.entries(list, |args, index, value| {
+        render.entries(tenure, list, |args, index, value| {
             let va = GpuVa(args.gpu_addr + u64::from(index) * 4);
             let Ok(b) = space.resolve(va, 4) else { return false };
             let at = b.offset_of(va) as usize;

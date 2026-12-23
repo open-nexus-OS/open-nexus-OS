@@ -12,6 +12,8 @@ use nexus_usb::{HidRole, Speed};
 pub enum Step {
     /// The controller did not become ready, halt, reset or run in time.
     Controller,
+    /// The controller could not be claimed: another process drives it.
+    Claim,
     /// The controller's memory could not be made.
     Memory,
     /// A root or hub port did not finish its reset.
@@ -38,6 +40,7 @@ impl Step {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Controller => "controller",
+            Self::Claim => "claim",
             Self::Memory => "memory",
             Self::PortReset => "port-reset",
             Self::EnableSlot => "enable-slot",

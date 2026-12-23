@@ -207,6 +207,21 @@ pub fn slc_init<R: Regs>(r: &mut R, f: &CoreFeatures) -> u32 {
     v
 }
 
+/// Whether the firmware processor holds no memory's address: the page of each of its wrapper's
+/// remaps, which every start writes with the boot sections' addresses ([`wrapper_init`]) and
+/// only the core's reset clears, reads zero (the low twelve bits are the remap's own flags). A
+/// core a dead driver left running reads otherwise.
+pub fn holds_no_address<R: Regs>(r: &mut R) -> bool {
+    [
+        cr::MIPS_ADDR_REMAP1_CONFIG2,
+        cr::MIPS_ADDR_REMAP2_CONFIG2,
+        cr::MIPS_ADDR_REMAP3_CONFIG2,
+        cr::MIPS_ADDR_REMAP5_CONFIG2,
+    ]
+    .into_iter()
+    .all(|remap| r.read64(remap) >> 12 == 0)
+}
+
 /// The start sequence: resets, SLC, wrapper, interconnect, reset released. After it the
 /// firmware processor runs its boot loader; `firmware_started` in SYS init says when it is up.
 pub fn start<R: Regs>(r: &mut R, boot: &BootSections, f: &CoreFeatures) {

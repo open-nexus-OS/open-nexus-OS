@@ -4,8 +4,12 @@
 //! CONTEXT: the MAC's DMA-facing registers for the device suites (architect 5.1, F4.3, F5.3):
 //! the interrupt status as write-1-to-clear (optionally with bits that never clear), set from
 //! what the DMA engine did; the soft reset bit, which stops the engine and reads set for `n`
-//! reads (or forever) before it reads clear; the engine started only by both run bits on two
-//! ring bases written after the last reset; the poll demands; and the interrupt line, level or
+//! reads (or forever) before it reads clear, and which clears the two current-descriptor words
+//! but not the two ring bases (measured on the stock system, 2026-12-22); a transmitter that a
+//! reset leaves dead when the PHY gave no clock (measured 2026-12-23; here no clock without an up
+//! link, the worst case a driver must survive); the engine started only
+//! by both run bits on two ring bases written after the last reset (a base of 0 names no ring);
+//! the poll demands; and the interrupt line, level or
 //! edge: delivery masks it until the driver completes it, an edge while masked is lost (the
 //! worst case a driver must survive). The group filter is modelled as far as it is known: a
 //! frame to a group address (not broadcast) is dropped while the four hash words are zero and
@@ -20,7 +24,8 @@ use std::rc::Rc;
 use emacd::regs::{
     DMA_CONFIG, DMA_CONFIG_SOFT_RESET, DMA_CONTROL, DMA_CONTROL_RX_RUN, DMA_CONTROL_TX_RUN,
     DMA_IRQ_ENABLE, DMA_STATUS, IRQ_RX_DONE, IRQ_RX_MISSED, IRQ_RX_UNAVAILABLE, IRQ_TX_DONE,
-    MULTICAST_HASH, RX_MITIGATION, RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND, TX_RING_BASE,
+    MULTICAST_HASH, RX_CURRENT_DESC, RX_MITIGATION, RX_POLL_DEMAND, RX_RING_BASE, TX_CURRENT_DESC,
+    TX_POLL_DEMAND, TX_RING_BASE,
 };
 use nexus_hal::Bus;
 
@@ -56,10 +61,16 @@ struct State {
     blind: u32,
     /// Reads that show the reset bit after it was set (`None`: it never clears).
     reset_reads: Option<u32>,
+    /// The reset does not reach the DMA side: the current-descriptor words stay.
+    deaf: bool,
+    /// The ring bases take no write of 0.
+    sticky_bases: bool,
+    /// The last reset ran without the PHY's clock.
+    tx_dead: bool,
+    /// The reset bit is written 1: the bus answers no read (board 2026-12-22).
+    unanswered: bool,
     /// While in reset: the reads left before it clears.
     resetting: Option<Option<u32>>,
-    /// The log index of the read that showed the reset bit clear.
-    reset_done: Option<usize>,
     log: Vec<Access>,
     edge: bool,
     masked: bool,
@@ -114,9 +125,35 @@ impl Mac {
         self.s.borrow().log.len()
     }
 
-    /// The log index of the read that showed the reset bit clear.
-    pub fn reset_done(&self) -> Option<usize> {
-        self.s.borrow().reset_done
+    /// A previous owner's engine runs on `tx` and `rx`, as it left it.
+    pub fn left_running(&self, tx: u32, rx: u32) {
+        self.file.write(TX_RING_BASE, tx);
+        self.file.write(RX_RING_BASE, rx);
+        self.file.write(TX_CURRENT_DESC, tx);
+        self.file.write(RX_CURRENT_DESC, rx);
+        self.file.write(DMA_CONTROL, DMA_CONTROL_TX_RUN | DMA_CONTROL_RX_RUN);
+        self.m.borrow_mut().dma = Some(Dma::new(tx, rx));
+    }
+
+    /// What a driver that died inside its reset leaves: the reset bit set.
+    pub fn left_in_reset(&self) {
+        self.file.write(DMA_CONFIG, DMA_CONFIG_SOFT_RESET);
+        self.s.borrow_mut().unanswered = true;
+    }
+
+    /// The soft reset does not reach the DMA side.
+    pub fn deafen_the_reset(&self) {
+        self.s.borrow_mut().deaf = true;
+    }
+
+    /// The ring bases keep their value when 0 is written.
+    pub fn stick_the_bases(&self) {
+        self.s.borrow_mut().sticky_bases = true;
+    }
+
+    /// The reset in progress never reads clear.
+    pub fn hold_the_reset(&self) {
+        self.s.borrow_mut().resetting = Some(None);
     }
 
     /// Whether the engine runs.
@@ -234,6 +271,7 @@ impl Mac {
     }
 
     fn read(&self, addr: usize) -> u32 {
+        assert!(!self.s.borrow().unanswered, "a read of {addr:#x} in reset stops the board");
         let value = match addr {
             DMA_STATUS => self.s.borrow().status,
             DMA_CONFIG => self.reset_read(),
@@ -251,7 +289,6 @@ impl Mac {
             Some(None) => stored | DMA_CONFIG_SOFT_RESET,
             Some(Some(0)) => {
                 s.resetting = None;
-                s.reset_done = Some(s.log.len());
                 stored
             }
             Some(Some(n)) => {
@@ -272,13 +309,19 @@ impl Mac {
             }
             DMA_CONFIG => {
                 self.file.write(addr, value);
+                self.s.borrow_mut().unanswered = value & DMA_CONFIG_SOFT_RESET != 0;
                 if value & DMA_CONFIG_SOFT_RESET != 0 {
                     self.m.borrow_mut().dma = None;
                     let mut s = self.s.borrow_mut();
                     s.resetting = Some(s.reset_reads);
+                    s.tx_dead = !self.file.phy.borrow().linked();
                     (s.status, s.tx_base, s.rx_base) = (s.stuck, None, None);
                     s.held = 0;
                     self.file.write(DMA_CONTROL, 0);
+                    if !s.deaf {
+                        self.file.write(TX_CURRENT_DESC, 0);
+                        self.file.write(RX_CURRENT_DESC, 0);
+                    }
                 }
             }
             RX_MITIGATION => {
@@ -290,10 +333,12 @@ impl Mac {
                 }
             }
             TX_RING_BASE | RX_RING_BASE => {
-                self.file.write(addr, value);
                 let mut s = self.s.borrow_mut();
+                if value != 0 || !s.sticky_bases {
+                    self.file.write(addr, value);
+                }
                 let base = if addr == TX_RING_BASE { &mut s.tx_base } else { &mut s.rx_base };
-                *base = Some(value);
+                *base = (value != 0).then_some(value);
             }
             DMA_CONTROL => {
                 self.file.write(addr, value);
@@ -324,7 +369,9 @@ impl Mac {
         }
         let (Some(tx), Some(rx)) = (s.tx_base, s.rx_base) else { return };
         if control & run == run && m.dma.is_none() && s.resetting.is_none() {
-            m.dma = Some(Dma::new(tx, rx));
+            let mut dma = Dma::new(tx, rx);
+            dma.tx_dead = s.tx_dead;
+            m.dma = Some(dma);
             s.seen = (0, 0, 0);
         }
     }

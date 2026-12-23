@@ -6,7 +6,7 @@
 //! window, the proof that it scans — the output's line counter moves — and the switch of the
 //! scanned plane (the reveal, TASK-0251 P2a step 2).
 
-use nexus_abi::MmioWindow;
+use nexus_abi::{MmioWindow, Quiesced};
 use nexus_driverkit::Mmio;
 use nexus_gfx::backend::dc::{
     self, regs, CursorPlane, CursorRect, Mode, Plane, RegWriter, Sequence,
@@ -20,6 +20,19 @@ const RDMA: u32 = 1;
 /// Reads of the line counter before the scan is declared stuck (bus reads, no clock: one line
 /// lasts ~15 µs at 1080p60, so a scanning output moves within a few reads).
 const SCAN_POLL_READS: usize = 100_000;
+
+/// How long the line counter is watched for a pipeline a driver before this one left running: the
+/// vertical blank, in which the counter of a scanning output stands still, lasts 0.7 ms at
+/// 1080p60 and 720p60.
+const STOPPED_NS: u64 = 2_000_000;
+
+/// Proof that the pipeline scans nothing: with the pixel clock on, the output's line counter
+/// stood still for longer than a vertical blank. The controller is not reset for its driver, so
+/// this observation is what it is claimed with (RFC-0134); it only reads memory, and a stopped
+/// pipeline reads none until this driver starts it on its own planes.
+pub(super) struct PipelineStopped(());
+
+impl Quiesced for PipelineStopped {}
 
 /// Why the controller did not come up.
 #[derive(Clone, Copy, Debug)]
@@ -226,6 +239,27 @@ impl Controller {
         for (base, len) in regions {
             super::census(&self.regs, "controller", base, len);
         }
+    }
+
+    /// Observes the pipeline before anything is programmed: stopped, or the two counter values
+    /// that say it scans a plane this driver did not make.
+    pub(super) fn stopped(&self) -> Result<PipelineStopped, (u32, u32)> {
+        let counter = (regs::outctrl_base(regs::PIPELINE) + regs::OUTCTRL_LINE_COUNT) as usize;
+        let now = || nexus_abi::nsec().unwrap_or(0);
+        let first = self.regs.read(counter);
+        let end = now().saturating_add(STOPPED_NS);
+        // Bounded by reads too (a bus read lasts over 100 ns: longer than the blank without a
+        // clock).
+        for _ in 0..SCAN_POLL_READS {
+            let line = self.regs.read(counter);
+            if line != first {
+                return Err((first, line));
+            }
+            if now() >= end {
+                break;
+            }
+        }
+        Ok(PipelineStopped(()))
     }
 
     /// Whether the pipeline scans: the output's line counter moving or the raw vsync raised,

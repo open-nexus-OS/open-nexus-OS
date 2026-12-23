@@ -49,6 +49,9 @@ pub(crate) enum RuntimeProfile {
     /// `critical` while an app is frozen (`os_lite::lowmem`); the pressure
     /// drill never runs. Phase scope stays full.
     Lowmem,
+    /// TASK-0377 P2 kill lane: the full ladder; the net phase's last step ends the network
+    /// driver under its own transfer (`os_lite::net::driver_restart`).
+    NetKill,
 }
 
 #[must_use]
@@ -77,6 +80,7 @@ pub(crate) fn parse_runtime_profile(bytes: &[u8]) -> Option<RuntimeProfile> {
         b"none" => Some(RuntimeProfile::None),
         b"reset" => Some(RuntimeProfile::Reset),
         b"lowmem" => Some(RuntimeProfile::Lowmem),
+        b"net-kill" => Some(RuntimeProfile::NetKill),
         _ => None,
     }
 }
@@ -125,6 +129,7 @@ mod tests {
         assert_eq!(parse_runtime_profile(b"net"), Some(RuntimeProfile::Net));
         assert_eq!(parse_runtime_profile(b"none"), Some(RuntimeProfile::None));
         assert_eq!(parse_runtime_profile(b"lowmem\n"), Some(RuntimeProfile::Lowmem));
+        assert_eq!(parse_runtime_profile(b"net-kill\0"), Some(RuntimeProfile::NetKill));
         assert_eq!(parse_runtime_profile(b"bogus"), None);
     }
 }

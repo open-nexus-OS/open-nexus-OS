@@ -36,6 +36,9 @@ pub(crate) use caps::CAP_TRANSFER_REPLACE_DEAD;
 /// TASK-0363 P6 / TASK-0330 P4: THE deadline walk, without the kernel lock and the task table.
 mod deadline_walk;
 pub(crate) use deadline_walk::expire_deadlines;
+/// RFC-0134: a driver claims its device before it names memory to it (79).
+mod device_claim;
+pub(crate) use device_claim::claim_device;
 mod eof_scan;
 mod exec;
 mod exec_copy;
@@ -224,6 +227,7 @@ pub fn install_handlers(table: &mut SyscallTable) {
     table.register(crate::syscall::SYSCALL_VMO_SHARE_RO, sys_vmo_share_ro);
     table.register(crate::syscall::SYSCALL_VMO_READ, vmo_copy::sys_vmo_read);
     table.register(crate::syscall::SYSCALL_VMO_RUNS, vmo_runs::sys_vmo_runs);
+    table.register(crate::syscall::SYSCALL_DEVICE_CLAIM, device_claim::sys_device_claim);
     table.register(crate::syscall::SYSCALL_VMO_CLEAN, vmo_clean::sys_vmo_clean);
     table.register(crate::syscall::SYSCALL_MM_STATS, mm_stats::sys_mm_stats);
     table.register(crate::syscall::SYSCALL_THREAD_SPAWN, thread::sys_thread_spawn);

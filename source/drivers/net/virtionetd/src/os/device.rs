@@ -11,12 +11,12 @@
 
 use alloc::sync::Arc;
 
-use nexus_abi::{CapQuery, DmaVmo, MappedMem, MmioWindow, CAP_FLAG_DMA_NONCOHERENT};
+use nexus_abi::{CapQuery, DmaVmo, MappedMem, MmioWindow, Tenure, CAP_FLAG_DMA_NONCOHERENT};
 use nexus_driverkit::netring::object_bytes;
 use nexus_driverkit::Mmio;
 use nexus_service_topology::slots;
 
-use crate::device::{Net, StartError, BUFFERS, QUEUES_BYTES};
+use crate::device::{Net, Quiet, StartError, BUFFERS, QUEUES_BYTES};
 use nexus_driverkit::netring::Drained;
 
 /// The started card on this process's memory.
@@ -60,19 +60,23 @@ pub(super) fn bind() -> Result<Bound, BindError> {
     if info.irq == 0 || nexus_abi::irq_bind(info.irq, slots::virtionetd::IRQ_NOTIFY).is_err() {
         return Err(at("irq"));
     }
+    let virtio = |e| BindError { step: "virtio", start: Some(e) };
+    // The device forgets the driver before this one, then it is claimed, then it is told memory.
+    let (quiet, zero) = Quiet::reset(Mmio::new(window)).map_err(virtio)?;
+    super::emit(&alloc::format!("virtionetd: found (status={:#x})", zero.found()));
+    let tenure = Tenure::claim(device, &zero).map_err(|_| at("claim"))?;
     // The queues: one run (a legacy device takes a page number), never shared.
-    let queues = DmaVmo::contiguous(device, QUEUES_BYTES).map_err(|_| at("queue-dma"))?;
+    let queues = DmaVmo::contiguous(&tenure, QUEUES_BYTES).map_err(|_| at("queue-dma"))?;
     let queues_bus = queues.runs().first().map(|run| run.bus).ok_or(at("queue-dma"))?;
     // The device ring: any runs (a buffer lies inside one page); one run when the object
     // has more runs than a mapping records.
     let bytes = object_bytes(BUFFERS).ok_or(at("ring-dma"))?;
-    let object = DmaVmo::anonymous(device, bytes)
-        .or_else(|_| DmaVmo::contiguous(device, bytes))
+    let object = DmaVmo::anonymous(&tenure, bytes)
+        .or_else(|_| DmaVmo::contiguous(&tenure, bytes))
         .map_err(|_| at("ring-dma"))?;
     let queues = Arc::new(MappedMem::of_dma(queues));
     let object = Arc::new(MappedMem::of_dma(object));
-    let card = Net::start(Mmio::new(window), queues, queues_bus, object.clone(), object.runs())
-        .map_err(|e| BindError { step: "virtio", start: Some(e) })?;
+    let card = quiet.start(queues, queues_bus, object.clone(), object.runs()).map_err(virtio)?;
     Ok(Bound { card, object, irq: info.irq })
 }
 

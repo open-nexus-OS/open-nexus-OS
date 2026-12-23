@@ -226,6 +226,24 @@ fn the_start_sequence_for_the_blobs_core_reproduces_the_stock_words() {
     );
 }
 
+/// RFC-0134: a core that was started since its reset holds its boot sections' addresses — each of
+/// the four alone says so — and is not taken for an idle one.
+#[test]
+fn test_reject_a_core_that_holds_a_boot_address() {
+    let flags_only = [(cr::MIPS_ADDR_REMAP1_CONFIG2, 0xC)];
+    let mut idle = Recorder::answering(&flags_only);
+    assert!(start::holds_no_address(&mut idle), "a remap's flags are no address");
+    assert!(idle.ops.iter().all(|op| matches!(op, start::Op::R64(_))), "it only reads");
+    for (remap, word) in [
+        (cr::MIPS_ADDR_REMAP1_CONFIG2, 0x8979_800C),
+        (cr::MIPS_ADDR_REMAP2_CONFIG2, 0x8BDC_800C),
+        (cr::MIPS_ADDR_REMAP3_CONFIG2, 0x878F_700C),
+        (cr::MIPS_ADDR_REMAP5_CONFIG2, 0x8979_800C),
+    ] {
+        assert!(!start::holds_no_address(&mut Recorder::answering(&[(remap, word)])));
+    }
+}
+
 #[test]
 fn the_firmware_heap_pages_encode_for_a_36_bit_bus() {
     // The vendor's own boot code page from the dump, as the firmware page table would hold it.

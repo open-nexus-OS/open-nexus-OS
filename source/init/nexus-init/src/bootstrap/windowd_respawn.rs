@@ -23,11 +23,10 @@ use crate::bootstrap::declared_routes::{self, LegEndpoints};
 use crate::bootstrap::endpoints::Endpoints;
 use crate::bootstrap::helpers::debug_write_bytes;
 use crate::bootstrap::respawn::RespawnContext;
-use crate::bootstrap::{declared_slots, CtrlChannel};
+use crate::bootstrap::{declared_slots, respawn_legs, CtrlChannel};
 use crate::os_payload::ENDPOINT_FACTORY_CAP_SLOT;
-use crate::respawn_plan::{client_legs_of, LegHandles};
-use crate::service_topology::{RouteKind, ServiceId};
-use nexus_abi::Rights;
+use crate::respawn_plan::LegHandles;
+use crate::service_topology::ServiceId;
 
 /// windowd's request queue (bootstrap mints the same depth).
 const REQUEST_DEPTH: usize = 32;
@@ -35,18 +34,6 @@ const REQUEST_DEPTH: usize = 32;
 const RESPONSE_DEPTH: usize = 8;
 /// Answers drained from one response endpoint at most (bounded: its queue's depth is far less).
 const DRAIN_MAX: usize = 64;
-
-impl LegEndpoints for LegHandles {
-    fn minted_reply_ep(&self, _id: ServiceId) -> Option<u32> {
-        None
-    }
-    fn server_pair(&self, id: ServiceId) -> Option<(u32, u32)> {
-        self.pair(id)
-    }
-    fn request_ep(&self, _from: ServiceId, to: ServiceId) -> Option<u32> {
-        self.request(to)
-    }
-}
 
 /// What init keeps of bootstrap for windowd's respawn: the endpoints its legs are pinned from
 /// and execd's request endpoint (the compositor-back notice).
@@ -57,21 +44,9 @@ pub(crate) struct WindowdKept {
 }
 
 impl WindowdKept {
-    /// Kept from bootstrap's table — init keeps every one of these handles for the boot (none
-    /// is in `close_wired_eps`).
-    pub(crate) fn of(eps: &Endpoints) -> Option<Self> {
-        let spec = crate::service_topology::spec_for(b"windowd")?;
-        let mut legs = LegHandles::default();
-        for route in spec.routes_to {
-            match route.kind {
-                RouteKind::SharedResponse => legs.keep_pair(route.to, eps.server_pair(route.to)),
-                RouteKind::ReplyInbox | RouteKind::PrivateInbox { .. } => {
-                    legs.keep_request(route.to, eps.request_ep(ServiceId::Windowd, route.to));
-                }
-            }
-        }
+    pub(crate) fn of(eps: &Endpoints) -> Self {
         let execd_req = eps.server_pair(ServiceId::Execd).map(|(req, _)| req);
-        Some(Self { legs, execd_req })
+        Self { legs: respawn_legs::keep_legs(eps, ServiceId::Windowd), execd_req }
     }
 }
 
@@ -86,10 +61,10 @@ pub(crate) fn wire_windowd_legs(pid: u32, legs: &impl LegEndpoints, chan: &mut C
 /// Respawns windowd from boot-held state; the new pid, or `None` (named by the caller).
 pub(crate) fn respawn_windowd(
     ctx: &RespawnContext,
-    kept: &WindowdKept,
     persist: Option<&mut crate::bootstrap::persist::SupervisionPersist>,
     channels: &mut [CtrlChannel],
 ) -> Option<u32> {
+    let kept = &ctx.windowd;
     let (image, stack_pages, global_pointer, name) = ctx.image_for("windowd")?;
     let at = channels.iter().position(|c| c.svc_name == "windowd")?;
     let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, false).ok()?;
@@ -121,18 +96,12 @@ pub(crate) fn respawn_windowd(
         }
     }
     // Every declared leg into windowd, over its client's dead capability.
-    let repinned = if wired.is_some() { repin_clients(channels, req, rsp) } else { 0 };
+    let repinned =
+        wired.map_or(0, |()| respawn_legs::repin_clients(ServiceId::Windowd, channels, req, rsp));
     let _ = nexus_abi::cap_close(req);
     let _ = nexus_abi::cap_close(rsp);
     wired?;
-    crate::bootstrap::resume::apply_affinity("windowd", pid);
-    crate::bootstrap::resume::apply_qos("windowd", pid);
-    crate::bootstrap::resume::apply_time_right("windowd", pid);
-    if let Some(persist) = persist {
-        persist.bump_restart_count(name);
-    }
-    if nexus_abi::task_resume(pid).is_err() {
-        debug_write_bytes(b"init: FAIL respawn resume\n");
+    if !respawn_legs::place_and_resume(name, pid, persist) {
         return None;
     }
     channels[at] = chan;
@@ -142,34 +111,6 @@ pub(crate) fn respawn_windowd(
     );
     notify_execd(kept.execd_req);
     Some(pid)
-}
-
-/// Re-pins every declared leg into windowd over its client's dead capability (REPLACE_DEAD):
-/// the SEND half on `req`, a `SharedResponse` leg's RECV half on `rsp`. Returns the legs
-/// re-pinned; a client not running (not in the image) has nothing to re-pin.
-fn repin_clients(channels: &[CtrlChannel], req: u32, rsp: u32) -> usize {
-    let mut repinned = 0;
-    for leg in client_legs_of(ServiceId::Windowd) {
-        let Some(client) = channels.iter().find(|c| {
-            crate::service_topology::ServiceId::from_name(c.svc_name.as_bytes()) == Some(leg.client)
-        }) else {
-            continue;
-        };
-        let pin = |cap: u32, rights: Rights, slot: u32| {
-            nexus_abi::cap_transfer_to_slot_replace_dead(client.pid, cap, rights, slot).is_ok()
-        };
-        let send = pin(req, Rights::SEND, leg.slots.send);
-        let recv = !leg.takes_response() || pin(rsp, Rights::RECV, leg.slots.recv);
-        if send && recv {
-            repinned += 1;
-        } else {
-            crate::bootstrap::diag::emit_marker_atomic(
-                &[b"init: FAIL windowd re-pin client=", client.svc_name.as_bytes()],
-                None,
-            );
-        }
-    }
-    repinned
 }
 
 /// Drops what waits on a response endpoint init reads with windowd (no frame of it is init's);

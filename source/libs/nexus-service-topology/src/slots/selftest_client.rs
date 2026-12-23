@@ -86,6 +86,11 @@ pub const MEMD: SlotPair = SlotPair::new(0x3D, REPLY.recv);
 /// fetchd (ADR-0112): the TLS fetches and refusals of the DHCP lane and the board; replies ride
 /// the CAP_MOVE inbox.
 pub const FETCHD: SlotPair = SlotPair::new(0x40, REPLY.recv);
+/// The net plane's drivers (RFC-0134): the harness asks the one this machine runs to end itself
+/// while its device runs. Answered by nothing: the driver's death and its restart are the answer.
+pub const VIRTIONETD: SlotPair = SlotPair::new(0x41, REPLY.recv);
+/// The board MAC's driver, asked the same.
+pub const EMACD: SlotPair = SlotPair::new(0x42, REPLY.recv);
 /// Timer-notify endpoint (TASK-0054C P2-b): the harness's FAIL witness for an event that
 /// must arrive, and its settle before a verdict — never a recv deadline.
 pub const TIMER: SlotPair = SlotPair::new(0x36, 0x35);

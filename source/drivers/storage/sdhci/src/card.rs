@@ -17,7 +17,7 @@ use nexus_hal::Bus;
 
 use crate::cmd::{r2, Command, Resp};
 use crate::engine::{blocks_of, SECTOR};
-use crate::host::{Host, Timing};
+use crate::host::{Host, HostReset, Timing};
 use crate::proto::{self, ext, index, state, status, Cid, Csd, ExtCsd};
 use crate::{Error, Platform, Stage};
 
@@ -84,6 +84,7 @@ pub struct Card<B: Bus, P: Platform> {
     cid: Cid,
     ext: ExtCsd,
     mode: Mode,
+    reset: HostReset,
 }
 
 impl<B: Bus, P: Platform> Card<B, P> {
@@ -91,7 +92,7 @@ impl<B: Bus, P: Platform> Card<B, P> {
     /// the board and the card share.
     pub fn init(mut host: Host<B, P>, ceiling: Ceiling) -> Result<Self, InitFailure<B, P>> {
         match bring_up(&mut host, ceiling) {
-            Ok((cid, ext, mode)) => Ok(Self { host, cid, ext, mode }),
+            Ok((cid, ext, mode, reset)) => Ok(Self { host, cid, ext, mode, reset }),
             Err(error) => Err(InitFailure { host, error }),
         }
     }
@@ -109,6 +110,12 @@ impl<B: Bus, P: Platform> Card<B, P> {
                 Self::init(failed.host, Ceiling::Hs52).map(|card| (card, Some(reason)))
             }
         }
+    }
+
+    /// The proof of the reset this card came up from; the init moves its data by PIO, so the
+    /// controller was told no address since. What the owner claims the device with.
+    pub fn host_reset(&self) -> &HostReset {
+        &self.reset
     }
 
     /// The mode the card runs at.
@@ -310,8 +317,8 @@ fn op_cond<B: Bus, P: Platform>(host: &mut Host<B, P>) -> Result<u32, Error> {
 fn bring_up<B: Bus, P: Platform>(
     host: &mut Host<B, P>,
     ceiling: Ceiling,
-) -> Result<(Cid, ExtCsd, Mode), Error> {
-    host.reset()?;
+) -> Result<(Cid, ExtCsd, Mode, HostReset), Error> {
+    let reset = host.reset()?;
     host.set_width(1)?;
     host.set_timing(Timing::Legacy, IDENT_HZ)?;
     host.platform.delay_us(POWER_UP_US);
@@ -354,7 +361,7 @@ fn bring_up<B: Bus, P: Platform>(
     if fixed.into_iter().any(|at| again[at.clone()] != raw[at]) {
         return Err(Error::BusVerify);
     }
-    Ok((cid, ext, mode))
+    Ok((cid, ext, mode, reset))
 }
 
 /// The fastest mode at or below `ceiling` the host, the board and the card share.

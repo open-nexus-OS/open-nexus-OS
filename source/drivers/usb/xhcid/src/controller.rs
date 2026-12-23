@@ -13,7 +13,7 @@ use nexus_usb::Speed;
 use crate::command::{InFlight, Issuer, Queue, COMMAND_NS};
 use crate::context::{speed_of, Layout};
 use crate::device::{Device, Stage, MAX_DEVICES};
-use crate::memory::{DmaAlloc, Region};
+use crate::memory::{DmaAlloc, HcReset, Region};
 use crate::regs::{
     port_neutral, port_speed, Regs, CMD_HCRST, CMD_INTE, CMD_RUN, CONFIG, CRCR, DCBAAP, ERDP,
     ERDP_EHB, ERSTBA, ERSTSZ, IMAN, IMAN_IE, IMAN_IP, IMOD, MAX_PORTS, PORT_CCS, PORT_CHANGES,
@@ -322,7 +322,9 @@ impl<B: Bus, A: DmaAlloc> Xhci<B, A> {
                     let busy = self.regs.op(USBCMD) & CMD_HCRST != 0
                         || self.regs.op(USBSTS) & STS_CNR != 0;
                     if !busy {
-                        if let Err(step) = self.set_up() {
+                        let claimed = self.alloc.claim(&HcReset::observed());
+                        let up = if claimed { self.set_up() } else { Err(Step::Claim) };
+                        if let Err(step) = up {
                             sink.note(Note::Fail { step, code: 0 });
                             self.phase = Phase::Failed;
                             return;

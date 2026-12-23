@@ -245,6 +245,10 @@ pub enum VirtioInputError {
     ConfigUnavailable,
     MapFailed,
     InvalidDescriptor,
+    /// The device did not finish its reset: it may still hold addresses of the driver before.
+    ResetIncomplete,
+    /// The kernel refused the claim on the device (RFC-0134).
+    ClaimRefused,
 }
 
 impl core::fmt::Display for VirtioInputError {
@@ -259,6 +263,8 @@ impl core::fmt::Display for VirtioInputError {
             Self::ConfigUnavailable => write!(f, "virtio-input config unavailable"),
             Self::MapFailed => write!(f, "virtio-input mmio/vmo mapping failed"),
             Self::InvalidDescriptor => write!(f, "virtio-input descriptor invalid"),
+            Self::ResetIncomplete => write!(f, "virtio-input reset incomplete"),
+            Self::ClaimRefused => write!(f, "virtio-input device claim refused"),
         }
     }
 }
@@ -286,8 +292,14 @@ impl<B: Bus> VirtioInputMmio<B> {
         Ok(())
     }
 
+    /// Resets the device and reads the reset back complete — before the driver claims it and
+    /// names memory to it (RFC-0134).
+    pub fn reset(&self) -> Result<nexus_virtio::StatusZero, VirtioInputError> {
+        nexus_virtio::reset(&self.bus).map_err(|_| VirtioInputError::ResetIncomplete)
+    }
+
+    /// Accepts no feature of the device, which was just reset.
     pub fn negotiate_features_none(&self) -> Result<(), VirtioInputError> {
-        self.bus.write(REG_STATUS, 0);
         self.bus.write(REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         self.bus.write(REG_DEVICE_FEATURES_SEL, 0);
         let _ = self.bus.read(REG_DEVICE_FEATURES);
@@ -442,6 +454,9 @@ impl MappedVirtioInputDevice {
         let inner = || -> Result<Self, VirtioInputError> {
             let mmio = VirtioInputMmio::new(bus);
             mmio.probe()?;
+            let quiet = mmio.reset()?;
+            let tenure = nexus_abi::Tenure::claim(mmio_cap_slot, &quiet)
+                .map_err(|_| VirtioInputError::ClaimRefused)?;
             mmio.negotiate_features_none()?;
             let role = mmio.detect_role()?;
             // Keep absolute axis calibration available even when role detection
@@ -450,7 +465,7 @@ impl MappedVirtioInputDevice {
             let absolute_y = mmio.read_absolute_axis_info(1).ok();
             let queue = QueueState::<{ DEFAULT_QUEUE_ENTRIES as usize }>::new(
                 &bus,
-                mmio_cap_slot,
+                &tenure,
                 INPUT_EVENT_QUEUE_INDEX,
             )?;
             bus.write(REG_STATUS, bus.read(REG_STATUS) | STATUS_DRIVER_OK);
@@ -540,14 +555,18 @@ struct QueueState<const N: usize> {
 
 #[cfg(all(feature = "os-lite", not(feature = "std")))]
 impl<const N: usize> QueueState<N> {
-    /// The event queue and its buffers, a page each, made for `device` (inside its DMA
-    /// reach) and programmed with its bus addresses.
-    fn new(bus: &Mmio, device: u32, queue_index: u32) -> Result<Self, VirtioInputError> {
+    /// The event queue and its buffers, a page each, made for the claimed device (inside its
+    /// DMA reach) and programmed with its bus addresses.
+    fn new(
+        bus: &Mmio,
+        tenure: &nexus_abi::Tenure,
+        queue_index: u32,
+    ) -> Result<Self, VirtioInputError> {
         use nexus_abi::page_flags::{READ, USER, VALID, WRITE};
         let page = || -> Option<(u32, usize, u64)> {
-            let vmo = vmo_create_contiguous(device, 4096).ok()?;
+            let vmo = vmo_create_contiguous(tenure.device(), 4096).ok()?;
             let va = vm_map(vmo, 0, 4096, VALID | USER | READ | WRITE).ok()?;
-            Some((vmo, va, vmo_dma_base(vmo, device, 4096).ok()?))
+            Some((vmo, va, vmo_dma_base(vmo, tenure, 4096).ok()?))
         };
         let (queue_vmo, queue_va, queue_pa) = page().ok_or(VirtioInputError::MapFailed)?;
         let (buffer_vmo, buffer_va, buffer_pa) = page().ok_or(VirtioInputError::MapFailed)?;
@@ -663,189 +682,4 @@ fn write_u64_mmio_pair(bus: &Mmio, low_reg: usize, high_reg: usize, value: u64) 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use core::cell::{Cell, RefCell};
-
-    struct MockBus {
-        magic: u32,
-        version: u32,
-        device_id: u32,
-        select: Cell<u32>,
-        subsel: Cell<u32>,
-        rel_bits: Option<[u8; 1]>,
-        abs_bits: Option<[u8; 1]>,
-        abs_x: [u8; ABS_INFO_LEN],
-        abs_y: [u8; ABS_INFO_LEN],
-        writes: RefCell<Vec<(usize, u32)>>,
-    }
-
-    impl MockBus {
-        fn keyboard() -> Self {
-            Self {
-                magic: VIRTIO_MMIO_MAGIC,
-                version: VIRTIO_MMIO_VERSION_MODERN,
-                device_id: VIRTIO_DEVICE_ID_INPUT,
-                select: Cell::new(0),
-                subsel: Cell::new(0),
-                rel_bits: Some([0]),
-                abs_bits: Some([0]),
-                abs_x: [0; ABS_INFO_LEN],
-                abs_y: [0; ABS_INFO_LEN],
-                writes: RefCell::new(Vec::new()),
-            }
-        }
-
-        fn keyboard_without_optional_configs() -> Self {
-            Self { rel_bits: None, abs_bits: None, ..Self::keyboard() }
-        }
-
-        fn absolute_pointer(max_x: i32, max_y: i32) -> Self {
-            let mut abs_x = [0u8; ABS_INFO_LEN];
-            let mut abs_y = [0u8; ABS_INFO_LEN];
-            abs_x[4..8].copy_from_slice(&max_x.to_le_bytes());
-            abs_y[4..8].copy_from_slice(&max_y.to_le_bytes());
-            Self { abs_bits: Some([0b11]), abs_x, abs_y, ..Self::keyboard() }
-        }
-
-        fn keyboard_without_optional_configs_but_with_absolute_axes(
-            max_x: i32,
-            max_y: i32,
-        ) -> Self {
-            let mut bus = Self::absolute_pointer(max_x, max_y);
-            bus.abs_bits = None;
-            bus
-        }
-    }
-
-    impl Bus for MockBus {
-        fn read(&self, addr: usize) -> u32 {
-            match addr {
-                REG_MAGIC => self.magic,
-                REG_VERSION => self.version,
-                REG_DEVICE_ID => self.device_id,
-                REG_STATUS => {
-                    let writes = self.writes.borrow();
-                    writes
-                        .iter()
-                        .rev()
-                        .find_map(|(offset, value)| (*offset == REG_STATUS).then_some(*value))
-                        .unwrap_or(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK)
-                }
-                REG_CONFIG_SIZE => match (self.select.get(), self.subsel.get()) {
-                    (CONFIG_SELECT_EV_BITS, x) if x == EVENT_TYPE_REL as u32 => {
-                        self.rel_bits.map_or(0, |bits| bits.len() as u32)
-                    }
-                    (CONFIG_SELECT_EV_BITS, x) if x == EVENT_TYPE_ABS as u32 => {
-                        self.abs_bits.map_or(0, |bits| bits.len() as u32)
-                    }
-                    (CONFIG_SELECT_ABS_INFO, 0) => ABS_INFO_LEN as u32,
-                    (CONFIG_SELECT_ABS_INFO, 1) => ABS_INFO_LEN as u32,
-                    _ => 0,
-                },
-                offset if (REG_CONFIG_DATA..REG_CONFIG_DATA + ABS_INFO_LEN).contains(&offset) => {
-                    let bytes = match (self.select.get(), self.subsel.get()) {
-                        (CONFIG_SELECT_EV_BITS, x) if x == EVENT_TYPE_REL as u32 => {
-                            self.rel_bits.as_ref().map_or(&[][..], |bits| &bits[..])
-                        }
-                        (CONFIG_SELECT_EV_BITS, x) if x == EVENT_TYPE_ABS as u32 => {
-                            self.abs_bits.as_ref().map_or(&[][..], |bits| &bits[..])
-                        }
-                        (CONFIG_SELECT_ABS_INFO, 0) => &self.abs_x[..],
-                        (CONFIG_SELECT_ABS_INFO, 1) => &self.abs_y[..],
-                        _ => &[],
-                    };
-                    let base = offset - REG_CONFIG_DATA;
-                    let mut word = [0u8; 4];
-                    for (idx, slot) in word.iter_mut().enumerate() {
-                        *slot = bytes.get(base + idx).copied().unwrap_or(0);
-                    }
-                    u32::from_le_bytes(word)
-                }
-                _ => 0,
-            }
-        }
-
-        fn write(&self, addr: usize, value: u32) {
-            if addr == REG_CONFIG_SELECT {
-                self.select.set(value);
-            } else if addr == REG_CONFIG_SUBSEL {
-                self.subsel.set(value);
-            }
-            self.writes.borrow_mut().push((addr, value));
-        }
-    }
-
-    #[test]
-    fn probe_rejects_bad_magic() {
-        let mut bus = MockBus::keyboard();
-        bus.magic = 0;
-        let dev = VirtioInputMmio::new(bus);
-        assert_eq!(dev.probe(), Err(VirtioInputError::BadMagic));
-    }
-
-    #[test]
-    fn probe_rejects_non_input_device_id() {
-        let mut bus = MockBus::keyboard();
-        bus.device_id = 99;
-        let dev = VirtioInputMmio::new(bus);
-        assert_eq!(dev.probe(), Err(VirtioInputError::NotInputDevice));
-    }
-
-    #[test]
-    fn probe_rejects_legacy_version() {
-        let mut bus = MockBus::keyboard();
-        bus.version = 1;
-        let dev = VirtioInputMmio::new(bus);
-        assert_eq!(dev.probe(), Err(VirtioInputError::UnsupportedVersion));
-    }
-
-    #[test]
-    fn test_reject_queue_capacity_when_missing_or_too_small() {
-        assert_eq!(
-            validate_queue_capacity(0, DEFAULT_QUEUE_ENTRIES),
-            Err(VirtioInputError::QueueUnavailable)
-        );
-        assert_eq!(
-            validate_queue_capacity((DEFAULT_QUEUE_ENTRIES - 1) as u32, DEFAULT_QUEUE_ENTRIES),
-            Err(VirtioInputError::QueueTooSmall)
-        );
-        assert_eq!(
-            validate_queue_capacity(DEFAULT_QUEUE_ENTRIES as u32, DEFAULT_QUEUE_ENTRIES),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn detect_role_prefers_absolute_pointer_when_axes_are_present() {
-        let bus = MockBus::absolute_pointer(1279, 799);
-        let dev = VirtioInputMmio::new(bus);
-        assert_eq!(dev.detect_role(), Ok(DeviceRole::AbsolutePointer));
-        assert_eq!(dev.read_absolute_axis_info(0), Ok(AbsoluteAxisInfo::new(0, 1279)));
-        assert_eq!(dev.read_absolute_axis_info(1), Ok(AbsoluteAxisInfo::new(0, 799)));
-    }
-
-    #[test]
-    fn detect_role_defaults_keyboard_when_optional_event_bitmaps_are_absent() {
-        let bus = MockBus::keyboard_without_optional_configs();
-        let dev = VirtioInputMmio::new(bus);
-        assert_eq!(dev.detect_role(), Ok(DeviceRole::Keyboard));
-    }
-
-    #[test]
-    fn absolute_axis_info_remains_readable_when_optional_bitmaps_are_absent() {
-        let bus = MockBus::keyboard_without_optional_configs_but_with_absolute_axes(32767, 32767);
-        let dev = VirtioInputMmio::new(bus);
-        assert_eq!(dev.detect_role(), Ok(DeviceRole::Keyboard));
-        assert_eq!(dev.read_absolute_axis_info(0), Ok(AbsoluteAxisInfo::new(0, 32767)));
-        assert_eq!(dev.read_absolute_axis_info(1), Ok(AbsoluteAxisInfo::new(0, 32767)));
-    }
-
-    #[test]
-    fn raw_input_event_decodes_little_endian_layout() {
-        let event = RawInputEvent::from_le_bytes([0x03, 0x00, 0x01, 0x00, 0x40, 0x01, 0x00, 0x00]);
-        assert_eq!(event.kind(), InputEventKind::Absolute);
-        assert_eq!(event.code(), 1);
-        assert_eq!(event.value(), 320);
-    }
-}
+mod tests;

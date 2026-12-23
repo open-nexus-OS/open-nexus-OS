@@ -32,7 +32,7 @@ use nexus_abi::DmaCoherence;
 use nexus_driverkit::DmaShared;
 use nexus_hal::Bus;
 use nexus_usb::HidRole;
-use xhcid::{Channel, DmaAlloc, HidClass, Note, Pushed, Sink, Step, Xhci};
+use xhcid::{Channel, DmaAlloc, HcReset, HidClass, Note, Pushed, Sink, Step, Xhci};
 
 pub use ctrl::{Config, Faults, RootPort};
 pub use dev::Dev;
@@ -45,6 +45,18 @@ pub struct Machine {
     pub hc: ctrl::Hc,
     pub mem: Dram,
     pub ports: Vec<RootPort>,
+    pub claim: Claim,
+}
+
+/// Who drives the controller, as the kernel keeps it (RFC-0134).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Claim {
+    /// Another process drives the controller: a claim is refused.
+    pub held: bool,
+    /// The driver claimed it.
+    pub claimed: bool,
+    /// Regions the driver asked for.
+    pub asked: u32,
 }
 
 impl HasDram for Machine {
@@ -64,7 +76,8 @@ pub fn machine(config: Config) -> Shared {
         .iter()
         .map(|&revision| RootPort { revision, pp: !config.port_power, ..RootPort::default() })
         .collect();
-    Rc::new(RefCell::new(Machine { hc: ctrl::Hc::new(config), mem: Dram::default(), ports }))
+    let (hc, mem, claim) = (ctrl::Hc::new(config), Dram::default(), Claim::default());
+    Rc::new(RefCell::new(Machine { hc, mem, ports, claim }))
 }
 
 /// The registers.
@@ -92,7 +105,20 @@ impl DmaAlloc for ModelAlloc {
     type Mem = ModelMem;
     type Cache = ModelCache<Machine>;
 
+    fn claim(&mut self, _done: &HcReset) -> bool {
+        let mut m = self.m.borrow_mut();
+        m.claim.claimed = !m.claim.held;
+        m.claim.claimed
+    }
+
     fn shared(&mut self, len: usize) -> Option<DmaShared<ModelMem, ModelCache<Machine>>> {
+        // The kernel names no memory to a device its caller did not claim (RFC-0134).
+        let mut m = self.m.borrow_mut();
+        m.claim.asked += 1;
+        if !m.claim.claimed {
+            return None;
+        }
+        drop(m);
         let bus = self.next.next_multiple_of(len as u64);
         self.next = bus + len as u64;
         let mem = ModelMem::new(&self.m, len, bus, 1, 0);

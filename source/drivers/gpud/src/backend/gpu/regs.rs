@@ -7,8 +7,9 @@
 //! start sequence's two 3 µs holds — below any timer's grain; a bounded busy wait on `nsec`,
 //! never on an event), polls bounded by the same clock.
 
+use nexus_abi::Quiesced;
 use nexus_driverkit::Mmio;
-use nexus_gfx::backend::gpu::start::{cr, Regs, Timeout};
+use nexus_gfx::backend::gpu::start::{self, cr, Regs, Timeout};
 use nexus_hal::Bus as _;
 use nexus_service_topology::DEVICE_MMIO_SLOT;
 
@@ -28,6 +29,12 @@ impl core::fmt::Display for WindowError {
     }
 }
 
+/// Proof that the core was reset since its last start and told no memory since: what the GPU is
+/// claimed with (RFC-0134).
+pub(super) struct CoreIdle(());
+
+impl Quiesced for CoreIdle {}
+
 fn now_ns() -> u64 {
     nexus_abi::nsec().unwrap_or(0)
 }
@@ -38,6 +45,11 @@ impl Window {
         let window = nexus_abi::MmioWindow::map(DEVICE_MMIO_SLOT, 0, cr::WINDOW_LEN as usize)
             .map_err(|_| WindowError::Missing)?;
         Ok(Self { bus: Mmio::new(window) })
+    }
+
+    /// Observes the core before anything is made for it; `None` when it holds an address.
+    pub(super) fn core_idle(&mut self) -> Option<CoreIdle> {
+        start::holds_no_address(self).then_some(CoreIdle(()))
     }
 
     /// The core's packed id (the 64-bit id register).

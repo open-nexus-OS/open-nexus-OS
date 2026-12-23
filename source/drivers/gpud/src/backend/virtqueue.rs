@@ -181,7 +181,7 @@ impl CtrlQueue {
     /// ≤ `RING_SLOTS` so the descriptor table (`QUEUE_LEN`) and the single
     /// response page suffice.
     pub(crate) fn new(
-        device: u32,
+        tenure: &nexus_abi::Tenure,
         mmio_base: usize,
         queue_index: u32,
         slots: usize,
@@ -193,7 +193,8 @@ impl CtrlQueue {
         let resp_pool_len = (slots * RESP_SLOT_SIZE).div_ceil(4096) * 4096;
         // Made for the device: inside its DMA reach (TASK-0246 P1).
         let contiguous = |len| {
-            nexus_abi::vmo_create_contiguous(device, len).map_err(|_| GpuDriverError::MmioFault)
+            nexus_abi::vmo_create_contiguous(tenure.device(), len)
+                .map_err(|_| GpuDriverError::MmioFault)
         };
         let q_vmo = contiguous(4096)?;
         let cmd_vmo = contiguous(cmd_pool_len)?;
@@ -215,7 +216,7 @@ impl CtrlQueue {
         // their bases come through the one door an address leaves by, in the
         // device's bus addresses.
         let dma_base = |vmo, len| {
-            nexus_abi::vmo_dma_base(vmo, device, len).map_err(|_| GpuDriverError::MmioFault)
+            nexus_abi::vmo_dma_base(vmo, tenure, len).map_err(|_| GpuDriverError::MmioFault)
         };
         let q_pa = dma_base(q_vmo, 4096)?;
         let cmd_pa = dma_base(cmd_vmo, cmd_pool_len)?;

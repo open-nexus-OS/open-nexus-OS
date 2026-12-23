@@ -30,7 +30,7 @@ pub(crate) fn restart_proof() {
     // Restart-counter baseline (RFC-0087 §2 persistence): read init's
     // record BEFORE the storm; a non-zero baseline means this is the second
     // keep-blk boot — the cross-boot persistence proof.
-    let count_before = read_restart_count();
+    let count_before = restart_count("pinched");
     if count_before > 0 {
         emit_line(crate::markers::M_SELFTEST_CRASH_LOOP_PERSIST_OK);
     }
@@ -68,7 +68,7 @@ pub(crate) fn restart_proof() {
     emit_line(crate::markers::M_SELFTEST_SERVICE_RESTART_OK);
 
     // Counter assert: init must have persisted exactly CYCLES bumps.
-    let count_after = read_restart_count();
+    let count_after = restart_count("pinched");
     if count_after == count_before + CYCLES {
         emit_line(crate::markers::M_SELFTEST_CRASH_LOOP_COUNT_OK);
     } else {
@@ -94,16 +94,16 @@ fn resolve_pinched(prev_send: &mut Option<u32>) -> Option<u32> {
     Some(send_slot)
 }
 
-/// Reads init's persisted restart counter for pinched (0 when absent or on
+/// Reads init's persisted restart counter of `service` (0 when absent or on
 /// any wire trouble — the count assert then fails loudly downstream).
-fn read_restart_count() -> u32 {
+pub(crate) fn restart_count(service: &str) -> u32 {
     use crate::os_lite::services::statefs::statefs_send_recv;
     use statefs::protocol as proto;
     let Ok(client) = crate::os_lite::ipc::routing::route_with_retry("statefsd") else {
         return 0;
     };
-    let Ok(req) = proto::encode_key_only_request(proto::OP_GET, "/state/init/restarts/pinched")
-    else {
+    let key = crate::os_lite::alloc::format!("/state/init/restarts/{service}");
+    let Ok(req) = proto::encode_key_only_request(proto::OP_GET, &key) else {
         return 0;
     };
     let Ok(rsp) = statefs_send_recv(&client, &req) else {

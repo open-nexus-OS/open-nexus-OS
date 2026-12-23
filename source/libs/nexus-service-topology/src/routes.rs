@@ -190,6 +190,10 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Fetchd, ServiceId::Policyd),
     (ServiceId::Fetchd, ServiceId::Vfsd),
     (ServiceId::SelftestClient, ServiceId::Fetchd),
+    // RFC-0134: the harness ends the machine's net driver with its device running, and the next
+    // instance claims it (`netring::control::OP_SELFTEST_CRASH`, bound to the harness's id).
+    (ServiceId::SelftestClient, ServiceId::Virtionetd),
+    (ServiceId::SelftestClient, ServiceId::Emacd),
 ];
 
 /// How a service receives the target's replies on a declared route (RFC-0069).

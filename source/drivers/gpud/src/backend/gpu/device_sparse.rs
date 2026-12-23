@@ -86,7 +86,7 @@ impl Device {
             return Err(DeviceError::Lost);
         };
         let mut mapped = 0u64;
-        let walked = b.walk(binding.offset_of(va), len, |phys| {
+        let walked = b.walk(&gpu.tenure, binding.offset_of(va), len, |phys| {
             let at = va.0 + mapped * PAGE;
             if mmu.tables.map(&mut Tables(&mut gpu.mem), at, phys, flags).is_err() {
                 return false;

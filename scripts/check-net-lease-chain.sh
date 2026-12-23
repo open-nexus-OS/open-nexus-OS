@@ -10,7 +10,8 @@
 # OWNERS: @runtime
 # STATUS: Experimental
 # API_STABILITY: Unstable
-# TEST_COVERAGE: --self-test (a bound chain, a stale-xid chain, a lost frame, no chain)
+# TEST_COVERAGE: --self-test (a bound chain, a stale-xid chain, a lost frame, a restarted driver,
+#                no chain)
 #
 # Usage: check-net-lease-chain.sh [--log <uart.log>] [--spec <net-lease.txt>] [--self-test]
 # Exit:  0 every segment bound (WARNs allowed) · 1 a FAIL · 2 no chain in the log / usage
@@ -50,7 +51,10 @@ check() {
         fail("segment " seg ": no address — last step: " last_step)
       }
     }
-    FNR == 1 { pass++ }
+    FNR == 1 { pass++; life = 0 }
+    # A restarted driver and the ring the stack makes for it count their frames from 1 again
+    # (RFC-0134): a frame is named by the life of the driver and its number.
+    pass > 1 && /^init: service restarted name=(emacd|virtionetd) / { life++ }
     pass == 1 {
       if ($0 ~ /^[a-z_]+=[0-9]+$/) { split($0, kv, "="); budget[kv[1]] = kv[2] * 1000 }
       next
@@ -59,8 +63,8 @@ check() {
       line = $0; sub(/\r$/, "", line)
       # The hops of the driver: when, which pass (by=), and its sum of the frame (sum=, when the
       # driver keeps them; 0 = not kept).
-      if (line ~ /: chain N3 tx n=/ && line !~ /^netstackd:/) { n = field(line, "n"); if (!(n in drv_tx)) { drv_tx[n] = field(line, "t_us") + 0; tx_by[n] = field(line, "by"); tx_sum[n] = field(line, "sum") } }
-      if (line ~ /: chain N4 rx n=/ && line !~ /^netstackd:/) { n = field(line, "n"); if (!(n in drv_rx)) { drv_rx[n] = field(line, "t_us") + 0; rx_by[n] = field(line, "by"); rx_sum[n] = field(line, "sum") } }
+      if (line ~ /: chain N3 tx n=/ && line !~ /^netstackd:/) { n = life "/" field(line, "n"); if (!(n in drv_tx)) { drv_tx[n] = field(line, "t_us") + 0; tx_by[n] = field(line, "by"); tx_sum[n] = field(line, "sum") } }
+      if (line ~ /: chain N4 rx n=/ && line !~ /^netstackd:/) { n = life "/" field(line, "n"); if (!(n in drv_rx)) { drv_rx[n] = field(line, "t_us") + 0; rx_by[n] = field(line, "by"); rx_sum[n] = field(line, "sum") } }
       next
     }
     {
@@ -75,7 +79,7 @@ check() {
       }
       if (seg == 0) { next }
       if (line ~ / N2 tx /) {
-        n = field(line, "n"); step = field(line, "dhcp")
+        n = field(line, "n"); h = life "/" n; step = field(line, "dhcp")
         if (step == "discover") {
           discovers++
           if (!asked) { asked = 1; d = t - seg_t; print "    N1→N2 discover n=" n "  +" ms(d); if (d > budget["ask_ms"]) warn("N1→N2: the network asked " ms(d) " after link up (budget " ms(budget["ask_ms"]) ")") }
@@ -87,32 +91,33 @@ check() {
         }
         last_step = "N2 " step " n=" n
         id = field(line, "id"); if (id != "") { asked_id[id] = n; asked_step[id] = step; asked_t[n] = t }
-        if (!(n in drv_tx)) { fail("N2→N3: " step " n=" n " never left the driver (no N3)") }
+        if (!(h in drv_tx)) { fail("N2→N3: " step " n=" n " never left the driver (no N3)") }
         else {
-          d = drv_tx[n] - t; print "    N2→N3 " step " n=" n " sent  +" ms(d) "  by=" tx_by[n]
+          d = drv_tx[h] - t; print "    N2→N3 " step " n=" n " sent  +" ms(d) "  by=" tx_by[h]
           if (d > budget["send_ms"]) warn("N2→N3: " step " n=" n " sent " ms(d) " after the stack queued it")
           s2 = field(line, "sum")
-          if (s2 != "" && tx_sum[n] != "" && tx_sum[n] != "0x00000000" && s2 != tx_sum[n]) fail("N2→N3: " step " n=" n ": the driver took other bytes than the stack wrote (sum " s2 " → " tx_sum[n] ")")
+          if (s2 != "" && tx_sum[h] != "" && tx_sum[h] != "0x00000000" && s2 != tx_sum[h]) fail("N2→N3: " step " n=" n ": the driver took other bytes than the stack wrote (sum " s2 " → " tx_sum[h] ")")
         }
         next
       }
       if (line ~ / N5 rx /) {
-        n = field(line, "n"); step = field(line, "dhcp"); xid = field(line, "xid"); bad = field(line, "bad"); rep = field(line, "repeat")
+        n = field(line, "n"); h = life "/" n; step = field(line, "dhcp"); xid = field(line, "xid"); bad = field(line, "bad"); rep = field(line, "repeat")
         # Only a server answer belongs to this chain: a received discover/request/inform/
         # release is another client on the network (broadcast), never ours.
         if (step != "offer" && step != "ack" && step != "nak") { next }
         last_step = "N5 " step " n=" n " xid=" xid " bad=" bad
         asks = (step == "offer") ? "discover" : (step == "ack" || step == "nak") ? "request" : ""
-        if (asks != "" && (last_tx[asks] in drv_tx) && (n in drv_rx)) {
-          d = drv_rx[n] - drv_tx[last_tx[asks]]
+        a = life "/" last_tx[asks]
+        if (asks != "" && (a in drv_tx) && (h in drv_rx)) {
+          d = drv_rx[h] - drv_tx[a]
           print "    N3→N4 " asks " n=" last_tx[asks] " → " step " n=" n "  +" ms(d)
           if (d > budget["answer_ms"] && xid == "match") warn("N3→N4: the " step " came " ms(d) " after its " asks)
         }
-        if (n in drv_rx) {
-          d = t - drv_rx[n]; print "    N4→N5 " step " n=" n " read  +" ms(d) "  by=" rx_by[n] "  xid=" xid " bad=" bad " eth=" field(line, "eth")
+        if (h in drv_rx) {
+          d = t - drv_rx[h]; print "    N4→N5 " step " n=" n " read  +" ms(d) "  by=" rx_by[h] "  xid=" xid " bad=" bad " eth=" field(line, "eth")
           if (d > budget["deliver_ms"]) warn("N4→N5: " step " n=" n " reached the stack " ms(d) " after the driver received it")
           s5 = field(line, "sum")
-          if (s5 != "" && rx_sum[n] != "" && rx_sum[n] != "0x00000000" && s5 != rx_sum[n]) fail("N4→N5: " step " n=" n ": the stack read other bytes than the device wrote (sum " rx_sum[n] " → " s5 ")")
+          if (s5 != "" && rx_sum[h] != "" && rx_sum[h] != "0x00000000" && s5 != rx_sum[h]) fail("N4→N5: " step " n=" n ": the stack read other bytes than the device wrote (sum " rx_sum[h] " → " s5 ")")
         } else { warn("N5 " step " n=" n " without its driver hop N4 (outside the window?)") }
         id = field(line, "id")
         if (rep == "yes") { fail("N5: " step " n=" n " repeats the previous DHCP frame byte for byte (id " id ")") }
@@ -124,10 +129,10 @@ check() {
           if (id == "") {
             fail("N5: " step " n=" n " answers an earlier " asks " (xid=other; this log carries no ids to say which)")
           } else if (id in asked_id) {
-            k = asked_id[id]; m = last_tx[asks]
-            since_k = (n in drv_rx && k in drv_tx) ? drv_rx[n] - drv_tx[k] : -1
-            since_m = (n in drv_rx && m in drv_tx) ? drv_rx[n] - drv_tx[m] : -1
-            why = (since_m >= 0 && since_m <= budget["answer_ms"] && since_k > budget["answer_ms"] && rx_by[n] ~ /irq/) ? "the latest " asks " n=" m " reached the wire with the bytes of n=" k " (stale transmit)" : "it reached the stack late (driver pass by=" rx_by[n] ")"
+            k = asked_id[id]; m = last_tx[asks]; q = life "/" k
+            since_k = (h in drv_rx && q in drv_tx) ? drv_rx[h] - drv_tx[q] : -1
+            since_m = (h in drv_rx && a in drv_tx) ? drv_rx[h] - drv_tx[a] : -1
+            why = (since_m >= 0 && since_m <= budget["answer_ms"] && since_k > budget["answer_ms"] && rx_by[h] ~ /irq/) ? "the latest " asks " n=" m " reached the wire with the bytes of n=" k " (stale transmit)" : "it reached the stack late (driver pass by=" rx_by[h] ")"
             fail("N5: " step " n=" n " answers " asked_step[id] " n=" k " (received " ms(since_k) " after it, " ms(since_m) " after the latest n=" m "): " why)
           } else {
             fail("N5: " step " n=" n " answers id " id ", which no N2 of this boot carried (the wire carried bytes the stack never wrote, or the hop window missed it)")
@@ -174,6 +179,10 @@ EOF
       -e '/n=2/d' -e '/N6/d' "$dir/bound.log" >"$dir/stale.log"
   grep -v 'N3 tx n=1 ' "$dir/bound.log" >"$dir/lost.log"
   echo "no chain here" >"$dir/none.log"
+  # The driver died and came back: its numbers begin again, with other bytes.
+  { cat "$dir/bound.log"; echo "init: service restarted name=emacd pid=0x0000000000000002"
+    sed -e 's/sum=0x\(.\)/sum=0x9/' -e 's/t_us=1/t_us=9/' "$dir/bound.log"; } >"$dir/restart.log"
+  grep -v '^init: ' "$dir/restart.log" >"$dir/one-life.log"
   local rc
   check "$dir/bound.log" >/dev/null; rc=$?
   [[ $rc -eq 0 ]] || { echo "[self-test] a bound chain: exit $rc, want 0" >&2; return 1; }
@@ -183,6 +192,10 @@ EOF
   [[ $rc -eq 1 ]] || { echo "[self-test] a frame the driver never sent: exit $rc, want 1" >&2; return 1; }
   rc=0; check "$dir/sum.log" >/dev/null || rc=$?
   [[ $rc -eq 1 ]] || { echo "[self-test] a frame the stack read with other bytes: exit $rc, want 1" >&2; return 1; }
+  rc=0; check "$dir/restart.log" >/dev/null || rc=$?
+  [[ $rc -eq 0 ]] || { echo "[self-test] a restarted driver: exit $rc, want 0" >&2; return 1; }
+  rc=0; check "$dir/one-life.log" >/dev/null || rc=$?
+  [[ $rc -eq 1 ]] || { echo "[self-test] numbers that begin again in one life: exit $rc, want 1" >&2; return 1; }
   rc=0; check "$dir/none.log" >/dev/null || rc=$?
   [[ $rc -eq 2 ]] || { echo "[self-test] no chain: exit $rc, want 2" >&2; return 1; }
   echo "[self-test] net-lease checker ok"

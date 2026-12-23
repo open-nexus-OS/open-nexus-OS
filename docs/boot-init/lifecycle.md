@@ -3,9 +3,9 @@ schema: 1
 title: "Process lifecycle and supervision"
 role: guide
 subsystem: app-platform
-sources: [source/init/nexus-init/src/bootstrap/supervision.rs, source/init/nexus-init/src/service_supervision.rs, source/init/nexus-init/src/supervision_engine.rs, source/init/nexus-init/src/bootstrap/respawn.rs, source/init/nexus-init/src/bootstrap/windowd_respawn.rs, source/services/execd/src/os_lite]
-contracts: [ADR-0073, ADR-0056, ADR-0057, ADR-0062, RFC-0013, RFC-0112]
-verified: 2026-12-18
+sources: [source/init/nexus-init/src/bootstrap/supervision.rs, source/init/nexus-init/src/service_supervision.rs, source/init/nexus-init/src/supervision_engine.rs, source/init/nexus-init/src/bootstrap/respawn.rs, source/init/nexus-init/src/bootstrap/windowd_respawn.rs, source/init/nexus-init/src/bootstrap/plane_respawn.rs, source/init/nexus-init/src/respawn_plan.rs, source/services/execd/src/os_lite]
+contracts: [ADR-0073, ADR-0056, ADR-0057, ADR-0062, RFC-0013, RFC-0112, RFC-0134]
+verified: 2026-12-23
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -64,8 +64,9 @@ verified: 2026-12-18
 4. **Backoff** — one declared schedule (`DEFAULT_BACKOFF`): 500 ms, doubling, capped at 15 s;
    5 failures in 60 s park the service: `init: crash-loop blocked svc=<svc> reason=<r>`.
    Decided by the pure engine `src/supervision_engine.rs`.
-5. **Respawn** — `bootstrap/respawn.rs` restarts the services `respawnable()` lists (`pinched`,
-   `windowd`). Any other dead service is announced, marked stale, and stays down. A respawned
+5. **Respawn** — `bootstrap/respawn.rs` restarts the services `respawn_plan::respawnable` lists:
+   `pinched`, `windowd` and every driver of the network plane (`virtionetd`, `emacd`). Any other
+   dead service is announced, marked stale, and stays down. A respawned
    instance is the same role: placed, classed and given its time as at boot, before its
    first run. A respawned `pinched` is handed its worker image again, and execd's slot for the
    broker is replaced so apps started afterwards reach the new instance; an app that was
@@ -91,6 +92,25 @@ The proof probes run every boot: `demo.exit0` proves the sweep
 - **Clients re-resolve** on `PeerClosed`/EOF ([RFC-0079](../rfcs/RFC-0079-ipc-last-sender-eof.md))
   or a stale answer, under bounded retry.
 - Init's persistent control-plane slots are never marked stale.
+
+## Network driver restart (RFC-0134, RFC-0105 §1)
+
+`bootstrap/plane_respawn.rs` is one arm for every driver the topology lists on the network plane:
+
+- The new instance gets its server pair, reply inbox, interrupt, doorbell and timer endpoints minted
+  new, its declared legs, and the device window from the function boot uses (`grant_net_plane`);
+  policyd is asked again.
+- init does not touch the device. The driver resets it, reads the reset back, claims it
+  (`device_claim`), and only then names memory to it. The memory the dead driver had named waits
+  outside the pool until that claim (`KINIT: device orphaned (`, `KINIT: device claim (… freed=)`).
+- The stack kept the address and the sockets. It drops the device when a doorbell send fails
+  (`net: link down (driver gone)`), takes the new ring, and confirms the lease.
+
+Measured (the running stream arrived whole): on QEMU (2026-12-22) link up after 0.8 s,
+stream silent for 5.0 s; on the board (2026-12-23) silent for 6.5 s (3.1 s the PHY's link), lease
+confirmed after 14 ms. `emacd` resets the MAC again at that link (RFC-0134).
+
+USB, storage and display drivers stay down: their clients have no contract for the driver's return.
 
 ## Compositor restart (RFC-0112)
 

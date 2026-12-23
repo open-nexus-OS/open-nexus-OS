@@ -663,19 +663,18 @@ where
         let _ = nexus_abi::debug_write(&line[..n]);
     }
 
-    let statefs_req =
-        eps.server_pair(crate::service_topology::ServiceId::Statefsd).map(|(req, _)| req);
     Ok(BootstrapState {
-        respawn: crate::bootstrap::respawn::RespawnContext::new(
-            sealed_images,
-            volume_spawned,
+        respawn: crate::bootstrap::respawn::RespawnContext {
+            sealed: sealed_images,
+            volume: volume_spawned,
             selftest_pid,
-            pinch_rsp,
-            statefs_req,
-            init_ask,
+            pinch_rsp_parent_slot: pinch_rsp,
+            statefs_send: eps.server_pair(ServiceId::Statefsd).map(|(req, _)| req),
+            ask: init_ask,
             stage_fence,
-            crate::bootstrap::windowd_respawn::WindowdKept::of(&eps),
-        ),
+            windowd: crate::bootstrap::windowd_respawn::WindowdKept::of(&eps),
+            net: crate::bootstrap::plane_respawn::NetPlaneKept::of(&eps, devices, pol_route),
+        },
         ctrl_channels,
         route_table,
         pol_ctl_route_req,

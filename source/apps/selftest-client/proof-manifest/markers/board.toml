@@ -607,14 +607,29 @@ phase = "bringup"
 proves = "TASK-0138 P2: the MAC address came from the board's identity EEPROM — read through i2cd under emacd's i2c.eeprom, the ONIE container checked whole (magic, length, CRC) and the base address TLV 0x24 plus the cell's index valid and unicast"
 emit_when = { profile = "board-headless" }
 
+[marker."emacd: found ("]
+phase = "bringup"
+proves = "TASK-0377 (RFC-0134): what the MAC's DMA side was left with, by the loader or by a driver that died: the reset bit released first, held, then read — a register read under a set reset bit never returns on this SoC"
+emit_when = { profile = "board-headless" }
+
+[marker."emacd: reset done ("]
+phase = "bringup"
+proves = "TASK-0377 (RFC-0134): the MAC's soft reset was read back with its DMA stopped and both current-descriptor words zero (the reset clears them), then both ring bases, which the reset leaves, cleared and read back; only then emacd claims the device and names its rings"
+emit_when = { profile = "board-headless" }
+
+[marker."emacd: selftest crash requested ("]
+phase = "net"
+proves = "TASK-0377 P2: the harness alone (the kernel's sender id) asked emacd to end; `running` is read from the MAC at that moment, `rx` counts the frames it had received; the process exits with no register written and nobody told"
+emit_when = { profile = "board-headless" }
+
 [marker."emacd: rx filter (groups=all hash=ffff.ffff.ffff.ffff control=0x1"]
 phase = "bringup"
-proves = "TASK-0331 P1: the MAC's group filter read back after it was programmed — all four hash words all ones (every group frame reaches the stack, which drops what it did not join), the address control filter 1 only, not promiscuous"
+proves = "TASK-0331 P1: the MAC's group filter read back after it was programmed, which is at the first link up, after a second reset on the PHY's clock — all four hash words all ones (every group frame reaches the stack, which drops what it did not join), the address control filter 1 only, not promiscuous"
 emit_when = { profile = "board-headless" }
 
 [marker."emacd: ready"]
 phase = "bringup"
-proves = "TASK-0138 P1: the MAC's soft reset read complete and the MAC was programmed (rings, filter, interrupts) — the pass rule's driver is running"
+proves = "TASK-0138 P1: the MAC's soft reset read complete, the device claimed, its memory made and handed to the stack, the PHY being probed — the MAC itself is programmed at the first link up"
 emit_when = { profile = "board-headless" }
 
 [marker."net: emac up"]

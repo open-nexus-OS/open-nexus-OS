@@ -52,6 +52,27 @@ fn the_bring_up_waits_are_timer_paced_and_bounded() {
     assert!((1_000_000_000..1_100_000_000).contains(&rig.now), "{} ns", rig.now);
 }
 
+/// RFC-0134: the controller is claimed after its reset was read back, and told memory after that.
+#[test]
+fn test_reject_memory_before_the_claim() {
+    // The reset never completes: no claim, no memory.
+    let m = machine(Config::qemu());
+    m.borrow_mut().hc.faults = Faults { not_ready_reads: 0, reset_reads: u32::MAX };
+    let mut rig = Rig::new(&m);
+    rig.start();
+    assert_eq!(rig.sink.fails, [(Step::Controller, 3)]);
+    assert_eq!((m.borrow().claim.claimed, m.borrow().claim.asked), (false, 0));
+
+    // Another process drives the controller: the start fails, no memory is asked for.
+    let m = machine(Config::qemu());
+    m.borrow_mut().claim.held = true;
+    let mut rig = Rig::new(&m);
+    rig.start();
+    assert!(rig.xhci.failed());
+    assert_eq!(rig.sink.fails, [(Step::Claim, 0)]);
+    assert_eq!(m.borrow().claim.asked, 0);
+}
+
 #[test]
 fn an_idle_bus_costs_nothing() {
     let (m, mut rig) = qemu_rig();

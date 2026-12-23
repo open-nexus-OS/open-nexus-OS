@@ -131,5 +131,6 @@ pub fn page_ins() -> u64 {
 /// Pages swapped now, over every live object (`MmStats` v6).
 pub fn swapped() -> u64 {
     let table = TABLE.lock();
-    table.objects.iter().flatten().filter_map(|o| o.lazy.as_ref()).map(|p| p.swapped() as u64).sum()
+    let live = table.objects.iter().filter_map(|slot| slot.live()?.lazy.as_ref());
+    live.map(|p| p.swapped() as u64).sum()
 }

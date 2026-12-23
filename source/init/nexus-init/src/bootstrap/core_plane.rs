@@ -96,7 +96,7 @@ pub(crate) fn grant_mmio_with_wait(
 /// [`grant_mmio_with_wait`] that also says whether policyd granted it (`false` = denied, named
 /// by the grant itself).
 #[allow(clippy::too_many_arguments)]
-fn grant_mmio_waited(
+pub(crate) fn grant_mmio_waited(
     stats: &GrantStats,
     pol_route: (u32, u32),
     pid: u32,

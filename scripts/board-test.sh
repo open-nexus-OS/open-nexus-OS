@@ -117,6 +117,9 @@ ladder_headless=(
   # TASK-0333 6b-3 (RFC-0100 §1): an object whose last capability closed while mapped dies at its
   # last unmap.
   "KSELFTEST: vm unmap reclaim ok ("
+  # ADR-0109, RFC-0134 (TASK-0377): what a dead driver named to its device is parked until the
+  # next one claimed it — on the board's own pool.
+  "KSELFTEST: device tenure ok ("
   # TASK-0333 6d (ADR-0082): the process orders and their refusals, on four harts too.
   "KSELFTEST: process ctl ok ("
   # TASK-0333 6e-0 (ADR-0085): the memory pressure sink — bind, the level, the refusal, the
@@ -285,6 +288,10 @@ ladder_headless=(
   "i2cd: ready (buses="
   "emacd: device bound (irq="
   "emacd: mac from eeprom"
+  # RFC-0134 (TASK-0377): what the MAC was left with, then its reset read back — before the
+  # driver claims it and names a ring to it.
+  "emacd: found ("
+  "emacd: reset done ("
   # TASK-0331 P1: the group filter as read back from the MAC — every group frame passes it (the
   # hash function is not measured), the address filter is filter 1 only, never promiscuous.
   "emacd: rx filter (groups=all hash=ffff.ffff.ffff.ffff control=0x1"
@@ -484,6 +491,16 @@ for m in "${ladder[@]}"; do
 done
 log "ladder complete: ${#ladder[@]} rungs present"
 [ "$chain_rc" -eq 0 ] || fail "net-lease chain not complete (exit $chain_rc; the hop report above names the first divergence)"
+
+# RFC-0134 (TASK-0377 P2): an image built with `NEXUS_LAB_BULK_ADDR` ends the MAC's driver while
+# the desk streams to it (`nx lab bulk --listen <desk>:12500`) and must take it back: the seven
+# steps in order. `skipped` = the desk's peer was not reached; nothing was ended or proven.
+if grep -aFq "SELFTEST: net driver kill skipped" "$LOG"; then
+  fail "the net driver was not ended: no stream from the desk (nx lab bulk on port 12500?)"
+elif grep -aFq "emacd: selftest crash requested (" "$LOG"; then
+  bash "$ROOT/scripts/check-net-restart.sh" --driver emacd --log "$LOG" \
+    || fail "the net driver did not come back as RFC-0134 says (the steps above)"
+fi
 
 # ---- 3b'. the network's state as the stack last said it (TASK-0139): `nx net status` over the
 # stack's `net: state` lines. The board ends bound, switched on; a line the tool cannot parse is

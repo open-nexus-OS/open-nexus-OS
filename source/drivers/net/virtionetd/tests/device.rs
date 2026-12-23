@@ -14,7 +14,8 @@
 //!   completion only after both used rings were seen empty (with a completion arriving during
 //!   the drain); the backlog behind full queues and the park decision; the link state the stack
 //!   reads; rejects: a received length the device could not have written, a frame spread over
-//!   buffers, a used index beyond what the device holds (the device is closed), an address
+//!   buffers, a used index beyond what the device holds (the device is closed), a start before
+//!   the device's reset completed, an address
 //!   across runs, a device that is no network card / has no MAC / too small a queue, a shared
 //!   object too small
 
@@ -28,7 +29,7 @@ use nexus_driverkit::netring::{object_bytes, StackSide, BUF_BYTES, LINK_UP, STAT
 use nexus_driverkit::shared_ring::{HostMem, RingError};
 use nexus_hal::Bus;
 use nexus_virtio::VirtioError;
-use virtionetd::device::{Fault, Net, StartError, BUFFERS, HEAD_ROOM, QUEUES_BYTES};
+use virtionetd::device::{Fault, Net, Quiet, StartError, BUFFERS, HEAD_ROOM, QUEUES_BYTES};
 use virtionetd::queue::{AVAIL_AT, QUEUE_BYTES, USED_AT};
 
 /// The device's address of the shared object and of the queue memory.
@@ -56,6 +57,8 @@ type Log = Rc<RefCell<Vec<Event>>>;
 struct Regs {
     words: RefCell<[u32; 0x200 / 4]>,
     log: Log,
+    /// The device does not finish a reset: its status keeps the bits it had.
+    stuck: Cell<bool>,
 }
 
 struct Dev(Rc<Regs>);
@@ -71,6 +74,9 @@ impl Bus for Dev {
             (0x050, v) => self.0.log.borrow_mut().push(Event::Kick(v)),
             (0x070, 0) => self.0.log.borrow_mut().push(Event::Reset),
             _ => {}
+        }
+        if (addr, value) == (0x070, 0) && self.0.stuck.get() {
+            return;
         }
         self.0.words.borrow_mut()[addr / 4] = value;
     }
@@ -224,7 +230,7 @@ fn regs(log: Log) -> Rc<Regs> {
     words[0x034 / 4] = 256;
     words[0x100 / 4] = u32::from_le_bytes([MAC[0], MAC[1], MAC[2], MAC[3]]);
     words[0x104 / 4] = u32::from_le_bytes([MAC[4], MAC[5], 0, 0]);
-    Rc::new(Regs { words: RefCell::new(words), log })
+    Rc::new(Regs { words: RefCell::new(words), log, stuck: Cell::new(false) })
 }
 
 fn object_runs() -> [DmaRun; 1] {
@@ -236,9 +242,8 @@ fn rig() -> Rig {
     let regs = regs(log.clone());
     let queues = Spy::new(QUEUES_BYTES, Some(log.clone()));
     let shared = Spy::new(object_bytes(BUFFERS).unwrap(), None);
-    let net =
-        Net::start(Dev(regs.clone()), queues.clone(), QUEUES_BUS, shared.clone(), &object_runs())
-            .unwrap();
+    let (quiet, _) = Quiet::reset(Dev(regs.clone())).unwrap();
+    let net = quiet.start(queues.clone(), QUEUES_BUS, shared.clone(), &object_runs()).unwrap();
     let stack = StackSide::attach(shared.clone()).unwrap();
     Rig { regs, log, wires: Wires { queues, shared }, net, stack }
 }
@@ -268,6 +273,19 @@ fn the_device_starts_with_two_queues_and_a_ring_the_stack_accepts() {
     assert_eq!(r.net.stack_state(), 0);
     r.stack.set_state(STATE_ATTACHED);
     assert_eq!(r.net.stack_state(), STATE_ATTACHED);
+}
+
+/// What the driver looks at before it ends on the harness's request: the device runs on, and no
+/// register was written. (After the exit there is no driver to write one.)
+#[test]
+fn the_crash_request_writes_no_register() {
+    let r = rig();
+    let (before, words) = (r.events(), *r.regs.words.borrow());
+    assert!(r.net.running());
+    assert_eq!((r.events(), *r.regs.words.borrow()), (before, words));
+    let mut stopped = rig();
+    stopped.net.close();
+    assert!(!stopped.net.running());
 }
 
 #[test]
@@ -466,7 +484,44 @@ fn start_with(patch: impl FnOnce(&mut [u32; 0x200 / 4]), object: usize) -> Optio
     patch(&mut regs.words.borrow_mut());
     let queues = Spy::new(QUEUES_BYTES, None);
     let shared = Spy::new(object, None);
-    Net::start(Dev(regs), queues, QUEUES_BUS, shared, &object_runs()).err()
+    let quiet = match Quiet::reset(Dev(regs)) {
+        Ok((quiet, _)) => quiet,
+        Err(refused) => return Some(refused),
+    };
+    quiet.start(queues, QUEUES_BUS, shared, &object_runs()).err()
+}
+
+/// RFC-0134: a driver before this one left the card running on its memory. The card is told no
+/// new address while its reset is not complete, nor by the reset itself: the claim stands
+/// between the two steps.
+#[test]
+fn test_start_names_nothing_before_the_reset_completed() {
+    const LEFT: u32 = 0x1234_5000;
+    // Every register that takes an address, or makes the device look at one.
+    const ADDRESSES: [usize; 7] = [0x040, 0x080, 0x084, 0x090, 0x094, 0x0a0, 0x0a4];
+    let log: Log = Rc::new(RefCell::new(Vec::new()));
+    let regs = regs(log.clone());
+    regs.words.borrow_mut()[0x070 / 4] = 1 | 2 | 8 | 4;
+    for at in ADDRESSES {
+        regs.words.borrow_mut()[at / 4] = LEFT;
+    }
+    let untold = |regs: &Regs| ADDRESSES.iter().all(|at| regs.words.borrow()[at / 4] == LEFT);
+
+    regs.stuck.set(true);
+    let refused = Quiet::reset(Dev(regs.clone())).err();
+    assert_eq!(refused, Some(StartError::Virtio(VirtioError::ResetIncomplete)));
+    assert!(untold(&regs));
+
+    regs.stuck.set(false);
+    let (quiet, zero) = Quiet::reset(Dev(regs.clone())).unwrap();
+    assert_eq!(zero.found(), 1 | 2 | 8 | 4, "the card was running when this driver came");
+    assert!(untold(&regs));
+    assert_eq!(*log.borrow(), [Event::Reset, Event::Reset], "no kick, no acknowledge");
+
+    let queues = Spy::new(QUEUES_BYTES, None);
+    let shared = Spy::new(object_bytes(BUFFERS).unwrap(), None);
+    quiet.start(queues, QUEUES_BUS, shared, &object_runs()).unwrap();
+    assert_eq!(regs.words.borrow()[0x080 / 4], (QUEUES_BUS + QUEUE_BYTES as u64) as u32);
 }
 
 #[test]

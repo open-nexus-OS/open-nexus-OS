@@ -210,6 +210,8 @@ impl Profile {
                 // TASK-0333 6f-3: the lowmem lane's pressure is the end phase's idle loop
                 // (`lowmem.rs`); the phase scope is full.
                 RuntimeProfile::Lowmem => Profile::Full,
+                // TASK-0377 P2: the kill is the net phase's last step; the scope is full.
+                RuntimeProfile::NetKill => Profile::Full,
             };
         }
         // …otherwise the interactive mode is the single source of truth for the phase scope:

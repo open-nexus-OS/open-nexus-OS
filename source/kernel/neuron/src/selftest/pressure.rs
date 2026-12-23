@@ -156,8 +156,10 @@ pub(super) fn run_purge_selftest(ctx: &mut Context<'_>) {
     };
     let committed =
         (0..PAGES).all(|i| vmo::commit(cache, i).is_ok()) && vmo::commit(bound, 0).is_ok();
-    // A device was told the bound object's runs (a GPU binding is the same fact).
-    let _ = vmo::name_for_device(bound);
+    // A device was told the bound object's runs (a GPU binding is the same fact). The device
+    // has a steward, so the object is freed at its end, before the record is retired.
+    let device = super::vmo_runs::claimed_record(5);
+    let _ = vmo::name_for_device(bound, device);
     let reject_bound = purge::unlock(bound);
     let reject_eager = purge::unlock(eager);
     // Mapped by a space (the object's own count): no unlock until the space is gone.
@@ -192,6 +194,7 @@ pub(super) fn run_purge_selftest(ctx: &mut Context<'_>) {
     for id in [cache, bound, eager] {
         let _ = vmo::destroy(id);
     }
+    let _ = crate::mm::devices::retire(device);
     let refused = |refusal| Err(purge::PurgeError::Refused(refusal));
     if committed
         && reject_bound == refused(PurgeRefusal::DeviceBound)

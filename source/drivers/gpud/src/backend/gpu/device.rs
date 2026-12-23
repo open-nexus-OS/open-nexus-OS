@@ -13,7 +13,7 @@
 //! The firmware's messages are taken one at a time: the device serves those about a context
 //! (TASK-0215 5c-3 P2c, [`super::recovery`]); here, before the device exists, each is named.
 
-use nexus_abi::Cap;
+use nexus_abi::{Cap, Tenure};
 use nexus_gfx::backend::gpu::ccb::{Fwccb, FwccbMemory, Kccb, KccbMemory};
 use nexus_gfx::backend::gpu::fwif::{self, CcbCtl, FwccbCmd, KccbCmd};
 use nexus_gfx::backend::gpu::mmu::{PageFlags, TablePage, TablePages, TableStorage};
@@ -59,6 +59,9 @@ pub(crate) struct Gpu {
     /// by `wait_until`): the kernel's wake-to-run latency, the pass's fixed cost on the board
     /// before ADR-0096 (TASK-0351 P5; the trace line's `late_us`).
     pub(super) late_ns: u64,
+    /// The GPU's claim: every page its tables and its firmware are told is named under it
+    /// (RFC-0134).
+    pub(super) tenure: Tenure,
     /// The kernel timeline fence the null job's completions are signalled on.
     pub(super) fence: Cap,
     /// Backing pages free once the ladder gave its spaces back: what the device holds with no
@@ -187,7 +190,15 @@ impl Gpu {
                 return None;
             }
         };
-        let mut mem = match FwMemory::new(DEVICE_MMIO_SLOT, firmware::BACKING_PAGES, block) {
+        let Some(idle) = win.core_idle() else {
+            emit("gpud: FAIL gpu claim (core running at start)");
+            return None;
+        };
+        let Ok(tenure) = Tenure::claim(DEVICE_MMIO_SLOT, &idle) else {
+            emit("gpud: FAIL gpu claim (another process drives it)");
+            return None;
+        };
+        let mut mem = match FwMemory::new(&tenure, firmware::BACKING_PAGES, block) {
             Ok(m) => m,
             Err(e) => {
                 emit(&alloc::format!("gpud: FAIL gpu memory ({e})"));
@@ -232,6 +243,7 @@ impl Gpu {
             waits,
             irqs: 0,
             late_ns: 0,
+            tenure,
             fence,
             baseline_free: 0,
             cleanup_busy: 0,

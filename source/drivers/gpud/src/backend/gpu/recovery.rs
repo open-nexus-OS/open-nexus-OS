@@ -91,7 +91,7 @@ fn reconstruct(gpu: &mut Gpu, contexts: &mut Contexts, bos: &mut Bos, req: &Reco
         };
         let slot = contexts.slot(index);
         let struct_side = slot.render.as_ref().is_some_and(|r| r.rebuild(gpu, list));
-        if struct_side && slot.write_entries(bos, list, block) {
+        if struct_side && slot.write_entries(&gpu.tenure, bos, list, block) {
             rebuilt += 1;
         } else {
             unwritten += 1;

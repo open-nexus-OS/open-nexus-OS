@@ -43,6 +43,14 @@ pub enum Timing {
     Hs400,
 }
 
+/// Proof that the controller's full reset was read back complete: it holds no descriptor table's
+/// address of a driver before this one. What its owner claims the device with (RFC-0134); made
+/// by [`Host::reset`] alone.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HostReset(());
+
+impl nexus_abi::Quiesced for HostReset {}
+
 /// What the board says about this host (its tree node; TASK-0246 P4 fills it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostConfig {
@@ -180,11 +188,12 @@ impl<B: Bus, P: Platform> Host<B, P> {
     /// Full reset, then the layer's setup, the interrupt masks, the longest data timeout and
     /// bus power at the highest voltage the controller names: the controller as after
     /// power-up, the card clock stopped, 1-bit legacy.
-    pub fn reset(&mut self) -> Result<(), Error> {
+    pub fn reset(&mut self) -> Result<HostReset, Error> {
         self.bus.write(CLOCK, RESET_ALL);
         poll(&self.bus, &mut self.platform, Stage::Reset, RESET_TIMEOUT_US, POLL_US, |b| {
             b.read(CLOCK) & RESET_ALL == 0
         })?;
+        let done = HostReset(());
         if self.config.layer == Layer::K1 {
             k1::after_reset(&self.bus);
         }
@@ -204,7 +213,7 @@ impl<B: Bus, P: Platform> Host<B, P> {
         rmw(&self.bus, HOST_CTRL, PWR_VDD_MASK | PWR_ON, vdd);
         rmw(&self.bus, HOST_CTRL, 0, PWR_ON);
         (self.clock_hz, self.timing, self.width) = (0, Timing::Legacy, 1);
-        Ok(())
+        Ok(done)
     }
 
     /// Run the card clock at the fastest rate not above `target_hz`; returns the rate.

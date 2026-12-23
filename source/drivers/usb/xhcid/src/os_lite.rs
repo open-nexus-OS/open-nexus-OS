@@ -13,7 +13,7 @@
 
 use core::fmt::{self, Write as _};
 
-use nexus_abi::{CapQuery, DmaCoherence, DmaVmo, IpcError, MmioWindow};
+use nexus_abi::{CapQuery, DmaCoherence, DmaVmo, IpcError, MmioWindow, Tenure};
 use nexus_driverkit::{DmaShared, Mmio, Zicbom};
 use nexus_ipc::timer::{NotifyTimer, Waitset};
 use nexus_ipc::{KernelServer, Server as _, Wait};
@@ -22,7 +22,9 @@ use nexus_usb::{HidRole, Speed};
 use nexus_wire::usb as wire;
 
 use crate::glue::{self, Glue};
-use crate::{dwc3, phy, ss_phy, Channel, DmaAlloc, HidClass, Note, Pushed, Sink, Stats, Xhci};
+use crate::{
+    dwc3, phy, ss_phy, Channel, DmaAlloc, HcReset, HidClass, Note, Pushed, Sink, Stats, Xhci,
+};
 
 pub type Result<T> = core::result::Result<T, &'static str>;
 
@@ -199,14 +201,21 @@ impl OsSink {
 struct OsAlloc {
     device: u32,
     coherence: DmaCoherence,
+    /// The controller's claim, from its reset on.
+    tenure: Option<Tenure>,
 }
 
 impl DmaAlloc for OsAlloc {
     type Mem = DmaVmo;
     type Cache = Zicbom;
 
+    fn claim(&mut self, done: &HcReset) -> bool {
+        self.tenure = Tenure::claim(self.device, done).ok();
+        self.tenure.is_some()
+    }
+
     fn shared(&mut self, len: usize) -> Option<DmaShared<DmaVmo, Zicbom>> {
-        let vmo = DmaVmo::contiguous(self.device, len).ok()?;
+        let vmo = DmaVmo::contiguous(self.tenure.as_ref()?, len).ok()?;
         DmaShared::new(vmo, self.coherence, Zicbom).ok()
     }
 }
@@ -337,7 +346,7 @@ fn controller(
         return None;
     };
     sink.irq = info.irq;
-    let mut xhci = Xhci::new(bus, OsAlloc { device, coherence });
+    let mut xhci = Xhci::new(bus, OsAlloc { device, coherence, tenure: None });
     xhci.start(now(), sink);
     Some(Controller {
         xhci,

@@ -37,6 +37,31 @@ phase = "net"
 [marker."virtionetd: stats ("]
 phase = "net"
 
+# RFC-0134 (TASK-0377 P2): the network driver ends under a transfer and comes back.
+[marker."virtionetd: found (status="]
+phase = "net"
+proves = "RFC-0134: the device's status register as this driver found it, read before its first write — 0x0 at a cold boot, DRIVER_OK still set after a driver that died with its device running"
+
+[marker."virtionetd: selftest crash requested ("]
+phase = "net"
+proves = "the harness alone (the kernel's sender id) asked the driver to end; `running` is read from the device at that moment, `rx` counts the frames it had received; the process exits with no register written and nobody told"
+emit_when = { profile = ["net-kill"] }
+
+[marker."SELFTEST: net driver restart ok (bytes="]
+phase = "net"
+proves = "the driver was ended while a stream from the lab's peer ran; init restarted it exactly once, the new one reset, claimed and re-attached the device, the stack kept the socket, and every byte of the stream arrived in order (`gap_ms` = the longest silence, a measurement)"
+emit_when = { profile = ["net-kill", "board-headless"] }
+
+[marker."SELFTEST: net driver restart FAIL (bytes="]
+phase = "net"
+proves = "the stream did not arrive whole after the driver was ended, or init did not record exactly one restart"
+forbidden_when = { profile = ["net-kill"] }
+
+[marker."SELFTEST: net driver kill skipped (no traffic)"]
+phase = "net"
+proves = "no stream from the lab's peer: the driver was not ended and nothing is proven"
+forbidden_when = { profile = ["net-kill"] }
+
 [marker."SELFTEST: net iface ok"]
 phase = "net"
 

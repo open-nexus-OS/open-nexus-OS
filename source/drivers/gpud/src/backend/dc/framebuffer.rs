@@ -13,11 +13,10 @@
 //! size the controller's capability carries) — the splash, the whole plane before a switch; and
 //! what the GPU drew is dropped before the CPU reads it (a readback).
 
-use nexus_abi::{DmaCoherence, DmaVmo};
+use nexus_abi::{DmaCoherence, DmaVmo, Tenure};
 use nexus_display_proto::layout;
 use nexus_gfx::backend::dc::{damage_spans, Plane};
 use nexus_gfx::backend::types::Rect;
-use nexus_service_topology::slots::gpud as topo;
 
 /// Why a block could not be made.
 #[derive(Clone, Copy, Debug)]
@@ -56,15 +55,19 @@ pub(super) struct Framebuffer {
 impl Framebuffer {
     /// The scan-out ring (ADR-0078): the three slots the controller flips among, one block from
     /// layout row `RING_ROWS[0]`.
-    pub(super) fn scanout() -> Result<Self, FramebufferError> {
+    pub(super) fn scanout(tenure: &Tenure) -> Result<Self, FramebufferError> {
         let len = layout::RING_ROWS.len() * layout::PLANE_BYTES;
-        Self::make(len, 0, layout::STRIDE_BYTES, layout::RING_ROWS[0])
+        Self::make(tenure, len, 0, layout::STRIDE_BYTES, layout::RING_ROWS[0])
     }
 
     /// The boot splash: one `width`x`height` plane, rows packed.
-    pub(super) fn splash(width: u16, height: u16) -> Result<Self, FramebufferError> {
+    pub(super) fn splash(
+        tenure: &Tenure,
+        width: u16,
+        height: u16,
+    ) -> Result<Self, FramebufferError> {
         let stride = u32::from(width) * layout::BYTES_PER_PIXEL;
-        Self::make(stride as usize * usize::from(height), 0, stride, 0)
+        Self::make(tenure, stride as usize * usize::from(height), 0, stride, 0)
     }
 
     /// Bytes of the block.
@@ -80,18 +83,18 @@ impl Framebuffer {
 
     /// Made for the controller (zeroed by the kernel).
     fn make(
+        tenure: &Tenure,
         len: usize,
         plane_start: usize,
         stride: u32,
         first_row: u32,
     ) -> Result<Self, FramebufferError> {
-        let device = topo::DISPLAY_CONTROLLER;
         let coherence =
-            nexus_abi::device_dma_coherence(device).map_err(|_| FramebufferError::Make)?;
+            nexus_abi::device_dma_coherence(tenure.device()).map_err(|_| FramebufferError::Make)?;
         if matches!(coherence, DmaCoherence::Unmaintainable) {
             return Err(FramebufferError::Unmaintainable);
         }
-        let mem = DmaVmo::contiguous(device, len).map_err(|_| FramebufferError::Make)?;
+        let mem = DmaVmo::contiguous(tenure, len).map_err(|_| FramebufferError::Make)?;
         if mem.runs().len() != 1 {
             return Err(FramebufferError::Runs(mem.runs().len()));
         }

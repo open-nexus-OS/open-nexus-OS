@@ -1,142 +1,114 @@
 ---
 schema: 1
 id: TASK-0248
-title: "The SDIO function and the WiFi chip's host side, host-tested against recorded frames"
-status: draft
-status_note: "Body's old virtio-net bring-up superseded by TASK-0375 (RFC-0105); task = WiFi host side (N1), body rewritten at N1 planning"
+title: "The SDIO function and the WiFi chip's host side: measured on the stock system, host-tested against its recorded frames, the chip's firmware up on the board"
+status: in_progress
+status_note: "P0 measured and decided 2026-12-22 (softmac; ADR-0114). P1 waits for the operator's cut of N1"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-11
+updated: 2026-12-22
 subsystem: networking
 kind: driver
 novelty: first
-estimate: 5
+estimate: 3
+started: 2026-12-22
+dates_source: recorded
 goal:
-  metric: "the WiFi chip's host side proven on the host"
-  baseline: "no SDIO function driver, no WiFi host interface"
-  target: "the SDIO function and the chip's host interface pass suites against frames recorded from the stock system"
-  instrument: "host suites"
+  metric: "the WiFi chip's bring-up as the stock system drives it, reproduced by our SDIO function driver"
+  baseline: "no SDIO function driver, no WiFi host interface; the SDIO host shares one 4 KiB page with the microSD host (TASK-0246 P0)"
+  target: "100 % of the recorded bring-up sequence (SDIO commands, firmware download, the chip's first events) replayed byte-exact on the host; on the board the chip's firmware answers within 120 % of the stock load time"
+  instrument: "host suites against the recorded frame set + board cycle (the driver's bring-up lines)"
 consumer: TASK-0249
+depends_on: [TASK-0377]
+follow_ups: []
+implements: []
 links:
   - label: Vision
     target: docs/architecture/vision.md
   - label: Playbook
     target: CLAUDE.md
-  - label: "Networking baseline (smoltcp)"
-    target: tasks/TASK-0003-networking-virtio-smoltcp-dsoftbus-os.md
-  - label: "Testing contract"
-    target: scripts/qemu-test.sh
+  - label: "SDHCI core and the shared page (measured)"
+    target: docs/board/measurements/2026-09-24-emmc-sdhci/README.md
+  - label: "Device tenure (claim after reset)"
+    target: tasks/TASK-0377-a-device-keeps-its-dma-memory-until-the-next-driver-claims-it-device-tenure-in-t.md
 phases:
   - id: P0
-    story: "the stock system's WiFi measured first: SDIO clock, firmware load, scan and join timeline, power states, recorded frames"
-    state: planned
-    gate: "a measurement note in docs/board/measurements/ with the timeline and a recorded frame set"
+    story: "the stock system's WiFi measured first: the chip and its SDIO function, bus clock and width, the firmware it loads, the scan-join-lease timeline, its idle power state, a recorded frame set; and the shared SDIO page decided"
+    state: done
+    gate: "a measurement note in docs/board/measurements/: chip and SDIO vendor/device id, fullmac or softmac (who runs the 802.11 join and WPA: the chip or the host), SDIO clock and bus width, firmware files with size and sha256, scan/auth/assoc/key/lease timeline in ms, stock idle IRQ/s on an associated link, a recorded frame set of the bring-up and one join; an ADR for the 4 KiB page shared by mmc@d4280800 and mmc@d4280000 (one owner of both hosts or a sub-page grant), no over-grant"
+    started: 2026-12-22
+    done: 2026-12-22
+    evidence: docs/board/measurements/2026-12-22-wifi-sdio/README.md
+    note: "softmac, SDR104 at 187.5 MHz, firmware 275,360 bytes, first event at 1,244 ms, idle about 350 IRQ/s; ADR-0114: one owner for both hosts of the page"
   - id: P1
-    story: "the SDIO function and the chip's host interface, host-tested against the recorded frames"
+    story: "the SDIO function and the chip's host interface, host-tested against the recorded frames: CMD52/CMD53, function enable and block size, the firmware download, the chip's command and event channel"
     state: planned
-    gate: "host: frame and state-machine suites; test_reject_* for malformed firmware events"
+    gate: "host: the recorded bring-up replayed byte-exact (100 % of recorded commands), event parser suites; test_reject_* for a truncated or oversized event, an unknown event id, a firmware image whose sha256 is not in the provenance list, a CMD53 beyond the function's block window; just diag, just check"
+  - id: P2
+    story: "on the board the SDIO host comes up through socd, the driver claims its device after its own reset, and the chip's firmware runs under the provenance gate"
+    state: planned
+    gate: "board: the SDIO function enumerated with P0's vendor/device id, firmware loaded and the chip's first event within 120 % of the stock load time, best effort; the device claimed (TASK-0377) before any DMA memory is named; the microSD host untouched (blkd lines and board-test rungs unchanged)"
 ---
 
-## Context
+## The ask
 
-We need virtio-net support for bring-up networking:
+Milestone step N1: WiFi comes last in the network lane. This task ends where the chip's firmware
+answers on its command and event channel. Scanning, joining and the keys are TASK-0249.
 
-- virtio-net frontend (deterministic TAP backend),
-- DHCP stub (in-process, deterministic),
-- loopback support.
+The body before 2026-12-22 described a virtio-net bring-up with a DHCP stub. TASK-0375 and RFC-0105
+delivered that subject another way.
 
-The prompt proposes userspace virtio-net with deterministic TAP backend and a minimal DHCP stub. `TASK-0003` already plans virtio-net + smoltcp for DSoftBus. This task delivers a **lightweight alternative** for bring-up that focuses on deterministic DHCP stub and loopback, complementing the smoltcp-based system.
+## Measured before the cut
 
-## Goal
+`docs/board/measurements/2026-12-22-wifi-sdio/README.md`, on the stock system, associated:
 
-Deliver on host:
+- SDIO function vendor `0x024c`, device `0xb852`, one I/O function; SDR104 at 1.8 V, 4 bit,
+  187.5 MHz actual. 31 ms from CMD0 to the first function register.
+- **Softmac.** The host builds and parses the 802.11 frames; the key handshake runs in a host
+  process. The estimates of this task and of TASK-0249 were made before that was known.
+- Firmware: 275,360 bytes in 139 packets, downloaded twice, 40 ms each. It is an array inside the
+  stock driver module; no separate licence for the image was found.
+- The chip's first event 1,244 ms after CMD0 (P2's 120 % is measured against this).
+- An idle associated link costs the stock system about 350 interrupts/s and 306 CMD53/s.
+- The recorded set for P1: `bringup-commands.txt` (every command to 710 ms, firmware packets as
+  length and digest) and `channel.txt` (kind, length and time of every channel packet). Neither
+  holds an address, a network name or a key.
 
-1. **Virtio-net frontend library** (`userspace/libs/virtio-net/` or `source/drivers/net/virtio/`):
-   - virtio-mmio net frontend (legacy or modern minimal subset)
-   - feature negotiation: no multi-queue, no mergeable buffers, checksum offload off (for determinism)
-   - TX/RX rings with fixed-size descriptors; RX pre-posted buffers from a slab
-   - deterministic MAC (e.g., `02:00:00:00:00:01`) exposed in config
-   - deterministic ring math (wrap-around handling)
-2. **DHCP stub library** (`userspace/libs/dhcp-stub/`):
-   - single-host deterministic lease by exchanging frames with built-in stub server
-   - DISCOVER → OFFER/ACK with fixed lease (e.g., 10.0.2.15/24, gw 10.0.2.2, dns 10.0.2.3)
-   - entire handshake remains in-process to avoid flakiness
-   - deterministic renewal (idempotent)
-3. **Loopback support**:
-   - loopback `lo` (127.0.0.1/8) with raw socket shim
-   - minimal ICMP echo reply on `lo`
-   - deterministic send/recv path
-4. **Host tests** proving:
-   - virtio-net rings: descriptor wraparound & IRQ kick/ack with fake MMIO backend
-   - DHCP stub: request → deterministic address/gw/dns; renewal idempotent
-   - loopback: ICMP echo on `lo` returns within bound; raw send/recv path verified
+The host of the WiFi function (`mmc@d4280800`) and the microSD host (`mmc@d4280000`) lie in one
+4 KiB page. Decided in `docs/adr/0114-a-page-of-registers-is-one-device-with-one-owner.md`.
 
-## Non-Goals
+## Three lenses
 
-- Full smoltcp stack (handled by `TASK-0003`).
-- Multi-queue or advanced virtio features (minimal subset only).
-- Real DHCP server (in-process stub only).
+- **Scope**
+  - In: the SDIO bus over the SDHCI core (CMD52, CMD53, function setup), the chip's host interface
+    up to its first event, the SD host service that owns the page, init's page group, the firmware's
+    provenance.
+  - Out: 802.11, WPA, a card reader, power states of the radio.
+- **Invariant**
+  - No process maps a register of a device it does not own: `test_reject_page_shared_by_two_owners`,
+    `test_reject_second_grant_into_a_granted_page`,
+    `test_reject_page_group_with_unequal_reach_or_coherence`.
+  - The chip driver holds no register window and names no DMA memory.
+  - Both hosts of the page are reset, and both resets read back, before the one claim.
+- **Contract** — ADR-0114; RFC-0134 (the claim); the SDIO transport between the owner and the chip
+  driver is a new service wire: its RFC seed is part of P1.
 
-## Constraints / invariants (hard requirements)
+## Open for the operator
 
-- **No duplicate virtio-net authority**: This task provides a lightweight virtio-net frontend. `TASK-0003` uses smoltcp for DSoftBus. Both can coexist if they share MMIO access, or this task must explicitly replace smoltcp as the canonical system.
-- **Determinism**: virtio-net rings, DHCP stub, and loopback must be stable given the same inputs.
-- **Bounded resources**: DHCP stub is in-process only; loopback is bounded.
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
+- N1's cut after the softmac result: TASK-0249 has to bring an 802.11 station, and both estimates
+  need a new base. Nothing of P1 starts before that.
+- The firmware image's licence: P2's provenance gate cannot pass without one.
 
-## Red flags / decision points
+## Not doing here
 
-- **RED (measured 2026-09-24, TASK-0246 P0): the SDIO host shares a page.** The WiFi function's
-  host `mmc@d4280800` and the microSD host `mmc@d4280000` lie in ONE 4 KiB page (registers
-  0x200 each, 0x800 apart); a page-granular `DeviceMmio` grant for one exposes the other, and
-  init's `window_of` skips the unaligned base today. Decide at this task's P0: one owner for
-  both hosts, or a sub-page grant model — not a silent over-grant.
+- Joining a network, scanning, rate selection, the radio's calibration: TASK-0249.
+- A block service on the microSD host: its own decision when a card reader is planned.
 
-- **RED (virtio-net authority drift)**:
-  - Do not create a parallel virtio-net implementation that conflicts with `TASK-0003` (smoltcp). If both coexist, they must share MMIO access and not conflict. Document the relationship explicitly.
-- **YELLOW (DHCP stub vs real DHCP)**:
-  - DHCP stub is in-process and deterministic, not a real DHCP server. Document this explicitly and ensure policy language does not claim otherwise.
+## Definition of Done
 
-## Contract sources (single source of truth)
-
-- Testing contract: `scripts/qemu-test.sh`
-- Networking baseline: `TASK-0003` (virtio-net + smoltcp)
-
-## Stop conditions (Definition of Done)
-
-### Proof (Host) — required
-
-`cargo test -p bringup_rv_virt_v1_2_host` green (new):
-
-- virtio-net rings: descriptor wraparound & IRQ kick/ack with fake MMIO backend
-- DHCP stub: request → deterministic address/gw/dns; renewal idempotent
-- loopback: ICMP echo on `lo` returns within bound; raw send/recv path verified
-
-## Touched paths (allowlist)
-
-- `userspace/libs/virtio-net/` (new; or extend `source/drivers/net/virtio/`)
-- `userspace/libs/dhcp-stub/` (new)
-- `userspace/libs/loopback/` (new)
-- `tests/bringup_rv_virt_v1_2_host/` (new)
-- `docs/bringup/virt_net_v1_2.md` (new, host-first sections)
-
-## Plan (small PRs)
-
-1. **Virtio-net frontend library**
-   - virtio-mmio net frontend (minimal subset)
-   - ring math (descriptor/avail/used)
-   - host tests
-
-2. **DHCP stub + loopback**
-   - DHCP stub library (in-process)
-   - loopback support
-   - host tests
-
-3. **Docs**
-   - host-first docs
-
-## Acceptance criteria (behavioral)
-
-- Virtio-net frontend library handles ring math correctly.
-- DHCP stub produces deterministic leases.
-- Loopback works correctly.
+- Every phase `done` with its evidence; the goal's target reached on the instrument.
+- Host tests, the QEMU lanes and the board cycle the phases name are green.
+- Security-relevant work has its `test_reject_*` and hardening markers
+  (`docs/standards/SECURITY_STANDARDS.md`).
+- Docs swept: CHANGELOG, affected docs, the RFC's status; `active_days` and, when the estimate
+  missed, a `variance_note`.

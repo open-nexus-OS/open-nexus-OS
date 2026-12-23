@@ -1,12 +1,14 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: The service (OS target): bind the MAC (`bind`), hand the device ring to the stack,
-//! begin the reset, then ONE loop — the request endpoint, the line's notify endpoint, the ring's
-//! doorbell, the `Device` deadline (the reset's holds, the MDIO steps, the PHY's backoff, an up
-//! link's silence) and a drained hook. The handlers only record that they fired; the hook runs
-//! the one pass per wake (`Device::pass`), completes the line with the pass's proof, sends the
-//! stack at most one notify, and parks only when `sleep_arm` says so. Never polled: an idle up
+//! CONTEXT: The service (OS target): bind the MAC (`bind`), begin its reset, then ONE loop — the
+//! request endpoint, the line's notify endpoint, the ring's doorbell, the `Device` deadline (the
+//! reset's holds, the MDIO steps, the PHY's backoff, an up link's silence) and a drained hook.
+//! The pass that reads the reset complete starts the device (`start`): the MAC is claimed, its
+//! memory made, the device ring handed to the stack (RFC-0134's order); the MAC is programmed at
+//! the first link up. The handlers only record that they fired; the hook runs the one pass per wake (`Device::pass`),
+//! completes the line with the pass's proof, sends the stack at most one notify, and parks only
+//! when `sleep_arm` says so. Never polled: an idle up
 //! link wakes for nothing (the idle gate: `empty == 0`, `wakes <= rx + 2*tx_batches + deadline`,
 //! read with `OP_STATS`).
 //! OWNERS: @runtime @drivers
@@ -16,6 +18,7 @@
 //!   `net: emac up`, the stats line
 
 mod bind;
+mod start;
 
 extern crate alloc;
 
@@ -26,14 +29,15 @@ use core::mem::take;
 use nexus_driverkit::netring::control as wire;
 use nexus_driverkit::netring::hops::{Hop, Hops};
 use nexus_driverkit::netring::{Drained, STATE_ATTACHED, STATE_REFUSED};
+use nexus_driverkit::MmioAt;
 use nexus_ipc::service_loop::{
     AfterDrain, DeadlineKind, DeadlineSource, NotifySource, Request, Responder, ServiceLoop,
 };
 use nexus_service_topology::slots;
 
-use crate::device::Fault;
+use crate::device::{Fault, Reset};
 use crate::phy::Event;
-use bind::Emac;
+use bind::{Emac, Wiring};
 
 pub type Result<T> = core::result::Result<T, &'static str>;
 
@@ -54,6 +58,8 @@ enum Attach {
 }
 
 struct State {
+    /// The MAC in its reset, until the reset was observed complete; then `dev` is made.
+    reset: Option<(Reset<MmioAt>, Wiring)>,
     dev: Option<Emac>,
     irq: u32,
     /// The handlers' records since the last pass (`Wake`).
@@ -133,7 +139,7 @@ impl State {
             d.rx_beyond_buffer,
             self.unknown
         ));
-        if dev.running() {
+        if dev.programmed() {
             // Measurement: what the MAC itself counted, beside what the rings delivered (in
             // hardware order; the names come from the deltas). Three lines: the UART cuts long
             // ones.
@@ -162,6 +168,15 @@ impl State {
         }
     }
 
+    /// Ends this process as the harness asked, and says what it leaves running. In its reset the
+    /// MAC is not asked: it answers no read there.
+    fn crash(&self) -> ! {
+        let running = self.dev.as_ref().is_some_and(Emac::running);
+        let rx = self.dev.as_ref().map(Emac::stats).unwrap_or_default().rx;
+        emit(&format!("emacd: selftest crash requested (running={} rx={rx})", u8::from(running)));
+        nexus_abi::exit(wire::CRASH_EXIT)
+    }
+
     /// Cache maintenance the device ring object refused (a range outside the mapping).
     fn refused(&self) -> u32 {
         self.object.as_ref().map_or(0, |o| o.refused())
@@ -171,8 +186,8 @@ impl State {
     /// never completed again, so it stays masked.
     fn fault(&mut self, fault: Fault) {
         match fault {
-            Fault::Reset => emit("emacd: FAIL (step=reset)"),
             Fault::Rings(e) => emit(&format!("emacd: closed (the rings stopped: {e:?})")),
+            Fault::Reset { held, left } => start::never_cleared("link-reset", held, left),
         }
         self.stats();
         self.notify();
@@ -207,6 +222,15 @@ fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responde
             state.stats();
             let _ = responder.reply(&wire::answer(wire::OP_STATS, wire::STATUS_OK));
         }
+        // The proof harness ends the driver with its device running (RFC-0134's kill lane). No
+        // register is written and the stack is not told: this is what a fault leaves behind.
+        Ok(wire::OP_SELFTEST_CRASH) if wire::from_harness(request.sender_service_id) => {
+            state.crash()
+        }
+        Ok(wire::OP_SELFTEST_CRASH) => {
+            state.unknown = state.unknown.saturating_add(1);
+            emit("emacd: crash denied (foreign sender)");
+        }
         // Not answered: the responder closes a moved capability.
         _ => state.unknown = state.unknown.saturating_add(1),
     }
@@ -221,7 +245,10 @@ fn on_ring(state: &mut State, _hdr: &nexus_abi::MsgHeader, _frame: &[u8]) {
 }
 
 fn next_deadline(state: &State) -> Option<u64> {
-    state.dev.as_ref().and_then(Emac::next_deadline)
+    match &state.reset {
+        Some((reset, _)) => Some(reset.deadline()),
+        None => state.dev.as_ref().and_then(Emac::next_deadline),
+    }
 }
 
 /// Only recorded: the pass in the drained hook of the same wake runs it.
@@ -275,6 +302,14 @@ fn woken_by(w: &crate::device::Wake) -> &'static str {
 
 /// One pass per wake, last before the park decision.
 fn drained(state: &mut State, now: u64) -> AfterDrain {
+    if state.reset.is_some() {
+        // What the line and the doorbell recorded meanwhile stays recorded for the first pass.
+        state.deadline_pending = false;
+        if !state.step_reset(now) {
+            return AfterDrain::Park;
+        }
+        return AfterDrain::Again;
+    }
     let wake = crate::device::Wake {
         irq: take(&mut state.irq_pending),
         ring: take(&mut state.ring_pending),
@@ -307,19 +342,8 @@ fn drained(state: &mut State, now: u64) -> AfterDrain {
             pass.unmasked, pass.enabled
         ));
     }
-    if let Some(f) = pass.filter {
-        // Read back from the MAC, not echoed: the group filter the device runs with.
-        let words = |w: [u16; 4]| format!("{:04x}.{:04x}.{:04x}.{:04x}", w[0], w[1], w[2], w[3]);
-        emit(&format!(
-            "emacd: rx filter (groups={} hash={} control={:#x} reset={})",
-            if f.all_groups() { "all" } else { "hash" },
-            words(f.hash),
-            f.control,
-            words(f.reset)
-        ));
-    }
-    if pass.started {
-        let _ = nexus_service_entry::ready("emacd: ready");
+    if let Some(filter) = &pass.filter {
+        start::filter_line(filter);
     }
     if let Some(event) = pass.link {
         if matches!(event, Event::Up { .. }) {
@@ -378,6 +402,7 @@ fn drained(state: &mut State, now: u64) -> AfterDrain {
 
 pub fn service_main_loop() -> Result<()> {
     let mut state = State {
+        reset: None,
         dev: None,
         irq: 0,
         irq_pending: false,
@@ -392,32 +417,14 @@ pub fn service_main_loop() -> Result<()> {
         cache_failed: false,
     };
     match bind::bind() {
-        Ok(mut bound) => {
+        Ok(bound) => {
             emit(&format!("emacd: device bound (irq={} buffers={})", bound.irq, bind::BUFFERS));
             // Where the address came from, never the address (RFC-0130 Security).
             emit(&format!("emacd: mac from {}", bound.mac_from));
-            let attached = nexus_ipc::netdev::attach(
-                slots::emacd::NETSTACKD.send,
-                slots::emacd::REPLY,
-                slots::emacd::RING_NOTIFY.send,
-                &bound.object,
-            );
-            match attached {
-                Ok(stack) => state.stack = Some(stack),
-                Err(step) => emit(&format!("emacd: FAIL (step=attach at={step})")),
-            }
-            // The reset first; the MAC is programmed on the deadline (`ready` then).
-            bound.dev.begin(now());
-            state.hops.open();
-            bound.dev.open_sums(&state.hops);
             state.irq = bound.irq;
-            state.object = Some(bound.object.clone());
-            state.dev = Some(bound.dev);
+            state.reset = Some((Reset::begin(bound.regs, now()), bound.wiring));
         }
-        Err(e) => match e.code {
-            Some(code) => emit(&format!("emacd: FAIL (step={} cc={code})", e.step)),
-            None => emit(&format!("emacd: FAIL (step={})", e.step)),
-        },
+        Err(e) => start::failed(&e),
     }
     ServiceLoop::new("emacd", slots::emacd::SERVER, on_request)
         .with_notifies([

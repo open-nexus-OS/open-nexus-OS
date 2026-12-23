@@ -61,27 +61,12 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
         }
         Err(()) => emit_line(crate::markers::M_SELFTEST_HEAP_32M_FAIL),
     }
-    // TASK-0327B P4 H0b: these two prove a DEVICE capability's contract; a boot that granted
-    // the selftest-client no device (the board has no virtio-net) skips them and says so —
+    // TASK-0327B P4 H0b: this proves a DEVICE capability's contract; a boot that granted
+    // the selftest-client no device (the board has no virtio-net) skips it and says so —
     // a `FAIL` would blame the kernel for a plane the tree does not have.
     if !mmio::device_granted() {
-        emit_line(crate::markers::M_SELFTEST_DMA_BUFFER_SKIPPED_NO_DEVICE_GRANTED);
         emit_line(crate::markers::M_SELFTEST_CAP_QUERY_VMO_SKIPPED_NO_DEVICE_GRANTED);
         return Ok(());
-    }
-    // TASK-0286 P4b: DMA ownership through a real DmaBuffer with the device's own coherence
-    // (user-mode Zicbom only under a non-coherent device's right, ADR-0079).
-    match mmio::dma_buffer_probe() {
-        Ok(proof) => {
-            emit_bytes(crate::markers::M_SELFTEST_DMA_BUFFER_OK.as_bytes());
-            emit_bytes(if proof.coherent { b"device=coherent" } else { b"device=noncoherent" });
-            emit_bytes(b" block=");
-            emit_u64(proof.block as u64);
-            emit_bytes(b" runs=");
-            emit_u64(proof.runs as u64);
-            emit_line(")");
-        }
-        Err(()) => emit_line(crate::markers::M_SELFTEST_DMA_BUFFER_FAIL),
     }
     if mmio::cap_query_vmo_probe().is_ok() {
         emit_line(crate::markers::M_SELFTEST_CAP_QUERY_VMO_OK);

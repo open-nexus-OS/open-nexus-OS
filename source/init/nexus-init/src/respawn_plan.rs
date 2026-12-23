@@ -8,13 +8,40 @@
 //! `SharedResponse` leg's RECV half its response endpoint (both die with their owner); a
 //! `ReplyInbox`/`PrivateInbox` leg's replies ride the client's own inbox, which survives. And
 //! the handles a respawned server's own legs are pinned from (`LegHandles`): what init keeps of
-//! bootstrap for it. Pure and host-tested; applied by `bootstrap::windowd_respawn`.
+//! bootstrap for it. Which services come back, and which device window a net driver is granted —
+//! at boot and at its respawn by the same rule (RFC-0134). Pure and host-tested; applied by
+//! `bootstrap::{windowd_respawn, plane_respawn, respawn_legs}` and `bootstrap::device_planes`.
 //! OWNERS: @runtime @reliability
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: unit tests below (windowd's five client legs; every one of its own legs answered)
+//! TEST_COVERAGE: unit tests below (windowd's five client legs; every one of its own legs
+//!   answered; the net plane's drivers respawnable, each with its own window alone)
 
-use crate::service_topology::{RouteKind, ServiceId, SlotPair, SERVICE_SPECS};
+use crate::service_topology::{
+    driver_plane, DevicePlane, RouteKind, ServiceId, SlotPair, SERVICE_SPECS,
+};
+
+/// The services init brings back after a failure: the pilot (ADR-0057), the compositor
+/// (RFC-0112) and every driver of the net plane (RFC-0105 §1: the stack takes its device ring
+/// again; RFC-0134: it claims its device before it names memory to it). The other device
+/// drivers have no contract for their clients when they come back.
+#[must_use]
+pub fn respawnable(id: ServiceId) -> bool {
+    matches!(id, ServiceId::Pinched | ServiceId::Windowd)
+        || driver_plane(id) == Some(DevicePlane::Net)
+}
+
+/// The device window `driver` holds on the net plane: virtio-net is virtionetd's, the board's
+/// MAC emacd's. `None`: the tree names no such device, or `driver` is no net driver. Boot and
+/// respawn both grant what this answers, so a driver that came back holds what it held.
+#[must_use]
+pub fn net_window<W>(driver: ServiceId, virtio_net: Option<W>, board_mac: Option<W>) -> Option<W> {
+    match driver {
+        ServiceId::Virtionetd => virtio_net,
+        ServiceId::Emacd => board_mac,
+        _ => None,
+    }
+}
 
 /// One client leg into a server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +83,7 @@ pub struct LegHandles {
     requests: [(Option<ServiceId>, u32); MAX_KEPT],
 }
 
-/// Targets one respawnable server's legs name (windowd: seven).
+/// Targets one respawnable server's legs name (windowd: seven, a net driver: three at most).
 const MAX_KEPT: usize = 8;
 
 impl LegHandles {
@@ -107,6 +134,66 @@ impl LegHandles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service_supervision::{supervision_for, RestartPolicy};
+    use crate::service_topology::drivers_of;
+
+    /// Every driver the topology lists on the net plane comes back, and its policy asks for it:
+    /// a third one is respawnable by being declared.
+    #[test]
+    fn every_net_plane_driver_is_respawnable() {
+        let drivers: alloc::vec::Vec<_> = drivers_of(DevicePlane::Net).collect();
+        assert!(drivers.len() >= 2);
+        for driver in drivers {
+            assert!(respawnable(driver), "{}", driver.name());
+            let policy = supervision_for(driver).map(|(_, restart)| restart);
+            assert_eq!(policy, Some(RestartPolicy::OnFailure), "{}", driver.name());
+        }
+    }
+
+    /// The drivers of a device whose clients have no contract for its return stay down.
+    #[test]
+    fn test_reject_respawn_of_a_driver_without_a_contract() {
+        for id in [ServiceId::Xhcid, ServiceId::Blkd, ServiceId::Gpud, ServiceId::I2cd] {
+            assert!(!respawnable(id), "{}", id.name());
+        }
+    }
+
+    /// Every net driver has a window of its own and holds no other driver's, whichever devices
+    /// the tree names.
+    #[test]
+    fn a_respawned_net_driver_holds_the_boot_grant_and_nothing_more() {
+        for virtio in [None, Some("virtio-net")] {
+            for mac in [None, Some("mac")] {
+                assert_eq!(net_window(ServiceId::Virtionetd, virtio, mac), virtio);
+                assert_eq!(net_window(ServiceId::Emacd, virtio, mac), mac);
+                for other in ServiceId::ALL {
+                    if driver_plane(other) != Some(DevicePlane::Net) {
+                        assert_eq!(net_window(other, virtio, mac), None, "{}", other.name());
+                    }
+                }
+            }
+        }
+        // A net driver the rule does not know would come back without its device.
+        for driver in drivers_of(DevicePlane::Net) {
+            assert!(net_window(driver, Some(()), Some(())).is_some(), "{}", driver.name());
+        }
+    }
+
+    /// The handles init keeps answer every leg of every net driver.
+    #[test]
+    fn kept_handles_answer_every_net_driver_leg() {
+        for driver in drivers_of(DevicePlane::Net) {
+            let mut kept = LegHandles::default();
+            for spec in SERVICE_SPECS.iter().filter(|s| s.id == driver) {
+                for (n, route) in spec.routes_to.iter().enumerate() {
+                    kept.keep_request(route.to, Some(60 + n as u32));
+                }
+            }
+            assert!(kept.answers_every_leg_of(driver), "{}", driver.name());
+            let clients: alloc::vec::Vec<_> = client_legs_of(driver).map(|l| l.client).collect();
+            assert_eq!(clients, [ServiceId::SelftestClient], "{}", driver.name());
+        }
+    }
 
     /// RFC-0112: the plan names every client the fleet declares into windowd — inputd, imed,
     /// execd (their SEND and the shared response RECV), screencapd and memd (their SEND; replies

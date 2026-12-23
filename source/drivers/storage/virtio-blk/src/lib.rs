@@ -85,6 +85,8 @@ pub enum VirtioError {
     NotBlockDevice,
     DeviceRejectedFeatures,
     Unsupported,
+    /// The device did not finish its reset: it may still hold addresses of the driver before.
+    ResetIncomplete,
 }
 
 /// Queue configuration for setup.
@@ -131,9 +133,10 @@ impl<B: Bus> VirtioBlk<B> {
         Ok(DeviceInfo { version, device_id, vendor_id })
     }
 
-    /// Resets the device status to 0.
-    pub fn reset(&self) {
-        self.bus.write(REG_STATUS, 0);
+    /// Resets the device and reads the reset back complete — before the driver claims it and
+    /// names memory to it (RFC-0134).
+    pub fn reset(&self) -> Result<nexus_virtio::StatusZero, VirtioError> {
+        nexus_virtio::reset(&self.bus).map_err(|_| VirtioError::ResetIncomplete)
     }
 
     /// Minimal feature negotiation: accept feature bits exactly as provided.
@@ -303,6 +306,28 @@ mod tests {
 
         fn len(&self) -> usize {
             512
+        }
+    }
+
+    /// RFC-0134: the reset writes status 0 and nothing else, and a device that does not finish it
+    /// is refused — the claim and the queue's addresses come after it.
+    #[test]
+    fn test_start_names_nothing_before_the_reset_completed() {
+        use core::cell::RefCell;
+        struct Status(u32, RefCell<std::vec::Vec<(usize, u32)>>);
+        impl Bus for Status {
+            fn read(&self, addr: usize) -> u32 {
+                assert_eq!(addr, REG_STATUS);
+                self.0
+            }
+            fn write(&self, addr: usize, value: u32) {
+                self.1.borrow_mut().push((addr, value));
+            }
+        }
+        for (status, answer) in [(0, Ok(0)), (0xf, Err(VirtioError::ResetIncomplete))] {
+            let blk = VirtioBlk::new(Status(status, RefCell::default()));
+            assert_eq!(blk.reset().map(|zero| zero.found()), answer);
+            assert_eq!(*blk.bus.1.borrow(), [(REG_STATUS, 0)]);
         }
     }
 

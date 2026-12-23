@@ -242,10 +242,13 @@ fn run_rejects(ctx: &mut Context<'_>) {
     }
     // 4. An object a device was told the runs of has no seal.
     if let Ok((named, first)) = vmo::create(PAGE_SIZE, vmo::VmoKind::Anon, &reach) {
-        steps[3] =
-            vmo::name_for_device(named) && vmo::seal(named) == Err(vmo::SealError::DeviceNamed);
+        // A device with a steward: the object is freed at its end, then the record retired.
+        let device = super::vmo_runs::claimed_record(7);
+        steps[3] = vmo::name_for_device(named, device)
+            && vmo::seal(named) == Err(vmo::SealError::DeviceNamed);
         drop(first);
         let _ = vmo::destroy(named);
+        let _ = crate::mm::devices::retire(device);
     }
     // 5. A writably mapped object has no seal until the mapping is gone.
     if let (Ok((id, first)), Ok(handle)) =

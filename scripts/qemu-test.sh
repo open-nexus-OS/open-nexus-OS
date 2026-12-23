@@ -434,6 +434,7 @@ agent_on_exit() {
   # into the next lane).
   if declare -F lab_sntp_stop >/dev/null; then lab_sntp_stop; fi
   if declare -F lab_tls_stop >/dev/null; then lab_tls_stop; fi
+  if declare -F lab_bulk_stop >/dev/null; then lab_bulk_stop; fi
   local saw_init=false
   local dhcp_bound=false
   local static_profile=false
@@ -958,6 +959,9 @@ expected_sequence=(
   # data copied; the refusal matrix of the loader and the seal.
   "KSELFTEST: exec image shared ok ("
   "KSELFTEST: exec image reject ok ("
+  # ADR-0109, RFC-0134 (TASK-0377): what a dead driver named to its device is parked until the
+  # next one claimed it; a process that is not the steward names nothing.
+  "KSELFTEST: device tenure ok ("
   "KSELFTEST: fence transfer ok"
   "KSELFTEST: resource sentinel ok"
   "KSELFTEST: cpuid tp ok"
@@ -1372,9 +1376,9 @@ expected_sequence=(
   "SELFTEST: vm commit on touch ok ("
   "SELFTEST: heap 32m ok ("
   # RFC-0105 §3 rule 2 (TASK-0375): `device.mmio.net` is virtionetd's alone — the harness has
-  # no device to prove the DMA/contiguous contracts on and says so (the board's DMA proof is
-  # blkd's backend line; the device's own is virtionetd's ring).
-  "SELFTEST: dma buffer skipped (no device granted)"
+  # no device to prove the contiguous contract on and says so. It names no memory to a device
+  # either (RFC-0134: only the driver that reset and claimed it does); the DMA contract is
+  # proven by the drivers' own ready lines.
   "SELFTEST: cap query vmo skipped (no device granted)"
   "SELFTEST: ipc routing ok"
   "SELFTEST: ipc routing packagefsd ok"
@@ -1600,7 +1604,7 @@ case "${PROFILE:-full}" in
   # gpud build provenance) on top of this ladder; the `full` display ladder
   # (input-startup incl. touchd) has had no lane since 2026-07 and its touchd
   # marker is a scheduler-determinism defect tracked in TASK-0324 P5.
-  headless|smp1|sdhci|usb|reset|display-gpu|dhcp|dhcp-strict|quic-required|os2vm|supply-chain|ota-tamper|ota-downgrade|visible|visible-fhd|visible-2d|usb-visible|lowmem|many-windows|many-apps)
+  headless|smp1|sdhci|usb|reset|display-gpu|dhcp|dhcp-strict|net-kill|quic-required|os2vm|supply-chain|ota-tamper|ota-downgrade|visible|visible-fhd|visible-2d|usb-visible|lowmem|many-windows|many-apps)
     # Use a reduced expected sequence for headless — omits display-gated
     # metrics, VFS, sandbox, and windowd markers. (The exec child-lifecycle/
     # minidump chain is NOT display-gated: it is appended for headless/smp1
@@ -1651,6 +1655,7 @@ case "${PROFILE:-full}" in
       "KSELFTEST: address space held by hart ok"
       "KSELFTEST: exec image shared ok ("
       "KSELFTEST: exec image reject ok ("
+      "KSELFTEST: device tenure ok ("
       "KSELFTEST: fence transfer ok"
       "KSELFTEST: resource sentinel ok"
       "KSELFTEST: cpuid tp ok"
@@ -2130,6 +2135,21 @@ if [[ "${QEMU_NETDEV:--netdev user,id=n0}" == *"user"* ]]; then
     echo "[warn] qemu-test: no lab TLS server (target/debug/nx missing or lab-init failed, see $lab_tls_log) — SELFTEST: tls fetch FAIL expected" >&2
   fi
 fi
+# RFC-0134 (TASK-0377 P2): the kill lane's stream (`nx lab bulk`) — the harness reads it at the
+# user-net gateway, port 12500, while the network driver is ended and comes back.
+LAB_BULK_PID=""
+lab_bulk_stop() {
+  if [[ -n "$LAB_BULK_PID" ]]; then
+    kill "$LAB_BULK_PID" 2>/dev/null || true
+    wait "$LAB_BULK_PID" 2>/dev/null || true
+    LAB_BULK_PID=""
+  fi
+}
+if [[ "${PROFILE:-}" == "net-kill" ]]; then
+  "$ROOT/target/debug/nx" lab bulk --listen 127.0.0.1:12500 \
+    --summary "$(dirname "$UART_LOG")/lab-bulk.json" 2>>"$(dirname "$UART_LOG")/lab-bulk.log" &
+  LAB_BULK_PID=$!
+fi
 agent_debug_log "$RUN_ID" "A" "scripts/qemu-test.sh:pre-run" "qemu smoke start" \
   "{\"run_timeout\":\"$RUN_TIMEOUT\",\"run_phase\":\"${RUN_PHASE:-}\",\"run_until_marker\":\"$RUN_UNTIL_MARKER\",\"require_smp\":\"${REQUIRE_SMP:-0}\",\"require_dhcp\":\"${REQUIRE_QEMU_DHCP:-0}\",\"require_dhcp_strict\":\"${REQUIRE_QEMU_DHCP_STRICT:-0}\",\"require_dsoftbus\":\"${REQUIRE_DSOFTBUS:-0}\",\"qemu_session_mode\":\"${QEMU_SESSION_MODE:-proof}\",\"qemu_marker_level\":\"${QEMU_MARKER_LEVEL:-proof}\",\"guest_selftest_mode\":\"${NEXUS_SELFTEST_MODE:-}\",\"guest_selftest_profile\":\"${NEXUS_SELFTEST_PROFILE:-}\",\"qemu_icount_args\":\"${QEMU_ICOUNT_ARGS:-}\"}"
 QEMU_SESSION_MODE="${QEMU_SESSION_MODE:-proof}" \
@@ -2151,6 +2171,7 @@ NEXUS_SELFTEST_PROFILE="${NEXUS_SELFTEST_PROFILE:-}" \
 qemu_status=$?
 lab_sntp_stop
 lab_tls_stop
+lab_bulk_stop
 set -e
 
 # #region agent log (hypothesis J/K/L: run-qemu result + artifact presence)
@@ -3868,6 +3889,21 @@ if [[ "${MARKER_CONTRACT:-1}" == "1" ]]; then
   # stack and its one decoder drifted, or the console cut the line).
   if [[ -x "$ROOT/target/debug/nx" ]] && grep -aFq "net: state " "$UART_LOG"; then
     "$ROOT/target/debug/nx" net status "$UART_LOG" --check || exit 1
+  fi
+fi
+
+# RFC-0134 (TASK-0377 P2): the kill lane — the driver ended with its device running, the seven
+# steps of its return in order, and the lab's peer served exactly one stream, whole.
+if [[ "${PROFILE:-}" == "net-kill" ]]; then
+  bash "$ROOT/scripts/check-net-restart.sh" --driver virtionetd --log "$UART_LOG" || {
+    echo "[error] first_failed_phase=net missing_marker='SELFTEST: net driver restart ok ('" >&2
+    exit 1
+  }
+  lab_bulk_json="$(cat "$(dirname "$UART_LOG")/lab-bulk.json" 2>/dev/null || true)"
+  if [[ "$lab_bulk_json" != '{"connections":1,"complete":1}' ]]; then
+    echo "[error] first_failed_phase=net missing_marker='lab bulk served one whole stream'" >&2
+    echo "[error] nx lab bulk counted ${lab_bulk_json:-nothing}, want one connection and one complete stream" >&2
+    exit 1
   fi
 fi
 

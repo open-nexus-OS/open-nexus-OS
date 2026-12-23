@@ -288,6 +288,12 @@ pub const SYSCALL_FUTEX_WAIT: usize = 77;
 /// — those that wait with a time right first, earliest deadline first. Args: (addr, n).
 /// Answers how many it woke.
 pub const SYSCALL_FUTEX_WAKE: usize = 78;
+/// RFC-0134 (ADR-0109): the caller's process becomes the steward of the device in
+/// `device_slot` — the only one `vmo_runs` answers for it — stating that the device, after the
+/// caller's reset, holds no address of pool memory. Args: (device_slot, flags = 0). Answers the
+/// bytes of the parked objects the claim freed. `EPERM`: no device capability with MAP in the
+/// slot. `EINVAL`: a set flag bit. `EBUSY`: another living process is the steward.
+pub const SYSCALL_DEVICE_CLAIM: usize = 79;
 
 /// Error returned by the dispatcher and handler stack.
 #[must_use = "kernel syscall errors must be handled explicitly"]

@@ -40,6 +40,19 @@ pub(crate) fn write_reg(base: usize, offset: usize, value: u32) {
     unsafe { core::ptr::write_volatile((base + offset) as *mut u32, value) }
 }
 
+/// The device's registers behind the mapped window at a base, as the family's shared code
+/// (`nexus_virtio`) reads and writes them.
+pub(crate) struct Registers(pub(crate) usize);
+
+impl nexus_hal::Bus for Registers {
+    fn read(&self, addr: usize) -> u32 {
+        read_reg(self.0, addr)
+    }
+    fn write(&self, addr: usize, value: u32) {
+        write_reg(self.0, addr, value);
+    }
+}
+
 pub(crate) fn write_u64_pair(base: usize, low_reg: usize, value: u64) {
     write_reg(base, low_reg, value as u32);
     write_reg(base, low_reg + 4, (value >> 32) as u32);

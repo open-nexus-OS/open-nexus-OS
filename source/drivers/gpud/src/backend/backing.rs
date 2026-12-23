@@ -47,21 +47,18 @@ impl VirtioGpuBackend {
         offset: usize,
         len: usize,
     ) -> Result<usize, GfxError> {
+        // Claimed at the probe, before the first command.
+        let tenure = self.tenure.as_ref().ok_or(GfxError::DeviceNotFound)?;
         let mut runs = [DmaRun::default(); MAX_BACKING_RUNS];
-        let count =
-            nexus_abi::vmo_runs(vmo, self.device, offset, len, &mut runs).map_err(|err| {
-                let _ = nexus_abi::debug_println(GPUD_RESOURCE_RUNS_FAIL);
-                crate::diag::err_line(b"backing runs", err);
-                crate::diag::kv_line(
-                    b"backing runs",
-                    &[
-                        (b"res", u64::from(resource_id)),
-                        (b"off", offset as u64),
-                        (b"len", len as u64),
-                    ],
-                );
-                GfxError::ResourceExhausted
-            })?;
+        let count = nexus_abi::vmo_runs(vmo, tenure, offset, len, &mut runs).map_err(|err| {
+            let _ = nexus_abi::debug_println(GPUD_RESOURCE_RUNS_FAIL);
+            crate::diag::err_line(b"backing runs", err);
+            crate::diag::kv_line(
+                b"backing runs",
+                &[(b"res", u64::from(resource_id)), (b"off", offset as u64), (b"len", len as u64)],
+            );
+            GfxError::ResourceExhausted
+        })?;
         let runs = &runs[..count];
         if runs.iter().any(|run| run.len > u64::from(u32::MAX)) {
             return Err(GfxError::InvalidArgument);

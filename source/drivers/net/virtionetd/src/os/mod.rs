@@ -67,6 +67,17 @@ impl State {
         ));
     }
 
+    /// Ends this process as the harness asked, and says what it leaves running.
+    fn crash(&self) -> ! {
+        let running = self.card.as_ref().is_some_and(Card::running);
+        let rx = self.card.as_ref().map(Card::stats).unwrap_or_default().rx;
+        emit(&format!(
+            "virtionetd: selftest crash requested (running={} rx={rx})",
+            u8::from(running)
+        ));
+        nexus_abi::exit(wire::CRASH_EXIT)
+    }
+
     /// The device is closed (`Net` reset it): said once, with the counters. The line is
     /// never completed again, so it stays masked.
     fn fault(&mut self, fault: Fault) {
@@ -105,6 +116,15 @@ fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responde
         Ok(wire::OP_STATS) => {
             state.stats();
             let _ = responder.reply(&wire::answer(wire::OP_STATS, wire::STATUS_OK));
+        }
+        // The proof harness ends the driver with its device running (RFC-0134's kill lane). No
+        // register is written and the stack is not told: this is what a fault leaves behind.
+        Ok(wire::OP_SELFTEST_CRASH) if wire::from_harness(request.sender_service_id) => {
+            state.crash()
+        }
+        Ok(wire::OP_SELFTEST_CRASH) => {
+            state.unknown = state.unknown.saturating_add(1);
+            emit("virtionetd: crash denied (foreign sender)");
         }
         // Not answered: the responder closes a moved capability.
         _ => state.unknown = state.unknown.saturating_add(1),

@@ -68,7 +68,7 @@ const REJECTS: [(&str, u8, &str, &str); 4] = [
 ];
 
 /// `a.b.c.d:port`, nothing else.
-fn parse_endpoint(text: &str) -> Option<WireAddr> {
+pub(crate) fn parse_endpoint(text: &str) -> Option<WireAddr> {
     let (host, port) = text.split_once(':')?;
     let mut ip = [0u8; 4];
     let mut octets = host.split('.');

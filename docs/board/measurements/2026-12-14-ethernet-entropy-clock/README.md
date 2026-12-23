@@ -291,3 +291,87 @@ reset=…)`.
 **Open measurement.** The exact filter needs the hash function: on the stock system, join one
 group, dump the four words, leave, dump again (a join-and-diff per group address), and the driver
 contract must carry the joined groups first (RFC-0105 §1).
+
+## Follow-up 2026-12-22: a register read under the MAC's soft reset (TASK-0377)
+
+**Question.** What does the MAC's soft reset leave of a dead driver's ring bases? The next driver's
+claim rests on it (RFC-0134).
+
+**Instrument.** The stock system, the interface up; register words written and read as root from
+user space.
+
+**Result.**
+
+- Stopping the DMA (control, receive and transmit enable, interrupt enable to 0) leaves both ring
+  bases and both current-descriptor words set. Only their being set was recorded, not their values.
+- **A register read while the soft reset bit is set never returns.** The first read after
+  `config = 1` stalled the bus and took the whole board with it: no log, no USB, a manual restart.
+- **The reset keeps the ring bases.** Second run, no register read from the write that sets the bit
+  until 12 ms after the write that clears it; three times, each time the same:
+
+| state | config | control | ring bases | current descriptors |
+|---|---|---|---|---|
+| running | `0x00060020` | `0x3` | set | set |
+| stopped | `0x00060020` | `0x0` | set | set |
+| 12 ms after the reset | `0x0` | `0x0` | **set** | **zero** |
+| 0 written to both bases (two of the runs) | `0x0` | `0x0` | zero | zero |
+
+  The interface came back after each run (link down and up).
+
+**Consequence.** `emacd` writes 0 to the reset bit and waits the hold time before its first read, so
+a driver that starts after one that died in the middle of its reset does not hang the board
+(`source/drivers/net/emacd/src/device/start.rs`, tested in `tests/host/reset.rs`). What shows the
+reset are the current-descriptor words: read-only, and cleared by nothing else. The bases it clears
+itself and reads back; only then does it claim. Its first version waited for the reset to clear the
+bases: at a cold start they are zero, after a driver that died they are not, so the restarted driver
+would have stayed down (`emacd: FAIL (step=reset`).
+
+## Follow-up 2026-12-23: a restarted driver receives and never sends (TASK-0377)
+
+**Question.** Board log `board--2026-12-23T10-37-27`: `emacd` was killed, came back, claimed, and the
+link came up at 1 Gbit/s. It then received 1694 frames and sent none: every transmit counter 0, the
+third descriptor in flight for good, status `0x00230002` (transmit state 3). No lease came back after
+a cable flap either. The cold start of the same boot had sent normally. What does the restart do that
+the cold start does not?
+
+**Instrument.** The stock system, cable in. A user-space probe stops the MAC, runs one order of
+resets, writes back the stock words, waits for the link, queues frames and reads the MAC's own
+transmit counter. "PHY reset" is its reset line (10 ms low, 100 ms hold). The first frames after a
+reset must reach the ring's start again, so about 300 of the 1000 queued can leave; 0 is dead.
+
+**Result.**
+
+| order | MAC reset ends after the PHY's hold | sent |
+|---|---|---|
+| MAC reset alone | no PHY reset | 292 |
+| PHY reset alone | no MAC reset | 1500 of 1500 |
+| PHY reset, MAC reset (what our restart does) | 33 ms (two runs) | **0**, status `0x00230002` |
+| the same, the MAC stopped before the PHY reset | 20 ms | **0** |
+| the same, the speed word 0x100 cleared before or after the MAC reset | 33 ms | **0** |
+| the same, then the MAC's reset line in the APMU | 33 ms | **0** |
+| PHY reset, a pause, MAC reset | 58 ms | **0** |
+| " | 133, 333, 951, 1331 ms | 315, 319, 330, 318 |
+| MAC reset, then PHY reset | before it | 294 |
+| PHY reset, MAC reset, link up, MAC reset again | link up | 289 |
+
+- The soft reset keeps the address, filter, size and threshold words, the mitigation word and the
+  speed word; it clears control, status, the two enables and the current-descriptor words.
+- A run with a 50 ms pause hung the board (a register read inside the reset, most likely by the stock
+  driver), so the limit is known only as between 58 and 133 ms.
+
+**Verdict.** The transmitter needs the PHY's clock while the MAC is reset, and after its own reset the
+PHY gives it later than the 100 ms hold. Without it the MAC receives, takes a few descriptors and
+sends nothing until the next reset; nothing it can be read by shows that. Not the cause: a frame cut
+off in the transmitter, the speed word, the block's reset line. That our cold start sends is timing
+(the EEPROM read stands between the two resets while the whole system starts), not order; this part
+is inferred, not measured.
+
+**Consequence.** No fixed pause: the first link up is the event that shows the clock. `emacd` resets
+the MAC again there, then programs it, then publishes the link
+(`source/drivers/net/emacd/src/device/mod.rs`, tests `a_restarted_driver_sends_after_a_reset_without_the_phys_clock`,
+`nothing_is_read_while_the_link_reset_is_held`). A later cable flap resets nothing: the PHY is not
+reset then.
+
+**Confirmed** on our system, one boot (`board--2026-12-23T11-42-45`): cold start bound; `emacd` ended
+under a stream, back, bound, all 8,388,608 bytes arrived; 60 windows; cable out and in, bound; the
+switch in Settings off and on, bound. 553 frames sent after the restart.

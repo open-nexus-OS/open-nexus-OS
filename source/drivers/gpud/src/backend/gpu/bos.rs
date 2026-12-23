@@ -11,11 +11,10 @@
 
 use alloc::vec::Vec;
 
-use nexus_abi::DmaVmo;
+use nexus_abi::{DmaVmo, Tenure};
 use nexus_driverkit::gpu::Access;
 use nexus_gfx::backend::gpu::mmu::{PageFlags, PAGE};
 use nexus_gfx::backend::v2::{BoId, ClientId, DeviceError};
-use nexus_service_topology::DEVICE_MMIO_SLOT;
 
 use super::gpu_vmo::GpuVmo;
 
@@ -68,7 +67,13 @@ impl Bo {
     /// Calls `page` with the bus address of every page of `offset..offset + len`, in order —
     /// walked, never collected (a list per binding, 16 KiB for a plane, ran gpud's heap dry:
     /// 5c-1's hang); `false` when a page is missing or `page` stopped the walk.
-    pub(super) fn walk(&self, offset: u64, len: u64, mut page: impl FnMut(u64) -> bool) -> bool {
+    pub(super) fn walk(
+        &self,
+        tenure: &Tenure,
+        offset: u64,
+        len: u64,
+        mut page: impl FnMut(u64) -> bool,
+    ) -> bool {
         let Some(end) = offset.checked_add(len) else { return false };
         if end > self.len as u64 || offset % PAGE != 0 || len % PAGE != 0 {
             return false;
@@ -92,11 +97,11 @@ impl Bo {
                 }
                 left == 0
             }
-            Backing::Gpu(g) => g.walk(DEVICE_MMIO_SLOT, offset as usize, len as usize, page),
+            Backing::Gpu(g) => g.walk(tenure, offset as usize, len as usize, page),
             Backing::Plane { bus } => (0..len / PAGE).all(|i| page(bus + offset + i * PAGE)),
             Backing::Lazy { handle } => super::gpu_vmo::walk_object(
                 (*handle, self.len),
-                DEVICE_MMIO_SLOT,
+                tenure,
                 (offset as usize, len as usize),
                 super::gpu_vmo::LAZY_CHUNK,
                 page,

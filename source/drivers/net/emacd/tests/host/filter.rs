@@ -1,7 +1,7 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The MAC's group filter against the model (TASK-0331 P1): after start a frame to a group
+//! The MAC's group filter against the model (TASK-0331 P1): once the MAC runs a frame to a group
 //! address reaches the device ring, the four hash words are written (all ones) before receive is
 //! enabled and never again, and the address control stays filter 1 only. The model drops a group
 //! frame on zero words and fails the test on any other value — the hash function is not measured.
@@ -29,7 +29,7 @@ fn a_group_frame_reaches_the_ring_after_start() {
     assert_eq!(w.got.len(), before + 1, "the group frame did not reach the device ring");
     assert_eq!(w.got[before], group_frame(7));
     // The pass that programmed the MAC reported the filter as read back from it.
-    let filter = w.passes.iter().find_map(|p| p.filter).expect("the read-back");
+    let filter = w.filter();
     assert!(filter.all_groups() && filter.control == MAC_ADDRESS_FILTER1);
     assert_eq!(filter.reset, [0; 4], "the model's words before the write");
     // What the test stands on: with the words at zero the MAC drops the same frame.

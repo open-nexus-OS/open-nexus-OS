@@ -19,6 +19,7 @@ mod cli_update;
 mod commands;
 mod error;
 mod hops;
+mod lab_bulk;
 mod lab_link;
 mod lab_peer;
 mod lab_sntp;

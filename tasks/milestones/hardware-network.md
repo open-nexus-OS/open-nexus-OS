@@ -393,13 +393,14 @@ steps:
   - key: N2r
     section: NET
     story: "a device keeps its DMA memory until the next driver claims it: no dead driver's device writes into another process's memory, and a net driver may come back"
-    state: planned
+    state: done
+    done: 2026-12-23
     tasks: [TASK-0377]
     gate: "QEMU: KSELFTEST: device tenure ok, every boot marker unchanged, the net kill lane; board: emacd killed under a receive flood, link and lease return"
   - key: N1
     section: NET
     story: "WiFi last: the SDIO function and the chip's host side, the driver joins the desk's network as a network device"
-    state: planned
+    state: active
     tasks: [TASK-0248, TASK-0249]
     gate: "board: wifid: assoc ok, a lease over WiFi, the radio asleep on an idle link"
   - key: W1

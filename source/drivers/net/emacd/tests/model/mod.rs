@@ -68,6 +68,12 @@ impl ModelPhy {
         }
     }
 
+    /// Whether the link is up, and with it the clock the MAC sends on.
+    pub fn linked(&self) -> bool {
+        let negotiated = self.regs[0] & (1 << 12) != 0 && self.status_reads > self.negotiate_reads;
+        !self.gone && self.cable && negotiated
+    }
+
     fn read(&mut self, reg: u8) -> u16 {
         if self.gone {
             return 0xffff;
@@ -291,6 +297,14 @@ impl Rig {
     /// dirty in the cache), makes the rings and starts the device on their bases.
     pub fn new(layout: Layout) -> Result<Self, RingsError> {
         let m = Machine::new(layout.seed, layout.chaos);
+        let rig = Self::on(m, layout)?;
+        let dma = Dma::new(rig.rings.tx_base(), rig.rings.rx_base());
+        rig.m.borrow_mut().dma = Some(dma);
+        Ok(rig)
+    }
+
+    /// The three objects and the rings on `m`, whose device was not told of them.
+    pub fn on(m: Rc<RefCell<Machine>>, layout: Layout) -> Result<Self, RingsError> {
         let bytes = object_bytes(BUFFERS).expect("a device ring of that size");
         let half = (bytes / 2).next_multiple_of(4096);
         let runs = [
@@ -314,7 +328,6 @@ impl Rig {
         let tx = cache::ring_memory(&m, layout.tx_bus, RING_BYTES);
         let rx = cache::ring_memory(&m, layout.rx_bus, RING_BYTES);
         let rings = Rings::new(tx, rx, driver, mem.clone(), &runs, frames)?;
-        m.borrow_mut().dma = Some(Dma::new(rings.tx_base(), rings.rx_base()));
         Ok(Rig { m, rings, stack, mem, buffers_at })
     }
 }

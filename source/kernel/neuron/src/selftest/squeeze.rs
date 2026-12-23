@@ -139,7 +139,9 @@ pub(in crate::selftest) fn run_squeeze_selftest(ctx: &mut Context<'_>) {
             task.set_address_space(Some(handle));
         }
     }
-    let _ = vmo::name_for_device(device);
+    // Named to a device that has a steward: freed at its end, before the record is retired.
+    let named_to = crate::selftest::vmo_runs::claimed_record(6);
+    let _ = vmo::name_for_device(device, named_to);
     // The child's pages committed and mapped by the fault's own fill, then written.
     let filled = ctx.address_spaces.get(child_as).is_ok_and(|mut space| {
         let space = &mut *space;
@@ -255,6 +257,7 @@ pub(in crate::selftest) fn run_squeeze_selftest(ctx: &mut Context<'_>) {
     for id in [own, shared, device, out] {
         let _ = vmo::destroy(id);
     }
+    let _ = crate::mm::devices::retire(named_to);
     let (end_pages, _, end_frames) = vmo::squeeze::stats();
     let died = end_pages == base_pages && end_frames == base_frames;
     sys.tasks.set_current(Pid::KERNEL);

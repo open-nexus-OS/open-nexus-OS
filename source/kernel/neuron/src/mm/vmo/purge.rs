@@ -46,7 +46,7 @@ pub fn unlock(id: VmoId) -> Result<(), PurgeError> {
     let mut table = TABLE.lock();
     let object = table.get_mut(id).ok_or(PurgeError::NoSuchObject)?;
     let mapped = object.held.as_ref().is_some_and(|counts| counts.mapped() > 0);
-    purge_unlock_allowed(object.kind == VmoKind::Lazy, object.device_named, mapped)
+    purge_unlock_allowed(object.kind == VmoKind::Lazy, !object.named.is_empty(), mapped)
         .map_err(PurgeError::Refused)?;
     if !object.purgeable {
         object.purgeable = true;
@@ -81,7 +81,8 @@ pub fn purge_unlocked() -> usize {
         let mut table = TABLE.lock();
         let mut frames = Vec::new();
         for (i, entry) in table.objects.iter_mut().enumerate() {
-            let Some(object) = entry.as_mut().filter(|o| o.purgeable) else { continue };
+            // Live objects only: a parked one keeps every frame for its device (ADR-0109).
+            let Some(object) = entry.live_mut().filter(|o| o.purgeable) else { continue };
             if let Some(pages) = object.lazy.as_mut() {
                 let slots: Vec<u32> = pages.swapped_slots().collect();
                 let dropped = pages.purge();

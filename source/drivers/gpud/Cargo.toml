@@ -17,6 +17,7 @@ os-lite = [
     "dep:nexus-driverkit",
     "dep:nexus-fdt",
     "dep:nexus-wire",
+    "dep:nexus-virtio",
 ]
 # Enables GPU-accelerated backdrop blur via virgl (QEMU -device virtio-gpu-pci,virgl=on).
 # When enabled and virgl is detected at runtime, gpud emits "gpud: virgl ready".
@@ -62,6 +63,8 @@ nexus-driverkit = { path = "../../libs/nexus-driverkit", optional = true }
 nexus-fdt = { path = "../../libs/nexus-fdt", optional = true }
 # TASK-0251 P2: socd's bring-up verdict for the board's display nodes (`nexus_wire::soc`).
 nexus-wire = { path = "../../libs/nexus-wire", optional = true }
+# RFC-0134: the virtio family's reset and the proof the device is claimed with.
+nexus-virtio = { path = "../../libs/nexus-virtio", optional = true }
 
 # Build-time only: rasterize the boot-splash logo SVG → embedded BGRA bitmap (host std).
 [build-dependencies]

@@ -147,6 +147,7 @@ help:
     @echo "  just test-mmio           # run QEMU until MMIO phase is complete"
     @echo "  just ci-os-dhcp           # QEMU smoke with DHCP requested (deterministic fallback allowed)"
     @echo "  just ci-os-dhcp-strict    # QEMU smoke with strict DHCP gate (requires net: dhcp bound)"
+    @echo "  just ci-os-net-kill       # the network driver killed under traffic: it comes back, the running transfer finishes"
     @echo "  just ci-os-os2vm          # 2-VM DSoftBus QEMU harness via PROFILE=os2vm"
     @echo "  just test-dsoftbus-2vm-pcap # 2-VM DSoftBus harness + PCAP capture (legacy; keep for diagnostics)"
     @echo "  just test-dsoftbus-mux    # TASK-0020: requirement-named mux host suites"
@@ -539,6 +540,13 @@ ci-os-dhcp:
 ci-os-dhcp-strict:
     RUN_TIMEOUT=${RUN_TIMEOUT:-190s} just test-os dhcp-strict
 
+# RFC-0134 (TASK-0377 P2): the network driver ended under a transfer, and back (`[profile.net-kill]`):
+# the dhcp ladder, then the driver exits with its device running, init restarts it, the new one
+# resets and claims the device, and the stream that ran arrives whole.
+# The network driver killed under traffic: it comes back and the running transfer finishes.
+ci-os-net-kill:
+    RUN_TIMEOUT=${RUN_TIMEOUT:-240s} just test-os net-kill
+
 # 2-VM DSoftBus lane: `test-os` runs the profile's declared runner (tools/os2vm.sh) and checks
 # the os2vm marker group. The single-VM `quic-required` lane is folded in here (TASK-0331 P0):
 # the bus has one transport, and a QUIC lane without a peer proves nothing.
@@ -548,6 +556,7 @@ ci-os-os2vm:
 # Aggregate: profile-driven network matrix (replacement for `test-network`).
 ci-network:
     just ci-os-dhcp
+    just ci-os-net-kill
     just ci-os-os2vm
 
 # -----------------------------------------------------------------------------

@@ -12,7 +12,9 @@
 //! more is destroyed. Last, the death itself is an EVENT: the parent's bound endpoint gets one
 //! `OP_CHILD_EXITED` frame (the shape of a timer's fire), so the reaper of record (execd,
 //! RFC-0081) wakes on it instead of sweeping on its next request. The VMOs the table named
-//! are freed at the reap, once the address space is gone (`mm::reclaim`).
+//! are freed at the reap, once the address space is gone (`mm::reclaim`). Before any of that,
+//! the exit ends the process's device tenures (ADR-0109): what it named to a device and what
+//! ends with it is parked, not freed, until the device's next driver claims it.
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -141,6 +143,7 @@ pub(super) struct Dying {
 }
 
 /// The funnel of a claimed task, in this order (TASK-0330 P10, ADR-0082): its thread state;
+/// the end of its device tenures (ADR-0109), before anything it held goes;
 /// the teardown, each object under its own lock; its threads killed; its children disowned;
 /// the leave — its own hart goes onto the kernel's space and gives the record up; the
 /// publish; the parent told, or — nobody waits for it — the release. The publish follows the
@@ -161,6 +164,10 @@ pub(super) fn funnel(
     tasks.settle_exit(exiting, tables.fences);
     // TASK-0363 P3: its reservation's share is its right's again.
     crate::sched::reserve::release(exiting);
+    // ADR-0109: a process's exit ends its tenures before anything it held is closed or dropped,
+    // so memory it named that ends with it finds its device without a steward and is parked.
+    // A thread's pid is no steward's: its end changes nothing.
+    crate::mm::devices::steward_gone(exiting.as_raw());
     // Every endpoint the table held a capability to, judged after the drop with one reading of
     // its header each (RFC-0102): the
     // receivers' EOF, the senders' `PeerClosed`, the reclaim.

@@ -314,7 +314,7 @@ impl Display for DcDisplay {
             return (STATUS_DEVICE_ERROR, None);
         };
         if live.cursor.is_none() {
-            match CursorLayer::make() {
+            match CursorLayer::make(&live.tenure) {
                 Ok(layer) => live.cursor = Some(layer),
                 Err(e) => {
                     emit(&alloc::format!("gpud: FAIL dc cursor layer (block: {e})"));

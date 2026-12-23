@@ -39,7 +39,8 @@ const NAMED_RECLAIMS: usize = 24;
 
 /// Free every object in `ids` the rule allows; each id judged once; `by` names the caller
 /// (`reap`, `close`) on the console. Returns what was freed: objects and bytes (a `Fixed`
-/// object frees nothing and counts its length as 0).
+/// object frees nothing and counts its length as 0; an object parked for its device is not
+/// freed and counts as nothing).
 ///
 /// Runs under no lock of the caller's and beside other judges and creators: an id here may
 /// already name the next object — but an object is born held (`vmo::Born`), and `destroy`
@@ -59,7 +60,9 @@ pub fn orphans(ids: &[u32], by: &'static str) -> (usize, usize) {
         if !should_reclaim(vmo::held(id), vmo::mapping::spaces(id) > 0) {
             continue;
         }
-        if let Ok(len) = vmo::destroy(id) {
+        // A parked object (ADR-0109) is neither logged nor counted: none of its frames went
+        // back — its device's next claim frees them and names the bytes.
+        if let Some(len) = vmo::destroy(id).ok().and_then(vmo::Ended::freed) {
             if RECLAIMED_VMOS.load(Ordering::Relaxed) + freed < NAMED_RECLAIMS {
                 // The record after the free, from the kernel's own lines (a service's lines fold
                 // in the interactive session): the pool's free frames, the live objects.

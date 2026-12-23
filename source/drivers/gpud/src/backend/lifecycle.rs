@@ -6,7 +6,7 @@
 
 #![cfg(all(feature = "os-lite", target_os = "none"))]
 
-use super::transport::{read_reg, write_reg};
+use super::transport::{read_reg, write_reg, Registers};
 use super::virtqueue::{CtrlQueue, CTRL_QUEUE_INDEX, CURSOR_QUEUE_INDEX, RING_SLOTS};
 use super::VirtioGpuBackend;
 use crate::error::GpuDriverError;
@@ -24,7 +24,16 @@ impl VirtioGpuBackend {
         {
             return Err(GpuDriverError::DeviceNotFound);
         }
-        write_reg(self.mmio_base, protocol::VIRTIO_MMIO_STATUS, 0);
+        // The device forgets the driver before this one, then it is claimed, then it is told
+        // memory (RFC-0134).
+        let quiet = nexus_virtio::reset(&Registers(self.mmio_base)).map_err(|_| {
+            let _ = nexus_abi::debug_println("gpud: FAIL gpu reset (status not read back 0)");
+            GpuDriverError::MmioFault
+        })?;
+        let tenure = nexus_abi::Tenure::claim(self.device, &quiet).map_err(|_| {
+            let _ = nexus_abi::debug_println("gpud: FAIL gpu claim (another process drives it)");
+            GpuDriverError::MmioFault
+        })?;
         write_reg(self.mmio_base, protocol::VIRTIO_MMIO_STATUS, 1 | 2);
 
         // Feature negotiation. The non-virgl build acknowledges no features
@@ -65,17 +74,17 @@ impl VirtioGpuBackend {
         if watchdog.is_none() {
             let _ = nexus_abi::debug_println("gpud: FAIL device watchdog (ring waits unbounded)");
         }
-        let mut ctrlq = CtrlQueue::new(self.device, self.mmio_base, CTRL_QUEUE_INDEX, RING_SLOTS)?;
+        let mut ctrlq = CtrlQueue::new(&tenure, self.mmio_base, CTRL_QUEUE_INDEX, RING_SLOTS)?;
         ctrlq.set_watchdog(watchdog.clone());
         self.ctrlq = Some(ctrlq);
         // Cursor virtqueue (index 1) — hardware-cursor overlay path. Best-effort:
         // if it can't be set up, cursor falls back and 2D still works. Single-slot
         // (cursor commands are submitted one at a time, no batching).
-        if let Ok(mut cursorq) = CtrlQueue::new(self.device, self.mmio_base, CURSOR_QUEUE_INDEX, 1)
-        {
+        if let Ok(mut cursorq) = CtrlQueue::new(&tenure, self.mmio_base, CURSOR_QUEUE_INDEX, 1) {
             cursorq.set_watchdog(watchdog);
             self.cursorq = Some(cursorq);
         }
+        self.tenure = Some(tenure);
         let status = read_reg(self.mmio_base, protocol::VIRTIO_MMIO_STATUS);
         write_reg(self.mmio_base, protocol::VIRTIO_MMIO_STATUS, status | 4);
         Ok(())

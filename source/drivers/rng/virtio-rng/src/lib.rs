@@ -328,6 +328,23 @@ fn align4(x: usize) -> usize {
     (x + 3) & !3usize
 }
 
+/// The device's registers at their mapped address.
+#[cfg(all(feature = "os-lite", not(feature = "std")))]
+struct Registers(usize);
+
+#[cfg(all(feature = "os-lite", not(feature = "std")))]
+impl Bus for Registers {
+    fn read(&self, addr: usize) -> u32 {
+        // SAFETY: the address is the device slot found in the window this module mapped, and the
+        // shared transport reads registers inside that slot only.
+        unsafe { core::ptr::read_volatile((self.0 + addr) as *const u32) }
+    }
+    fn write(&self, addr: usize, value: u32) {
+        // SAFETY: as `read`.
+        unsafe { core::ptr::write_volatile((self.0 + addr) as *mut u32, value) }
+    }
+}
+
 /// Reads `n` bytes of entropy from the virtio-rng device exposed in the virtio-mmio window.
 ///
 /// This is the OS path used by `rngd` for real entropy in QEMU.
@@ -390,9 +407,12 @@ pub fn read_entropy_via_virtio_mmio(
         return Err(RngError::NotReady);
     }
 
+    // The device forgets every address it was told, a driver's before this one included, before
+    // it is claimed below (RFC-0134).
+    let quiet = nexus_virtio::reset(&Registers(dev_va)).map_err(|_| RngError::NotReady)?;
+
     // Minimal feature negotiation (accept none).
     unsafe {
-        core::ptr::write_volatile((dev_va + mmio::REG_STATUS) as *mut u32, 0);
         core::ptr::write_volatile(
             (dev_va + mmio::REG_STATUS) as *mut u32,
             mmio::STATUS_ACKNOWLEDGE | mmio::STATUS_DRIVER,
@@ -430,11 +450,13 @@ pub fn read_entropy_via_virtio_mmio(
     let (_q_vmo, _buf_vmo, Q_VA, BUF_VA, desc_pa, buf_pa): (u32, u32, usize, usize, u64, u64) = unsafe {
         if !QUEUE_INIT {
             use nexus_abi::page_flags::{READ, USER, VALID, WRITE};
+            let tenure =
+                nexus_abi::Tenure::claim(mmio_cap_slot, &quiet).map_err(|_| RngError::NotReady)?;
             // A page for the device: inside its DMA reach, programmed with its bus address.
             let page = || -> Option<(u32, usize, u64)> {
                 let vmo = vmo_create_contiguous(mmio_cap_slot, 4096).ok()?;
                 let va = vm_map(vmo, 0, 4096, VALID | USER | READ | WRITE).ok()?;
-                Some((vmo, va, vmo_dma_base(vmo, mmio_cap_slot, 4096).ok()?))
+                Some((vmo, va, vmo_dma_base(vmo, &tenure, 4096).ok()?))
             };
             (Q_VMO, Q_VA_S, DESC_PA) = page().ok_or(RngError::MapFailed)?;
             (BUF_VMO, BUF_VA_S, BUF_PA) = page().ok_or(RngError::MapFailed)?;
@@ -539,111 +561,4 @@ pub fn read_entropy_via_virtio_mmio(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nexus_hal::Bus;
-
-    /// Mock bus for testing that simulates a valid virtio-rng device.
-    struct MockRngBus {
-        magic: u32,
-        device_id: u32,
-        status: u32,
-    }
-
-    impl MockRngBus {
-        fn valid() -> Self {
-            Self { magic: VIRTIO_MAGIC, device_id: VIRTIO_DEVICE_ID_RNG, status: 0xAB }
-        }
-
-        fn invalid_magic() -> Self {
-            Self { magic: 0xDEADBEEF, device_id: VIRTIO_DEVICE_ID_RNG, status: 0 }
-        }
-
-        fn wrong_device() -> Self {
-            Self {
-                magic: VIRTIO_MAGIC,
-                device_id: 0x01, // block device, not RNG
-                status: 0,
-            }
-        }
-    }
-
-    impl Bus for MockRngBus {
-        fn read(&self, addr: usize) -> u32 {
-            match addr {
-                regs::MAGIC_VALUE => self.magic,
-                regs::DEVICE_ID => self.device_id,
-                regs::STATUS => self.status,
-                _ => 0,
-            }
-        }
-
-        fn write(&self, _addr: usize, _value: u32) {}
-    }
-
-    #[test]
-    fn test_probe_valid_device() {
-        let mut rng = VirtioRng::new(MockRngBus::valid());
-        assert!(rng.probe().is_ok());
-    }
-
-    #[test]
-    fn test_probe_invalid_magic() {
-        let mut rng = VirtioRng::new(MockRngBus::invalid_magic());
-        assert_eq!(rng.probe(), Err(RngError::InvalidDevice));
-    }
-
-    #[test]
-    fn test_probe_wrong_device_type() {
-        let mut rng = VirtioRng::new(MockRngBus::wrong_device());
-        assert_eq!(rng.probe(), Err(RngError::InvalidDevice));
-    }
-
-    #[test]
-    fn test_reject_entropy_request_oversized() {
-        let mut rng = VirtioRng::new(MockRngBus::valid());
-        rng.probe().unwrap();
-
-        // Request more than MAX_ENTROPY_BYTES should fail
-        let result = rng.read_entropy(MAX_ENTROPY_BYTES + 1);
-        assert_eq!(result, Err(RngError::Oversized));
-    }
-
-    #[test]
-    fn test_reject_zero_length_request() {
-        let mut rng = VirtioRng::new(MockRngBus::valid());
-        rng.probe().unwrap();
-
-        let result = rng.read_entropy(0);
-        assert_eq!(result, Err(RngError::ZeroLength));
-    }
-
-    #[test]
-    fn test_read_entropy_not_initialized() {
-        let mut rng = VirtioRng::new(MockRngBus::valid());
-        // Don't call probe()
-
-        let result = rng.read_entropy(32);
-        assert_eq!(result, Err(RngError::NotReady));
-    }
-
-    #[test]
-    fn test_read_entropy_valid() {
-        let mut rng = VirtioRng::new(MockRngBus::valid());
-        rng.probe().unwrap();
-
-        let result = rng.read_entropy(32);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().len(), 32);
-    }
-
-    #[test]
-    fn test_read_entropy_max_size() {
-        let mut rng = VirtioRng::new(MockRngBus::valid());
-        rng.probe().unwrap();
-
-        let result = rng.read_entropy(MAX_ENTROPY_BYTES);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().len(), MAX_ENTROPY_BYTES);
-    }
-}
+mod tests;

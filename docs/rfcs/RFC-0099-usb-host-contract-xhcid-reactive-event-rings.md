@@ -201,7 +201,8 @@ Memory the controller reads or writes:
   ring segment crosses a 64 KiB boundary and every structure is 64-byte aligned (kernel buddy
   invariant; asserted by xhcid at setup from the runs the kernel reports). The bus address comes
   from the kernel (`vmo_runs`) — xhcid never computes one; the reach (the first 2 GiB on the board)
-  is the kernel's to honour.
+  is the kernel's to honour. The kernel answers only the device's steward: xhcid claims the
+  controller (`device_claim`, RFC-0134) after its own reset completed and before the first ring.
 - **TRB publication order** (non-coherent): write the TRB's words except the cycle bit, clean the
   line, fence; write the cycle bit, clean, fence; then the doorbell (an MMIO write after the
   fence). The controller never sees a TRB whose cycle bit is valid before its fields.

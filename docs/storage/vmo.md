@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [source/libs/nexus-abi/src/syscall/memory.rs, source/libs/nexus-wire/src/payload_vmo.rs, userspace/nexus-ipc/src/armed_vmo.rs, userspace/memory]
 contracts: [RFC-0100, RFC-0097, RFC-0040, ADR-0077, ADR-0080, ADR-0079]
-verified: 2026-12-16
+verified: 2026-12-22
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -21,7 +21,8 @@ verified: 2026-12-16
 
 ## What a VMO is
 
-A kernel memory object addressed by a capability (RFC-0100). It dies with its last capability.
+A kernel memory object addressed by a capability (RFC-0100). It dies with its last capability;
+memory a dead driver had named to its device waits for that device's next driver (RFC-0134).
 Pages are committed on first touch (ADR-0077): a reserved range costs nothing until a mapping,
 a `vmo_write` or the kernel touches it.
 
@@ -36,7 +37,7 @@ a `vmo_write` or the kernel touches it.
 | `vmo_share_readonly` | read-only alias: holders cannot write or map writable (glyph atlas, `source/services/execd/src/atlas_vmo.rs`) |
 | `vmo_seal` | frozen for the rest of its life; what `exec_vmo` runs a process from (ADR-0080) |
 | `sealed_image` | write bytes in bounded chunks, then seal; keep the handle for later spawns of the same image |
-| `vmo_runs`, `vmo_dma_base` (`dma.rs`) | bus addresses of a range for a device |
+| `vmo_runs`, `vmo_dma_base` (`dma.rs`) | bus addresses of a range for a device; take the driver's `Tenure` (its claim of the device after its reset) |
 | `vmo_clean` | cache maintenance for a non-coherent device (ADR-0079); no-op on coherent QEMU devices |
 | `vmo_unlock_purgeable`, `vmo_lock_purgeable` (`pressure.rs`) | let the kernel drop a lazy object's pages under pressure; lock reports whether a purge happened |
 | `vmo_destroy` | refused while another capability still references the range |

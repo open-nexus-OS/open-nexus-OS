@@ -13,6 +13,8 @@
 //!   completed only after the drain, the device's and the stack's rejects
 //!
 //! INVARIANTS:
+//! - The device is told no address before its reset read back complete ([`Quiet`]) and the
+//!   driver claimed it (RFC-0134).
 //! - A buffer reaches a queue only out of `DriverSide::{rx_take, tx_take}` and leaves the
 //!   driver only through `rx_complete` / `tx_complete`, after the device returned it.
 //! - A pass on a pending interrupt acknowledges the device FIRST, then drains both used rings
@@ -32,7 +34,7 @@ use nexus_driverkit::netring::{
 };
 use nexus_driverkit::shared_ring::RingError;
 use nexus_hal::Bus;
-use nexus_virtio::{QueueSetup, VirtioError, VirtioMmio};
+use nexus_virtio::{QueueSetup, StatusZero, VirtioError, VirtioMmio};
 
 use crate::queue::{Reject, Virtqueue, AVAIL_AT, QUEUE_BYTES, QUEUE_SIZE, USED_AT};
 
@@ -127,22 +129,35 @@ pub struct Net<B: Bus, M> {
     closed: bool,
 }
 
-impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
-    /// Brings the device behind `bus` up to DRIVER_OK: probe, reset, features (MAC, merged
+/// A virtio-net device whose reset was read back complete: it holds no address of the driver
+/// before this one. The driver claims the device now (RFC-0134) — the memory [`Quiet::start`]
+/// takes can only be named to it after that.
+pub struct Quiet<B: Bus> {
+    dev: VirtioMmio<B>,
+}
+
+impl<B: Bus> Quiet<B> {
+    /// Probes the device behind `bus` and resets it; the proof is what it is claimed with.
+    pub fn reset(bus: B) -> Result<(Self, StatusZero), StartError> {
+        let dev = VirtioMmio::new(bus);
+        dev.probe(VIRTIO_DEVICE_ID_NET).map_err(StartError::Virtio)?;
+        let zero = dev.reset().map_err(StartError::Virtio)?;
+        Ok((Self { dev }, zero))
+    }
+
+    /// Brings the device up to DRIVER_OK: features (MAC, merged
     /// receive buffers, VERSION_1 — what it offers of them), two queues of 64 in `queues`
     /// (zero, [`QUEUES_BYTES`] long, at the device's address `queues_bus`), and the device
     /// ring written into `shared` (zero, `object_bytes(BUFFERS)` long, addressed by the
     /// device through `runs`). The link word says up: the device reports no link state.
-    pub fn start(
-        bus: B,
+    pub fn start<M: SharedMem + Clone>(
+        self,
         queues: M,
         queues_bus: u64,
         shared: M,
         runs: &[DmaRun],
-    ) -> Result<Self, StartError> {
-        let dev = VirtioMmio::new(bus);
-        dev.probe(VIRTIO_DEVICE_ID_NET).map_err(StartError::Virtio)?;
-        dev.reset();
+    ) -> Result<Net<B, M>, StartError> {
+        let dev = self.dev;
         let accepted = dev
             .negotiate_features(FEATURE_MAC | FEATURE_MRG_RXBUF | FEATURE_VERSION_1)
             .map_err(StartError::Virtio)?;
@@ -181,7 +196,7 @@ impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
         let ring = DriverSide::create(shared.clone(), geo).map_err(StartError::Ring)?;
         ring.set_link(LINK_UP);
         dev.driver_ok();
-        Ok(Self {
+        Ok(Net {
             dev,
             rxq,
             txq,
@@ -197,7 +212,9 @@ impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
             closed: false,
         })
     }
+}
 
+impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
     /// The device's MAC address.
     pub fn mac(&self) -> [u8; 6] {
         self.mac
@@ -211,6 +228,11 @@ impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
     /// The counters; `bad` includes the stack's descriptors the ring refused.
     pub fn stats(&self) -> Stats {
         Stats { bad: self.stats.bad.saturating_add(self.ring.bad().into()), ..self.stats }
+    }
+
+    /// Whether the device runs on its queues now. Only reads.
+    pub fn running(&self) -> bool {
+        self.dev.running()
     }
 
     /// Whether a fault closed the device.
@@ -258,7 +280,9 @@ impl<B: Bus, M: SharedMem + Clone> Net<B, M> {
     pub fn close(&mut self) {
         if !self.closed {
             self.closed = true;
-            self.dev.reset();
+            // Nothing is freed on this reset: a device that does not finish it stays closed, and
+            // its memory stays this process's.
+            let _ = self.dev.reset();
             self.ring.set_link(0);
         }
     }

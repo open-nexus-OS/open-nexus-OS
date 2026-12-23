@@ -17,7 +17,8 @@
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: `tests` below (authority, clipping and reach reject matrix); the
 //!   wiring by `KSELFTEST: vmo runs ok (…)` and every DMA driver on every QEMU boot
-//! INVARIANTS: no run is answered for a slot that is not a device the caller holds;
+//! INVARIANTS: no run is answered for a slot that is not a device the caller holds, nor
+//!   to a process that is not that device's steward (RFC-0134);
 //!   a read-only alias never yields a run; the runs lie inside the object, cover
 //!   exactly the asked range and lie in the device's reach; the answer is complete
 //!   or refused, never truncated.
@@ -41,6 +42,17 @@ pub enum Holding {
     Other,
 }
 
+/// What the device slot is to the caller's process, as far as this door cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    /// No device capability of the caller's.
+    None,
+    /// A device the caller holds, but its process did not claim it — or another did (RFC-0134).
+    Held,
+    /// A device the caller's process is the steward of.
+    Claimed,
+}
+
 /// Why the door stayed shut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunsError {
@@ -50,6 +62,9 @@ pub enum RunsError {
     ReadOnly,
     /// The device slot holds no device capability of the caller's.
     NoDevice,
+    /// The caller's process is not the device's steward (RFC-0134): it claims the device
+    /// first, after its own reset.
+    NotSteward,
     /// Empty or overflowing range, past the object's end, the object shorter
     /// than its capability, or an answer buffer of 0 or more than `MAX_RUNS`.
     Range,
@@ -59,13 +74,14 @@ pub enum RunsError {
     OutOfReach,
 }
 
-/// The authority rule: a writable VMO, and a device the caller holds.
-pub fn authorize(device: bool, holding: Holding) -> Result<(), RunsError> {
-    match holding {
-        Holding::Other => Err(RunsError::NotVmo),
-        Holding::ReadOnlyAlias => Err(RunsError::ReadOnly),
-        Holding::Vmo if !device => Err(RunsError::NoDevice),
-        Holding::Vmo => Ok(()),
+/// The authority rule: a writable VMO, and a device the caller holds and its process claimed.
+pub fn authorize(device: Device, holding: Holding) -> Result<(), RunsError> {
+    match (holding, device) {
+        (Holding::Other, _) => Err(RunsError::NotVmo),
+        (Holding::ReadOnlyAlias, _) => Err(RunsError::ReadOnly),
+        (Holding::Vmo, Device::None) => Err(RunsError::NoDevice),
+        (Holding::Vmo, Device::Held) => Err(RunsError::NotSteward),
+        (Holding::Vmo, Device::Claimed) => Ok(()),
     }
 }
 
@@ -135,24 +151,33 @@ mod tests {
     }
 
     #[test]
-    fn a_driver_with_its_device_and_a_writable_vmo_is_let_through() {
-        assert_eq!(authorize(true, Holding::Vmo), Ok(()));
+    fn a_driver_with_its_claimed_device_and_a_writable_vmo_is_let_through() {
+        assert_eq!(authorize(Device::Claimed, Holding::Vmo), Ok(()));
     }
 
     #[test]
     fn test_reject_vmo_runs_without_the_device_capability() {
-        assert_eq!(authorize(false, Holding::Vmo), Err(RunsError::NoDevice));
+        assert_eq!(authorize(Device::None, Holding::Vmo), Err(RunsError::NoDevice));
+    }
+
+    #[test]
+    fn test_reject_vmo_runs_by_a_process_that_is_not_the_steward() {
+        // The capability alone is not enough: the process claims the device first (RFC-0134).
+        assert_eq!(authorize(Device::Held, Holding::Vmo), Err(RunsError::NotSteward));
+        // What the object is, is refused first: a non-steward learns nothing more of it.
+        assert_eq!(authorize(Device::Held, Holding::ReadOnlyAlias), Err(RunsError::ReadOnly));
+        assert_eq!(authorize(Device::Held, Holding::Other), Err(RunsError::NotVmo));
     }
 
     #[test]
     fn test_reject_vmo_runs_of_a_read_only_alias() {
-        assert_eq!(authorize(true, Holding::ReadOnlyAlias), Err(RunsError::ReadOnly));
-        assert_eq!(authorize(false, Holding::ReadOnlyAlias), Err(RunsError::ReadOnly));
+        assert_eq!(authorize(Device::Claimed, Holding::ReadOnlyAlias), Err(RunsError::ReadOnly));
+        assert_eq!(authorize(Device::None, Holding::ReadOnlyAlias), Err(RunsError::ReadOnly));
     }
 
     #[test]
     fn test_reject_vmo_runs_of_something_else() {
-        assert_eq!(authorize(true, Holding::Other), Err(RunsError::NotVmo));
+        assert_eq!(authorize(Device::Claimed, Holding::Other), Err(RunsError::NotVmo));
     }
 
     #[test]

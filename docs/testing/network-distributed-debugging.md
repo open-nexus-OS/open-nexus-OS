@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tools/os2vm.sh, scripts/qemu-test.sh, scripts/board-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/nx/src/lab_peer, tools/pcap_summary.py]
 contracts: [RFC-0007, RFC-0010, ADR-0025]
-verified: 2026-12-20
+verified: 2026-12-22
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -26,10 +26,11 @@ verified: 2026-12-20
 | Host unit | wire formats, Noise/session state machines, mux bounds, `test_reject_*` | `just test-dsoftbus-host`, `just test-dsoftbus-mux`, `just test-dsoftbus-quic`, `cargo test -p nexus-net-os` |
 | Host E2E | discovery → auth → remote proxy over `FakeNet` | `cargo test -p remote_e2e` |
 | QEMU 1-VM | smoltcp interface, DHCP; dsoftbusd's discovery socket (no session without a peer) | `just ci-os-dhcp`, `just ci-os-dhcp-strict` |
+| QEMU 1-VM, driver killed | the driver exits with its device running; init restarts it, the new one resets and claims the device, lease and sockets live on (RFC-0134) | `just ci-os-net-kill` |
 | QEMU 2-VM | discovery and admission (UDP group), the QUIC session over a lossy link, mux, remote packagefs/statefs, diag transfer, acl, trace, obs, perf budgets, soak | `just ci-os-os2vm` |
 | Board ↔ desk | discovery, admission, session, 256 KiB each way, ping, a traced resolve, a refused right, a stranger — over the desk's LAN | `just lab-peer run` + `scripts/board-test.sh` section 3e ([bus-real-link.md](../network/bus-real-link.md)) |
 
-`just ci-network` runs `ci-os-dhcp` and `ci-os-os2vm`. It is not part of `just test-all` or CI.
+`just ci-network` runs `ci-os-dhcp`, `ci-os-net-kill` and `ci-os-os2vm`. It is not part of `just test-all` or CI.
 
 ## Single-VM gates (`scripts/qemu-test.sh`)
 
@@ -39,6 +40,7 @@ Every lane requires `net: smoltcp iface up`. Profiles add:
 |---|---|---|
 | `dhcp` | `REQUIRE_QEMU_DHCP=1` | a DHCP lease (no fallback by deadline, RFC-0105 §2) |
 | `dhcp-strict` | + `REQUIRE_QEMU_DHCP_STRICT=1` | DHCP bound, ping and DNS proof; DNS fail markers rejected |
+| `net-kill` | `NEXUS_SELFTEST_PROFILE=net-kill` (extends `dhcp`) | the seven steps of a driver's return in order (`scripts/check-net-restart.sh`) and one whole stream counted by `nx lab bulk` |
 | `os2vm` | `OS2VM_DROP_SESSION_EVERY=13` | runs under `tools/os2vm.sh` (below), not this script |
 
 No lease? Read the stack's own account first: `nx net status <uart.log>` prints the switch, the link

@@ -5,7 +5,7 @@ role: guide
 subsystem: kernel
 sources: [source/kernel/neuron/src, source/kernel/neuron-boot/src]
 contracts: [RFC-0005, RFC-0021, RFC-0085, RFC-0098, RFC-0100, RFC-0119, RFC-0124, ADR-0049, ADR-0104, ADR-0105, ADR-0073, ADR-0077, ADR-0080, ADR-0082, ADR-0091]
-verified: 2026-12-17
+verified: 2026-12-22
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -134,6 +134,7 @@ retired numbers stay retired.
 | 76 | `thread_exit` | RFC-0124 §4: ends the calling thread with `status` for whoever joins it; its stack is given back at the join. |
 | 77 | `futex_wait` | RFC-0124 §2: waits while the 32-bit word at `addr` of the caller's space holds `expected`, until a wake thro… |
 | 78 | `futex_wake` | RFC-0124 §2: wakes up to `n` threads that wait on the word at `addr` of the caller's space — those that wait… |
+| 79 | `device_claim` | RFC-0134 (ADR-0109): the caller's process becomes the steward of the device in `device_slot` — the only one… |
 <!-- /gen:syscalls -->
 
 ## Scheduling
@@ -169,11 +170,12 @@ retired numbers stay retired.
   managed window — the whole user half (`source/kernel/neuron/src/mm/mod.rs`).
   Placement is host-tested in `source/kernel/neuron/src/va_space.rs`.
 - **Tables grow with their use** (ADR-0093). The kernel heap (`source/kernel/neuron/src/mm/kheap.rs`),
-  lazy page maps, regions, capabilities and endpoints grow from the pool; what the pool cannot
-  give answers `ENOMEM`, never a panic.
+  lazy page maps, regions, capabilities and endpoints grow from the pool; an empty pool answers
+  `ENOMEM`, never a panic.
 - **W^X.** The page table refuses a writable, executable leaf; `vm_map` refuses EXECUTE.
-- **DMA.** A device capability carries its DMA reach; `vmo_runs` is the only way a bus address
-  leaves the kernel (`source/kernel/neuron/src/mm/dma_runs.rs`, `source/kernel/neuron/src/mm/dma_reach.rs`).
+- **DMA.** A device capability carries its DMA reach; only `vmo_runs` gives out a bus address
+  (`source/kernel/neuron/src/mm/dma_runs.rs`, `source/kernel/neuron/src/mm/dma_reach.rs`), and only
+  to the driver that claimed the device (RFC-0134).
 - **Pressure** (ADR-0085). The pool reports a watermark level to one sink; memd decides
   (ADR-0086–0088).
 

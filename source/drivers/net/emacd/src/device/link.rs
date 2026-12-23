@@ -90,24 +90,15 @@ impl Link {
         }
     }
 
-    /// The MAC runs: probe the PHY.
-    pub(super) fn begin<B: Bus, M: SharedMem + Clone>(
-        &mut self,
-        bus: &B,
-        ring: &DriverSide<M>,
-        now: u64,
-    ) -> Option<Event> {
+    /// The MAC answers (it need not run): probe the PHY.
+    pub(super) fn begin<B: Bus>(&mut self, bus: &B, now: u64) -> Option<Event> {
         let outcome = self.phy.begin();
-        self.apply(bus, ring, now, outcome)
+        self.apply(bus, now, outcome)
     }
 
-    /// The deadline's step, when it is due; returns the edge it published, if any.
-    pub(super) fn step<B: Bus, M: SharedMem + Clone>(
-        &mut self,
-        bus: &B,
-        ring: &DriverSide<M>,
-        now: u64,
-    ) -> Option<Event> {
+    /// The deadline's step, when it is due; returns the edge the PHY showed, if any. Nothing is
+    /// published yet: the device does it ([`Self::publish`]) once the MAC runs.
+    pub(super) fn step<B: Bus>(&mut self, bus: &B, now: u64) -> Option<Event> {
         if !self.deadline().is_some_and(|at| at <= now) {
             return None;
         }
@@ -123,7 +114,7 @@ impl Link {
             Wait::Quiet => self.phy.on_silence(),
             Wait::Idle => return None,
         };
-        self.apply(bus, ring, now, outcome)
+        self.apply(bus, now, outcome)
     }
 
     /// The device is closed: the word is 0, nothing is waited for.
@@ -135,19 +126,10 @@ impl Link {
         }
     }
 
-    fn apply<B: Bus, M: SharedMem + Clone>(
-        &mut self,
-        bus: &B,
-        ring: &DriverSide<M>,
-        now: u64,
-        mut outcome: Outcome,
-    ) -> Option<Event> {
+    fn apply<B: Bus>(&mut self, bus: &B, now: u64, mut outcome: Outcome) -> Option<Event> {
         let mut edge = None;
         loop {
-            if let Some(event) = outcome.event {
-                self.publish(bus, ring, event);
-                edge = Some(event);
-            }
+            edge = outcome.event.or(edge);
             match outcome.next {
                 Next::Mdio(op) => {
                     if self.mdio.start(bus, op) {
@@ -171,8 +153,9 @@ impl Link {
         }
     }
 
-    /// The only writes of the link word.
-    fn publish<B: Bus, M: SharedMem + Clone>(
+    /// Tells the stack: the only writes of the link word but [`Self::close`]'s. On up the MAC's
+    /// speed and duplex are written first.
+    pub(super) fn publish<B: Bus, M: SharedMem + Clone>(
         &mut self,
         bus: &B,
         ring: &DriverSide<M>,

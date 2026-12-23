@@ -14,6 +14,7 @@
 //! ADR: docs/adr/0027-selftest-client-two-axis-architecture.md, docs/rfcs/RFC-0038-*.md
 
 pub(crate) mod bulk_tcp;
+pub(crate) mod driver_restart;
 pub(crate) mod egress;
 pub(crate) mod icmp_ping;
 pub(crate) mod ingress;

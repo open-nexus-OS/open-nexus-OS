@@ -142,6 +142,9 @@ pub struct VirtioGpuBackend {
     /// TASK-0246 P1).
     #[cfg(all(feature = "os-lite", target_os = "none"))]
     device: u32,
+    /// Its claim, from the probe's reset on: nothing is named to the GPU without it (RFC-0134).
+    #[cfg(all(feature = "os-lite", target_os = "none"))]
+    tenure: Option<nexus_abi::Tenure>,
     mmio_base: usize,
     _mmio_len: usize,
     next_resource_id: u32,
@@ -351,6 +354,8 @@ impl VirtioGpuBackend {
         Self {
             #[cfg(all(feature = "os-lite", target_os = "none"))]
             device,
+            #[cfg(all(feature = "os-lite", target_os = "none"))]
+            tenure: None,
             mmio_base,
             _mmio_len: mmio_len,
             next_resource_id: 1,

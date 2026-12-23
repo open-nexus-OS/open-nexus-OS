@@ -2,33 +2,51 @@
 schema: 1
 id: TASK-0377
 title: "A device keeps its DMA memory until the next driver claims it: device tenure in the kernel"
-status: draft
+status: done
 owner: ["@runtime"]
 created: 2026-12-14
-updated: 2026-12-14
+updated: 2026-12-23
 subsystem: kernel
 kind: hardening
 novelty: first
 estimate: 3
+started: 2026-12-22
+done: 2026-12-23
+active_days: 2
+dates_source: recorded
+variance_note: "2 active days against 3: the drivers were written reset-first before, so the claim was an addition; one extra board cycle for the MAC's transmitter (reset without the PHY's clock)"
 goal:
   metric: "bytes of a dead driver's device-named DMA memory returned to the frame pool before a new driver claimed the device"
   baseline: "all of it, at the reap (vmo.rs:447 frees at once; no device quiesce anywhere: legwork 0f)"
   target: "0: parked until the claim, then exactly the parked bytes freed"
   instrument: "KSELFTEST: device tenure ok (parked= freed=) on QEMU; board kill cycle"
+  result: "0 bytes before the claim: board 32768 freed at the claim (2026-12-23); QEMU 12288 parked = 12288 freed (device tenure)"
 consumer: TASK-0248
 phases:
   - id: P0
     story: "the rule is written and proven on the host: a device is born unclaimed, memory named to it outlives a dead driver, a claim frees exactly what only that device held"
-    state: planned
+    state: done
     gate: "ADR-0109 + RFC seed; host: device_tenure suites incl. test_reject_naming_for_an_unclaimed_device, test_reject_claim_of_a_device_with_a_live_steward, a_named_object_of_a_dead_steward_is_parked_not_freed"
+    started: 2026-12-22
+    done: 2026-12-22
+    evidence: docs/rfcs/RFC-0134-a-driver-claims-its-device-before-it-names-memory-to-it.md
+    note: "18 host tests in device_tenure; ADR-0109, RFC-0134"
   - id: P1
     story: "the kernel parks a dead driver's device memory and every driver of the fleet claims its device after its own reset, before it names DMA memory"
-    state: planned
-    gate: "just lint-kernel, just diag; QEMU: KSELFTEST: device tenure ok (parked= freed= equal), every boot marker unchanged (net, blk, gpud, xhcid); per-driver model test_start_names_nothing_before_the_reset_completed"
+    state: done
+    gate: "just lint-kernel, just diag; QEMU (smp1, smp, smp8 with the lock rank check, usb, visible, many-windows): KSELFTEST: device tenure ok (parked= freed= equal), every boot marker unchanged (net, blk, rng, input, gpud, xhcid), lock and IPC budgets ok on smp1; host: nothing is named before the reset completed (virtionetd, emacd, virtio-blk, virtio-input, xhcid); virtio-rng, sdhci and gpud by type (an address call takes the Tenure, the Tenure takes the reset's proof)"
+    started: 2026-12-22
+    done: 2026-12-22
+    evidence: docs/rfcs/RFC-0134-a-driver-claims-its-device-before-it-names-memory-to-it.md
+    note: "eight drivers claim; parked 12288 = freed 12288 on every lane; the harness's own DMA probe deleted. No host order test for virtio-rng, sdhci, gpud: their claim is OS-only code, the type holds the order; sdhci and the board's gpud paths are proven by the board cycle"
   - id: P2
     story: "a killed net driver comes back: init respawns the Net plane's driver, the link and lease return, the parked memory is freed at the claim"
-    state: planned
+    state: done
     gate: "QEMU kill lane: KINIT: device orphaned + device claim with freed == parked, net: virtio-net up twice, the running transfer finishes, no USER-PF; board: emacd killed under a receive flood, link and lease return, parked 0 after the claim, 60-window stress clean"
+    started: 2026-12-22
+    done: 2026-12-23
+    evidence: docs/board/measurements/2026-12-14-ethernet-entropy-clock/README.md
+    note: "QEMU ci-os-net-kill green 2026-12-22 and again 2026-12-23 (8 MiB whole, one restart); board 2026-12-23: emacd ended under the stream, 32768 bytes parked and freed at the claim, lease back 14 ms after the link, 8 MiB whole, 60 windows without a stall, cable out and in bound; the first board run was red (the MAC never sent): reset again at the first link up"
 ---
 
 <!-- `nx ledger new task` copies everything below this line; the frontmatter above shows the
@@ -63,7 +81,9 @@ Decision: `build/agents/arch-dead-driver-dma-2026-12-14.md` ("device tenure").
   - In: the device record's tenure states, parking of memory named to a device whose driver died,
     `SYSCALL_DEVICE_CLAIM` (only after the new driver's own reset read back complete), the
     exit-funnel hook, the ABI and driverkit `Tenure` token, every `vmo_runs` caller adopting the
-    claim (virtionetd, sdhci, xhcid, gpud, selftest-client), and init's Net respawn arm (P2).
+    claim (virtionetd, emacd, sdhci, virtio-blk, virtio-rng, virtio-input, xhcid, gpud), and init's
+    Net respawn arm (P2). The harness drives no device any more: its own DMA probe is deleted, the
+    kernel selftest proves the rule.
   - Out: USB, storage and display respawn (stay unarmed); an IOMMU; PLIC line state after a death
     (Missing in the decision).
 - **Invariant**

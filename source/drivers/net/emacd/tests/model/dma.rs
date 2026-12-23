@@ -44,6 +44,8 @@ pub struct Dma {
     rx_cur: usize,
     tx_parked: bool,
     rx_parked: bool,
+    /// The transmitter was reset without its clock: it takes nothing until the next reset.
+    pub tx_dead: bool,
     /// Frames sent, in order.
     pub wire: VecDeque<Vec<u8>>,
     /// Frames arriving, in order.
@@ -66,6 +68,7 @@ impl Dma {
             rx_cur: 0,
             tx_parked: false,
             rx_parked: false,
+            tx_dead: false,
             wire: VecDeque::new(),
             incoming: VecDeque::new(),
             missed: VecDeque::new(),
@@ -123,6 +126,9 @@ impl Dma {
 
     /// Sends the next frame if its descriptor is the device's; whether one went out.
     pub fn tx_step(&mut self, cache: &mut Cache) -> bool {
+        if self.tx_dead {
+            return false;
+        }
         if self.tx_parked || !Self::owns(cache, self.tx_base, self.tx_cur) {
             self.tx_parked = true;
             return false;

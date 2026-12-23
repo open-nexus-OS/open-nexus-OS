@@ -7,3 +7,5 @@ description = "Shared virtio-mmio transport HAL: register map, the device-init h
 
 [dependencies]
 nexus-hal = { path = "../nexus-hal" }
+# RFC-0134: the reset's proof is what a driver claims its device with (`nexus_abi::Quiesced`).
+nexus-abi = { path = "../nexus-abi" }

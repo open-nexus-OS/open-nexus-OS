@@ -19,6 +19,7 @@ pub mod sched;
 pub mod squeeze;
 pub mod swap;
 pub mod task;
+pub mod tenure;
 pub mod time;
 #[cfg(nexus_env = "os")]
 pub mod time_right;
@@ -35,6 +36,7 @@ pub use squeeze::*;
 pub use swap::*;
 #[cfg(nexus_env = "os")]
 pub use task::*;
+pub use tenure::{Quiesced, Tenure};
 #[cfg(nexus_env = "os")]
 pub use time::*;
 #[cfg(nexus_env = "os")]

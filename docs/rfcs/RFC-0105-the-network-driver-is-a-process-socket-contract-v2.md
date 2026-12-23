@@ -280,8 +280,11 @@ stats line carries `wakes irq ring deadline empty rx tx tx_batches`; idle gate f
 **§1 — driver gone and restart.** netstackd holds its own SEND half of `DEVICE_NOTIFY`, so a dead
 driver is seen at the first failing doorbell send: interface `Absent`, `net: link down (driver
 gone)`, the device dropped, the DHCP unit parked, address and sockets kept. A re-attach counts as a
-generation change. Respawning a net driver and any driver-kill test on QEMU or hardware wait for the
-rule on a dead driver's DMA memory (`build/agents/arch-dead-driver-dma-2026-12-14.md`).
+generation change. init restarts every driver of this plane after a failure (RFC-0134, "Restarting a
+device driver"): what the dead one had named to its device waits, outside the pool, until the next
+one has reset the device and claimed it. The device ring object is freed when the re-attach replaces
+it. Control op 5, `SELFTEST_CRASH`, ends a driver for the proof (RFC-0134): the harness's alone, no
+answer.
 
 **§2 — the interface and its configuration.** States per interface: `Absent`, `Down`, `Acquiring`,
 `Unverified` (up after a generation change or re-attach with an unexpired lease held), `Bound`. A

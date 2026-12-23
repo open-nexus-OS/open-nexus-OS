@@ -36,6 +36,7 @@ mod present;
 mod surfaces;
 use super::flip_ring as ring;
 
+use nexus_abi::Tenure;
 use nexus_gfx::backend::dc::frame_stats::FrameStats;
 use nexus_gfx::backend::dc::{cea_mode, Mode};
 use nexus_service_topology::slots::gpud as topo;
@@ -142,6 +143,8 @@ pub(crate) struct DcDisplay {
 
 struct Live {
     controller: Controller,
+    /// The controller's claim: every plane it scans is named under it (RFC-0134).
+    tenure: Tenure,
     _encoder: Encoder,
     /// The boot splash the controller scans until the reveal — given back at the first ring
     /// flip taken after it ([`Live::release_splash`]): one plane of the mode, 7.9 MiB at 1080p
@@ -255,8 +258,22 @@ impl Live {
             return None;
         }
         emit(&alloc::format!("gpud: dc encoder ok (hpd={} pll=locked)", hot_plug as u8));
+        // The pixel clock runs: a pipeline left on another driver's planes would show now.
+        let stopped = match controller.stopped() {
+            Ok(stopped) => stopped,
+            Err((a, b)) => {
+                emit(&alloc::format!(
+                    "gpud: FAIL dc claim (pipeline scanning at start, lines {a}->{b})"
+                ));
+                return None;
+            }
+        };
+        let Ok(tenure) = Tenure::claim(topo::DISPLAY_CONTROLLER, &stopped) else {
+            emit("gpud: FAIL dc claim (another process drives it)");
+            return None;
+        };
         let (pw, ph) = (mode.h_active, mode.v_active);
-        let mut splash = match Framebuffer::splash(pw, ph) {
+        let mut splash = match Framebuffer::splash(&tenure, pw, ph) {
             Ok(f) => f,
             Err(e) => {
                 emit(&alloc::format!("gpud: FAIL dc splash ({e})"));
@@ -294,7 +311,7 @@ impl Live {
                 return None;
             }
         }
-        let scanout = match Framebuffer::scanout() {
+        let scanout = match Framebuffer::scanout(&tenure) {
             Ok(fb) => Some(fb),
             Err(e) => {
                 emit(&alloc::format!("gpud: FAIL dc framebuffer ({e})"));
@@ -304,6 +321,7 @@ impl Live {
         let surfaces = Self::make_surfaces(scanout.as_ref().map_or(0, Framebuffer::len));
         Some(Live {
             controller,
+            tenure,
             _encoder: encoder,
             splash: Some(splash),
             scanout,

@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest/markers, source/apps/selftest-client/proof-manifest/phases.toml, tools/nx/chains/markers.txt, tools/nx/chains/net-lease.txt, scripts/qemu-test.sh, scripts/check-chain-markers.sh, scripts/check-net-lease-chain.sh, config/fail-marker-allow.txt, config/fail-marker-allow-mttcg.txt]
 contracts: [RFC-0013, RFC-0014, RFC-0038, RFC-0108]
-verified: 2026-12-20
+verified: 2026-12-23
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -35,20 +35,20 @@ verified: 2026-12-20
 <!-- gen:markers -->
 | # | phase | markers | declared in |
 |---|---|---|---|
-| 1 | `bringup` | 705 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
+| 1 | `bringup` | 708 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
 | 2 | `ipc_kernel` | 29 | ipc_kernel.toml |
-| 3 | `mmio` | 17 | mmio.toml |
+| 3 | `mmio` | 14 | mmio.toml |
 | 4 | `routing` | 56 | routing.toml |
 | 5 | `ota` | 73 | ota.toml |
 | 6 | `policy` | 54 | policy.toml |
 | 7 | `exec` | 79 | exec.toml |
 | 8 | `logd` | 56 | logd.toml |
 | 9 | `vfs` | 29 | vfs.toml |
-| 10 | `net` | 69 | board.toml, net.toml |
+| 10 | `net` | 75 | board.toml, net.toml |
 | 11 | `remote` | 52 | remote.toml |
 | 12 | `end` | 221 | board.toml, end.toml, ui.toml, usb.toml |
 
-1440 markers in 15 files.
+1446 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker
@@ -86,7 +86,8 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 | Deny-by-default | `nexus-proof-manifest verify-uart` | an unexpected or `forbidden_when` marker appears (all lanes except the non-display list in `profile_has_display` and `display-gpu`) | `PM_VERIFY_UART=0` |
 | FAIL gate | `scripts/qemu-test.sh` | any `SELFTEST:`/`KSELFTEST:` `FAIL` line not in `config/fail-marker-allow.txt` (a lane with more than one hart also reads `config/fail-marker-allow-mttcg.txt`) | `FAIL_MARKER_GATE=0` |
 | Chain contract | `scripts/check-chain-markers.sh` | a chain group of `tools/nx/chains/markers.txt` the lane covers is missing | `MARKER_CONTRACT=0` |
-| Net-lease chain | `scripts/check-net-lease-chain.sh` (QEMU lanes and `scripts/board-test.sh`) | a link up's segment reaches no address, a server answer reads `xid=other`, `bad≠none` or `repeat=yes`, a DHCP frame the driver never resolved, or stack and driver sums of one frame differ (order and budgets: `tools/nx/chains/net-lease.txt`; an exceeded budget is a WARN) | `MARKER_CONTRACT=0` |
+| Net-lease chain | `scripts/check-net-lease-chain.sh` (QEMU lanes and `scripts/board-test.sh`) | a link up's segment reaches no address, a server answer reads `xid=other`, `bad≠none` or `repeat=yes`, a DHCP frame the driver never resolved, or stack and driver sums of one frame differ (order and budgets: `tools/nx/chains/net-lease.txt`; an exceeded budget is a WARN); a restarted driver counts its frames from 1 again, so frames are matched within one life of the driver | `MARKER_CONTRACT=0` |
+| Network driver's return | `scripts/check-net-restart.sh --driver virtionetd\|emacd` (lane `net-kill`; `scripts/board-test.sh` when the log holds a kill) | of seven steps one is missing or out of order: the driver asked to end with its device running, the device orphaned, the death seen by init, the device found running, the claim that freed bytes, the device up again, the transfer whole; or init did not say `service restarted` exactly once | — |
 | Network state | `nx net status <uart.log> --check` (QEMU lanes whose log has a `net: state` line; `scripts/board-test.sh` adds `--expect bound`, `NET_EXPECT=<state>` for a cycle that ends otherwise) | a `net: state` line the stack's own codec cannot parse, or (board) no interface ends in the expected state | `MARKER_CONTRACT=0` |
 | TLS fetch | `scripts/qemu-test.sh` under `REQUIRE_QEMU_DHCP=1` (the lane starts `nx lab tls` and writes `lab-tls.json`); `scripts/board-test.sh` section 3d | a `SELFTEST: tls fetch`/`tls reject` marker or `fetchd: trust loaded (roots=1 pins=7)` is missing, the lab server counted other than 3 requests and 3 completed handshakes (QEMU), or a `fetchd:` line names a host, an address or a URL. A board image without a lab endpoint says `SELFTEST: tls fetch skipped (no lab endpoint)`: reported, not a proof | — |
 | Bus on the real link | `scripts/board-test.sh` section 3e → `nx lab peer judge` (the desk ran `just lab-peer run` while the board booted) | the board's `SELFTEST: quic data transfer ok (bytes=262144`, `mux bulk ok` or `bus ping ok` is missing; the desk's summary is missing, not `ok`, not on a LAN interface or not reached by the group; the lab peer's id, the run's trace id or the stranger's id of the summary is not in the board's `dsoftbusd:` lines (a summary of another boot); no `dsoftbusd: msg1 refused (unadmitted)`; or a `SELFTEST:` line of the step carries an id or an address. An image without a lab peer says `SELFTEST: bus real link skipped (no lab peer)`: reported, not a proof | — |

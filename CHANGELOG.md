@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-22 (a dead driver's device writes into nobody's memory; the network driver comes back)
+
+- **A driver claims its device before it names memory to it** (syscall 79 `device_claim`, RFC-0134,
+  ADR-0109): only after its own reset was read back, and only the claiming process gets bus
+  addresses. Memory a dead driver had named stays out of the pool until the next claim frees it
+  (`KINIT: device orphaned (`, `KINIT: device claim (… freed=)`, `KSELFTEST: device tenure ok (`).
+  Before, it went back at the reap while the device kept running. Every driver of the fleet claims;
+  a `Tenure` value the claim returns is what the address calls take, so naming first does not compile.
+- **init restarts a network driver that died** (`virtionetd`, `emacd`): the stack keeps its address and
+  sockets, confirms the lease and goes on. `just ci-os-net-kill` ends the driver under an 8 MiB
+  stream with its device running; the stream arrives whole (`scripts/check-net-restart.sh`,
+  `nx lab bulk`).
+- **emacd releases a held reset before its first register read**: a read of the MAC while its soft
+  reset is set stalls the bus and hangs the board. The reset keeps the ring bases, so emacd clears
+  a dead driver's bases itself before it claims.
+- **emacd resets the MAC again at the first link up** and programs it only then: a MAC reset before its
+  PHY gives the clock receives and never sends. A restarted driver hit this every time; a cold start
+  had the same order and passed on timing.
+
+### Changed - 2026-12-22 (WiFi measured)
+
+- **The board's WiFi chip is a softmac** (measured on the stock system: bus, firmware, one join). One
+  service will own the page its host shares with the microSD host (ADR-0114).
+
 ### Added - 2026-12-20 (Erscheinungsbild: icon styles, folder colour, one theme truth)
 
 - **App icons take the style picked in Settings** (Standard, Dunkel, Glas, Getönt), tinted with

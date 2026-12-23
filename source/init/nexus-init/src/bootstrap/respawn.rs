@@ -11,10 +11,12 @@
 //! which died WITH the service (owner-bound) — is re-minted via init's
 //! EndpointFactory and re-distributed: RECV to the new instance (slot 3),
 //! a SEND clone to its client, and the RouteTable entry updated so the
-//! client's STALE re-resolve returns the fresh slots. Widening beyond the
-//! pilot = extending `respawnable()` + the per-service re-provision arm.
+//! client's STALE re-resolve returns the fresh slots. Which services come
+//! back is `respawn_plan::respawnable`; each class has its arm: the pilot
+//! here, the compositor in `windowd_respawn` (RFC-0112), the net plane's
+//! drivers in `plane_respawn` (RFC-0134).
 //! OWNERS: @runtime @reliability
-//! STATUS: Functional (pinched pilot)
+//! STATUS: Functional
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: QEMU E2E (`SELFTEST: service restart ok`, every boot) +
 //!   supervision_engine host tests (the decision logic underneath).
@@ -50,13 +52,10 @@ pub struct RespawnContext {
     /// new instance — dropping it would leave a restarted service without the barrier the rest
     /// of the fleet stands on.
     pub stage_fence: u32,
-    /// RFC-0112: what windowd's respawn pins its legs from (`None`: no windowd in the image).
-    pub windowd: Option<crate::bootstrap::windowd_respawn::WindowdKept>,
-}
-
-/// Which services the respawn arm can re-provision: the pilot, and the compositor (RFC-0112).
-fn respawnable(id: ServiceId) -> bool {
-    matches!(id, ServiceId::Pinched | ServiceId::Windowd)
+    /// RFC-0112: what windowd's respawn pins its legs from.
+    pub windowd: crate::bootstrap::windowd_respawn::WindowdKept,
+    /// RFC-0134: what a net driver's respawn is granted and pins its legs from.
+    pub net: crate::bootstrap::plane_respawn::NetPlaneKept,
 }
 
 /// Restart driver for real services: one engine per service in a restart cycle (a second death
@@ -70,29 +69,6 @@ pub(crate) struct Respawner {
 }
 
 impl RespawnContext {
-    /// Bundles the boot-held respawn inputs (orchestrator hand-off).
-    pub(crate) fn new(
-        sealed: alloc::vec::Vec<crate::bootstrap::spawn::SealedImage>,
-        volume: alloc::vec::Vec<crate::bootstrap::volume_spawn::VolumeSpawned>,
-        selftest_pid: u32,
-        pinch_rsp_parent_slot: Option<u32>,
-        statefs_send: Option<u32>,
-        ask: nexus_ipc::SlotPair,
-        stage_fence: u32,
-        windowd: Option<crate::bootstrap::windowd_respawn::WindowdKept>,
-    ) -> Self {
-        Self {
-            sealed,
-            volume,
-            selftest_pid,
-            pinch_rsp_parent_slot,
-            statefs_send,
-            ask,
-            stage_fence,
-            windowd,
-        }
-    }
-
     /// The sealed image + launch params to re-exec `name` from: the embedded table or the
     /// volume (ServiceSource, ADR-0060) — never both.
     pub(crate) fn image_for(&self, name: &str) -> Option<(u32, usize, u64, &'static str)> {
@@ -115,7 +91,7 @@ impl Respawner {
     /// A supervised service died (already announced + marked stale by the
     /// sweep). Feed the SSOT policy through the engine.
     pub(crate) fn on_service_exit(&mut self, id: ServiceId, reason: ExitReason, code: i32) {
-        if !respawnable(id) {
+        if !crate::respawn_plan::respawnable(id) {
             return;
         }
         let Some((_criticality, restart)) = supervision_for(id) else {
@@ -159,12 +135,13 @@ impl Respawner {
             let id = self.engines[at].0;
             let persist = self.persist.as_mut();
             let respawned = match id {
-                ServiceId::Windowd => self.ctx.windowd.as_ref().and_then(|kept| {
-                    crate::bootstrap::windowd_respawn::respawn_windowd(
-                        &self.ctx, kept, persist, channels,
-                    )
-                }),
-                _ => respawn_pinched(&self.ctx, persist, channels, route_table),
+                ServiceId::Windowd => {
+                    crate::bootstrap::windowd_respawn::respawn_windowd(&self.ctx, persist, channels)
+                }
+                ServiceId::Pinched => respawn_pinched(&self.ctx, persist, channels, route_table),
+                driver => crate::bootstrap::plane_respawn::respawn_net_driver(
+                    &self.ctx, driver, persist, channels,
+                ),
             };
             // Acked either way, so a permanently failing respawn cannot busy-spin; the
             // paired-marker guard stays the alarm.
@@ -291,22 +268,7 @@ fn respawn_pinched(
     // respawn mints again); close it so respawns never accumulate caps.
     let _ = nexus_abi::cap_close(req);
 
-    // A restarted service is the same role: placed, classed and given its time as at boot,
-    // before its first run (TASK-0365 P2 — without this it ran on every CPU, and its pool
-    // sized itself from them: `pinched: workpool ready (workers=)` named one more).
-    crate::bootstrap::resume::apply_affinity(name, pid);
-    crate::bootstrap::resume::apply_qos(name, pid);
-    crate::bootstrap::resume::apply_time_right(name, pid);
-
-    // RFC-0087 §2: the restart counter is durable BEFORE anyone can observe
-    // the restarted instance (strict PUT+SYNC → resume ordering keeps the
-    // shared statefs response queue race-free for readers).
-    if let Some(persist) = persist {
-        persist.bump_restart_count(name);
-    }
-
-    if nexus_abi::task_resume(pid).is_err() {
-        debug_write_bytes(b"init: FAIL respawn resume\n");
+    if !crate::bootstrap::respawn_legs::place_and_resume(name, pid, persist) {
         return None;
     }
     chan.pid = pid;

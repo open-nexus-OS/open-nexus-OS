@@ -4,9 +4,10 @@
 //! CONTEXT: emacd's binding (OS target): which MAC the granted window is (the tree's enabled MAC
 //! whose page it is), its binding (`tree::bind`: RGMII, the PHY and its address, where the MAC
 //! address is), socd bringing the MAC's node and then its PHY's up, the MAC address (the node's
-//! own, or the EEPROM cell read through i2cd and checked as an ONIE container), the line, and
-//! the DMA memory made for this device: two descriptor rings (one run each) and the device ring
-//! shared with the stack. Nothing here writes a MAC register: `Device::begin` resets first.
+//! own, or the EEPROM cell read through i2cd and checked as an ONIE container) and the line
+//! ([`bind`]); then, once the MAC was reset and claimed, the DMA memory made for this device
+//! ([`memory`]): two descriptor rings (one run each) and the device ring shared with the stack.
+//! Nothing here writes a MAC register.
 //! No address byte is ever printed (RFC-0130 Security): the lines name the source, not the value.
 //! OWNERS: @runtime @drivers
 //! STATUS: Experimental (TASK-0138 P1/P2)
@@ -17,7 +18,7 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 
-use nexus_abi::{CapQuery, DmaCoherence, DmaVmo, MappedMem, MmioWindow};
+use nexus_abi::{CapQuery, DmaCoherence, DmaVmo, MappedMem, MmioWindow, Tenure};
 use nexus_driverkit::netring::{object_bytes, DriverSide, NetGeometry, MAX_MTU};
 use nexus_driverkit::{DmaShared, MmioAt, Zicbom};
 use nexus_fdt::{Fdt, Node};
@@ -61,12 +62,21 @@ impl FrameCache for Frames {
     }
 }
 
+type EmacRings = Rings<DmaVmo, Zicbom, Arc<MappedMem>, Frames>;
 pub(super) type Emac = Device<MmioAt, DmaVmo, Zicbom, Arc<MappedMem>, Frames>;
 
-/// A bound MAC: the device (reset not begun), the shared object for the stack, the line.
+/// What the MAC is started with, known before its reset: no memory, no register written.
+#[derive(Clone, Copy)]
+pub(super) struct Wiring {
+    pub mac: [u8; 6],
+    pub phy_addr: u8,
+    coherence: DmaCoherence,
+}
+
+/// A bound MAC: its registers (reset not begun), its wiring, its line.
 pub(super) struct Bound {
-    pub dev: Emac,
-    pub object: Arc<MappedMem>,
+    pub regs: MmioAt,
+    pub wiring: Wiring,
     pub irq: u32,
     /// Where the address came from (`tree` or `eeprom`), for the ready line.
     pub mac_from: &'static str,
@@ -142,9 +152,44 @@ fn node_of<'t>(fdt: &Fdt<'t>, base: u64) -> Option<Node<'t>> {
 }
 
 /// One descriptor ring: one run (the ring base register takes one address).
-fn desc_ring(coherence: DmaCoherence) -> Result<DmaShared<DmaVmo, Zicbom>, BindError> {
-    let vmo = DmaVmo::contiguous(slots::emacd::MMIO, RING_BYTES).map_err(|_| at("desc-dma"))?;
+fn desc_ring(
+    tenure: &Tenure,
+    coherence: DmaCoherence,
+) -> Result<DmaShared<DmaVmo, Zicbom>, BindError> {
+    let vmo = DmaVmo::contiguous(tenure, RING_BYTES).map_err(|_| at("desc-dma"))?;
     DmaShared::new(vmo, coherence, Zicbom).map_err(|_| at("coherence"))
+}
+
+/// The memory of the claimed MAC: its rings over the device ring, and that ring's object for
+/// the stack.
+pub(super) fn memory(
+    tenure: &Tenure,
+    wiring: &Wiring,
+) -> Result<(EmacRings, Arc<MappedMem>), BindError> {
+    let coherence = wiring.coherence;
+    let block = match coherence {
+        DmaCoherence::Coherent => None,
+        DmaCoherence::Maintained { block } => Some(block),
+        DmaCoherence::Unmaintainable => return Err(at("coherence")),
+    };
+    let (tx, rx) = (desc_ring(tenure, coherence)?, desc_ring(tenure, coherence)?);
+    let bytes = object_bytes(BUFFERS).ok_or(at("ring-dma"))?;
+    let object = DmaVmo::anonymous(tenure, bytes)
+        .or_else(|_| DmaVmo::contiguous(tenure, bytes))
+        .map_err(|_| at("ring-dma"))?;
+    let object = Arc::new(MappedMem::of_dma(object));
+    let geo = NetGeometry {
+        buf_count: BUFFERS,
+        head_room: 0,
+        tail_room: 0,
+        mtu: MAX_MTU,
+        mac: wiring.mac,
+    };
+    let ring = DriverSide::create(object.clone(), geo).map_err(|_| at("ring"))?;
+    let frames = Frames { mem: object.clone(), block };
+    let rings =
+        Rings::new(tx, rx, ring, object.clone(), object.runs(), frames).map_err(|_| at("rings"))?;
+    Ok((rings, object))
 }
 
 pub(super) fn bind() -> Result<Bound, BindError> {
@@ -170,22 +215,9 @@ pub(super) fn bind() -> Result<Bound, BindError> {
 
     let coherence =
         nexus_abi::device_dma_coherence(slots::emacd::MMIO).map_err(|_| at("coherence"))?;
-    let block = match coherence {
-        DmaCoherence::Coherent => None,
-        DmaCoherence::Maintained { block } => Some(block),
-        DmaCoherence::Unmaintainable => return Err(at("coherence")),
-    };
-    let (tx, rx) = (desc_ring(coherence)?, desc_ring(coherence)?);
-    let bytes = object_bytes(BUFFERS).ok_or(at("ring-dma"))?;
-    let object = DmaVmo::anonymous(slots::emacd::MMIO, bytes)
-        .or_else(|_| DmaVmo::contiguous(slots::emacd::MMIO, bytes))
-        .map_err(|_| at("ring-dma"))?;
-    let object = Arc::new(MappedMem::of_dma(object));
-    let geo = NetGeometry { buf_count: BUFFERS, head_room: 0, tail_room: 0, mtu: MAX_MTU, mac };
-    let ring = DriverSide::create(object.clone(), geo).map_err(|_| at("ring"))?;
-    let frames = Frames { mem: object.clone(), block };
-    let rings =
-        Rings::new(tx, rx, ring, object.clone(), object.runs(), frames).map_err(|_| at("rings"))?;
+    if matches!(coherence, DmaCoherence::Unmaintainable) {
+        return Err(at("coherence"));
+    }
 
     let len = usize::try_from(info.len).map_err(|_| at("window"))?;
     let window = MmioWindow::map(slots::emacd::MMIO, 0, len).map_err(|_| at("map"))?;
@@ -193,6 +225,6 @@ pub(super) fn bind() -> Result<Bound, BindError> {
     if info.irq == 0 || nexus_abi::irq_bind(info.irq, slots::emacd::IRQ_NOTIFY).is_err() {
         return Err(at("irq"));
     }
-    let dev = Device::new(MmioAt::new(window, offset), rings, mac, binding.phy_addr);
-    Ok(Bound { dev, object, irq: info.irq, mac_from })
+    let wiring = Wiring { mac, phy_addr: binding.phy_addr, coherence };
+    Ok(Bound { regs: MmioAt::new(window, offset), wiring, irq: info.irq, mac_from })
 }

@@ -17,7 +17,7 @@
 //! TEST_COVERAGE: the core under it is host-proven (`tests/sdhci`); this glue by the QEMU
 //!   lane `ci-os-sdhci` (TASK-0246 P5) and the board (P6)
 
-use nexus_abi::{DmaVmo, MmioWindow};
+use nexus_abi::{DmaVmo, MmioWindow, Tenure};
 use nexus_driverkit::{DmaBuffer, Mmio, Zicbom};
 use nexus_ipc::timer::{NotifyTimer, Waitset};
 use nexus_service_topology::SlotPair;
@@ -44,6 +44,8 @@ pub enum OpenError {
     Window,
     /// No one-shot could be bound on the watchdog pair, or no waitset made.
     Timer,
+    /// The device could not be claimed: another process drives it.
+    Claim,
     /// The DMA memory could not be made for the device (out of its reach, or the device
     /// does not snoop and the harts cannot maintain the cache).
     DmaMemory,
@@ -165,8 +167,10 @@ pub fn open(
     let (card, fallback) = Card::init_best(host).map_err(|f| OpenError::Core(f.error))?;
 
     let coherence = nexus_abi::device_dma_coherence(device).map_err(|_| OpenError::DmaMemory)?;
-    let table = DmaVmo::contiguous(device, TABLE_BYTES).map_err(|_| OpenError::DmaMemory)?;
-    let bounce = DmaVmo::anonymous(device, BOUNCE_BYTES).map_err(|_| OpenError::DmaMemory)?;
+    // The controller was reset and is told its first address below: claimed in between.
+    let tenure = Tenure::claim(device, card.host_reset()).map_err(|_| OpenError::Claim)?;
+    let table = DmaVmo::contiguous(&tenure, TABLE_BYTES).map_err(|_| OpenError::DmaMemory)?;
+    let bounce = DmaVmo::anonymous(&tenure, BOUNCE_BYTES).map_err(|_| OpenError::DmaMemory)?;
     let table = DmaBuffer::new(table, coherence, Zicbom).map_err(|_| OpenError::DmaMemory)?;
     let bounce = DmaBuffer::new(bounce, coherence, Zicbom).map_err(|_| OpenError::DmaMemory)?;
     let disk = Disk::new(card, table, bounce).map_err(OpenError::Core)?;

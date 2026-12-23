@@ -18,6 +18,7 @@
 //! recovery names one list of one context (5c-3 P2c): rebuilt as made, the data on it in the
 //! recovery's state.
 
+use nexus_abi::Tenure;
 use nexus_gfx::backend::gpu::ccb::Cccb;
 use nexus_gfx::backend::gpu::fwif::{
     self, frag_flags, page_entry, CccbCtl, FragCmd, Freelist, FreelistArgs, FwCommonContext,
@@ -271,12 +272,13 @@ impl Render {
     /// end (`first_entry`); `false` when a page was missing or `entry` refused.
     pub(super) fn entries(
         &self,
+        tenure: &Tenure,
         list: usize,
         mut entry: impl FnMut(&FreelistArgs, u32, u32) -> bool,
     ) -> bool {
         let (Some(args), Some(pm)) = (self.args.get(list), self.pm.get(list)) else { return false };
         let mut i = 0u32;
-        let walked = pm.walk(DEVICE_MMIO_SLOT, 0, pm.len(), |bus| {
+        let walked = pm.walk(tenure, 0, pm.len(), |bus| {
             let ok = i < args.initial_pages && entry(args, args.first_entry() + i, page_entry(bus));
             i += 1;
             ok

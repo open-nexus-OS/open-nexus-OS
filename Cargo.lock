@@ -1503,6 +1503,7 @@ dependencies = [
  "nexus-service-topology",
  "nexus-svg",
  "nexus-ux-budgets",
+ "nexus-virtio",
  "nexus-wire",
 ]
 
@@ -2836,6 +2837,7 @@ dependencies = [
 name = "nexus-virtio"
 version = "0.1.0"
 dependencies = [
+ "nexus-abi",
  "nexus-hal",
 ]
 
@@ -4273,6 +4275,7 @@ version = "0.1.0"
 dependencies = [
  "nexus-abi",
  "nexus-hal",
+ "nexus-virtio",
 ]
 
 [[package]]
@@ -4950,6 +4953,7 @@ dependencies = [
  "nexus-abi",
  "nexus-driverkit",
  "nexus-hal",
+ "nexus-virtio",
 ]
 
 [[package]]
@@ -5558,6 +5562,7 @@ dependencies = [
  "nexus-abi",
  "nexus-driverkit",
  "nexus-hal",
+ "nexus-virtio",
 ]
 
 [[package]]

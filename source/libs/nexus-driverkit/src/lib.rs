@@ -66,6 +66,8 @@ pub mod shared_ring;
 
 pub use buffers::{BufferBudget, BufferError};
 pub use dma::{CacheOps, Direction, DmaBuffer, DmaError, DmaMemory, InFlight, Zicbom};
+// RFC-0134: a driver claims its device after its reset, before it names memory to it.
+pub use nexus_abi::{Quiesced, Tenure};
 // TASK-0328 U1 (RFC-0099 §3): memory a controller and the CPU share for its lifetime.
 pub use shared::DmaShared;
 // TASK-0251 P2 (the MMIO seam): the one register bus every driver maps its window through.

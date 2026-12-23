@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/services/policyd, source/services/keystored, source/apps/selftest-client/proof-manifest/markers/policy.toml, source/kernel/neuron/src/cap]
 contracts: [RFC-0005, RFC-0008, RFC-0075, RFC-0091]
-verified: 2026-12-18
+verified: 2026-12-22
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -94,7 +94,8 @@ pub enum AuthError {
 - MMIO maps are USER|RW, never EXEC, bounded to the device capability's window; device
   capabilities are minted by init from the device tree, not granted to arbitrary services.
 - VMO sizes and offsets are validated; a bus address leaves the kernel only through `vmo_runs` to
-  the device's holder.
+  the process that claimed the device after its own reset (RFC-0134). `rg 'Quiesced for'` lists
+  what each driver's claim rests on: review a new row like a capability check.
 
 ## Security-relevant work
 

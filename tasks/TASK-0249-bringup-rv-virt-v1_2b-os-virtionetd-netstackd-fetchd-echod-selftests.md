@@ -1,44 +1,47 @@
 ---
 schema: 1
 id: TASK-0249
-title: "The WiFi driver on the board: firmware under the provenance gate, scan, join, the link as a network device"
+title: "The WiFi driver on the board: scan, join the desk's network, the link as a second network device beside Ethernet, back after a drop, the radio asleep when idle"
 status: draft
-status_note: "Body's old virtionetd bring-up superseded by TASK-0375 (RFC-0105); task = board WiFi driver (N1), body rewritten at N1 planning"
+status_note: "Body still describes the old virtionetd bring-up (superseded by TASK-0375, RFC-0105); header recut 2026-12-22 for N1, body rewritten when the build starts"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-11
+updated: 2026-12-22
 subsystem: networking
 kind: driver
 novelty: first
-estimate: 8
+estimate: 5
 goal:
-  metric: "the board on WiFi"
-  baseline: "no WiFi on the board"
-  target: "scan, join the desk's network, a lease over WiFi, the radio asleep on an idle link"
-  instrument: "board cycle: wifid lines + KINIT wake top"
-consumer: TASK-0139
+  metric: "the board on WiFi: join-to-lease time, recovery, idle cost"
+  baseline: "no WiFi on the board (TASK-0248 brings the chip's firmware up)"
+  target: "the desk's network in the scan, join and a lease within 150 % of the stock timeline (TASK-0248 P0); the lease back after the AP drops and after wifid is killed; 0 empty wakeups of the driver and the stack on an idle associated link"
+  instrument: "board cycle: wifid lines, net-lease chain, KINIT wake top"
+consumer: TASK-0378
+depends_on: [TASK-0248]
+follow_ups: []
+implements: []
 links:
   - label: Vision
     target: docs/architecture/vision.md
   - label: Playbook
     target: CLAUDE.md
-  - label: "Bring-up core (host-first)"
+  - label: "The SDIO function and the chip's host side"
     target: tasks/TASK-0248-bringup-rv-virt-v1_2a-host-virtio-net-dhcp-stub-loopback-deterministic.md
-  - label: "Networking baseline (smoltcp)"
-    target: tasks/TASK-0003-networking-virtio-smoltcp-dsoftbus-os.md
-  - label: "Device MMIO access"
-    target: tasks/TASK-0010-device-mmio-access-model.md
-  - label: "Testing contract"
-    target: scripts/qemu-test.sh
+  - label: "The Ethernet driver (the pattern)"
+    target: tasks/TASK-0138-network-basics-v1a-offline-controlplane-daemons.md
 phases:
   - id: P1
-    story: "the WiFi driver on the board: firmware under the provenance gate, scan and join, the link as a network device"
+    story: "wifid scans and joins the desk's network and hands the stack a second device ring beside emacd's; the stack takes a lease over it"
     state: planned
-    gate: "board: wifid: assoc ok, a lease over WiFi"
+    gate: "board: wifid: scan lists the desk's network, assoc ok, keys installed, a lease from the desk's router; join start to lease <= 150 % of the stock timeline (TASK-0248 P0), best effort; with the cable in, Ethernet stays the default route; host: join state machine suites with test_reject_* (wrong passphrase, deauth during the handshake, a key frame replayed)"
   - id: P2
+    story: "the link comes back: after the access point drops, and after wifid is killed (device tenure, TASK-0377: init respawns it, it claims the chip after its reset)"
+    state: planned
+    gate: "board: AP off/on -> the lease back within 10 s of the AP's return, 3 of 3; wifid killed under traffic -> respawned, device claim with freed == parked, the lease back, no USER-PF; cable out with WiFi joined -> a fetchd fetch over WiFi succeeds"
+  - id: P3
     story: "the radio sleeps on an idle link and wakes on traffic"
     state: planned
-    gate: "board: radio asleep when idle, 0 driver wakeups/s on an idle link, best effort"
+    gate: "board: on an idle associated link the chip in its power-save state and wifid empty delta 0 over 10 s (wakes <= rx + 2*tx_batches + deadlines, as emacd); driver IRQ/s <= the stock idle IRQ/s of TASK-0248 P0, best effort"
 ---
 
 ## Context

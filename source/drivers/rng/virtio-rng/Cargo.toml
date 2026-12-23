@@ -7,10 +7,11 @@ license = "Apache-2.0"
 [features]
 default = ["std"]
 std = []
-os-lite = ["dep:nexus-abi"]
+os-lite = ["dep:nexus-abi", "dep:nexus-virtio"]
 
 [dependencies]
 nexus-hal = { path = "../../../libs/nexus-hal" }
+nexus-virtio = { path = "../../../libs/nexus-virtio", optional = true }
 nexus-abi = { path = "../../../libs/nexus-abi", optional = true }
 
 [dev-dependencies]

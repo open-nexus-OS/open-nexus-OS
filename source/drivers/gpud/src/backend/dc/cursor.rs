@@ -9,7 +9,7 @@
 //! present carries the pointer on this path: the controller composites it at scan-out, as the
 //! virtio path's cursor queue does.
 
-use nexus_abi::{DmaCoherence, DmaVmo};
+use nexus_abi::{DmaCoherence, DmaVmo, Tenure};
 use nexus_gfx::backend::dc::{cursor_rect, lay_cursor, regs, CursorPlane, CursorRect};
 use nexus_gfx::backend::error::GfxError;
 use nexus_service_topology::slots::gpud as topo;
@@ -29,15 +29,14 @@ pub(super) struct CursorLayer {
 
 impl CursorLayer {
     /// The block for the controller (zeroed by the kernel: transparent).
-    pub(super) fn make() -> Result<Self, FramebufferError> {
-        let device = topo::DISPLAY_CONTROLLER;
+    pub(super) fn make(tenure: &Tenure) -> Result<Self, FramebufferError> {
         let coherence =
-            nexus_abi::device_dma_coherence(device).map_err(|_| FramebufferError::Make)?;
+            nexus_abi::device_dma_coherence(tenure.device()).map_err(|_| FramebufferError::Make)?;
         if matches!(coherence, DmaCoherence::Unmaintainable) {
             return Err(FramebufferError::Unmaintainable);
         }
         let mem =
-            DmaVmo::contiguous(device, regs::CURSOR_BYTES).map_err(|_| FramebufferError::Make)?;
+            DmaVmo::contiguous(tenure, regs::CURSOR_BYTES).map_err(|_| FramebufferError::Make)?;
         if mem.runs().len() != 1 {
             return Err(FramebufferError::Runs(mem.runs().len()));
         }

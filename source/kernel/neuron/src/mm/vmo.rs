@@ -23,13 +23,15 @@
 //!   object are back in the pool before the id is reusable; a `Fixed` object
 //!   never frees; the table lock is class Object (RFC-0102: interrupts off for the hold, under
 //!   it only the heap and the frame pool) and never held across a memset or a codec call — a
-//!   squeezed page's record is copied in and out under it, ADR-0087.
+//!   squeezed page's record is copied in and out under it, ADR-0087; a parked object (ADR-0109,
+//!   `parked`) keeps its slot and answers to no id — every lookup goes through `Slot::live`.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::frame_pool;
 use crate::cap::{Held, HeldCounts, Rights};
+use crate::device_tenure::DeviceMask;
 use crate::dma_reach::{DmaReach, MAX_DMA_WINDOWS};
 use crate::frames::{Block, FrameError, FRAME_SIZE, MAX_ORDER};
 use crate::lazy::{LazyPages, PageState, PAGE};
@@ -50,6 +52,9 @@ mod commit;
 pub use commit::{commit, commit_fresh};
 /// The address spaces that map an object, counted at it (RFC-0102): the token a space takes.
 pub mod mapping;
+/// The end of an object: freed, or parked for its devices until their claim (ADR-0109).
+pub mod parked;
+pub use parked::{destroy, Ended};
 /// Purgeable objects (RFC-0100 §4): the unlock, the lock, the purge at `warn`.
 pub mod purge;
 /// Sealed objects (ADR-0080): the seal, the device-named mark that forbids it.
@@ -152,9 +157,9 @@ pub struct VmoObject {
     /// ADR-0080: sealed — no writer for the rest of its life (`vmo_write`, a writable map and
     /// `vmo_runs` are refused); the only kind of object `exec_vmo` maps a process from.
     sealed: bool,
-    /// A device was told this object's runs (`vmo_runs`): it may write them at any time, so the
-    /// object can never be sealed.
-    device_named: bool,
+    /// The devices told this object's runs (`vmo_runs`): each may write them at any time, so the
+    /// object can never be sealed, and at its end it waits for those without a steward.
+    named: DeviceMask,
     /// RFC-0100 §4: unlocked — the owner said the content may go; a purge drops the pages, and
     /// the object is untouchable (no map, write, read, runs) until its lock.
     purgeable: bool,
@@ -221,8 +226,38 @@ impl VmoObject {
     }
 }
 
+/// One place in the table.
+enum Slot {
+    Free,
+    Live(VmoObject),
+    /// Dead to every id, its frames out of the pool until each of these devices was claimed
+    /// (ADR-0109). It keeps the place: the id goes to no other object while the frames wait.
+    Parked(VmoObject, DeviceMask),
+}
+
+impl Slot {
+    fn is_free(&self) -> bool {
+        matches!(self, Slot::Free)
+    }
+
+    /// The live object here: what every lookup and every walk over the live objects sees.
+    fn live(&self) -> Option<&VmoObject> {
+        match self {
+            Slot::Live(object) => Some(object),
+            Slot::Free | Slot::Parked(..) => None,
+        }
+    }
+
+    fn live_mut(&mut self) -> Option<&mut VmoObject> {
+        match self {
+            Slot::Live(object) => Some(object),
+            Slot::Free | Slot::Parked(..) => None,
+        }
+    }
+}
+
 struct VmoTable {
-    objects: Vec<Option<VmoObject>>,
+    objects: Vec<Slot>,
 }
 
 /// Every object, behind ONE lock of class Object (RFC-0102 rank 4): taken under a space, never
@@ -242,18 +277,18 @@ impl VmoTable {
         object: &mut Option<VmoObject>,
         read_only: bool,
     ) -> Result<Born, VmoError> {
-        let index = match self.objects.iter().position(Option::is_none) {
+        let index = match self.objects.iter().position(Slot::is_free) {
             Some(i) => i,
             None => {
                 // The table grows with the objects, doubling, bounded by the pool.
                 let more = self.objects.capacity().max(8);
                 if self.objects.len() == self.objects.capacity()
-                    && (!crate::kheap::admits(more * core::mem::size_of::<Option<VmoObject>>())
+                    && (!crate::kheap::admits(more * core::mem::size_of::<Slot>())
                         || self.objects.try_reserve(more).is_err())
                 {
                     return Err(VmoError::HeapExhausted);
                 }
-                self.objects.push(None);
+                self.objects.push(Slot::Free);
                 self.objects.len() - 1
             }
         };
@@ -266,16 +301,18 @@ impl VmoTable {
         } else {
             held.mint(Rights::MAP)
         };
-        self.objects[index] = object.take().map(|object| VmoObject { held: Some(held), ..object });
+        if let Some(object) = object.take() {
+            self.objects[index] = Slot::Live(VmoObject { held: Some(held), ..object });
+        }
         Ok((id, first))
     }
 
     fn get(&self, id: VmoId) -> Option<&VmoObject> {
-        self.objects.get(id.checked_sub(1)? as usize)?.as_ref()
+        self.objects.get(id.checked_sub(1)? as usize)?.live()
     }
 
     fn get_mut(&mut self, id: VmoId) -> Option<&mut VmoObject> {
-        self.objects.get_mut(id.checked_sub(1)? as usize)?.as_mut()
+        self.objects.get_mut(id.checked_sub(1)? as usize)?.live_mut()
     }
 }
 
@@ -302,7 +339,7 @@ pub fn create(len: usize, kind: VmoKind, reach: &DmaReach) -> Result<Born, VmoEr
             lazy: pages,
             within,
             sealed: false,
-            device_named: false,
+            named: DeviceMask::NONE,
             purgeable: false,
             purged: false,
             clean_block: 0,
@@ -355,7 +392,7 @@ pub fn create(len: usize, kind: VmoKind, reach: &DmaReach) -> Result<Born, VmoEr
         lazy: None,
         within: None,
         sealed: false,
-        device_named: false,
+        named: DeviceMask::NONE,
         purgeable: false,
         purged: false,
         clean_block: 0,
@@ -385,7 +422,7 @@ pub fn adopt_fixed(base: usize, len: usize) -> Result<Born, VmoError> {
         lazy: None,
         within: None,
         sealed: false,
-        device_named: false,
+        named: DeviceMask::NONE,
         purgeable: false,
         purged: false,
         clean_block: 0,
@@ -415,46 +452,13 @@ pub fn adopt_sealed(base: usize, len: usize) -> Result<Born, VmoError> {
         lazy: None,
         within: None,
         sealed: true,
-        device_named: false,
+        named: DeviceMask::NONE,
         purgeable: false,
         purged: false,
         clean_block: 0,
         held: None,
     };
     TABLE.lock().insert(&mut Some(object), true)
-}
-
-/// Destroy: the frames go back to the pool (a `Fixed` object frees nothing)
-/// and the id becomes free. That no capability is held to it and no address space maps it the
-/// object answers itself, in this hold of the table (`Held`, `Mapped` otherwise) — so neither
-/// a capability nor a mapping outlives its object to name the next one that gets the id.
-/// Answers the object's bytes (0 for a `Fixed` one): what the caller counts is what this hold
-/// took, not what a second look at the id would find.
-pub fn destroy(id: VmoId) -> Result<usize, VmoError> {
-    let object = {
-        let mut table = TABLE.lock();
-        let slot = table.objects.get_mut(id.checked_sub(1).ok_or(VmoError::NoSuchObject)? as usize);
-        let slot = slot.ok_or(VmoError::NoSuchObject)?;
-        let counts = slot.as_ref().and_then(|o| o.held.as_ref());
-        if counts.is_some_and(|held| held.any() > 0) {
-            return Err(VmoError::Held);
-        }
-        if counts.is_some_and(|held| held.mapped() > 0) {
-            return Err(VmoError::Mapped);
-        }
-        slot.take().ok_or(VmoError::NoSuchObject)?
-    };
-    frame_pool::free_blocks(&object.blocks);
-    if let Some(pages) = &object.lazy {
-        // The committed pages' frames and the store's (ADR-0087: the records die with it).
-        for pa in pages.frames().chain(pages.store_frames()) {
-            frame_pool::free(Block { base: pa, order: 0 });
-        }
-        // The pager's slots of its swapped pages are told free (ADR-0088).
-        let slots: Vec<u32> = pages.swapped_slots().collect();
-        crate::mm::swap::dropped(id, &slots);
-    }
-    Ok(if object.kind == VmoKind::Fixed { 0 } else { object.len })
 }
 
 /// Run `f` over the live object.
@@ -511,9 +515,10 @@ pub fn zero(id: VmoId) {
 
 /// `(live objects, bytes they span, bytes of the contiguous ones, bytes committed)` — a lazy
 /// object spans its length and commits its touched pages; every other kind commits its length.
+/// A parked object is not live: `parked::stats` counts it.
 pub fn stats() -> (usize, usize, usize, usize) {
     let table = TABLE.lock();
-    let live = table.objects.iter().flatten();
+    let live = table.objects.iter().filter_map(Slot::live);
     let contiguous = live.clone().filter(|o| o.kind == VmoKind::Contiguous).map(VmoObject::len);
     let committed = live.clone().map(VmoObject::committed).sum();
     (live.clone().count(), live.map(VmoObject::len).sum(), contiguous.sum(), committed)

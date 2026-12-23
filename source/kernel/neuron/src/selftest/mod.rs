@@ -57,6 +57,8 @@ mod as_setup;
 pub mod assert;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 mod cap_rules;
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+mod device_tenure;
 mod exec_image;
 mod fence;
 mod ipc_budgets;
@@ -554,6 +556,7 @@ pub fn entry(ctx: &mut Context<'_>) {
     run_waitset_selftest(ctx);
     lifetime::run_lifetime_selftests(ctx);
     exec_image::run_exec_image_selftests(ctx);
+    device_tenure::run_device_tenure_selftest(ctx);
     fence::run_fence_selftest(ctx);
     fence::run_fence_rights_selftest(ctx);
     run_resource_sentinel_selftest(ctx);

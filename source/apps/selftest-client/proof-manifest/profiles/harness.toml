@@ -338,6 +338,15 @@ runner = "scripts/qemu-test.sh"
 extends = "dhcp"
 env = { REQUIRE_QEMU_DHCP_STRICT = "1" }
 
+# RFC-0134 (TASK-0377 P2): the network driver ended under a transfer, and back. The dhcp ladder,
+# then, as the net phase's last step, the harness reads a stream from `nx lab bulk` and asks
+# virtionetd to end itself in the middle of it (`RuntimeProfile::NetKill`, read from `/chosen`);
+# the runner judges the driver's, the kernel's and init's lines in order.
+[profile.net-kill]
+runner = "scripts/qemu-test.sh"
+extends = "dhcp"
+env = { NEXUS_SELFTEST_PROFILE = "net-kill" }
+
 # RFC-0128 (TASK-0331 P0, TASK-0024 P1): the runner owns the 2-VM ladder (tools/os2vm.sh waits on
 # both nodes); the profile only sets the link. The default lane is LOSSY: the relay drops every
 # 13th bus-session frame per direction (~7.7 %), so recovery is proven on every run. A value set

@@ -12,7 +12,9 @@
 //! object for no device is refused. `KSELFTEST: vmo lazy device ok (…)` proves a lazy object
 //! made for that device (ADR-0078): no frame at create, naming a range commits exactly its
 //! pages, inside the window, once, and the bound on one naming holds. The rules themselves are
-//! host-tested (`crate::dma_runs`, `crate::dma_reach`, `crate::frames`, `crate::lazy`). Split out
+//! host-tested (`crate::dma_runs`, `crate::dma_reach`, `crate::frames`, `crate::lazy`). Every
+//! synthetic device is claimed by the task that names memory to it (RFC-0134), and an object
+//! named to one is destroyed before the record is retired. Split out
 //! of `selftest/mod.rs` (structure gate); runs inside `run_address_space_selftests`.
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
@@ -26,23 +28,42 @@ use crate::syscall::SYSCALL_VMO_DESTROY;
 /// synthetic record lives only while a selftest runs and is retired before init.
 const SYNTHETIC_MMIO: usize = 0xffff_ffff_fff0_0000;
 
-/// A device capability over a synthetic record reaching `reach`, in a fresh slot of
-/// the running task: `(slot, dev)`. `index` keeps the register windows apart.
-pub(super) fn synthetic_device(
-    sys_ctx: &mut api::Context<'_>,
-    index: usize,
-    reach: DmaReach,
-) -> (usize, DeviceId) {
+/// The record and the capability of synthetic device `index`, reaching `reach`: a record no
+/// process has claimed yet.
+pub(super) fn synthetic_record(index: usize, reach: DmaReach) -> (DeviceId, Capability) {
     let base = SYNTHETIC_MMIO + index * PAGE_SIZE;
     let desc =
         DeviceDesc { base: base as u64, len: PAGE_SIZE as u64, irq: 0, noncoherent: false, reach };
     let dev = crate::mm::devices::register(desc).expect("synthetic device record");
     let kind =
         CapabilityKind::DeviceMmio { base, len: PAGE_SIZE, irq: 0, dma_noncoherent: false, dev };
-    let slot = crate::cap::Held::plain(Capability { kind, rights: Rights::MAP })
+    (dev, Capability { kind, rights: Rights::MAP })
+}
+
+/// A device capability over a synthetic record reaching `reach`, in a fresh slot of
+/// the running task, which claims it (RFC-0134: only a device's steward names memory to it):
+/// `(slot, dev)`. `index` keeps the register windows apart.
+pub(super) fn synthetic_device(
+    sys_ctx: &mut api::Context<'_>,
+    index: usize,
+    reach: DmaReach,
+) -> (usize, DeviceId) {
+    let (dev, cap) = synthetic_record(index, reach);
+    let slot = crate::cap::Held::plain(cap)
         .and_then(|held| sys_ctx.tasks.current_caps_mut().allocate(held))
         .expect("synthetic device cap");
+    api::claim_device(sys_ctx, slot, 0).expect("synthetic device claim");
     (slot, dev)
+}
+
+/// A synthetic record the kernel's own process claimed, with no capability: for a proof that
+/// marks an object as named to a device itself (`vmo::name_for_device`). The object ends while
+/// the record has its steward, so it is freed; the caller retires the record after that.
+pub(super) fn claimed_record(index: usize) -> DeviceId {
+    let (dev, _) = synthetic_record(index, DmaReach::ALL);
+    crate::mm::devices::claim(dev, crate::task::Pid::KERNEL.as_raw(), || true)
+        .expect("synthetic device claim");
+    dev
 }
 
 /// Drop the capability and retire the record; true when the record is gone.
@@ -126,8 +147,10 @@ pub(super) fn run_vmo_runs_selftests(table: &SyscallTable, sys_ctx: &mut api::Co
     ));
 
     let _ = sys_ctx.tasks.current_caps_mut().take(ro_slot);
-    let retired = drop_synthetic_device(sys_ctx, dev_slot, dev);
+    // The object first: it was named to the device, and one that ends after the record's
+    // retirement would wait, parked, for a claim nobody makes (ADR-0109).
     destroy(table, sys_ctx, slot);
+    let retired = drop_synthetic_device(sys_ctx, dev_slot, dev);
 
     let deny = [deny_no_slot, deny_not_device, deny_ro, deny_end].iter().filter(|d| **d).count();
     if covers && names_frames && deny == 4 && retired {

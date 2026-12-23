@@ -235,6 +235,23 @@ action = "allow"
 cidr = "127.0.0.1/32"
 ports = ["19090"]
 
+# RFC-0134 (TASK-0377 P2): the stream the harness reads while the network driver is ended
+# (`nx lab bulk`): that one port, on private ranges only (QEMU's user-net gateway, the desk).
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "10.0.0.0/8"
+ports = ["12500"]
+
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "172.16.0.0/12"
+ports = ["12500"]
+
+[[abi_profile."selftest-client".net.connect]]
+action = "allow"
+cidr = "192.168.0.0/16"
+ports = ["12500"]
+
 # RFC-0128 (TASK-0030 P1, TASK-0331 P0 S9): on the os2vm lane node B's selftest plays the
 # unlisted device — announces of an unpinned id to the discovery group, and MSG1-shaped
 # datagrams to a node's session port, both from one client socket. These are the only two

@@ -432,25 +432,25 @@ pub mod frames;
 mod asid_pool;
 #[path = "mm/user_walk.rs"]
 mod user_walk;
-// Which space each hart's `satp` names (a space a hart runs on is never freed) — a pure table,
-// NOT target-gated so the host tests run it; the switch in the same file is riscv-only.
+// Which space each hart's `satp` names (pure, host-tested; the switch in it is riscv-only).
 #[path = "mm/hart_spaces.rs"]
 pub mod hart_spaces;
 // RFC-0118: the machine's logical CPUs and the CPU↔hart map — pure over the device tree, NOT
 // target-gated (`mod smp` is riscv/none-only) so the host tests run it on `nexus-fdt`'s trees.
 #[path = "core/smp/topology.rs"]
 pub mod topology;
-// TASK-0286 M1 P2 (RFC-0098 C4): the physical↔kernel-virtual seam and the boot
-// table of the high-half switch — NOT target-gated so both are host-tested.
+// TASK-0286 M1 P2 (RFC-0098 C4): physical↔kernel-virtual, the high-half boot table (host-tested).
 #[path = "mm/phys.rs"]
 pub mod phys;
 // TASK-0286 M1 P4a (RFC-0098 C4): the one door a physical address leaves the kernel by (pure).
 #[path = "mm/dma_runs.rs"]
 pub mod dma_runs;
-// TASK-0246 P1 (RFC-0098 C4): a device's DMA reach — the versioned device descriptor,
-// bus-address translation and the one-record-per-window table, NOT target-gated.
+// TASK-0246 P1 (RFC-0098 C4): a device's DMA reach, its descriptor and record (host-tested).
 #[path = "mm/dma_reach.rs"]
 pub mod dma_reach;
+// TASK-0377 (RFC-0134): who drives a device, what becomes of the memory it was told (pure).
+#[path = "mm/device_tenure.rs"]
+pub mod device_tenure;
 // TASK-0286 M1 P5 (RFC-0098 C4): the memory accounting record (`mm_stats`) and the
 // bounded exhaustion log — NOT target-gated so the wire form runs on host.
 #[path = "mm/accounting.rs"]

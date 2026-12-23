@@ -10,9 +10,9 @@
 //! frames come from inside the device's reach) and learns where the device sees it
 //! through `vmo_runs` (syscall 60), the one door an address leaves the kernel by: the
 //! `(bus, len)` runs behind a byte range of a writable VMO, in THAT device's bus
-//! addresses, adjacent runs merged, all or nothing, only to the holder of the
-//! device's capability. `vmo_dma_base` is the one-run case for a contiguous object
-//! (virtio queues, command pools). `cap_query` names no VMO base.
+//! addresses, adjacent runs merged, all or nothing, only to the process that claimed
+//! the device after its reset (`Tenure`, RFC-0134). `vmo_dma_base` is the one-run case for a
+//! contiguous object (virtio queues, command pools). `cap_query` names no VMO base.
 //! Coherence travels with the device (P4b): its capability says whether it snoops
 //! the CPU caches (`DmaCoherence`); for one that does not, the driver writes back
 //! and drops its lines with Zicbom (`cache_clean` / `cache_flush`) — the right of
@@ -32,8 +32,9 @@
 //!   device_dma_coherence(), cache_clean(), cache_flush(), DmaVmo, LazyDmaVmo, SharedVmo
 //! TEST_COVERAGE: `tests` below (descriptor layout, coherence decoding); the kernel's
 //!   `dma_reach` / `dma_runs` host tests (decode and reject matrix);
-//!   `KSELFTEST: vmo reach ok (…)`; `SELFTEST: dma buffer ok (…)` runs the
-//!   instructions through a `DmaBuffer` on every QEMU boot
+//!   `KSELFTEST: vmo reach ok (…)`; the round trips of a `DmaBuffer` in the host suites over
+//!   `drivers/dma-model`, and every driver's ready line on a boot (the harness holds no device,
+//!   so it can name none memory)
 
 #[cfg(nexus_env = "os")]
 use super::*;
@@ -52,15 +53,15 @@ pub struct DmaRun {
 /// The most runs one `vmo_runs` call answers (the kernel's `dma_runs::MAX_RUNS`).
 pub const MAX_DMA_RUNS: usize = 256;
 
-/// The runs behind `offset..offset + len` of the VMO in `vmo`, as the device behind
-/// the capability in `device` addresses them, into `out`; returns how many were
+/// The runs behind `offset..offset + len` of the VMO in `vmo`, as the device this
+/// process claimed addresses them, into `out`; returns how many were
 /// written. Refused (never truncated) when the range needs more than `out.len()`
-/// runs, lies outside the object, names a read-only alias, reaches outside the
-/// device's DMA reach, or `device` is not a device capability of the caller's.
+/// runs, lies outside the object, names a read-only alias or reaches outside the
+/// device's DMA reach.
 #[cfg(nexus_env = "os")]
 pub fn vmo_runs(
     vmo: Handle,
-    device: Cap,
+    tenure: &Tenure,
     offset: usize,
     len: usize,
     out: &mut [DmaRun],
@@ -77,7 +78,7 @@ pub fn vmo_runs(
             ecall6(
                 SYSCALL_VMO_RUNS,
                 vmo as usize,
-                device as usize,
+                tenure.device() as usize,
                 offset,
                 len,
                 out.as_mut_ptr() as usize,
@@ -88,18 +89,18 @@ pub fn vmo_runs(
     }
     #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
     {
-        let _ = (vmo, device, offset, len);
+        let _ = (vmo, tenure, offset, len);
         Err(AbiError::Unsupported)
     }
 }
 
-/// The bus address `device` sees a physically contiguous VMO of `len` bytes at
+/// The bus address the claimed device sees a physically contiguous VMO of `len` bytes at
 /// (made with `vmo_create_contiguous` for it): its one run. An object of more than
 /// one run is refused — the caller asked for the wrong kind.
 #[cfg(nexus_env = "os")]
-pub fn vmo_dma_base(vmo: Handle, device: Cap, len: usize) -> SysResult<u64> {
+pub fn vmo_dma_base(vmo: Handle, tenure: &Tenure, len: usize) -> SysResult<u64> {
     let mut run = [DmaRun::default()];
-    match vmo_runs(vmo, device, 0, len, &mut run)? {
+    match vmo_runs(vmo, tenure, 0, len, &mut run)? {
         1 if run[0].len == len as u64 => Ok(run[0].bus),
         _ => Err(AbiError::InvalidArgument),
     }
@@ -238,7 +239,7 @@ pub const DMA_VMO_MAX_RUNS: usize = 16;
 
 /// A VMO mapped for DMA to one device: the bytes the CPU fills or reads and the runs
 /// the device is programmed with. Its frames come from inside the device's reach,
-/// and only the holder of the device's capability can make one. Fresh memory is zero
+/// and only the process that claimed the device can make one. Fresh memory is zero
 /// (the kernel zeroes every object at create); drop unmaps and destroys it.
 #[cfg(nexus_env = "os")]
 pub struct DmaVmo {
@@ -252,20 +253,21 @@ pub struct DmaVmo {
 
 #[cfg(nexus_env = "os")]
 impl DmaVmo {
-    /// One physically contiguous run for `device` (a device that takes one base).
-    pub fn contiguous(device: Cap, len: usize) -> SysResult<Self> {
-        Self::create(device, len, true)
+    /// One physically contiguous run for the claimed device (one that takes one base).
+    pub fn contiguous(tenure: &Tenure, len: usize) -> SysResult<Self> {
+        Self::create(tenure, len, true)
     }
 
-    /// Any runs for `device` (a device that takes a scatter-gather list).
-    pub fn anonymous(device: Cap, len: usize) -> SysResult<Self> {
-        Self::create(device, len, false)
+    /// Any runs for the claimed device (one that takes a scatter-gather list).
+    pub fn anonymous(tenure: &Tenure, len: usize) -> SysResult<Self> {
+        Self::create(tenure, len, false)
     }
 
-    fn create(device: Cap, len: usize, contiguous: bool) -> SysResult<Self> {
+    fn create(tenure: &Tenure, len: usize, contiguous: bool) -> SysResult<Self> {
         if len == 0 {
             return Err(AbiError::InvalidArgument);
         }
+        let device = tenure.device();
         let map_len = len.div_ceil(4096) * 4096;
         let vmo = if contiguous {
             vmo_create_contiguous(device, map_len)
@@ -282,7 +284,7 @@ impl DmaVmo {
             }
         };
         let mut runs = [DmaRun::default(); DMA_VMO_MAX_RUNS];
-        match vmo_runs(vmo, device, 0, len, &mut runs) {
+        match vmo_runs(vmo, tenure, 0, len, &mut runs) {
             Ok(count) => Ok(Self { vmo, va, map_len, len, runs, count }),
             Err(err) => {
                 let _ = vm_unmap(va, map_len);
