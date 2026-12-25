@@ -5,7 +5,7 @@ role: guide
 subsystem: observability
 sources: [source/services/logd, source/libs/nexus-log, source/libs/nexus-event, source/services/metricsd, userspace/nexus-metrics, recipes/observability/metrics.toml]
 contracts: [RFC-0003, RFC-0011, RFC-0024, RFC-0068, RFC-0087, RFC-0019]
-verified: 2026-12-11
+verified: 2026-12-25
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -27,7 +27,7 @@ verified: 2026-12-11
 | `nexus-log` | facade services log through; `configure_sink_logd(slot)` binds the declared logd leg |
 | `nexus-event` | alloc-free verdict math and event vocabulary shared by kernel, `nexus-abi` and logd |
 | `metricsd` | bounded counter/gauge/histogram registry, live span table, retention to statefs |
-| `nexus-metrics` | producer-side client for metricsd |
+| `nexus-metrics` | producer-side client for metricsd; `DenyCounter` counts refusals over a declared leg, one message without an answer |
 | `execd` | appends crash records (`event=crash.v1`) to logd; writes `.nxcd` artifacts ([crashdump-v2.md](crashdump-v2.md)) |
 
 Services that bind the logd sink: bundlemgrd, dsoftbusd, execd, metricsd, updated. policyd appends decision audits on scope `policyd.audit`.

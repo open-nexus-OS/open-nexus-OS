@@ -59,6 +59,8 @@ pub(crate) const SELFTEST_CLIENT: ServiceSpec = ServiceSpec {
         inbox(ServiceId::Fetchd, slots::selftest_client::FETCHD),
         inbox(ServiceId::Virtionetd, slots::selftest_client::VIRTIONETD),
         inbox(ServiceId::Emacd, slots::selftest_client::EMACD),
+        inbox(ServiceId::Sdhostd, slots::selftest_client::SDHOSTD),
+        inbox(ServiceId::Wifid, slots::selftest_client::WIFID),
         shared(ServiceId::Imed, slots::selftest_client::IMED),
         inbox(ServiceId::ImedOsk, slots::selftest_client::IMED_OSK),
         inbox(ServiceId::Bootctld, slots::selftest_client::BOOTCTLD),

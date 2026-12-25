@@ -176,6 +176,10 @@ pub(crate) struct FacadePairs {
     pub time_syncd: Option<(u32, u32)>,
     /// Outbound HTTPS for holders of `net.fetch` (ADR-0112): the harness holds a leg.
     pub fetchd: Option<(u32, u32)>,
+    /// The SD host's owner (RFC-0135) and the driver of the function behind it: each holds a leg
+    /// to the other, the harness one to both.
+    pub sdhostd: Option<(u32, u32)>,
+    pub wifid: Option<(u32, u32)>,
 }
 
 /// Pre-mints every facade's pair and the network driver's (one body per service would grow the
@@ -193,6 +197,8 @@ pub(crate) fn mint_facade_pairs(
         i2cd: pair("i2cd")?,
         time_syncd: pair("time-syncd")?,
         fetchd: pair("fetchd")?,
+        sdhostd: pair("sdhostd")?,
+        wifid: pair("wifid")?,
     })
 }
 
@@ -266,6 +272,8 @@ impl Endpoints {
             ServiceId::I2cd => self.facades.i2cd,
             ServiceId::TimeSyncd => self.facades.time_syncd,
             ServiceId::Fetchd => self.facades.fetchd,
+            ServiceId::Sdhostd => self.facades.sdhostd,
+            ServiceId::Wifid => self.facades.wifid,
             _ => None,
         }
     }

@@ -1,0 +1,21 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+[package]
+name = "wlan-chip"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+publish = false
+description = "The WiFi chip's host side (TASK-0248): power, firmware, command and event channel over the SDIO transport — pure, derived in part from the openly licensed driver of the chip family (ADR-0116)"
+
+[dependencies]
+nexus-abi = { path = "../../../../libs/nexus-abi" }
+nexus-driverkit = { path = "../../../../libs/nexus-driverkit" }
+# The digest a firmware image is admitted by.
+sha2 = { version = "0.11", default-features = false }
+
+# The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
+# warning-free under the hard warning gate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

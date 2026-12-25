@@ -240,7 +240,8 @@ pub const DMA_VMO_MAX_RUNS: usize = 16;
 /// A VMO mapped for DMA to one device: the bytes the CPU fills or reads and the runs
 /// the device is programmed with. Its frames come from inside the device's reach,
 /// and only the process that claimed the device can make one. Fresh memory is zero
-/// (the kernel zeroes every object at create); drop unmaps and destroys it.
+/// (the kernel zeroes every object at create); drop unmaps it and gives its capability back: the
+/// object ends then, or with the last process it was shared with.
 #[cfg(nexus_env = "os")]
 pub struct DmaVmo {
     vmo: Handle,
@@ -332,7 +333,10 @@ impl DmaVmo {
 impl Drop for DmaVmo {
     fn drop(&mut self) {
         let _ = vm_unmap(self.va, self.map_len);
-        let _ = vmo_destroy(self.vmo);
+        // Not `vmo_destroy`: it refuses an object somebody else still holds and leaves this
+        // capability where it is, so a peer that kept a shared ring would cost its owner a slot
+        // and the memory for good. The object dies with its last capability (RFC-0100 §1).
+        let _ = cap_close(self.vmo);
     }
 }
 

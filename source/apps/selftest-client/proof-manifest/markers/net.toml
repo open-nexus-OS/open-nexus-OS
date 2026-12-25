@@ -62,6 +62,32 @@ phase = "net"
 proves = "no stream from the lab's peer: the driver was not ended and nothing is proven"
 forbidden_when = { profile = ["net-kill"] }
 
+# TASK-0249 P0: the network's speed as a client sees it (read by `nx net perf`).
+[marker."SELFTEST: net perf rtt (n="]
+phase = "net"
+proves = "the answer time to the lab's peer: echoes one after the other, how many came back and the 50th and 99th percentile; a reading, judged by measurement"
+emit_when = { profile = ["net-kill", "board-headless"] }
+
+[marker."SELFTEST: net perf rtt none"]
+phase = "net"
+proves = "no echo to the lab's peer came back (refused, lost, or the peer answers none): there is no answer time, the rates stand on their own"
+emit_when = { profile = ["net-kill", "board-headless"] }
+
+[marker."SELFTEST: net perf run (dir="]
+phase = "net"
+proves = "one time-boxed TCP transfer with the lab's peer: down = every read's first and last byte were the stream's, up = the peer counted exactly the bytes sent; bytes, time and rate are a reading (run=0 is the one with the widest windows)"
+emit_when = { profile = ["net-kill", "board-headless"] }
+
+[marker."SELFTEST: net perf sum (if="]
+phase = "net"
+proves = "the runs of one direction together; the kernel's window that ends right after this line (`KINIT: hart busy pm`) is what they cost the harts"
+emit_when = { profile = ["net-kill", "board-headless"] }
+
+[marker."SELFTEST: net perf FAIL (dir="]
+phase = "net"
+proves = "a run did not reach the lab's peer, broke off, or a byte or the peer's count was wrong"
+forbidden_when = { profile = ["net-kill", "board-headless"] }
+
 [marker."SELFTEST: net iface ok"]
 phase = "net"
 

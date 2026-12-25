@@ -61,4 +61,38 @@
 	phy-reset-two-lines {
 		reset-gpios = <&gpio 3 14 1>, <&gpio 3 15 1>;
 	};
+
+	// An SD host's slot (TASK-0248 P2, RFC-0106 amendment 2026-12-23): a supply that is no
+	// switched rail, a sequence whose phandle names nothing, an enable line past the bank's 32,
+	// a hold past the settle bound.
+	rail: pmic-rail {
+		compatible = "vendor,pmic-rail";
+	};
+
+	slot-rail {
+		vmmc-supply = <&rail>;
+	};
+
+	slot-dangling {
+		mmc-pwrseq = <0xdead>;
+	};
+
+	seq_line: sequence-line {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio 3 32 1>;
+	};
+
+	slot-line {
+		mmc-pwrseq = <&seq_line>;
+	};
+
+	seq_hold: sequence-hold {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio 3 20 1>;
+		power-off-delay-us = <1001000>;
+	};
+
+	slot-hold {
+		mmc-pwrseq = <&seq_hold>;
+	};
 };

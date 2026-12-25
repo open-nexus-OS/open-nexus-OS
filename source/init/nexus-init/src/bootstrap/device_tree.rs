@@ -11,7 +11,8 @@
 //! coherence and the DMA reach of the buses above it (`dma-ranges`, TASK-0246 P1) —
 //! one descriptor (`nexus_abi::DeviceDesc`); no address, interrupt number or reach
 //! is derived from anything else. The same alias is handed to the harness
-//! (`NamedSlot::DeviceTree`).
+//! (`NamedSlot::DeviceTree`). The SDIO plane's window is the one that is not a single node's:
+//! the page of its host with every SD host in it (`crate::page_group`, ADR-0114).
 //!
 //! OWNERS: @runtime
 //! STATUS: Functional
@@ -81,6 +82,9 @@ pub(crate) struct VirtioDevices {
     /// The board's I2C controllers (`slots::i2cd::COMPATIBLES`, every enabled one in tree order,
     /// filled from the front, at most `BUS_MAX`): i2cd's windows, the n-th in its n-th slot.
     pub i2c: [Option<DeviceWindow>; crate::service_topology::slots::i2cd::BUS_MAX],
+    /// The SDIO plane (ADR-0114): the page of the SD host that admits an SDIO function alone,
+    /// every SD host in it, as ONE window with that host's line (`page_group`): sdhostd's.
+    pub sdio: Option<DeviceWindow>,
     /// Transports seen (for the marker).
     pub transports: usize,
 }
@@ -89,19 +93,35 @@ impl VirtioDevices {
     /// The optional planes this machine has and the driver bound to each device
     /// (`service_topology::PLANE_DRIVERS`): the one place the set is built — from the tree,
     /// never from a service's report. The rule is per driver: virtio-net binds `virtionetd`, the
-    /// board's MAC `emacd`, its I2C controller `i2cd`.
+    /// board's MAC `emacd`, its I2C controller `i2cd`, the SDIO host's page `sdhostd` — and with a
+    /// bus, the driver whose device is behind it (`PLANE_CLIENTS`: `wifid` on the SDIO plane).
     pub(crate) fn planes(&self) -> crate::service_topology::Planes {
-        use crate::service_topology::ServiceId;
-        [
+        use crate::service_topology::{ServiceId, PLANE_CLIENTS};
+        let owners = [
             (self.net, ServiceId::Virtionetd),
             (self.emac, ServiceId::Emacd),
             (self.i2c[0], ServiceId::I2cd),
+            (self.sdio, ServiceId::Sdhostd),
         ]
         .into_iter()
         .filter(|(window, _)| window.is_some())
         .fold(crate::service_topology::Planes::NONE, |planes, (_, driver)| {
             planes.with_driver(driver)
-        })
+        });
+        PLANE_CLIENTS
+            .iter()
+            .filter(|(_, bus)| owners.has(*bus))
+            .fold(owners, |planes, (client, _)| planes.with_driver(*client))
+    }
+
+    /// The windows of the drivers that come back (`respawn_plan::plane_holds`): what boot grants
+    /// each and what its respawn grants again.
+    pub(crate) fn plane_windows(&self) -> crate::respawn_plan::PlaneWindows<DeviceWindow> {
+        crate::respawn_plan::PlaneWindows {
+            virtio_net: self.net,
+            board_mac: self.emac,
+            sdio: self.sdio,
+        }
     }
 }
 
@@ -198,7 +218,7 @@ pub(crate) fn discover_virtio() -> Result<VirtioDevices> {
     // slot order downstream (blk[0] = the ONE disk, input[0..3]) relies on it.
     let mut windows: [Option<DeviceWindow>; 16] = [None; 16];
     let mut n = 0;
-    for node in fdt.find_compatible(&["virtio,mmio"]) {
+    for node in fdt.find_compatible(VIRTIO_MMIO) {
         if let Some(w) = window_of(node) {
             if n < windows.len() {
                 windows[n] = Some(w);
@@ -271,7 +291,82 @@ pub(crate) fn discover_virtio() -> Result<VirtioDevices> {
     if found.rng.is_none() {
         found.rng = first(crate::service_topology::slots::rngd::TRNG_COMPATIBLES);
     }
+    found.sdio = sdio_plane(&fdt);
     Ok(found)
+}
+
+/// The compatibles the rules of this module bind a node by, besides the topology's tables.
+const VIRTIO_MMIO: &[&str] = &["virtio,mmio"];
+const DISPLAY_CONTROLLER: &[&str] = &["spacemit,dpu-online2"];
+const DISPLAY_ENCODER: &[&str] = &["spacemit,hdmi"];
+const GPU: &[&str] = &["img,rgx", "img,img-rogue"];
+const USB_HOST: &[&str] = &["snps,dwc3"];
+const USB_PHY: &[&str] = &["spacemit,usb2-phy"];
+const USB_SS_PHY: &[&str] = &["spacemit,k1x-combphy"];
+
+/// Whether a rule of init gives `node`'s window to a service other than the SDIO plane's owner:
+/// the glue owner's providers and every compatible a device rule binds by. By compatible alone,
+/// so a node a rule would pass over (a second MAC, a controller in device mode) counts too: the
+/// page group errs towards refusing, and the grant ledger decides what is in fact granted.
+fn bound_elsewhere(node: nexus_fdt::Node<'static>) -> bool {
+    use crate::service_topology::slots;
+    let lists = [
+        VIRTIO_MMIO,
+        slots::emacd::COMPATIBLES,
+        slots::i2cd::COMPATIBLES,
+        slots::rngd::TRNG_COMPATIBLES,
+        slots::time_syncd::MMIO_RTC_COMPATIBLES,
+        DISPLAY_CONTROLLER,
+        DISPLAY_ENCODER,
+        GPU,
+        USB_HOST,
+        USB_PHY,
+        USB_SS_PHY,
+    ];
+    nexus_soc::ProviderKind::of(node).is_some()
+        || node.compatible().any(|c| lists.iter().any(|list| list.contains(&c)))
+}
+
+/// The SDIO plane (ADR-0114), from the tree alone: the window `page_group::sdio_window` gives
+/// the SD host service, said in one line; a refusal by name, and then no window. A tree without
+/// a host for an SDIO function has no such plane and no line.
+fn sdio_plane(fdt: &Fdt<'static>) -> Option<DeviceWindow> {
+    use core::fmt::Write as _;
+    use storage::boot_disk::{resolve, Place};
+    // The disk the boot came from is the block owner's, whatever kind of host it is on.
+    let disk = match resolve(fdt).ok().flatten().map(|disk| disk.place) {
+        Some(Place::Node(node)) => node.reg(0).ok().flatten().map(|reg| reg.addr),
+        _ => None,
+    };
+    let mut line = Line::new();
+    let window = match crate::page_group::sdio_window(fdt, disk, bound_elsewhere) {
+        Ok(None) => return None,
+        Ok(Some(w)) => {
+            let _ = write!(
+                line,
+                "init: sdio plane from tree (base=0x{:x} pages={} irq={} hosts={} unbound={})",
+                w.pages.base(),
+                w.pages.size() / PAGE as u64,
+                w.irq,
+                w.hosts,
+                w.unbound
+            );
+            Some(DeviceWindow {
+                base: usize::try_from(w.pages.base()).ok()?,
+                len: usize::try_from(w.pages.size()).ok()?,
+                irq: w.irq,
+                dma_noncoherent: !w.dma_coherent,
+                reach: w.reach,
+            })
+        }
+        Err(refusal) => {
+            let plane = crate::service_topology::DevicePlane::Sdio.name();
+            let _ = write!(line, "init: FAIL plane {plane} ({refusal})");
+            None
+        }
+    };
+    line.emit();
+    window
 }
 
 /// Every SoC-glue provider the tree lists (RFC-0106), with the window init grants
@@ -315,8 +410,8 @@ pub(crate) struct DisplayPlane {
 pub(crate) fn display_plane() -> DisplayPlane {
     let Some(fdt) = tree() else { return DisplayPlane::default() };
     DisplayPlane {
-        controller: fdt.find_compatible(&["spacemit,dpu-online2"]).find_map(window_of),
-        encoder: fdt.find_compatible(&["spacemit,hdmi"]).find_map(window_of),
+        controller: fdt.find_compatible(DISPLAY_CONTROLLER).find_map(window_of),
+        encoder: fdt.find_compatible(DISPLAY_ENCODER).find_map(window_of),
     }
 }
 
@@ -326,9 +421,7 @@ pub(crate) fn display_plane() -> DisplayPlane {
 /// names none; the board's display plane is granted beside it.
 pub(crate) fn gpu_plane() -> Option<DeviceWindow> {
     let fdt = tree()?;
-    fdt.find_compatible(&["img,rgx", "img,img-rogue"])
-        .filter(|n| n.is_enabled())
-        .find_map(window_of)
+    fdt.find_compatible(GPU).filter(|n| n.is_enabled()).find_map(window_of)
 }
 
 /// The USB host the tree names (TASK-0328 U3): a DWC3 in host mode (`snps,dwc3`,
@@ -337,12 +430,11 @@ pub(crate) fn gpu_plane() -> Option<DeviceWindow> {
 /// controller is a PCI function). One line says what was found.
 pub(crate) fn usb_plane() -> Option<crate::bootstrap::core_plane::UsbPlane> {
     let fdt = tree()?;
-    let host = fdt
-        .find_compatible(&["snps,dwc3"])
-        .find(|node| node.prop_str("dr_mode") == Some("host"))?;
+    let host =
+        fdt.find_compatible(USB_HOST).find(|node| node.prop_str("dr_mode") == Some("host"))?;
     let window = window_of(host)?;
-    let phy = fdt.find_compatible(&["spacemit,usb2-phy"]).find_map(window_of);
-    let ss_phy = fdt.find_compatible(&["spacemit,k1x-combphy"]).find_map(window_of);
+    let phy = fdt.find_compatible(USB_PHY).find_map(window_of);
+    let ss_phy = fdt.find_compatible(USB_SS_PHY).find_map(window_of);
     let yes_no = |w: &Option<DeviceWindow>| if w.is_some() { "yes" } else { "none" };
     let mut line = Line::new();
     let _ = core::fmt::Write::write_fmt(

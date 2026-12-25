@@ -449,6 +449,10 @@ pub(crate) fn run_responder_loop(
                             None => (nexus_abi::routing::STATUS_STALE, 0u32, 0u32),
                         }
                     }
+                    // Nothing brings it back: said at once, never held.
+                    Err(crate::route_table::RouteError::TargetGone) => {
+                        (nexus_abi::routing::STATUS_STALE, 0u32, 0u32)
+                    }
                     Err(_) => (nexus_abi::routing::STATUS_NOT_FOUND, 0u32, 0u32),
                 };
             if name == b"statefsd" {

@@ -71,6 +71,16 @@ pub enum RouteError {
     /// by the supervision sweep); its recorded slots would dangle. Cleared
     /// when the restarted instance is re-provisioned.
     TargetStale,
+    /// The target is dead and nothing brings it back this boot: no restart policy, a crash loop
+    /// (RFC-0087 `blocked`), or a respawn that failed. An ask is answered, never held.
+    TargetGone,
+}
+
+/// A dead service, as the supervisor sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Down {
+    ComesBack,
+    GivenUp,
 }
 
 /// Central routing table — maps (requester, target) → ServiceRoute.
@@ -82,9 +92,9 @@ pub enum RouteError {
 pub struct RouteTable {
     routes: Vec<RouteEntry>,
     /// ADR-0057: services currently DEAD (marked by the supervision sweep,
-    /// cleared on re-provisioning). Routes to them resolve to `TargetStale`
+    /// cleared on re-provisioning). Routes to them resolve to `TargetStale` or `TargetGone`
     /// instead of handing out slots that would dangle on a corpse.
-    stale: Vec<ServiceId>,
+    down: Vec<(ServiceId, Down)>,
 }
 
 /// Internal route storage entry.
@@ -97,25 +107,37 @@ struct RouteEntry {
 impl RouteTable {
     /// Create an empty routing table with space for 64 routes.
     pub fn new() -> Self {
-        Self { routes: Vec::with_capacity(64), stale: Vec::new() }
+        Self { routes: Vec::with_capacity(64), down: Vec::new() }
     }
 
-    /// ADR-0057: mark `id` dead — subsequent resolves answer `TargetStale`
-    /// (wire `STATUS_STALE`) until [`RouteTable::clear_stale`].
+    /// ADR-0057: `id` is dead and its restart is scheduled — resolves answer `TargetStale` (the
+    /// ask is held) until [`RouteTable::clear_stale`].
     pub fn mark_stale(&mut self, id: ServiceId) {
-        if !self.stale.contains(&id) {
-            self.stale.push(id);
-        }
+        self.mark(id, Down::ComesBack);
+    }
+
+    /// `id` is dead for this boot — resolves answer `TargetGone` (wire `STATUS_STALE`, at once).
+    pub fn mark_gone(&mut self, id: ServiceId) {
+        self.mark(id, Down::GivenUp);
     }
 
     /// ADR-0057: the restarted instance is re-provisioned — resolves flow again.
     pub fn clear_stale(&mut self, id: ServiceId) {
-        self.stale.retain(|s| *s != id);
+        self.down.retain(|(down, _)| *down != id);
     }
 
-    /// `true` while `id` is marked dead.
+    /// `true` while `id` is dead and comes back: the one state an ask waits for.
     pub fn is_stale(&self, id: ServiceId) -> bool {
-        self.stale.contains(&id)
+        self.down(id) == Some(Down::ComesBack)
+    }
+
+    fn mark(&mut self, id: ServiceId, state: Down) {
+        self.clear_stale(id);
+        self.down.push((id, state));
+    }
+
+    fn down(&self, id: ServiceId) -> Option<Down> {
+        self.down.iter().find(|(down, _)| *down == id).map(|(_, state)| *state)
     }
 
     /// Add a route from `from` to `to`. Overwrites if already present.
@@ -141,10 +163,11 @@ impl RouteTable {
         let route = self.lookup(from, to).ok_or(RouteError::RouteNotFound)?;
         // Stale check AFTER the route check: "you have no route" and "your
         // target is down" are different answers (ADR-0054 discipline).
-        if self.is_stale(to) {
-            return Err(RouteError::TargetStale);
+        match self.down(to) {
+            Some(Down::ComesBack) => Err(RouteError::TargetStale),
+            Some(Down::GivenUp) => Err(RouteError::TargetGone),
+            None => Ok(route),
         }
-        Ok(route)
     }
 
     /// Iterate all routes from a given service.
@@ -240,6 +263,30 @@ mod tests {
         table.clear_stale(ServiceId::Windowd);
         let route = table.lookup_by_name(b"gpud", b"windowd").expect("route restored");
         assert_eq!(route.send.slot, 0x30);
+    }
+
+    /// A service given up is no longer waited for: whoever asked while its restart was still
+    /// scheduled is answered too (board, 2026-12-25: the harness waited for good on a driver
+    /// that had crashed five times).
+    #[test]
+    fn test_reject_holding_an_ask_for_a_service_given_up() {
+        use crate::route_park::{ParkedRoute, RoutePark};
+        let (from, to) = (ServiceId::SelftestClient, ServiceId::Pinched);
+        let mut table = RouteTable::new();
+        let (send, recv) = (CapSlot::new(0x30, Rights::SEND), CapSlot::new(0x31, Rights::RECV));
+        table.add_route(from, to, send, recv);
+        let mut park = RoutePark::new();
+        let ask = ParkedRoute { chan: 1, target: to, nonce: 7 };
+        let mut out = [ParkedRoute { chan: 0, target: from, nonce: 0 }; 2];
+
+        table.mark_stale(to);
+        park.park(ask).unwrap();
+        assert_eq!(park.take_resolved(|id| !table.is_stale(id), &mut out), 0);
+        table.mark_gone(to);
+        assert_eq!(park.take_resolved(|id| !table.is_stale(id), &mut out), 1);
+        assert_eq!(out[0], ask);
+        let gone = table.lookup_by_name(b"selftest-client", b"pinched");
+        assert!(matches!(gone, Err(RouteError::TargetGone)));
     }
 
     #[test]

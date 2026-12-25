@@ -12,6 +12,9 @@ use crate::pad::{pad_bits, split_pinmux, Bias, PAD_OWNED};
 use crate::provider::{ProviderKind, Providers};
 use crate::table::{self, ClockEntry, DomainOn};
 
+mod lines;
+use lines::{push_lines, push_reset_pulse, push_slot};
+
 /// A plan never exceeds this many steps; a node that would is refused (`TooManySteps`).
 pub const MAX_STEPS: usize = 24;
 
@@ -326,8 +329,32 @@ pub fn plan(node: Node<'_>, providers: &Providers) -> Result<Plan, PlanError> {
         }
         p.push(Step::SetWord { addr: base + offset as usize, mask, value })?;
     }
-    // The pads, last (RFC-0106 order): every pin of every group the node names in `pinctrl-0`
-    // — a group is a pad controller's child whose pin nodes carry `pinmux` cells and a bias.
+    // The pads, last (RFC-0106 order).
+    push_pads(node, providers, &mut p)?;
+    // An on-board hub's lines (TASK-0328 U3, the stock binding's shape): its `hub-gpios`
+    // driven, the `vbus-delay-ms` settle, then its `vbus-gpios` — after the pads, which put the
+    // lines on the GPIO function. `<&gpio bank line flags>`: an active-low line is driven low.
+    push_lines(node, "hub-gpios", providers, &mut p)?;
+    if let Some(ms) = node.prop_u32("vbus-delay-ms") {
+        if ms > SETTLE_MAX_MS {
+            return Err(PlanError::SettleTooLong(ms));
+        }
+        if ms > 0 && node.prop("vbus-gpios").is_some() {
+            p.push(Step::Settle { ms })?;
+        }
+    }
+    push_lines(node, "vbus-gpios", providers, &mut p)?;
+    // A device's reset pulse (RFC-0106 amendment 2026-12-14, the mainline PHY binding), and what
+    // stands in an SD host's slot (amendment 2026-12-23): the same GPIO and settle steps, the same
+    // settle bound.
+    push_reset_pulse(node, providers, &mut p)?;
+    push_slot(node, providers, &mut p)?;
+    Ok(p)
+}
+
+/// The pads of `node`: every pin of every group it names in `pinctrl-0` — a group is a pad
+/// controller's child whose pin nodes carry `pinmux` cells and a bias.
+fn push_pads(node: Node<'_>, providers: &Providers, p: &mut Plan) -> Result<(), PlanError> {
     for spec in node.specifiers("pinctrl-0", "#pinctrl-cells") {
         let group = spec.provider;
         let controller = group.parent().ok_or(PlanError::ProviderKindUnknown)?;
@@ -345,99 +372,6 @@ pub fn plan(node: Node<'_>, providers: &Providers) -> Result<Plan, PlanError> {
                 })?;
             }
         }
-    }
-    // An on-board hub's lines (TASK-0328 U3, the stock binding's shape): its `hub-gpios`
-    // driven, the `vbus-delay-ms` settle, then its `vbus-gpios` — after the pads, which put the
-    // lines on the GPIO function. `<&gpio bank line flags>`: an active-low line is driven low.
-    gpio_lines(node, "hub-gpios", providers, &mut p)?;
-    if let Some(ms) = node.prop_u32("vbus-delay-ms") {
-        if ms > SETTLE_MAX_MS {
-            return Err(PlanError::SettleTooLong(ms));
-        }
-        if ms > 0 && node.prop("vbus-gpios").is_some() {
-            p.push(Step::Settle { ms })?;
-        }
-    }
-    gpio_lines(node, "vbus-gpios", providers, &mut p)?;
-    // A device's reset pulse (RFC-0106 amendment 2026-12-14, the mainline PHY binding):
-    // `reset-gpios` to its asserted level, `reset-assert-us`, to its deasserted level,
-    // `reset-deassert-us` — the same GPIO and settle steps, the same settle bound.
-    reset_pulse(node, providers, &mut p)?;
-    Ok(p)
-}
-
-/// The longest hold of one reset-pulse edge, in microseconds (the settle bound).
-const RESET_HOLD_MAX_US: u32 = SETTLE_MAX_MS * 1000;
-
-fn reset_pulse(node: Node<'_>, providers: &Providers, p: &mut Plan) -> Result<(), PlanError> {
-    let mut lines = node.specifiers("reset-gpios", "#gpio-cells");
-    let Some(spec) = lines.next() else { return Ok(()) };
-    if lines.next().is_some() {
-        return Err(PlanError::GpioUnknown(u32::MAX));
-    }
-    let hold = |prop: &str| -> Result<u32, PlanError> {
-        let us = node.prop_u32(prop).unwrap_or(0);
-        if us > RESET_HOLD_MAX_US {
-            return Err(PlanError::SettleTooLong(us / 1000));
-        }
-        Ok(us)
-    };
-    let (assert_us, deassert_us) = (hold("reset-assert-us")?, hold("reset-deassert-us")?);
-    let kind = ProviderKind::of(spec.provider).ok_or(PlanError::ProviderKindUnknown)?;
-    let base = providers.get(kind).ok_or(PlanError::ProviderUnknown(kind))?.base;
-    let (bank, line, flags) = (
-        spec.arg(0).unwrap_or(u32::MAX),
-        spec.arg(1).unwrap_or(u32::MAX),
-        spec.arg(2).unwrap_or(0),
-    );
-    let offset = table::gpio_bank(kind, bank).ok_or(PlanError::GpioUnknown(bank))?;
-    if line >= 32 {
-        return Err(PlanError::GpioUnknown(line));
-    }
-    let (bank, bit) = (base + offset as usize, 1 << line);
-    // Active-low (flag bit 0): asserted = low.
-    let asserted_high = flags & 1 == 0;
-    p.push(Step::GpioOut { bank, bit, high: asserted_high })?;
-    p.push(settle(assert_us))?;
-    p.push(Step::GpioOut { bank, bit, high: !asserted_high })?;
-    p.push(settle(deassert_us))?;
-    Ok(())
-}
-
-/// A hold as the executor's pause: whole milliseconds as `Settle`, the rest as `SettleUs`.
-fn settle(us: u32) -> Step {
-    if us >= 1000 && us % 1000 == 0 {
-        Step::Settle { ms: us / 1000 }
-    } else {
-        Step::SettleUs { us }
-    }
-}
-
-/// Every line of `prop` as an output step: the bank's base from the GPIO provider and its
-/// table, the line as a bit, the level from the binding's active-low flag (bit 0).
-fn gpio_lines(
-    node: Node<'_>,
-    prop: &str,
-    providers: &Providers,
-    p: &mut Plan,
-) -> Result<(), PlanError> {
-    for spec in node.specifiers(prop, "#gpio-cells") {
-        let kind = ProviderKind::of(spec.provider).ok_or(PlanError::ProviderKindUnknown)?;
-        let base = providers.get(kind).ok_or(PlanError::ProviderUnknown(kind))?.base;
-        let (bank, line, flags) = (
-            spec.arg(0).unwrap_or(u32::MAX),
-            spec.arg(1).unwrap_or(u32::MAX),
-            spec.arg(2).unwrap_or(0),
-        );
-        let offset = table::gpio_bank(kind, bank).ok_or(PlanError::GpioUnknown(bank))?;
-        if line >= 32 {
-            return Err(PlanError::GpioUnknown(line));
-        }
-        p.push(Step::GpioOut {
-            bank: base + offset as usize,
-            bit: 1 << line,
-            high: flags & 1 == 0,
-        })?;
     }
     Ok(())
 }

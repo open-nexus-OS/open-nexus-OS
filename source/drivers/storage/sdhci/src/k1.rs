@@ -5,8 +5,10 @@
 //! from the mainline driver and binding, `docs/board/measurements/2026-09-24-emmc-sdhci`;
 //! no code is copied) and the steps they take — after a full reset the PHY and the pads, the
 //! transmit clock per timing, the HS400 mode bit, and the enhanced strobe with the PHY DLL
-//! locked (no delay-line tuning: HS400ES needs none, and HS200 is not driven). The eMMC host
-//! only (its node has no `no-mmc`); an SD-only host's clock override is not driven here.
+//! locked (no delay-line tuning: HS400ES needs none, and HS200 and SDR104 are not driven). A host
+//! that never holds an MMC (`no-mmc`: the microSD slot, the SDIO function) runs without the MMC
+//! card mode. The block stops the card's clock by itself while nothing is sent; [`force_clock`]
+//! keeps it running where a card needs it between commands.
 //! OWNERS: @runtime @drivers
 
 use nexus_hal::Bus;
@@ -14,6 +16,12 @@ use nexus_hal::Bus;
 use crate::host::{poll, rmw, Timing};
 use crate::{Error, Platform, Stage};
 
+/// The clock override (`OP_EXT`).
+pub const OP_EXT: usize = 0x108;
+/// `OP_EXT`: override the clock output enable.
+pub const OVERRIDE_CLK_OEN: u32 = 1 << 11;
+/// `OP_EXT`: force the clock on.
+pub const FORCE_CLK_ON: u32 = 1 << 12;
 /// Pad clock generation (`LEGACY_CTRL`).
 pub const LEGACY_CTRL: usize = 0x10C;
 /// `LEGACY_CTRL`: generate the pad clock.
@@ -69,20 +77,32 @@ pub const DLL_LOCK_TIMEOUT_US: u64 = 100;
 /// Between two reads of the DLL status.
 pub const DLL_POLL_US: u64 = 2;
 
-/// After a full reset: the PHY function and its PLL lock, drive 4 with the receive bias,
-/// MMC card mode, the pad clock.
-pub(crate) fn after_reset<B: Bus>(bus: &B) {
+/// After a full reset: the PHY function and its PLL lock, drive 4 with the receive bias, the pad
+/// clock; the MMC card mode for a host that holds an MMC, the clock override for one that never
+/// does.
+pub(crate) fn after_reset<B: Bus>(bus: &B, mmc: bool) {
     rmw(bus, PHY_CTRL, 0, PHY_FUNC_EN | PHY_PLL_LOCK);
     rmw(bus, PHY_PADCFG, PHY_DRIVE_MASK, PHY_DRIVE | RX_BIAS_CTRL);
-    rmw(bus, MMC_CTRL, 0, MMC_CARD_MODE);
+    if mmc {
+        rmw(bus, MMC_CTRL, 0, MMC_CARD_MODE);
+    }
     rmw(bus, LEGACY_CTRL, 0, GEN_PAD_CLK_ON);
+}
+
+/// The card's clock runs all the time, or (the block's own way) only while something is sent.
+/// Forced, it runs also with the clock register's card enable clear.
+pub(crate) fn force_clock<B: Bus>(bus: &B, on: bool) {
+    let bits = OVERRIDE_CLK_OEN | FORCE_CLK_ON;
+    rmw(bus, OP_EXT, bits, if on { bits } else { 0 });
 }
 
 /// Before the clock changes: timings up to SDR50 transmit on the internal clock, faster
 /// ones do not.
 pub(crate) fn before_clock<B: Bus>(bus: &B, timing: Timing) {
     match timing {
-        Timing::Legacy | Timing::Hs => rmw(bus, TX_CFG, 0, TX_INT_CLK_SEL),
+        Timing::Legacy | Timing::Hs | Timing::Sdr25 | Timing::Sdr50 => {
+            rmw(bus, TX_CFG, 0, TX_INT_CLK_SEL)
+        }
         Timing::Hs400 => rmw(bus, TX_CFG, TX_INT_CLK_SEL, 0),
     }
 }
@@ -91,7 +111,7 @@ pub(crate) fn before_clock<B: Bus>(bus: &B, timing: Timing) {
 pub(crate) fn set_timing<B: Bus>(bus: &B, timing: Timing) {
     match timing {
         Timing::Hs400 => rmw(bus, MMC_CTRL, MMC_HS200, MMC_HS400),
-        Timing::Legacy | Timing::Hs => {
+        Timing::Legacy | Timing::Hs | Timing::Sdr25 | Timing::Sdr50 => {
             rmw(bus, MMC_CTRL, MMC_HS200 | MMC_HS400 | ENHANCE_STROBE_EN, 0)
         }
     }

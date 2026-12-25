@@ -52,6 +52,8 @@
 extern crate alloc;
 
 mod buffers;
+/// What the control frames of every driver's wire have in common.
+mod control;
 mod dma;
 /// RFC-0101: the GPU's device-side vocabulary and the context's own address space.
 pub mod gpu;
@@ -60,11 +62,14 @@ mod mmio;
 pub mod netring;
 mod qos;
 mod ring;
+/// RFC-0135: the SDIO transport between the SD host service and a function's driver.
+pub mod sdio;
 mod shared;
 /// RFC-0125: the single-producer/single-consumer ring two processes share.
 pub mod shared_ring;
 
 pub use buffers::{BufferBudget, BufferError};
+pub use control::{from_harness, CRASH_EXIT};
 pub use dma::{CacheOps, Direction, DmaBuffer, DmaError, DmaMemory, InFlight, Zicbom};
 // RFC-0134: a driver claims its device after its reset, before it names memory to it.
 pub use nexus_abi::{Quiesced, Tenure};

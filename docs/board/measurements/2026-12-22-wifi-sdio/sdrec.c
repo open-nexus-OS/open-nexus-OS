@@ -7,6 +7,7 @@
 #include <linux/debugfs.h>
 #include <linux/ktime.h>
 #include <linux/scatterlist.h>
+#include <linux/dma-mapping.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/core.h>
 #define CAP (48u << 20)
@@ -22,6 +23,8 @@ static void done(void *d, struct mmc_host *h, struct mmc_request *mrq)
 	if (da) { r.len = da->blksz * da->blocks; r.kind = (da->flags & MMC_DATA_WRITE) ? 2 : 1; if (!r.err) r.err = da->error; }
 	spin_lock_irqsave(&lock, f);
 	if (used + sizeof(r) + r.len > CAP) { lost++; goto out; }
+	/* A host that maps ahead unmaps after this point: without the sync a read shows its buffer from before. */
+	if (da && r.kind == 1 && da->sg_count > 0) dma_sync_sg_for_cpu(mmc_dev(h), da->sg, da->sg_len, DMA_FROM_DEVICE);
 	n = da ? sg_copy_to_buffer(da->sg, da->sg_len, buf + used + sizeof(r), r.len) : 0;
 	r.len = n; memcpy(buf + used, &r, sizeof(r)); used += sizeof(r) + n; blob.size = used;
 out:	spin_unlock_irqrestore(&lock, f);

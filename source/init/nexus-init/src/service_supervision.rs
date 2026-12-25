@@ -110,6 +110,10 @@ pub const SUPERVISION: &[(ServiceId, Criticality, RestartPolicy)] = &[
     // the MAC is reused only after the next one reset and claimed it (RFC-0134).
     (ServiceId::Emacd, Criticality::Standard, RestartPolicy::OnFailure),
     (ServiceId::I2cd, Criticality::Standard, RestartPolicy::OnFailure),
+    // TASK-0248 P2 (RFC-0135): the SD host's owner resets every host of its page and claims it
+    // before it serves again; its client, told that what it holds is void, starts over too.
+    (ServiceId::Sdhostd, Criticality::Standard, RestartPolicy::OnFailure),
+    (ServiceId::Wifid, Criticality::Standard, RestartPolicy::OnFailure),
     // RFC-0131 (TASK-0299): the time sources; timed keeps its last anchor meanwhile.
     (ServiceId::TimeSyncd, Criticality::Standard, RestartPolicy::OnFailure),
     // RFC-0092 / TASK-0052: the inbound gateway follows the stack it fronts.

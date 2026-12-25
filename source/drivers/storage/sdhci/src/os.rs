@@ -67,6 +67,17 @@ pub struct OsPlatform {
 }
 
 impl OsPlatform {
+    /// The platform of a controller: its line `irq_num` bound to `irq_ep` (either 0: the core
+    /// polls), its one-shots on `watchdog`.
+    pub fn bind(irq_num: u32, irq_ep: u32, watchdog: SlotPair) -> Result<Self, OpenError> {
+        let timer = NotifyTimer::bind(watchdog).map_err(|_| OpenError::Timer)?;
+        let mut waitset = Waitset::new().map_err(|_| OpenError::Timer)?;
+        let bound = irq_num != 0 && irq_ep != 0 && nexus_abi::irq_bind(irq_num, irq_ep).is_ok();
+        let irq_member = if bound { waitset.add(irq_ep).ok() } else { None };
+        waitset.add(timer.recv_slot()).map_err(|_| OpenError::Timer)?;
+        Ok(Self { irq_num, irq_ep, irq_member, timer, waitset, claimed: false })
+    }
+
     /// The core has cleared the status that raised the last interrupt: complete the claim so
     /// the line can raise the next one.
     fn complete_claim(&mut self) {
@@ -127,6 +138,14 @@ impl Platform for OsPlatform {
     fn irq(&self) -> bool {
         self.irq_member.is_some()
     }
+
+    fn line_taken(&mut self) {
+        self.claimed = true;
+    }
+
+    fn before_sleep(&mut self) {
+        self.complete_claim();
+    }
 }
 
 /// What bringing the disk up found, for the owner's marker.
@@ -155,13 +174,8 @@ pub fn open(
     let len = usize::try_from(info.len).map_err(|_| OpenError::Window)?;
     let window = MmioWindow::map(device, 0, len).map_err(|_| OpenError::Window)?;
 
-    let timer = NotifyTimer::bind(watchdog).map_err(|_| OpenError::Timer)?;
-    let mut waitset = Waitset::new().map_err(|_| OpenError::Timer)?;
-    let bound = info.irq != 0 && irq_ep != 0 && nexus_abi::irq_bind(info.irq, irq_ep).is_ok();
-    let irq_member = if bound { waitset.add(irq_ep).ok() } else { None };
-    waitset.add(timer.recv_slot()).map_err(|_| OpenError::Timer)?;
-    let platform =
-        OsPlatform { irq_num: info.irq, irq_ep, irq_member, timer, waitset, claimed: false };
+    let platform = OsPlatform::bind(info.irq, irq_ep, watchdog)?;
+    let bound = platform.irq();
 
     let host = Host::new(Mmio::new(window), platform, config).map_err(OpenError::Core)?;
     let (card, fallback) = Card::init_best(host).map_err(|f| OpenError::Core(f.error))?;

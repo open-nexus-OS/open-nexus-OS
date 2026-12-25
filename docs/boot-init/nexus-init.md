@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/init/nexus-init, source/libs/nexus-service-topology, scripts/system-volume-services.txt]
 contracts: [ADR-0062, ADR-0060, ADR-0081, ADR-0057, RFC-0093, RFC-0087]
-verified: 2026-12-22
+verified: 2026-12-23
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -96,7 +96,7 @@ Identity is the kernel `sender_service_id`. See
 
 Init reaps its children and decides restarts; details in [lifecycle.md](lifecycle.md).
 In short: every death is announced (`init: service exit name=<svc> reason=<label> code=0x…`)
-and marked stale in the route table; respawnable services restart with backoff from the same
+and marked in the route table; respawnable services restart with backoff from the same
 sealed image and declared topology; restart counters persist at `/state/init/restarts/<svc>`.
 
 The restart path runs with a time right of its own, derived from the root beside the display

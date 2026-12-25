@@ -539,6 +539,9 @@ pub mod control;
 pub mod hops;
 
 /// The pass rule's proof and a DMA object's runs: the driver-side helpers every net driver shares.
+/// The driver's process around its device: one pass per wake, the control requests, the lines.
+pub mod shell;
+
 mod pass;
 mod runs;
 pub use pass::Drained;

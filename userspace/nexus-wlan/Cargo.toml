@@ -1,0 +1,27 @@
+[package]
+name = "nexus-wlan"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Open Nexus OS Contributors"]
+
+# The 802.11 station every WiFi driver links (ADR-0115): pure, no_std, no chip, bus or board in
+# it. Hashes and ciphers are RustCrypto's, the generation nexus-tls already brings in; no crate
+# here reads entropy (a nonce is an input), so `getrandom` stays out of the OS graph.
+[dependencies]
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+aes-kw = { version = "0.3", default-features = false, features = ["zeroize"] }
+ccm = { version = "0.6", default-features = false }
+cmac = { version = "0.8", default-features = false, features = ["zeroize"] }
+subtle = { version = "2", default-features = false }
+zeroize = { version = "1", default-features = false }
+
+[dev-dependencies]
+proptest = "1.3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

@@ -27,6 +27,19 @@ const SESSION_NUMBER: u32 = 1;
 /// The FAIL witness of one awaited step.
 pub(crate) const STEP_MS: u64 = 3_000;
 
+/// What a reader finds after a read that gave nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arrival {
+    /// Bytes were there before a wait began.
+    Ready,
+    /// Bytes, or the stream's end, came while waiting.
+    Woke,
+    /// The peer ended the stream and everything is read.
+    End,
+    /// The connection failed, or the witness fired.
+    Broken,
+}
+
 /// The net phase's session, its FAIL-witness timer and the waitset over both.
 pub(crate) struct Net {
     pub(crate) session: Session,
@@ -93,7 +106,11 @@ impl Net {
 
     /// The next event of socket `sock` whose kind is in `kinds`.
     pub(crate) fn wait_sock(&mut self, sock: u32, kinds: &[u8]) -> Option<Event> {
-        self.wait_for(STEP_MS, |e| e.sock == sock && kinds.contains(&e.kind))
+        self.wait_sock_for(STEP_MS, sock, kinds)
+    }
+
+    fn wait_sock_for(&mut self, ms: u64, sock: u32, kinds: &[u8]) -> Option<Event> {
+        self.wait_for(ms, |e| e.sock == sock && kinds.contains(&e.kind))
     }
 
     /// Connects and waits for `CONNECTED` (an `ERROR`/`CLOSED` or the witness = `None`).
@@ -135,6 +152,23 @@ impl Net {
         }
         self.session.discard(|e| e.sock == h && e.kind == event::WRITABLE);
         true
+    }
+
+    /// Waits up to `ms` for more of `s`, whose last read gave nothing.
+    pub(crate) fn arrival(&mut self, s: &Tcp, ms: u64) -> Arrival {
+        let h = s.handle();
+        // Stale edges go before the level is read again; one raised after it is kept.
+        self.session.discard(|e| e.sock == h && e.kind == event::READABLE);
+        if s.readable() > 0 {
+            return Arrival::Ready;
+        }
+        if s.finished() {
+            return Arrival::End;
+        }
+        match self.wait_sock_for(ms, h, &[event::READABLE, event::CLOSED, event::ERROR]) {
+            Some(e) if e.kind != event::ERROR => Arrival::Woke,
+            _ => Arrival::Broken,
+        }
     }
 
     /// Reads exactly `out.len()` bytes (`Some(true)`), or end-of-stream came first

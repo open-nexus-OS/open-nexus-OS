@@ -68,6 +68,12 @@ emacd = ["device.mmio.net", "ipc.core", "soc.glue.net", "i2c.eeprom"]
 # TASK-0138 P2 (RFC-0130): the I2C controller's one owner — `device.mmio.i2c` its window,
 # `soc.glue.i2c` its node, `policy.delegate` to ask for a requester's `i2c.<class>`.
 i2cd = ["device.mmio.i2c", "ipc.core", "policy.delegate", "soc.glue.i2c"]
+# TASK-0248 P2 (ADR-0114, RFC-0135): the SD host service, the one owner of the register page the
+# SDIO host lies in — `device.mmio.sdio` that page, `soc.glue.storage` the SD hosts' nodes (their
+# class, RFC-0106; a bring-up releases, it never resets a host in use). The WiFi chip's driver is
+# its client and holds no device: `ipc.core` for its legs and nothing else.
+sdhostd = ["device.mmio.sdio", "ipc.core", "soc.glue.storage"]
+wifid = ["ipc.core"]
 # RFC-0092 / TASK-0052: the ONE inbound gateway. `policy.delegate` because it
 # asks policyd whether the DECLARED subject of an exposure holds `net.expose`
 # (the sender is already kernel-attributed). Its RFC-0091 profile below is the
@@ -236,21 +242,22 @@ cidr = "127.0.0.1/32"
 ports = ["19090"]
 
 # RFC-0134 (TASK-0377 P2): the stream the harness reads while the network driver is ended
-# (`nx lab bulk`): that one port, on private ranges only (QEMU's user-net gateway, the desk).
+# and the speed is read (TASK-0249 P0): `nx lab bulk`'s one port and the echo to the same host, on
+# private ranges only (QEMU's user-net gateway, the desk).
 [[abi_profile."selftest-client".net.connect]]
 action = "allow"
 cidr = "10.0.0.0/8"
-ports = ["12500"]
+ports = ["12500", "echo"]
 
 [[abi_profile."selftest-client".net.connect]]
 action = "allow"
 cidr = "172.16.0.0/12"
-ports = ["12500"]
+ports = ["12500", "echo"]
 
 [[abi_profile."selftest-client".net.connect]]
 action = "allow"
 cidr = "192.168.0.0/16"
-ports = ["12500"]
+ports = ["12500", "echo"]
 
 # RFC-0128 (TASK-0030 P1, TASK-0331 P0 S9): on the os2vm lane node B's selftest plays the
 # unlisted device — announces of an unpinned id to the discovery group, and MSG1-shaped

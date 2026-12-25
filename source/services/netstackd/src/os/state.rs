@@ -355,7 +355,17 @@ pub struct Counters {
 pub(crate) const MAX_IFACES: usize = 1;
 /// Room for every declared driver of the Net plane.
 pub(crate) const MAX_NET_DRIVERS: usize = 4;
-const _: () = assert!(PLANE_DRIVERS.len() <= MAX_NET_DRIVERS && MAX_IFACES == 1);
+const _: () = assert!(net_drivers() <= MAX_NET_DRIVERS && MAX_IFACES == 1);
+
+/// The drivers the topology declares on the Net plane.
+const fn net_drivers() -> usize {
+    let (mut n, mut i) = (0, 0);
+    while i < PLANE_DRIVERS.len() {
+        n += matches!(PLANE_DRIVERS[i].1, DevicePlane::Net) as usize;
+        i += 1;
+    }
+    n
+}
 
 pub(crate) struct Device {
     /// The service ids of the Net plane's declared drivers (RFC-0105 §1 amendment 2026-12-14).

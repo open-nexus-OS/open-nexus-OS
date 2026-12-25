@@ -277,6 +277,8 @@ pub mod ingressd {
     /// Socket event endpoint (RFC-0105 §2): RECV a notify source of the service loop, SEND
     /// moved with `OPEN`. The gateway has no timer: accepts and relays follow these events.
     pub const NET_EVENTS: SlotPair = SlotPair::new(0x0C, 0x0B);
+    /// The counter of the denied connections (fire-and-forget).
+    pub const METRICSD: SlotPair = SlotPair::new(0x0D, REPLY.recv);
 }
 
 /// inputd (TASK-0324 P4b).
@@ -391,6 +393,8 @@ pub mod policyd {
     /// Audit records. A clone pair transferred in the core plane once landed here and
     /// silently displaced this leg — every audit record went to a dead slot (2026-09-08).
     pub const LOGD: SlotPair = SlotPair::new(0x0B, REPLY.recv);
+    /// Counters of the denied network calls (fire-and-forget; a late grant).
+    pub const METRICSD: SlotPair = SlotPair::new(crate::LATE_GRANT_BASE, REPLY.recv);
 }
 
 /// The capability table of execd's recv-wake probe child (TASK-0324 P4e-2).
@@ -481,15 +485,18 @@ pub mod screencapd {
 /// `slots/memd.rs`).
 pub mod memd;
 
-// The net drivers (RFC-0105 §1) and the I2C owner (RFC-0130): each file's header says more.
+// The net drivers (RFC-0105 §1), the I2C owner (RFC-0130) and the SD host's (ADR-0114): each
+// file's header says more.
 pub mod emacd;
 /// Outbound HTTPS for callers without a connection of their own (ADR-0112).
 pub mod fetchd;
 pub mod i2cd;
 pub mod netdriver;
+pub mod sdhostd;
 /// Every time source (RFC-0131).
 pub mod time_syncd;
 pub mod virtionetd;
+pub mod wifid;
 
 /// sessiond (TASK-0324 P4f-1a). A pure server.
 pub mod sessiond {
@@ -517,6 +524,8 @@ pub mod statefsd {
     /// to slot 8, which init never provisioned — the leg existed only in statefsd's code. statefsd
     /// runs from wave 1 on, before wiring, so this late grant sits in the late-grant band.
     pub const LOGD: SlotPair = SlotPair::new(crate::LATE_GRANT_BASE, REPLY.recv);
+    /// The counter of the refused writes (fire-and-forget; a late grant).
+    pub const METRICSD: SlotPair = SlotPair::new(crate::LATE_GRANT_BASE + 1, REPLY.recv);
 }
 
 /// timed (TASK-0324 P4f-1a): the wall clock and the fleet's sleeps. Since RFC-0131 (TASK-0299)

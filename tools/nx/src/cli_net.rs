@@ -1,7 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-//! CONTEXT: `nx net status [<uart.log>]` — the network's state as the stack last said it in a
+//! CONTEXT: `nx net perf [<uart.log>]` — the network's speed in a run log beside the stock
+//!          system's (`net_perf`, TASK-0249 P0).
+//!          `nx net status [<uart.log>]` — the network's state as the stack last said it in a
 //!          run log. The stack prints one `net: state …` line per level it can tell apart
 //!          (RFC-0105 amendment 2026-12-17; `nexus_net::wire::StateLine` is the ONE codec, the
 //!          same record Settings' page is built from); this renders the last one per interface
@@ -14,6 +16,7 @@
 //! ADR: docs/adr/0111-an-app-hears-the-network-through-its-own-stack-session.md
 
 use crate::error::{ExecResult, ExitClass, NxError};
+use crate::net_perf;
 use clap::{Args, Subcommand};
 use nexus_net::wire::{medium_name, state_name, AddrSource, Admin, StateLine, STATE_LINE_PREFIX};
 use serde_json::{json, Value};
@@ -35,6 +38,18 @@ pub(crate) struct NetArgs {
 pub(crate) enum NetAction {
     /// Each interface's last state from the stack's `net: state` lines.
     Status(NetStatusArgs),
+    /// The network's speed: rate each way, cost in CPU, answer time, beside the stock system's.
+    Perf(NetPerfArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct NetPerfArgs {
+    /// UART log of a run (default: build/logs/latest/uart.log).
+    pub(crate) log: Option<PathBuf>,
+    /// Exit non-zero unless the reading is whole: both directions, their cost, no FAIL line. A
+    /// target missed is said and stays green.
+    #[arg(long)]
+    pub(crate) check: bool,
 }
 
 #[derive(Args, Debug)]
@@ -156,13 +171,55 @@ fn as_json(index: u8, iface: &Iface) -> Value {
     })
 }
 
-pub(crate) fn handle_net(args: NetArgs) -> ExecResult {
-    let NetAction::Status(args) = args.action;
-    let log = args.log.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_LOG));
+/// The log's text (a console's stray byte is replaced, not refused) and its path.
+fn open_log(log: Option<PathBuf>) -> Result<(PathBuf, String), NxError> {
+    let log = log.unwrap_or_else(|| PathBuf::from(DEFAULT_LOG));
     let bytes = std::fs::read(&log).map_err(|e| {
         NxError::new(ExitClass::Usage, format!("cannot read {}: {e}", log.display()))
     })?;
-    let text = String::from_utf8_lossy(&bytes);
+    Ok((log, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn perf(args: NetPerfArgs) -> ExecResult {
+    let (log, text) = open_log(args.log)?;
+    let Some(reading) = net_perf::read(&text) else {
+        let none = format!("no `SELFTEST: net perf` line in {}", log.display());
+        return if args.check {
+            Err(NxError::new(ExitClass::ValidationReject, none))
+        } else {
+            Ok((ExitClass::Success, none, false, None))
+        };
+    };
+    // Outside a checkout there is nothing to set the reading against.
+    let stock = match crate::commands::ledger::root() {
+        Ok(root) => net_perf::reference(&root, &reading.medium)
+            .map_err(|e| NxError::new(ExitClass::Internal, e))?,
+        Err(_) => None,
+    };
+    let mut out = net_perf::render(&reading, stock, net_perf::idle_wakes(&text));
+    let bad = net_perf::problems(&reading);
+    for b in &bad {
+        let _ = writeln!(out, "  {b}");
+    }
+    if args.check && !bad.is_empty() {
+        out.push_str("check FAILED");
+        return Err(NxError::new(ExitClass::ValidationReject, out));
+    }
+    if args.check {
+        out.push_str("check ok");
+    }
+    Ok((ExitClass::Success, out.trim_end().to_string(), false, None))
+}
+
+pub(crate) fn handle_net(args: NetArgs) -> ExecResult {
+    match args.action {
+        NetAction::Status(args) => status(args),
+        NetAction::Perf(args) => perf(args),
+    }
+}
+
+fn status(args: NetStatusArgs) -> ExecResult {
+    let (log, text) = open_log(args.log.clone())?;
     let (ifaces, malformed) = read(&text);
 
     let mut out = String::new();

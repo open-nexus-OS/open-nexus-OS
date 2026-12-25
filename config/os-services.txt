@@ -8,6 +8,10 @@ virtionetd
 emacd
 # RFC-0130 (TASK-0138 P2): the I2C controller's one owner (source/drivers/i2c/i2cd).
 i2cd
+# ADR-0114, ADR-0115 (TASK-0248 P2): the SD hosts' one owner (source/drivers/sdio/sdhostd) and the
+# WiFi chip's driver behind it (source/drivers/net/wifid; its chip crate links sha2).
+sdhostd
+wifid
 # ADR-0108 (TASK-0194 P1): the entropy authority — its pipeline links sha2/chacha20, so the
 # forbidden-crate scan must see its graph.
 rngd

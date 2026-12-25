@@ -30,6 +30,8 @@ pub(crate) struct PlaneOwners {
     pub emacd: Option<u32>,
     /// The I2C controller's owner (RFC-0130), when the image carries it.
     pub i2cd: Option<u32>,
+    /// The owner of the SDIO host's page (ADR-0114), when the image carries it.
+    pub sdhostd: Option<u32>,
     pub rngd: u32,
     /// Every time source (RFC-0131): the RTC window and the tree, when the image carries it.
     pub time_syncd: Option<u32>,
@@ -49,6 +51,7 @@ impl PlaneOwners {
             virtionetd: pid("virtionetd")?,
             emacd: find_pid(ctrls, "emacd"),
             i2cd: find_pid(ctrls, "i2cd"),
+            sdhostd: find_pid(ctrls, "sdhostd"),
             rngd: pid("rngd")?,
             time_syncd: find_pid(ctrls, "time-syncd"),
             gpud: pid("gpud")?,
@@ -59,20 +62,21 @@ impl PlaneOwners {
     }
 }
 
-/// The net plane's window to its driver — at boot, and to the instance that takes over from a
-/// dead one (`plane_respawn`): the same window, the same class, policyd asked each time. `false`:
-/// policyd denied it (said by the grant), or the tree names no device of this driver.
-pub(crate) fn grant_net_plane(
+/// A plane driver's window to it — at boot, and to the instance that takes over from a dead one
+/// (`plane_respawn`): the same window, the same class (`respawn_plan::plane_holds`), policyd and
+/// the page ledger asked each time. `false`: denied (said by the grant), or this driver holds no
+/// window — the tree names no device of it, or its device is behind another driver's bus.
+pub(crate) fn grant_plane_window(
     stats: &GrantStats,
     pol_route: (u32, u32),
     pid: u32,
     driver: ServiceId,
     devices: &VirtioDevices,
 ) -> Result<bool> {
-    let Some(window) = crate::respawn_plan::net_window(driver, devices.net, devices.emac) else {
+    use crate::respawn_plan::{plane_holds, Holds};
+    let Holds::Window { window, class } = plane_holds(driver, &devices.plane_windows()) else {
         return Ok(false);
     };
-    let class = "device.mmio.net";
     grant_mmio_waited(stats, pol_route, pid, driver.name(), class, window, DEVICE_MMIO_CAP_SLOT)
 }
 
@@ -95,18 +99,24 @@ pub(crate) fn grant_device_planes(
 ) -> Result<()> {
     match devices.net {
         Some(_) => {
-            grant_net_plane(stats, pol_route, o.virtionetd, ServiceId::Virtionetd, devices)?;
+            grant_plane_window(stats, pol_route, o.virtionetd, ServiceId::Virtionetd, devices)?;
         }
         None => debug_write_bytes(b"init: net plane none (no device in the tree)\n"),
     }
     // TASK-0138: the board's MAC to emacd (the same class: the tree binds one net driver per
-    // device).
-    match (devices.emac, o.emacd) {
-        (Some(_), Some(pid)) => {
-            grant_net_plane(stats, pol_route, pid, ServiceId::Emacd, devices)?;
+    // device). ADR-0114: the SDIO host's page, every host in it, to the SD host service — the
+    // driver of the function behind it holds no window and no tree. A machine without such a
+    // host has no SDIO plane and no line.
+    for (window, owner, driver) in
+        [(devices.emac, o.emacd, ServiceId::Emacd), (devices.sdio, o.sdhostd, ServiceId::Sdhostd)]
+    {
+        match (window, owner) {
+            (Some(_), Some(pid)) => {
+                grant_plane_window(stats, pol_route, pid, driver, devices)?;
+            }
+            (Some(_), None) => driver_absent(driver.name()),
+            (None, _) => {}
         }
-        (Some(_), None) => driver_absent("emacd"),
-        (None, _) => {}
     }
     // Every I2C controller to i2cd (RFC-0130; TASK-0299 P2: the n-th enabled one into its n-th
     // declared window slot, each grant carrying its own line).
@@ -169,6 +179,8 @@ pub(crate) fn grant_device_planes(
         // TASK-0138: the MAC's node, its PHY and MAC cell; the I2C controller and its devices.
         board(o.emacd, ServiceId::Emacd, "init:emacd"),
         board(o.i2cd, ServiceId::I2cd, "init:i2cd"),
+        // ADR-0114: the hosts of its page — only where the tree has the plane.
+        board(o.sdhostd.filter(|_| devices.sdio.is_some()), ServiceId::Sdhostd, "init:sdhostd"),
         // RFC-0131: which RTC this machine has (an MMIO window or a power chip's function).
         board(o.time_syncd, ServiceId::TimeSyncd, "init:time-syncd"),
     ]

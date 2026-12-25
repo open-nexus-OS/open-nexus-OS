@@ -8,18 +8,21 @@
 //! a running card clock, identification at 400 kHz, never a clock above the card's timing,
 //! the width and the DDR/strobe mode the card was switched to, and on the K1 the PHY, the
 //! pads, HS400 and the locked DLL. A violation fails as the bus would: no response, a CRC
-//! error. The ADMA2 engine follows the descriptors through DRAM (an END before the block
-//! count or a count before END is a length mismatch).
+//! error. How the bytes move is `ctrl/data.rs`.
 //! OWNERS: @runtime @drivers
 
 use std::collections::BTreeMap;
 
-use storage_sdhci::adma::{ATTR_END, ATTR_TRAN, ATTR_VALID, DESC_BYTES};
 use storage_sdhci::k1;
 use storage_sdhci::regs::*;
 
 use super::card::{Phase, Reply, DATA, RECEIVE};
-use super::{Event, Machine};
+use super::io;
+use super::{Event, Later, Machine};
+
+mod data;
+
+use data::{Dest, PioWrite};
 
 pub struct Ctrl {
     pub version: u8,
@@ -42,16 +45,6 @@ pub struct Ctrl {
     pio: Option<(Vec<u8>, usize, u16)>,
     /// A PIO write in progress (TASK-0246B P1).
     pio_write: Option<PioWrite>,
-}
-
-/// A PIO write: where the blocks go, what the driver wrote so far, how many blocks the card
-/// takes and how many the command asked for.
-struct PioWrite {
-    lba: u32,
-    bytes: Vec<u8>,
-    pos: usize,
-    blocks: u16,
-    count: u16,
 }
 
 impl Ctrl {
@@ -89,9 +82,31 @@ impl Ctrl {
         self.vendor.get(&off).copied().unwrap_or(0)
     }
 
-    /// An interrupt is pending on an enabled status bit.
-    pub fn pending(&self) -> bool {
-        self.status & self.enable != 0
+    /// An interrupt is pending on an enabled status bit; `card` = the card asks, `line` = only
+    /// what drives the line counts.
+    pub fn pending(&self, card: bool, line: bool) -> bool {
+        let through = if line { self.enable & self.signal } else { self.enable };
+        (self.status | if card { INT_CARD } else { 0 }) & through != 0
+    }
+
+    /// The bytes of a block.
+    fn block_size(&self) -> usize {
+        (self.block & 0xFFF) as usize
+    }
+
+    /// The UHS mode field.
+    pub fn uhs(&self) -> u32 {
+        self.host_ctrl2 & HC2_UHS_MASK
+    }
+
+    /// 1.8 V signalling is on.
+    pub fn low_voltage(&self) -> bool {
+        self.host_ctrl2 & HC2_1V8 != 0
+    }
+
+    /// High-speed sampling is on.
+    pub fn high_speed(&self) -> bool {
+        self.host_ctrl & HC1_HIGH_SPEED != 0
     }
 
     /// Whether the driver lets the line carry the status.
@@ -125,7 +140,7 @@ fn r2_words(v: u128) -> [u32; 4] {
 }
 
 impl Machine {
-    fn latch(&mut self, bits: u32) {
+    pub(crate) fn latch(&mut self, bits: u32) {
         self.ctrl.status |= bits & self.ctrl.enable;
     }
 
@@ -143,9 +158,47 @@ impl Machine {
         let c = &self.ctrl;
         let k1_up = !c.k1
             || (c.vendor(k1::PHY_CTRL) & (k1::PHY_FUNC_EN | k1::PHY_PLL_LOCK) != 0
-                && c.vendor(k1::MMC_CTRL) & k1::MMC_CARD_MODE != 0
+                && self.k1_card_mode()
                 && c.vendor(k1::LEGACY_CTRL) & k1::GEN_PAD_CLK_ON != 0);
         c.host_ctrl & PWR_ON != 0 && c.card_hz() > 0 && !self.faults.clock_never_stable && k1_up
+    }
+
+    /// The vendor registers say what is on the bus: an MMC, whose clock is not forced, or none.
+    fn k1_card_mode(&self) -> bool {
+        let mmc = self.ctrl.vendor(k1::MMC_CTRL) & k1::MMC_CARD_MODE != 0;
+        if self.io.is_some() {
+            !mmc
+        } else {
+            mmc && !self.clock_forced()
+        }
+    }
+
+    fn clock_forced(&self) -> bool {
+        let forced = k1::OVERRIDE_CLK_OEN | k1::FORCE_CLK_ON;
+        self.ctrl.vendor(k1::OP_EXT) & forced == forced
+    }
+
+    /// The clock line between two commands, as the SDIO card sees it. The K1 stops it by itself
+    /// while nothing is sent; forced on it runs, also with the card clock's enable bit clear
+    /// (`docs/board/measurements/2026-12-22-wifi-sdio/voltage-switch.txt`).
+    fn clock_line(&mut self) {
+        let c = &self.ctrl;
+        let runs =
+            if c.k1 { self.clock_forced() && c.clock & CLK_INT_EN != 0 } else { c.card_hz() > 0 };
+        let (now, low) = (self.now, c.low_voltage());
+        if let Some(card) = &mut self.io {
+            card.clock(now, runs, low);
+        }
+    }
+
+    /// The SDIO card's interrupt, if it reaches the controller: it needs a running clock, or both
+    /// sides set to do without one.
+    pub(crate) fn card_asks(&self) -> bool {
+        let clockless = |card: &io::IoCard| {
+            card.asks_without_clock() && self.ctrl.host_ctrl2 & HC2_ASYNC_INT != 0
+        };
+        let heard = |card: &io::IoCard| !self.ctrl.k1 || self.clock_forced() || clockless(card);
+        self.io.as_ref().is_some_and(|card| card.irq && heard(card))
     }
 
     /// Host and card agree on the data bus: width, DDR with strobe, high-speed sampling, and
@@ -179,13 +232,27 @@ impl Machine {
             BLOCK => c.block,
             o if (RESPONSE..RESPONSE + 16).contains(&o) => c.resp[(o - RESPONSE) / 4],
             DATA_PORT => self.pio_read(),
-            PRESENT => 0,
+            PRESENT => {
+                let high = self.io.as_ref().is_some_and(|card| card.dat0());
+                if high {
+                    PS_DAT0
+                } else {
+                    0
+                }
+            }
             HOST_CTRL => c.host_ctrl,
             CLOCK => {
                 let stable = c.clock & CLK_INT_EN != 0 && !self.faults.clock_never_stable;
                 c.clock | if stable { CLK_INT_STABLE } else { 0 }
             }
-            INT_STATUS => c.status | if c.status & ERR_ALL != 0 { 1 << 15 } else { 0 },
+            INT_STATUS => {
+                self.catch_up();
+                let c = &self.ctrl;
+                let card = if self.card_asks() { INT_CARD & c.enable } else { 0 };
+                c.status | card | if c.status & ERR_ALL != 0 { 1 << 15 } else { 0 }
+            }
+            INT_ENABLE => c.enable,
+            INT_SIGNAL => c.signal,
             HOST_CTRL2 => c.host_ctrl2,
             CAPS => c.caps,
             ADMA_ERROR => c.adma_error,
@@ -205,6 +272,7 @@ impl Machine {
             HOST_CTRL => self.ctrl.host_ctrl = v,
             CLOCK if v & RESET_ALL != 0 => {
                 self.ctrl.reset_all();
+                self.clock_line();
                 if self.faults.reset_never_clears {
                     self.ctrl.clock = RESET_ALL;
                 }
@@ -215,6 +283,7 @@ impl Machine {
                     self.ctrl.pio_write = None;
                 }
                 self.ctrl.clock = v & !(RESET_MASK | CLK_INT_STABLE);
+                self.clock_line();
             }
             INT_STATUS => self.ctrl.status &= !v,
             INT_ENABLE => self.ctrl.enable = v,
@@ -225,6 +294,7 @@ impl Machine {
             o if self.ctrl.k1 && (0x100..0x200).contains(&o) => {
                 self.ctrl.vendor.insert(o, v);
                 self.log.push(Event::Vendor(o, v));
+                self.clock_line();
             }
             _ => panic!("write of a register the model does not have: 0x{off:x} = 0x{v:x}"),
         }
@@ -240,6 +310,9 @@ impl Machine {
             return;
         }
         let hz = self.ctrl.card_hz();
+        if self.io.is_some() {
+            return self.issue_io(index, arg, resp, mode, data);
+        }
         let ident = matches!(index, 1..=3);
         if !self.bus_up() || (ident && hz > 400_000) || self.faults.silent == Some(index) {
             return self.latch(ERR_CMD_TIMEOUT);
@@ -265,6 +338,77 @@ impl Machine {
             (true, None) => self.latch(ERR_DATA_TIMEOUT),
             (true, Some(phase)) => self.data_phase(mode, phase),
             (false, Some(phase)) => panic!("CMD{index} starts {phase:?} but carries no data flag"),
+        }
+    }
+
+    /// A command to an SDIO card.
+    fn issue_io(&mut self, index: u8, arg: u32, resp: u32, mode: u32, data: bool) {
+        let hz = self.ctrl.card_hz();
+        let (up, uhs, low) = (self.bus_up(), self.ctrl.uhs(), self.ctrl.low_voltage());
+        let (width, high) = (self.ctrl.width(), self.ctrl.high_speed());
+        let card = self.io.as_mut().expect("the function");
+        if up && card.holds_lines() {
+            return self.latch(ERR_CMD_END);
+        }
+        let up = up && card.awake(self.now);
+        if !up || (!card.selected() && hz > 400_000) || self.faults.silent == Some(index) {
+            return self.latch(ERR_CMD_TIMEOUT);
+        }
+        if hz > card.max_hz() || self.faults.crc == Some(index) || !card.voltage_ok(low, hz) {
+            return self.latch(ERR_CMD_CRC);
+        }
+        let Some(reply) = card.command(index, arg) else { return self.latch(ERR_CMD_TIMEOUT) };
+        assert_eq!(resp == 0, index == 0, "CMD{index}: a response, but for CMD0");
+        assert_eq!(data, index == 53, "CMD{index}: data goes with CMD53 alone");
+        self.ctrl.resp = [self.inject(index, reply), 0, 0, 0];
+        self.latch(INT_CMD_COMPLETE);
+        if index != 53 {
+            return;
+        }
+        let card = self.io.as_mut().expect("the function");
+        if self.ctrl.resp[0] & 0x0B00 != 0 {
+            return self.latch(ERR_DATA_TIMEOUT);
+        }
+        if !card.bus_ok(width, uhs, high) {
+            return self.latch(ERR_DATA_CRC);
+        }
+        if std::mem::take(&mut self.faults.data_timeout) {
+            return self.latch(ERR_DATA_TIMEOUT);
+        }
+        let target = io::Target::of(arg);
+        let (count, size) = ((self.ctrl.block >> 16) as u16, self.ctrl.block_size());
+        assert_eq!(
+            usize::from(count) * size,
+            card.bytes_of(arg),
+            "the block word is the command's"
+        );
+        assert!(mode & TM_BLOCK_COUNT != 0 && (count > 1) == (mode & TM_MULTI != 0));
+        let (read, len) = (mode & TM_READ != 0, usize::from(count) * size);
+        assert_eq!(read, arg >> 31 == 0, "the direction is the command's");
+        let mut bytes = if read { card.load(target, len) } else { vec![0; len] };
+        if mode & TM_DMA != 0 {
+            self.adma(read, &mut bytes, len);
+            if self.ctrl.status & ERR_ADMA != 0 {
+                return;
+            }
+            if !read {
+                self.io.as_mut().expect("the function").store(target, &bytes);
+            }
+            self.finish(0);
+            if let Some(us) = self.faults.late_us.take() {
+                self.ctrl.status &= !INT_XFER_COMPLETE;
+                self.later.push((self.now + us, Later::Status(INT_XFER_COMPLETE)));
+            }
+            return;
+        }
+        bytes.resize(usize::from(count) * size.next_multiple_of(4), 0);
+        if read {
+            self.ctrl.pio = Some((bytes, 0, count));
+            self.latch(INT_BUF_READ);
+        } else {
+            let dest = Dest::Io(target);
+            self.ctrl.pio_write = Some(PioWrite { dest, bytes, pos: 0, blocks: count, count });
+            self.latch(INT_BUF_WRITE);
         }
     }
 
@@ -328,7 +472,8 @@ impl Machine {
         } else if let Phase::Write { lba, .. } = phase {
             // The driver fills the buffer word by word; each full block asks for the next.
             let bytes = vec![0; usize::from(moved) * 512];
-            self.ctrl.pio_write = Some(PioWrite { lba, bytes, pos: 0, blocks: moved, count });
+            let dest = Dest::Sectors(lba);
+            self.ctrl.pio_write = Some(PioWrite { dest, bytes, pos: 0, blocks: moved, count });
             if moved == 0 {
                 self.ctrl.pio_write = None;
                 self.finish(short);
@@ -345,103 +490,13 @@ impl Machine {
     /// still owes blocks), transfer complete.
     fn finish(&mut self, short: u16) {
         self.ctrl.block = (self.ctrl.block & 0xFFFF) | (u32::from(short) << 16);
-        if short == 0 {
+        if self.io.is_some() {
+            // An SDIO function has no transfer state to return to.
+        } else if short == 0 {
             self.card.phase_done();
         } else {
             assert!(matches!(self.card.state, DATA | RECEIVE));
         }
         self.latch(INT_XFER_COMPLETE);
-    }
-
-    /// Follow the descriptors: move `len` bytes between `bytes` and DRAM.
-    fn adma(&mut self, read: bool, bytes: &mut [u8], len: usize) {
-        assert_eq!(self.ctrl.host_ctrl & HC1_DMA_MASK, HC1_ADMA2_32, "ADMA2 selected");
-        let mut at = u64::from(self.ctrl.adma_addr);
-        let mut done = 0usize;
-        let fault = std::mem::take(&mut self.faults.adma_error);
-        loop {
-            let mut d = [0u8; DESC_BYTES];
-            if fault || self.mem.read(at, &mut d).is_none() {
-                return self.adma_fail(1);
-            }
-            let attr = u16::from_le_bytes([d[0], d[1]]);
-            let piece = match u16::from_le_bytes([d[2], d[3]]) {
-                0 => 65_536,
-                n => usize::from(n),
-            };
-            let addr = u64::from(u32::from_le_bytes([d[4], d[5], d[6], d[7]]));
-            if attr & ATTR_VALID == 0 || attr & 0x30 != ATTR_TRAN {
-                return self.adma_fail(1);
-            }
-            if addr % 4 != 0 || piece % 4 != 0 {
-                return self.adma_fail(1);
-            }
-            let take = piece.min(len - done);
-            let moved = if read {
-                self.mem.write(addr, &bytes[done..done + take])
-            } else {
-                self.mem.read(addr, &mut bytes[done..done + take])
-            };
-            if moved.is_none() {
-                return self.adma_fail(1);
-            }
-            done += take;
-            let end = attr & ATTR_END != 0;
-            if done == len {
-                if len < bytes.len() {
-                    return; // the card stopped early: a short transfer, not a table error
-                }
-                if end && take == piece {
-                    return;
-                }
-                return self.adma_fail(2); // the count ran out before END
-            }
-            if end {
-                return self.adma_fail(2); // END before the count ran out
-            }
-            at += DESC_BYTES as u64;
-        }
-    }
-
-    fn adma_fail(&mut self, state: u32) {
-        self.ctrl.adma_error = state;
-        self.latch(ERR_ADMA);
-    }
-
-    fn pio_write(&mut self, word: u32) {
-        let write =
-            self.ctrl.pio_write.as_mut().expect("data port write without a PIO write transfer");
-        write.bytes[write.pos..write.pos + 4].copy_from_slice(&word.to_le_bytes());
-        write.pos += 4;
-        if write.pos % 512 != 0 {
-            return;
-        }
-        if write.pos / 512 < usize::from(write.blocks) {
-            self.latch(INT_BUF_WRITE);
-            return;
-        }
-        let done = self.ctrl.pio_write.take().expect("the write in progress");
-        for (i, sector) in done.bytes.as_chunks::<512>().0.iter().enumerate() {
-            self.card.written.insert(done.lba + i as u32, *sector);
-        }
-        self.finish(done.count - done.blocks);
-    }
-
-    fn pio_read(&mut self) -> u32 {
-        let (bytes, pos, blocks) =
-            self.ctrl.pio.as_mut().expect("data port read without a PIO transfer");
-        let word = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().unwrap());
-        *pos += 4;
-        if *pos % 512 == 0 {
-            let (read, blocks) = (*pos / 512, usize::from(*blocks));
-            let count = bytes.len() / 512;
-            if read == blocks {
-                self.ctrl.pio = None;
-                self.finish((count - blocks) as u16);
-            } else {
-                self.latch(INT_BUF_READ);
-            }
-        }
-        word
     }
 }

@@ -45,3 +45,16 @@ One row per board cycle (`nx ledger series add build/logs/board--<id>/uart.log`)
 | 2026-11-18T10-33-10 | 38162 | 31951 | 2855 | 4 | 313/2048 | 91716 | 480 | 480 |
 | 2026-11-18T14-59-11 | 37864 | 32008 | 2835 | 3 | 216/352 | 1818264 | 453 | 500 |
 | 2026-11-18T16-23-19 | 37907 | 32167 | 2833 | 4 | 309/2528 | 119326 | 477 | 472 |
+| 2026-12-23T15-30-19 | 27183 | 20499 | 446 | 3 | 637/1344 | 632953 | 456 | 439 |
+| 2026-12-25T16-39-03 | 27379 | 20469 | 457 | 3 | 2/32 | 33029 | 446 | 447 |
+| 2026-12-25T17-17-44 | 27175 | 20490 | 445 | 4 | 5/64 | 32979 | 440 | 442 |
+
+## The network
+
+One TCP connection to the desk (`nx net perf`, the stock system's values: net-reference.toml). Rates in kbit/s, cost in microseconds of one hart per megabyte, answer time in microseconds, wakes a second in the quietest idle window.
+
+| cycle | medium | down | up | cost down | cost up | rtt p50 | rtt p99 | idle wakes |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-23T15-30-19 | eth | 172254 | 181916 | 36777 | 35482 | 1961 | 22753 | 6 |
+| 2026-12-25T16-39-03 | eth | 181733 | 177594 | 25763 | 32375 | 1988 | 101663 | 12 |
+| 2026-12-25T17-17-44 | eth | 200183 | 158500 | 24259 | 29834 | 1922 | 83618 | 12 |

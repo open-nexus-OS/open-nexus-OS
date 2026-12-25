@@ -205,9 +205,11 @@ pub(crate) struct DenyCounters {
 
 impl DenyCounters {
     pub(crate) const fn new() -> Self {
+        use nexus_metrics::deny_counter::DenyCounter;
+        const LEG: u32 = nexus_service_topology::slots::policyd::METRICSD.send;
         Self {
-            egress: nexus_metrics::deny_counter::DenyCounter::new("egress_denies_total"),
-            ingress: nexus_metrics::deny_counter::DenyCounter::new("ingress_denies_total"),
+            egress: DenyCounter::new("egress_denies_total", LEG),
+            ingress: DenyCounter::new("ingress_denies_total", LEG),
         }
     }
 

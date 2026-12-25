@@ -146,9 +146,14 @@ semantics:
   (route provisioning), and ordering by readiness is the stage fence's job (§3, P5). Endpoints
   are queues: a client that resolves a route before the target serves does not lose messages,
   it fills a bounded queue — which is what the stage fence exists to order.
-- `STALE` reaches a client only when init could not park (overflow). It means "registered but
-  dead" (ADR-0057) and is **terminal for that ask**: the client decides, it never re-asks in a
-  loop. The library's former STALE re-ask loop is deleted.
+- `STALE` means "registered but dead" (ADR-0057) and is **terminal for that ask**: the client
+  decides, it never re-asks in a loop. It reaches a client when init could not park (overflow),
+  and when nothing brings the target back this boot — no restart policy, a crash loop
+  (RFC-0087 `blocked`), a respawn that failed. An ask parked while the restart was still
+  scheduled is answered the moment the supervisor gives up (`init: route given up svc=… -> …`).
+- **Amendment 2026-12-25.** Until then init parked every ask for a dead service. On the board a
+  driver crashed five times, init gave it up, and the harness waited on its ask for good.
+  `RouteTable` tells the two states apart (`TargetStale`: comes back, `TargetGone`: given up).
 - `DENIED` covers policy denial AND policy unavailability (`policyd_route_allowed` is
   fail-closed: unreachable ⇒ deny, witness `!route-deny (policy unavailable)`).
 - Replies are sent bounded-blocking on the control channel; a reply that cannot be delivered
@@ -382,7 +387,11 @@ closure). `just test-all` runs the lane.
   leg it uses are pinned before it is resumed (§4); a route ask (`route_with_nonce`) is one
   waited ask that init answers, parks or rejects — it is never made at start-up for the
   service's own route, inside a request handler, or from a library on its first use, because
-  init may be blocked in a synchronous exchange with the asker at that moment.
+  init may be blocked in a synchronous exchange with the asker at that moment. The asker need
+  not be the one init calls: whoever that service sends to and waits for is on the same chain.
+  On 2026-12-25 statefsd's first refused write asked for metricsd's route while init waited for
+  statefsd to keep a restart count, and the boot stood. `wait_chain_tests.rs` (nexus-init) walks
+  the declared routes from the services init calls and refuses a route ask in any of them.
 - **Compositor time is display completion.** windowd waits on ONE waitset (RFC-0033) over its
   server endpoint, gpud's replies, the settings push channel, the session push channel and
   abilitymgr's replies. Every gpud reply is a display-ring completion and clocks the next
@@ -453,9 +462,9 @@ closure). `just test-all` runs the lane.
 
 ## Failure model (normative)
 
-- Route to an unknown service ⇒ `NOT_FOUND`; to a dead supervised service ⇒ `STALE` (re-ask after
-  restart); to a not-yet-ready service ⇒ parked (no reply until ready; overflow ⇒ `DENIED` +
-  loud marker); policy deny/unavailable ⇒ `DENIED` + witness.
+- Route to an unknown service ⇒ `NOT_FOUND`; to a dead service whose restart is scheduled ⇒
+  parked (answered by the re-provisioned route; overflow ⇒ `STALE` + loud marker); to a dead
+  service nothing brings back ⇒ `STALE` at once; policy deny/unavailable ⇒ `DENIED` + witness.
 - Attach to a device whose mode disagrees with the boot mode ⇒ gpud `FAIL` + service exit
   (supervision restart; splash stays).
 - Present ack with unknown seq ⇒ windowd `FAIL` marker (lane fails), never silent.

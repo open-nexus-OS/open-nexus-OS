@@ -3,9 +3,9 @@ schema: 1
 title: "Network and distributed debugging"
 role: reference
 subsystem: devx
-sources: [tools/os2vm.sh, scripts/qemu-test.sh, scripts/board-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/nx/src/lab_peer, tools/pcap_summary.py]
+sources: [tools/os2vm.sh, scripts/qemu-test.sh, scripts/board-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/nx/src/lab_peer, tools/nx/src/lab_bulk.rs, tools/nx/src/net_perf.rs, tools/pcap_summary.py]
 contracts: [RFC-0007, RFC-0010, ADR-0025]
-verified: 2026-12-22
+verified: 2026-12-23
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -26,7 +26,7 @@ verified: 2026-12-22
 | Host unit | wire formats, Noise/session state machines, mux bounds, `test_reject_*` | `just test-dsoftbus-host`, `just test-dsoftbus-mux`, `just test-dsoftbus-quic`, `cargo test -p nexus-net-os` |
 | Host E2E | discovery → auth → remote proxy over `FakeNet` | `cargo test -p remote_e2e` |
 | QEMU 1-VM | smoltcp interface, DHCP; dsoftbusd's discovery socket (no session without a peer) | `just ci-os-dhcp`, `just ci-os-dhcp-strict` |
-| QEMU 1-VM, driver killed | the driver exits with its device running; init restarts it, the new one resets and claims the device, lease and sockets live on (RFC-0134) | `just ci-os-net-kill` |
+| QEMU 1-VM, driver killed | the network's speed is read; then the driver exits with its device running; init restarts it, the new one resets and claims the device, lease and sockets live on (RFC-0134) | `just ci-os-net-kill` |
 | QEMU 2-VM | discovery and admission (UDP group), the QUIC session over a lossy link, mux, remote packagefs/statefs, diag transfer, acl, trace, obs, perf budgets, soak | `just ci-os-os2vm` |
 | Board ↔ desk | discovery, admission, session, 256 KiB each way, ping, a traced resolve, a refused right, a stranger — over the desk's LAN | `just lab-peer run` + `scripts/board-test.sh` section 3e ([bus-real-link.md](../network/bus-real-link.md)) |
 
@@ -40,7 +40,7 @@ Every lane requires `net: smoltcp iface up`. Profiles add:
 |---|---|---|
 | `dhcp` | `REQUIRE_QEMU_DHCP=1` | a DHCP lease (no fallback by deadline, RFC-0105 §2) |
 | `dhcp-strict` | + `REQUIRE_QEMU_DHCP_STRICT=1` | DHCP bound, ping and DNS proof; DNS fail markers rejected |
-| `net-kill` | `NEXUS_SELFTEST_PROFILE=net-kill` (extends `dhcp`) | the seven steps of a driver's return in order (`scripts/check-net-restart.sh`) and one whole stream counted by `nx lab bulk` |
+| `net-kill` | `NEXUS_SELFTEST_PROFILE=net-kill` (extends `dhcp`) | a whole speed reading (`nx net perf --check`), the seven steps of a driver's return in order (`scripts/check-net-restart.sh`), and `nx lab bulk` counted one whole stream and four runs each way, none broken |
 | `os2vm` | `OS2VM_DROP_SESSION_EVERY=13` | runs under `tools/os2vm.sh` (below), not this script |
 
 No lease? Read the stack's own account first: `nx net status <uart.log>` prints the switch, the link
@@ -49,6 +49,14 @@ and the state each interface ended in. `switch held` = the settings never said `
 `switch off` = the key is `off`; `link down` = the driver's word. The switch's gate is proven by
 `SELFTEST: net config denied ok`; its line `settingsd: set denied key=net.ethernet policy=<deny|unreachable|unattributed>`
 names why a write was refused.
+
+How fast is the network? `nx net perf <uart.log>` prints the rate each way, the answer time, the CPU
+cost per megabyte and the idle wakes in one `net: perf (…)` line, then each value beside the stock
+system's. Read before the kill: 100 echoes, three runs of a second each way with an app's default
+windows, one with the widest (`run=0`). The cost is all harts' busy time in the kernel window that
+ends after a direction's sum. A board needs an
+image with `NEXUS_LAB_BULK_ADDR=<desk>:12500` and `nx lab bulk --listen <desk>:12500`;
+`nx ledger series add` keeps the cycle's values.
 
 A bus session needs a peer (RFC-0128): a single VM prints `dsoftbusd: discovery up (group
 239.42.0.1:37020)` and `dsoftbusd: ready` and no session. There is no single-VM DSoftBus probe

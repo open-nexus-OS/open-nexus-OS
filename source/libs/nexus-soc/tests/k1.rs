@@ -31,6 +31,9 @@ mod gpu;
 /// TASK-0194 P1), on this file's fixtures.
 #[path = "k1/net.rs"]
 mod net;
+/// The SDIO host and the chip soldered to its bus (TASK-0248 P2), on this file's fixtures.
+#[path = "k1/sdio.rs"]
+mod sdio;
 /// The USB host and its hub (TASK-0328 U3), on this file's fixtures (one test target; a
 /// `tests/*.rs` of its own would be a second copy of them).
 #[path = "k1/usb.rs"]
@@ -173,7 +176,7 @@ impl Bus for MockBus {
         self.writes.borrow_mut().push((addr, value));
         for &bank in &self.gpio_banks {
             let (level, direction) = (bank, bank + 0x0c);
-            let target = match addr - bank {
+            let target = match addr.wrapping_sub(bank) {
                 0x54 => Some((direction, true)),
                 0x18 => Some((level, true)),
                 0x24 => Some((level, false)),

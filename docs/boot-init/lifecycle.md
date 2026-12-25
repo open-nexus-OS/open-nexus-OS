@@ -57,7 +57,7 @@ verified: 2026-12-23
 1. **Sweep** — each responder round drains `wait_nohang_with_reason` and announces every death
    once: `init: service exit name=<svc> reason=<label> code=0x<hex>`
    (`bootstrap/supervision.rs`).
-2. **Stale mark** — the dead service is marked stale in init's `RouteTable`.
+2. **Down mark** — init's `RouteTable` marks the dead service: it comes back, or it is given up.
 3. **Policy** — `src/service_supervision.rs` gives every boot service a criticality
    (`CriticalBoot`, `CriticalSession`, `Standard`) and a restart policy (`Never`, `OnFailure`,
    `Always`). A `clean` exit never counts toward a crash loop.
@@ -66,15 +66,14 @@ verified: 2026-12-23
    Decided by the pure engine `src/supervision_engine.rs`.
 5. **Respawn** — `bootstrap/respawn.rs` restarts the services `respawn_plan::respawnable` lists:
    `pinched`, `windowd` and every driver of the network plane (`virtionetd`, `emacd`). Any other
-   dead service is announced, marked stale, and stays down. A respawned
+   dead service is announced and stays down. A respawned
    instance is the same role: placed, classed and given its time as at boot, before its
-   first run. A respawned `pinched` is handed its worker image again, and execd's slot for the
-   broker is replaced so apps started afterwards reach the new instance; an app that was
-   running keeps its old route and is not told (RFC-0122, "Failure model").
+   first run. A respawned `pinched` gets its worker image again, and execd's slot for the broker is
+   replaced: apps started afterwards reach the new instance, a running one is not told (RFC-0122).
 6. **Persist** — before resuming a respawned instance init bumps
    `/state/init/restarts/<svc>` in statefs (`bootstrap/persist.rs`; init holds
    `statefs.read`/`statefs.write` in `policies/base.toml`).
-7. **Done** — `init: service restarted name=<svc> pid=0x…` and the stale mark is cleared; a
+7. **Done** — `init: service restarted name=<svc> pid=0x…` and the mark is cleared; a
    failure is `init: FAIL service respawn name=<svc>`.
 
 The proof probes run every boot: `demo.exit0` proves the sweep
@@ -83,15 +82,15 @@ The proof probes run every boot: `demo.exit0` proves the sweep
 
 ## Restart and re-resolve (ADR-0057)
 
-- **Restart is derivation**: the new instance runs from the same sealed image (bootfs object or
-  the kept volume image) and is provisioned only from the declared topology. Only what died with
-  the old instance (its owned endpoints) is re-minted.
-- **The resolve authority is init's responder**, not samgrd. A route ask to a stale target is
-  parked (`src/route_park.rs`, at most 32 outstanding) and answered once when the target is
-  re-provisioned; overflow answers `STATUS_STALE`.
+- **Restart is derivation**: the new instance runs from the same sealed image and is provisioned
+  only from the declared topology. Only what died with the old one (its endpoints) is re-minted.
+- **The resolve authority is init's responder**, not samgrd. A route ask to a target that comes
+  back is parked (`src/route_park.rs`, at most 32) until it is re-provisioned. One that stays down
+  is answered `STATUS_STALE` at once, parked asks included (`init: route given up`).
+- **Nobody init waits for asks init**: `src/wait_chain_tests.rs` (RFC-0093 §4).
 - **Clients re-resolve** on `PeerClosed`/EOF ([RFC-0079](../rfcs/RFC-0079-ipc-last-sender-eof.md))
   or a stale answer, under bounded retry.
-- Init's persistent control-plane slots are never marked stale.
+- Init's control-plane slots are never marked.
 
 ## Network driver restart (RFC-0134, RFC-0105 §1)
 

@@ -77,6 +77,7 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Samgrd, ServiceId::Logd),     // structured logs via CAP_MOVE
     (ServiceId::Statefsd, ServiceId::Policyd), // policy checks via CAP_MOVE
     (ServiceId::Statefsd, ServiceId::Logd),   // audit trail (TASK-0324 P4f-6)
+    (ServiceId::Statefsd, ServiceId::Metricsd), // refused writes, counted (cap-less)
     (ServiceId::Settingsd, ServiceId::Statefsd), // persist prefs (TASK-0072 Phase 8)
     (ServiceId::Settingsd, ServiceId::Policyd), // a key's write capability (RFC-0078, TASK-0139)
     (ServiceId::Logd, ServiceId::Statefsd),   // evidence spill (TASK-0049C, RFC-0087 §5)
@@ -91,6 +92,7 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Keystored, ServiceId::Policyd),  // delegated capability checks
     (ServiceId::Keystored, ServiceId::Rngd),     // key-generation entropy
     (ServiceId::Policyd, ServiceId::Logd),       // audit records
+    (ServiceId::Policyd, ServiceId::Metricsd),   // denied network calls, counted (cap-less)
     // imed (RFC-0075 / TASK-0204): pushes to windowd, persists the keymap and its ranking blob.
     (ServiceId::Imed, ServiceId::Windowd),
     (ServiceId::Imed, ServiceId::Settingsd),
@@ -160,6 +162,7 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Metricsd, ServiceId::Logd),     // snapshot/span export
     (ServiceId::Ingressd, ServiceId::Policyd),
     (ServiceId::Ingressd, ServiceId::Netstackd),
+    (ServiceId::Ingressd, ServiceId::Metricsd), // denied connections, counted (cap-less)
     (ServiceId::SelftestClient, ServiceId::Ingressd),
     // RFC-0105 §1 (TASK-0375): the network driver attaches its device ring to the stack and
     // moves its ring-notify SEND half after it; the stack's answer moves its device-notify one.
@@ -194,6 +197,15 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     // instance claims it (`netring::control::OP_SELFTEST_CRASH`, bound to the harness's id).
     (ServiceId::SelftestClient, ServiceId::Virtionetd),
     (ServiceId::SelftestClient, ServiceId::Emacd),
+    // ADR-0114, RFC-0135 (TASK-0248 P2): the SD host's owner has socd bring its nodes up and tells
+    // the function's driver when its object is void; that driver is its one client on the
+    // transport and a net driver to the stack; the harness ends each of the two.
+    (ServiceId::Sdhostd, ServiceId::Socd),
+    (ServiceId::Sdhostd, ServiceId::Wifid),
+    (ServiceId::Wifid, ServiceId::Sdhostd),
+    (ServiceId::Wifid, ServiceId::Netstackd),
+    (ServiceId::SelftestClient, ServiceId::Sdhostd),
+    (ServiceId::SelftestClient, ServiceId::Wifid),
 ];
 
 /// How a service receives the target's replies on a declared route (RFC-0069).

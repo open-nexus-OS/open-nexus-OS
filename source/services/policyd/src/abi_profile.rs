@@ -213,9 +213,12 @@ mod tests {
         assert_eq!(p.check_net_bind(1024, AddrClass::Any), RuleAction::Deny);
         assert_eq!(p.check_net_connect([10, 0, 2, 2], 443), RuleAction::Allow);
         assert_eq!(p.check_net_connect([10, 0, 3, 2], 443), RuleAction::Deny);
-        // `PING`'s echo (port 0): the gateway only, by the rule that names `echo`.
-        assert_eq!(p.check_net_connect([10, 0, 2, 2], 0), RuleAction::Allow);
-        assert_eq!(p.check_net_connect([10, 0, 2, 3], 0), RuleAction::Deny);
+        // `PING`'s echo (port 0) and the speed's stream: private ranges only, where the desk is.
+        for port in [0, 12_500] {
+            assert_eq!(p.check_net_connect([10, 0, 2, 2], port), RuleAction::Allow);
+            assert_eq!(p.check_net_connect([172, 16, 0, 2], port), RuleAction::Allow);
+            assert_eq!(p.check_net_connect([203, 0, 113, 2], port), RuleAction::Deny);
+        }
         assert_eq!(subject_epoch(selftest), p.epoch());
         // Wire v2, decodes back equal.
         let mut buf = [0u8; nexus_abi::abi_filter::MAX_PROFILE_BYTES];

@@ -121,6 +121,7 @@ impl Cli {
             },
             Commands::Net(args) => match &args.action {
                 crate::cli_net::NetAction::Status(a) => a.json,
+                crate::cli_net::NetAction::Perf(_) => false,
             },
             Commands::Ledger(_) | Commands::Hops(_) | Commands::Lab(_) | Commands::Trust(_) => {
                 false

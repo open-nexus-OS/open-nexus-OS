@@ -399,10 +399,10 @@ steps:
     gate: "QEMU: KSELFTEST: device tenure ok, every boot marker unchanged, the net kill lane; board: emacd killed under a receive flood, link and lease return"
   - key: N1
     section: NET
-    story: "WiFi last: the SDIO function and the chip's host side, the driver joins the desk's network as a network device"
+    story: "WiFi first (operator 2026-12-23, before the web lane): the SDIO function and the chip's host side, an 802.11 station any chip can use, the driver as a second network device, joined from Settings, and the network's speed as a number"
     state: active
-    tasks: [TASK-0248, TASK-0249]
-    gate: "board: wifid: assoc ok, a lease over WiFi, the radio asleep on an idle link"
+    tasks: [TASK-0248, TASK-0249, TASK-0378]
+    gate: "board: joined from Settings, a lease over WiFi, the cable leading and WiFi taking over, net: perf in the series for both links, the radio asleep on an idle link"
   - key: W1
     section: WEB
     story: "a Rust std target and a C/C++ toolchain port for isolated components"

@@ -2,22 +2,26 @@
 schema: 1
 id: TASK-0248
 title: "The SDIO function and the WiFi chip's host side: measured on the stock system, host-tested against its recorded frames, the chip's firmware up on the board"
-status: in_progress
-status_note: "P0 measured and decided 2026-12-22 (softmac; ADR-0114). P1 waits for the operator's cut of N1"
+status: done
+status_note: "Recut with N1 2026-12-23 (operator: WiFi has priority, chip code derived from the open BSD-3-Clause driver)"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-22
+updated: 2026-12-25
 subsystem: networking
 kind: driver
 novelty: first
-estimate: 3
+estimate: 4
 started: 2026-12-22
+done: 2026-12-25
+active_days: 4
 dates_source: recorded
+variance_note: "4 active days against 4: the bus and the chip's start came as estimated; what the board added were three cycles on one day, each for a cause the host model had not known (the clock that never stopped, the note about the command before)"
 goal:
-  metric: "the WiFi chip's bring-up as the stock system drives it, reproduced by our SDIO function driver"
-  baseline: "no SDIO function driver, no WiFi host interface; the SDIO host shares one 4 KiB page with the microSD host (TASK-0246 P0)"
-  target: "100 % of the recorded bring-up sequence (SDIO commands, firmware download, the chip's first events) replayed byte-exact on the host; on the board the chip's firmware answers within 120 % of the stock load time"
-  instrument: "host suites against the recorded frame set + board cycle (the driver's bring-up lines)"
+  metric: "the WiFi chip brought up by our own driver over our own SDIO bus"
+  baseline: "no SDIO function driver, no WiFi host interface; the SDIO host shares one 4 KiB page with the microSD host (TASK-0246 P0); the stock driver needs 15,028 bus commands and 1,244 ms to the chip's first event"
+  target: "enumeration and function setup replayed command for command on the host; at most one notify per four bus operations up to the chip's first event; on the board that event within 120 % of the stock time, best effort"
+  instrument: "host suites against the recorded enumeration and channel + board cycle (sdhostd: stats, the driver's bring-up lines)"
+  result: "the first event 307-309 ms after a boot (stock 1,244 ms, target 1,493); one notify in eight operations; the recorded enumeration replayed command for command on the host; 12 of 12 starts at the first try over 3 boots"
 consumer: TASK-0249
 depends_on: [TASK-0377]
 follow_ups: []
@@ -41,13 +45,21 @@ phases:
     evidence: docs/board/measurements/2026-12-22-wifi-sdio/README.md
     note: "softmac, SDR104 at 187.5 MHz, firmware 275,360 bytes, first event at 1,244 ms, idle about 350 IRQ/s; ADR-0114: one owner for both hosts of the page"
   - id: P1
-    story: "the SDIO function and the chip's host interface, host-tested against the recorded frames: CMD52/CMD53, function enable and block size, the firmware download, the chip's command and event channel"
-    state: planned
-    gate: "host: the recorded bring-up replayed byte-exact (100 % of recorded commands), event parser suites; test_reject_* for a truncated or oversized event, an unknown event id, a firmware image whose sha256 is not in the provenance list, a CMD53 beyond the function's block window; just diag, just check"
+    story: "the SDIO function and the chip's host interface, host-tested against the recorded frames: a board-free SDIO bus in the driver kit, CMD52/CMD53, function enable and block size, the firmware download, the chip's command and event channel; and the openly licensed firmware image measured on this chip"
+    state: done
+    gate: "stock system: the public redistributable image loaded into this chip brings the first event, a scan and a join (or the operator decides); host: the recorded enumeration and function setup replayed command for command up to the first access of function 1, the download framed as recorded (packet count, lengths, header), the command and event codec against the recorded channel; the transport (RFC-0135) with at least 8 operations per notify pair on the model; test_reject_* for a truncated or oversized event, an unknown event id, a firmware image whose sha256 is not in the provenance list, a CMD53 beyond the function's block window; just diag, just check"
+    started: 2026-12-23
+    done: 2026-12-23
+    evidence: docs/board/measurements/2026-12-23-wifi-public-firmware
   - id: P2
-    story: "on the board the SDIO host comes up through socd, the driver claims its device after its own reset, and the chip's firmware runs under the provenance gate"
-    state: planned
-    gate: "board: the SDIO function enumerated with P0's vendor/device id, firmware loaded and the chip's first event within 120 % of the stock load time, best effort; the device claimed (TASK-0377) before any DMA memory is named; the microSD host untouched (blkd lines and board-test rungs unchanged)"
+    story: "on the board the SD host service owns both hosts of the shared page (ADR-0114), comes up through socd, claims its device after its own reset, and the chip's firmware runs under the provenance gate"
+    state: done
+    gate: "board: sdhostd: ready with P0's vendor/device id, firmware loaded and the chip's first event within 120 % of the stock load time, best effort; notifies at most a quarter of the bus operations; the device claimed (TASK-0377) before any DMA memory is named; sdhostd and wifid each killed and back (KINIT: device orphaned, parked memory freed at the claim); the microSD host untouched (blkd lines and board-test rungs unchanged)"
+    metric: "first event 307-309 ms after a boot (stock 1,244), 149 notifies for 1,222 operations, 21 chip starts"
+    started: 2026-12-23
+    done: 2026-12-25
+    evidence: build/logs/board--2026-12-25T17-17-44
+    note: "three board cycles 2026-12-25: a boot deadlock and the chip held in the 1.8 V switch (first), one start of nine refused for a note about the command before (second, 2 boots), 12 of 12 starts at the first try (third, 3 boots); both services killed and back at every boot"
 ---
 
 ## The ask

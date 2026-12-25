@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services/samgrd, userspace/samgr, source/init/nexus-init/src/route_table.rs, source/init/nexus-init/src/bootstrap/route_builder.rs, source/libs/nexus-wire/src/routing.rs]
 contracts: [ADR-0017, ADR-0057, RFC-0005, RFC-0093]
-verified: 2026-12-09
+verified: 2026-12-25
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -33,8 +33,8 @@ samgrd is a secondary registry. ADR-0057 records this: staleness lives where res
 
 ## Restart and staleness (ADR-0057)
 
-- A dead service is marked stale in init's `RouteTable`; `OP_ROUTE_GET` for it is parked and
-  answered once it is re-provisioned (overflow: `STATUS_STALE`, distinct from not-found).
+- A dead service is marked in init's `RouteTable`; `OP_ROUTE_GET` for one that comes back is parked
+  and answered once it is re-provisioned. One that stays down is `STATUS_STALE`, not not-found.
 - Clients re-resolve on `PeerClosed`/EOF or a stale answer. No kernel-side capability rewriting.
 - Details: [../boot-init/lifecycle.md](../boot-init/lifecycle.md).
 

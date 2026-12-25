@@ -24,6 +24,7 @@
 //! | [`call_into`] | reply | for the answer | the inbox is PRIVATE and sequential — the frame that arrives IS the answer |
 //! | [`call_matching`] | reply | for the answer | the inbox is structurally SHARED — several services answer into it, so the answer is the frame your predicate recognises |
 //! | [`send_call`] + [`recv_reply`] | reply | later | there is useful work between asking and collecting |
+//! | [`send_call`] + [`recv_reply_with_cap`] | reply out, DATA back | later | the answer GRANTS a capability (a device ring's doorbell, the SDIO transport's object) |
 //! | [`send_with_cap`] | DATA (a VMO, a push channel) | for queue space | the receiver keeps the cap; there is no answer |
 //! | [`send_with_cap_nonblocking`] | DATA | never | same, but the caller RETRIES instead of blocking |
 //! | [`send_nonblocking`] | nothing | never | fire-and-forget: no cap, so no ack can rot on anyone's inbox |
@@ -148,6 +149,17 @@ pub fn recv_reply(recv_slot: u32, out: &mut [u8]) -> Result<usize> {
     )
     .map(|n| n as usize)
     .map_err(map)
+}
+
+/// [`recv_reply`] for an answer that moves a capability back: the frame's length and the slot the
+/// kernel installed it at, `None` when the answer moved none. What the caller does not expect it
+/// closes.
+pub fn recv_reply_with_cap(recv_slot: u32, out: &mut [u8]) -> Result<(usize, Option<u32>)> {
+    let mut hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, 0);
+    let flags = nexus_abi::IPC_SYS_TRUNCATE | nexus_abi::IPC_SYS_EOF;
+    let n = nexus_abi::ipc_recv_v1(recv_slot, &mut hdr, out, flags, 0).map_err(map)?;
+    let moved = ((hdr.flags & nexus_abi::ipc_hdr::CAP_MOVE) != 0).then_some(hdr.src);
+    Ok((n, moved))
 }
 
 /// Mints a private reply channel from init's endpoint factory (`@mint-pair`, allow-listed

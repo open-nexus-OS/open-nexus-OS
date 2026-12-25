@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: The machine the SDHCI core runs against on the host (TASK-0246): a controller
-//! (`ctrl`), an eMMC (`card`), DMA memory behind a non-coherent cache (`mem` — the shared
+//! (`ctrl`), an eMMC (`card`) or an SDIO function (`io`), DMA memory behind a non-coherent cache (`mem` — the shared
 //! `dma-model` every driver model uses), simulated time,
 //! a log of what the driver did, and faults a test can inject. Time moves only when the
 //! driver lets it (`delay_us`, `wait_irq`); a wait with nothing pending jumps to its deadline,
@@ -23,6 +23,8 @@
 
 pub mod card;
 pub mod ctrl;
+/// An SDIO card.
+pub mod io;
 /// DMA memory behind a non-coherent cache: the shared driver-model memory (`dma-model`).
 pub use dma_model as mem;
 
@@ -69,15 +71,68 @@ pub struct Faults {
     pub clock_never_stable: bool,
     pub reset_never_clears: bool,
     pub dll_never_locks: bool,
+    /// The next transfer to or from an SDIO card completes this much later (us).
+    pub late_us: Option<u64>,
+}
+
+/// Something that happens by itself at its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Later {
+    /// These status bits latch.
+    Status(u32),
+    /// The SDIO card asks.
+    CardIrq,
 }
 
 pub struct Machine {
     pub ctrl: ctrl::Ctrl,
     pub card: card::Emmc,
+    /// What is on the bus instead of the eMMC.
+    pub io: Option<io::IoCard>,
     pub mem: mem::Dram,
     pub now: u64,
     pub log: Vec<Event>,
     pub faults: Faults,
+    /// What is still to come, by its time (us).
+    pub later: Vec<(u64, Later)>,
+}
+
+impl Machine {
+    /// Lets everything happen whose time has come.
+    pub(crate) fn catch_up(&mut self) {
+        let now = self.now;
+        while let Some(i) = self.later.iter().position(|(at, _)| *at <= now) {
+            match self.later.remove(i).1 {
+                Later::Status(bits) => self.latch(bits),
+                Later::CardIrq => {
+                    if let Some(card) = &mut self.io {
+                        card.irq = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sleeps until the line fires or `deadline`; `line` = the driver has it.
+    fn sleep(&mut self, deadline: u64, line: bool) {
+        loop {
+            self.catch_up();
+            let card = self.card_asks();
+            if self.ctrl.pending(card, line) {
+                // A pending interrupt returns at once, but time still passes: a driver waiting for
+                // a bit that never comes spins to its deadline, as on hardware, not forever.
+                self.now += 1;
+                return;
+            }
+            match self.later.iter().map(|(at, _)| *at).min() {
+                Some(at) if at < deadline => self.now = at,
+                _ => {
+                    self.now = self.now.max(deadline);
+                    return;
+                }
+            }
+        }
+    }
 }
 
 pub type Shared = Rc<RefCell<Machine>>;
@@ -113,7 +168,7 @@ pub fn qemu_8bit() -> Config {
 pub fn k1() -> Config {
     Config {
         version: 2,
-        caps: 0x0578_00B4 | (1 << 18),
+        caps: 0x0578_00B4 | (1 << 18) | (1 << 29),
         base_hz: 375_000_000,
         k1: true,
         ext_csd: measured(),
@@ -141,10 +196,12 @@ pub fn machine(config: Config) -> Shared {
     Rc::new(RefCell::new(Machine {
         ctrl: ctrl::Ctrl::new(config.version, config.caps, config.base_hz, config.k1),
         card: card::Emmc::new(config.ext_csd),
+        io: None,
         mem: mem::Dram::default(),
         now: 0,
         log: Vec::new(),
         faults: Faults::default(),
+        later: Vec::new(),
     }))
 }
 
@@ -174,17 +231,13 @@ impl Platform for SimPlatform {
         self.m.borrow_mut().now += us;
     }
     fn wait_irq(&mut self, deadline_us: u64) {
-        let mut m = self.m.borrow_mut();
-        if m.ctrl.pending() {
-            // A pending interrupt returns at once, but time still passes: a driver waiting for a
-            // bit that never comes spins to its deadline, as on hardware, instead of forever.
-            m.now += 1;
-        } else {
-            m.now = m.now.max(deadline_us);
-        }
+        self.m.borrow_mut().sleep(deadline_us, self.irq);
     }
     fn irq(&self) -> bool {
         self.irq
+    }
+    fn relax(&mut self) {
+        self.m.borrow_mut().now += 1;
     }
 }
 

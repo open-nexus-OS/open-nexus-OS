@@ -22,7 +22,6 @@
 //!   `SELFTEST: evidence budget ok`).
 //! ADR: docs/rfcs/RFC-0087-reliability-failure-model-v1.md (§5)
 
-use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::KernelClient;
 use statefs::client::StatefsClient;
 use statefs::StatefsError;
@@ -225,7 +224,7 @@ impl SpillState {
         }
     }
 
-    /// Lazy attach: route to statefsd + ONE `head` GET. The mirror load is
+    /// Lazy attach: the declared statefsd leg + ONE `head` GET. The mirror load is
     /// planned, not performed — [`Self::load_step`] drains it one slot per
     /// quiet tick so a preserved-image boot never sees a burst.
     fn ensure_attached(&mut self) -> bool {
@@ -347,10 +346,11 @@ fn spill_txn(
 }
 
 fn try_attach() -> Option<(SpillEngine, StatefsClient, u64)> {
-    let (state_send, _) = route_blocking(b"statefsd")?;
-    let (reply_send, reply_recv) = route_blocking(b"@reply")?;
-    let client = KernelClient::new_with_slots(state_send, reply_recv).ok()?;
-    let reply = KernelClient::new_with_slots(reply_send, reply_recv).ok()?;
+    // The declared leg: policyd waits for logd's queue, and init for policyd, while init answers
+    // nobody — a route ask from here could close that circle.
+    use nexus_service_topology::slots::logd::{REPLY, STATEFSD};
+    let client = KernelClient::new_with_slots(STATEFSD.send, REPLY.recv).ok()?;
+    let reply = KernelClient::new_with_slots(REPLY.send, REPLY.recv).ok()?;
     let statefs = StatefsClient::from_clients(client, reply);
 
     let head = match statefs.get(HEAD_KEY) {
@@ -363,13 +363,6 @@ fn try_attach() -> Option<(SpillEngine, StatefsClient, u64)> {
         Err(_) => return None,
     };
     Some((SpillEngine::new(head), statefs, head))
-}
-
-fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
-        RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
-        _ => None,
-    }
 }
 
 fn emit(message: &str) {

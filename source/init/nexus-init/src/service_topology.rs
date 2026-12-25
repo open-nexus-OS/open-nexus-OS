@@ -10,8 +10,9 @@
 //! OWNERS: @runtime
 //! STATUS: Production
 //! API_STABILITY: Stable within the workspace
-//! TEST_COVERAGE: `service_topology_tests.rs` (route/policy cross-checks) + the crate's own
-//! slot tests (`cargo test -p nexus-service-topology`)
+//! TEST_COVERAGE: `service_topology_tests.rs` (route/policy cross-checks), `wait_chain_tests.rs`
+//! (no route ask from a service init waits for) + the crate's own slot tests
+//! (`cargo test -p nexus-service-topology`)
 
 pub use nexus_service_topology::*;
 
@@ -26,3 +27,7 @@ pub use crate::affinity::{
 #[cfg(test)]
 #[path = "service_topology_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "wait_chain_tests.rs"]
+mod wait_chain_tests;

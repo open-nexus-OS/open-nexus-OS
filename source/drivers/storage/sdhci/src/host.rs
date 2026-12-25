@@ -21,6 +21,12 @@ pub const CLOCK_STABLE_TIMEOUT_US: u64 = 150_000;
 pub const POLL_US: u64 = 10;
 /// 1.8 V signalling settles within this.
 pub const SIGNAL_SETTLE_US: u64 = 5_000;
+/// The clock stands this long while a card switches to 1.8 V: the specification asks for 5 ms at
+/// the least, the stock system was measured at 13.
+pub const SWITCH_STOP_US: u64 = 10_000;
+/// The clock runs this long at 1.8 V before the card is looked at and asked again: the
+/// specification's 1 ms, the stock system was measured at 1.2.
+pub const SWITCH_RUN_US: u64 = 1_000;
 
 /// The SoC layer on top of the standard core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +36,15 @@ pub enum Layer {
     /// The K1's eMMC host (`spacemit,k1-sdhci` without `no-mmc`): the vendor PHY registers,
     /// HS400 enhanced strobe with the DLL.
     K1,
+    /// The same block without an MMC on it (`no-mmc`): the microSD slot, the SDIO function.
+    K1NoMmc,
+}
+
+impl Layer {
+    /// Whether the vendor registers are there.
+    fn is_k1(self) -> bool {
+        self != Self::Standard
+    }
 }
 
 /// A bus timing the host drives; the card is switched to match before.
@@ -39,17 +54,46 @@ pub enum Timing {
     Legacy,
     /// High speed: up to 52 MHz, SDR.
     Hs,
+    /// SDR25: up to 50 MHz at 1.8 V.
+    Sdr25,
+    /// SDR50: up to 100 MHz at 1.8 V.
+    Sdr50,
     /// HS400: up to 200 MHz, DDR, data strobe.
     Hs400,
 }
 
 /// Proof that the controller's full reset was read back complete: it holds no descriptor table's
 /// address of a driver before this one. What its owner claims the device with (RFC-0134); made
-/// by [`Host::reset`] alone.
+/// by [`quiesce`] alone.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HostReset(());
 
 impl nexus_abi::Quiesced for HostReset {}
+
+/// The controller's full reset, read back complete: no transfer, no interrupt, no clock and no
+/// power on its slot. All that a host which nobody drives needs (a neighbour in a page of
+/// registers, ADR-0114); [`Host::reset`] starts with it.
+pub fn quiesce<B: Bus, P: Platform>(bus: &B, platform: &mut P) -> Result<HostReset, Error> {
+    bus.write(CLOCK, RESET_ALL);
+    poll(bus, platform, Stage::Reset, RESET_TIMEOUT_US, POLL_US, |b| {
+        b.read(CLOCK) & RESET_ALL == 0
+    })?;
+    Ok(HostReset(()))
+}
+
+/// How the commands ended for which a wait looks at the status before it sleeps on the line. The
+/// board's numbers say how long that look has to be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Looks {
+    /// Waits that ended while looking.
+    pub ended: u64,
+    /// Their time together, and the longest of them.
+    pub total_us: u64,
+    /// See [`Looks::total_us`].
+    pub longest_us: u64,
+    /// Waits that went on to sleep on the line.
+    pub slept: u64,
+}
 
 /// What the board says about this host (its tree node; TASK-0246 P4 fills it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +121,15 @@ pub struct Host<B: Bus, P: Platform> {
     clock_hz: u32,
     timing: Timing,
     width: u8,
+    /// How long a wait reads the status before it sleeps on the line; then no status bit but the
+    /// one waited for drives it. `None` (an eMMC): the line carries every bit used, always.
+    pub(crate) spin_us: Option<u64>,
+    /// The card's own interrupt is let through.
+    card_irq: bool,
+    /// It fired while the engine waited for something else.
+    card_irq_seen: bool,
+    /// How its short waits ended.
+    pub(crate) looks: Looks,
 }
 
 /// Poll `done` every `every_us` until it holds or `limit_us` passed — for controller states
@@ -130,6 +183,10 @@ impl<B: Bus, P: Platform> Host<B, P> {
             clock_hz: 0,
             timing: Timing::Legacy,
             width: 1,
+            spin_us: None,
+            card_irq: false,
+            card_irq_seen: false,
+            looks: Looks::default(),
         })
     }
 
@@ -180,6 +237,11 @@ impl<B: Bus, P: Platform> Host<B, P> {
         self.config.layer == Layer::K1 && self.config.hs400es && self.max_width() == 8
     }
 
+    /// How the short waits ended so far.
+    pub fn looks(&self) -> Looks {
+        self.looks
+    }
+
     /// The platform (for a caller's own waits).
     pub fn platform_mut(&mut self) -> &mut P {
         &mut self.platform
@@ -189,17 +251,16 @@ impl<B: Bus, P: Platform> Host<B, P> {
     /// bus power at the highest voltage the controller names: the controller as after
     /// power-up, the card clock stopped, 1-bit legacy.
     pub fn reset(&mut self) -> Result<HostReset, Error> {
-        self.bus.write(CLOCK, RESET_ALL);
-        poll(&self.bus, &mut self.platform, Stage::Reset, RESET_TIMEOUT_US, POLL_US, |b| {
-            b.read(CLOCK) & RESET_ALL == 0
-        })?;
-        let done = HostReset(());
-        if self.config.layer == Layer::K1 {
-            k1::after_reset(&self.bus);
+        let done = quiesce(&self.bus, &mut self.platform)?;
+        if self.config.layer.is_k1() {
+            k1::after_reset(&self.bus, self.config.layer == Layer::K1);
         }
+        self.run_between_commands(true);
+        (self.card_irq, self.card_irq_seen) = (false, false);
         self.bus.write(INT_STATUS, INT_USED);
         self.bus.write(INT_ENABLE, INT_USED);
-        self.bus.write(INT_SIGNAL, if self.platform.irq() { INT_USED } else { 0 });
+        let always = self.platform.irq() && self.spin_us.is_none();
+        self.bus.write(INT_SIGNAL, if always { INT_USED } else { 0 });
         self.bus.write(CLOCK, TIMEOUT_MAX);
         let vdd = if self.caps & CAP_330 != 0 {
             PWR_330
@@ -218,7 +279,7 @@ impl<B: Bus, P: Platform> Host<B, P> {
 
     /// Run the card clock at the fastest rate not above `target_hz`; returns the rate.
     pub fn set_clock(&mut self, target_hz: u32) -> Result<u32, Error> {
-        if self.config.layer == Layer::K1 {
+        if self.config.layer.is_k1() {
             k1::before_clock(&self.bus, self.timing);
         }
         let (bits, actual) =
@@ -265,9 +326,14 @@ impl<B: Bus, P: Platform> Host<B, P> {
         rmw(&self.bus, CLOCK, RESET_MASK | CLK_CARD_EN, 0);
         let hs = if timing == Timing::Legacy { 0 } else { HC1_HIGH_SPEED };
         rmw(&self.bus, HOST_CTRL, HC1_HIGH_SPEED, hs);
-        let uhs = if timing == Timing::Hs400 { HC2_UHS_HS400 } else { 0 };
+        let uhs = match timing {
+            Timing::Legacy | Timing::Hs => 0,
+            Timing::Sdr25 => HC2_UHS_SDR25,
+            Timing::Sdr50 => HC2_UHS_SDR50,
+            Timing::Hs400 => HC2_UHS_HS400,
+        };
         rmw(&self.bus, HOST_CTRL2, HC2_UHS_MASK, uhs);
-        if self.config.layer == Layer::K1 {
+        if self.config.layer.is_k1() {
             k1::set_timing(&self.bus, timing);
         }
         self.timing = timing;
@@ -288,8 +354,80 @@ impl<B: Bus, P: Platform> Host<B, P> {
     pub fn enhanced_strobe(&mut self) -> Result<(), Error> {
         match self.config.layer {
             Layer::K1 => k1::enhanced_strobe(&self.bus, &mut self.platform),
-            Layer::Standard => Err(Error::Unsupported),
+            Layer::Standard | Layer::K1NoMmc => Err(Error::Unsupported),
         }
+    }
+
+    /// The host's half of the switch to 1.8 V, after the card took CMD11: the card holds DAT0 low,
+    /// the clock stops, the signalling changes, the clock runs again at `hz`, the card lets DAT0
+    /// go. A clock that only seems to stop leaves the card holding the bus for good.
+    pub(crate) fn switch_1v8(&mut self, hz: u32) -> Result<(), Error> {
+        self.dat0(false, Stage::SwitchBegin)?;
+        self.run_between_commands(false);
+        rmw(&self.bus, CLOCK, !TIMEOUT_MASK, 0);
+        self.clock_hz = 0;
+        self.signal_1v8()?;
+        self.platform.delay_us(SWITCH_STOP_US - SIGNAL_SETTLE_US);
+        self.run_between_commands(true);
+        self.set_clock(hz)?;
+        self.platform.delay_us(SWITCH_RUN_US);
+        self.dat0(true, Stage::SwitchEnd)
+    }
+
+    fn dat0(&mut self, high: bool, stage: Stage) -> Result<(), Error> {
+        poll(&self.bus, &mut self.platform, stage, SIGNAL_SETTLE_US, POLL_US, |b| {
+            (b.read(PRESENT) & PS_DAT0 != 0) == high
+        })
+    }
+
+    /// Whether the card's clock runs also while nothing is sent, on a host that would stop it by
+    /// itself: a card needs that at its power-up and at the end of the switch to 1.8 V.
+    fn run_between_commands(&mut self, on: bool) {
+        if self.config.layer == Layer::K1NoMmc {
+            k1::force_clock(&self.bus, on);
+        }
+    }
+
+    /// The card is set up; from here on its clock runs as its interrupt needs it. `clockless` =
+    /// the card asks without one: when the controller hears that, the clock runs only while
+    /// something is sent.
+    pub(crate) fn settle_card_irq(&mut self, clockless: bool) {
+        let clockless = clockless && self.caps & CAP_ASYNC_INT != 0;
+        rmw(&self.bus, HOST_CTRL2, HC2_ASYNC_INT, if clockless { HC2_ASYNC_INT } else { 0 });
+        self.run_between_commands(!clockless);
+    }
+
+    /// Lets the card's own interrupt through, or masks it: it is a level the card holds, so while
+    /// it is masked neither the status nor the line shows it.
+    pub(crate) fn set_card_irq(&mut self, on: bool) {
+        self.card_irq = on;
+        self.card_irq_seen = false;
+        let card = if on { INT_CARD } else { 0 };
+        self.bus.write(INT_ENABLE, INT_USED | card);
+        // Its own bit alone: a wait that sleeps on the line right now has its bits there too.
+        let line = if self.platform.irq() { card } else { 0 };
+        rmw(&self.bus, INT_SIGNAL, INT_CARD, line);
+    }
+
+    /// Whether the card asked since it was let through; from then on it is masked again.
+    pub(crate) fn take_card_irq(&mut self) -> bool {
+        self.note_card_irq(self.bus.read(INT_STATUS));
+        core::mem::take(&mut self.card_irq_seen)
+    }
+
+    /// The engine read `status`: a card that asks meanwhile is masked and remembered, or its level
+    /// would end every sleep of the engine at once.
+    pub(crate) fn note_card_irq(&mut self, status: u32) {
+        if self.card_irq && status & INT_CARD != 0 {
+            self.set_card_irq(false);
+            self.card_irq_seen = true;
+        }
+    }
+
+    /// The status bits that drive the line now, beside the card's own while it is let through.
+    pub(crate) fn signal(&self, bits: u32) {
+        let bits = if self.platform.irq() { bits } else { 0 };
+        self.bus.write(INT_SIGNAL, bits | if self.card_irq { INT_CARD } else { 0 });
     }
 
     /// Reset the command and/or data line (`RESET_CMD`, `RESET_DATA`) after an error.

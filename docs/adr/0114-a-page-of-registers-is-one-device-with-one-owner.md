@@ -3,7 +3,8 @@
 
 # ADR-0114: a page of registers is one device with one owner; the SD host service owns both hosts of the shared page
 
-- Status: Proposed (TASK-0248 P0, 2026-12-22)
+- Status: Proposed (TASK-0248 P0, 2026-12-22); built in P2 (`sdhostd`, init's page group), its board
+  proof is open
 - Date: 2026-12-22
 - Links:
   - Tasks: `tasks/TASK-0248-bringup-rv-virt-v1_2a-host-virtio-net-dhcp-stub-loopback-deterministic.md` (P1, P2)
@@ -18,8 +19,8 @@
 
 On the board the host of the WiFi function (`mmc@d4280800`) and the microSD host (`mmc@d4280000`)
 lie in one 4 KiB page, 0x800 apart. The MMU maps pages: a window for one host is a window for both,
-and with it both DMA engines. A grant that names one host would be an over-grant nobody sees. Today
-init skips the unaligned base, so neither is granted.
+and with it both DMA engines. A grant that names one host would be an over-grant nobody sees. When this
+was decided, init skipped the unaligned base, so neither was granted.
 
 The chip runs no 802.11 join of its own. The code that parses frames from the air will run on our
 side, and it must not sit in a process that can program a bus master.

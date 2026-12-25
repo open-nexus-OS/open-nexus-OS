@@ -22,6 +22,7 @@ use nexus_metrics::deny_counter::DenyCounter;
 use nexus_net::client::{Listener, Session, Tcp, TcpOptions};
 use nexus_net::layout::{event, Event};
 use nexus_net::wire::{WireAddr, BACKLOG_MAX};
+use nexus_service_topology::slots::ingressd;
 
 use crate::forward::MAX_LINKS_PER_EXPOSE;
 use crate::intent::{Registry, MAX_OPEN_EXPOSURES};
@@ -82,7 +83,7 @@ impl Gateway {
     pub(crate) const fn new() -> Self {
         Self {
             slots: [const { None }; MAX_OPEN_EXPOSURES],
-            denies: DenyCounter::new("ingress_denies_total"),
+            denies: DenyCounter::new("ingress_denies_total", ingressd::METRICSD.send),
         }
     }
 

@@ -24,8 +24,9 @@ const VOLUME_SERVICES_TXT: &str = include_str!("../../../../scripts/system-volum
 /// Hard cap on the volume service set (init holds one VMO mapping per
 /// volume service for the process lifetime — bounded cap-table use). 24 since
 /// TASK-0067: the list had reached 16 and a 17th entry was silently dropped by
-/// the `take` below — `list_fits_the_cap` now fails the build instead.
-pub const MAX_VOLUME_SERVICES: usize = 24;
+/// the `take` below — `list_fits_the_cap` now fails the build instead. 32 since TASK-0248: the
+/// SD hosts' owner and the WiFi chip's driver are the 25th and 26th.
+pub const MAX_VOLUME_SERVICES: usize = 32;
 
 /// Iterates the volume service names in file order.
 pub fn volume_services() -> impl Iterator<Item = &'static str> {

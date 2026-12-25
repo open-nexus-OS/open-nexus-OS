@@ -35,6 +35,14 @@ and deleted. What is in this folder:
   digest. Checked before it landed: neither the station's nor the access point's address occurs in
   it, as a byte string or byte by byte over successive reads; the station's address first crosses
   the bus at 1037 ms.
+  A 4-byte CMD53 read shows the value of the access BEFORE it (found 2026-12-23: the probe reads the
+  buffer before the data is in memory; `sdrec.c` syncs it since then); addresses, lengths, writes and CMD52 are as they were.
+- `setup-registers.txt` (2026-12-24): the register work after the firmware's second start and the
+  opening of the receive side, one access a line, without the tables loaded between the two. No
+  value of the chip's identity store is in it.
+- `voltage-switch.txt` (2026-12-25, `vsrec.c`): the host's registers, the GPIO levels and the pads
+  while the bus changes to 1.8 V. Registers of the host only, nothing of the card but its answers
+  to CMD0, 3, 5, 7 and 11.
 - `channel.txt`: from 117 ms to the end, the KIND of every packet on the chip's command and event
   channel with its length and time. No contents.
 
@@ -66,11 +74,46 @@ and deleted. What is in this folder:
 
 | item | value |
 |---|---|
-| source on the stock system | an array inside the driver module (`…_u3_nic`, 276,472 bytes), **not** a file under `/lib/firmware`. The files there belong to the PCIe/USB driver of the family; parts of their code are identical, the images are not |
+| source on the stock system | an array inside the driver module (`…_u2_nic`, 276,544 bytes: the chip is cut B; corrected 2026-12-23, this row named the array for cut C), **not** a file under `/lib/firmware`. The files there belong to the PCIe/USB driver of the family; parts of their code are identical, the images are not |
 | what the chip gets | one 88-byte header command, then 139 packets of at most 2,020 bytes behind a 24-byte descriptor (2,048 with it): **275,360 bytes**, sha256 `08b02320c2889ff66c39daf34a9e79e59f90e304c6d7782003d0c22ca64f4770` |
-| header | version words 0.21.105.10, build year 2025 |
+| header | version words 0.29.105.10, build year 2025 (corrected 2026-12-23) |
+| sections | 259,104 + 14,208 + 2,048 bytes = the 275,360; in the third, bytes 448..960 are the first of two signature sets that stand behind it in the array. Built that way from the array, the digest above comes out |
 | downloads | **two** of the same image per bring-up, at 117–157 ms and at 575–616 ms, 40 ms each (6.8 MB/s) |
 | after it | 87 ms of polling, then two 1,184-byte calibration parameter commands at 794 ms and 877 ms |
+
+### Power
+
+Read 2026-12-23 from the running tree, the pad and GPIO registers and the kernel log; nothing written.
+
+| item | value |
+|---|---|
+| supply of the chip (WiFi and Bluetooth half) | GPIO 67 (bank 2, line 3), driven high |
+| enable of the WiFi half | GPIO 116 (bank 3, line 20), driven high; the wake pad beside it is GPIO 66. **It resets nothing on the bus**: low for 20 ms, the selected chip answers CMD52 while it is low and after (`pwrtest.c`, 2026-12-25) |
+| what resets the bus interface | the supply: GPIO 67 low for 100 µs, then 10 ms on, enable, 20 ms — the chip no longer answers CMD52 (-110) until it is enumerated again |
+| level of the bus | the 1.8 V rail of the power chip's third converter, always on: the host's signal supply too |
+| pads | the bus, GPIO 15..20: `0xd041` each (function 1, pulled up); GPIO 67 `0xc440`, GPIO 116 `0xd040`, GPIO 66 `0xb020` |
+| order | supply on at 44.5 s, the radio's sequence at 58.215 s, the bus starts at most 26 ms later |
+| the host's base clock | 375 MHz; transmit delay code `0x8f`, tuning windows [0,77) [84,109) [142,255), code 198 chosen |
+
+The hold between supply and enable was not measured: seconds pass there on the stock system. Ours
+is chosen (`wlan-vmmc`, `wlan-pwrseq` in `config/board/bpi-f3/board.dts`), and so are our 10 ms
+without the supply: 100 times what the measurement needed.
+
+### The change to 1.8 V
+
+Read 2026-12-25, after our first board cycle left the chip in the middle of it (`SwitchEnd`).
+
+| step | the stock host |
+|---|---|
+| before | 1.8 V signalling and the asynchronous interrupt are set in `0x3c` before CMD11; the clock runs on demand (`0x108` = `0x75090400`, bits 11 and 12 clear) |
+| CMD11 | the card answers, CMD and DAT0-3 are low 9 µs before the command is reported done |
+| clock off | `0x2c` = 0, 1.3 ms after the answer, for 13.0 ms |
+| clock on | `0x2c` = `0xd543`, then `0x108` = `0x75091c00`: only now is the clock kept on without a command |
+| card ready | DAT0 and CMD high at the latest 15 µs after the clock |
+| after | 1.2 ms later bits 11 and 12 are cleared again, then CMD3 |
+
+A host whose bits 11 and 12 stay set never stops the clock: the card then waits for the stop, holds
+its lines, and answers no command until its supply was off.
 
 ### Timeline
 

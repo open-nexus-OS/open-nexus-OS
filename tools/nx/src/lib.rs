@@ -24,6 +24,7 @@ mod lab_link;
 mod lab_peer;
 mod lab_sntp;
 mod lab_tls;
+mod net_perf;
 mod output;
 mod runtime;
 mod trust_tls;

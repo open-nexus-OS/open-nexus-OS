@@ -11,7 +11,8 @@
 //!
 //! Contains: MMIO probing/grants, OTA boot, health checks, debug helpers, error labels, utils.
 
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::bootstrap::policyd::policyd_cap_allowed;
 use crate::os_payload::log_topics;
@@ -19,6 +20,7 @@ use crate::os_payload::{
     self, InitError, Result, INIT_HEALTH_MAGIC0, INIT_HEALTH_MAGIC1, INIT_HEALTH_OP_OK,
     INIT_HEALTH_VERSION, MAX_LOG_STR_LEN, PROBE_ENABLED,
 };
+use crate::page_group::Ledger;
 use nexus_abi::{self, AbiError, IpcError, Rights};
 
 // Split out by the structure-gate; re-exported so existing import paths
@@ -238,9 +240,37 @@ impl<'a> ServiceNameGuard<'a> {
     }
 }
 
+/// The page ranges init granted and to whom (ADR-0114), in the order granted: owner, base,
+/// bytes; no bytes = a free entry. The rule is `page_group::Ledger`'s; this is its memory, read
+/// and written by `grant_mmio_cap` alone, on init's one thread.
+static GRANTED: [[AtomicU64; 3]; Ledger::MAX] =
+    [const { [const { AtomicU64::new(0) }; 3] }; Ledger::MAX];
+
+/// The ledger as it stands. Every entry was accepted in this order once, so it is again.
+fn granted() -> Ledger {
+    let mut ledger = Ledger::default();
+    for [owner, base, len] in &GRANTED {
+        let len = len.load(Ordering::Relaxed);
+        if len != 0 {
+            let _ = ledger.record(owner.load(Ordering::Relaxed), base.load(Ordering::Relaxed), len);
+        }
+    }
+    ledger
+}
+
+/// One line for a grant the ledger refuses: the class asked for and why.
+fn grant_refused(cap_name: &str, why: crate::page_group::Denied) {
+    let mut line = crate::bootstrap::diag::Line::new();
+    let _ = write!(line, "init: FAIL plane {cap_name} ({why})");
+    line.emit();
+}
+
 /// One policy-gated DeviceMmio grant: the window, the PLIC line, the device's DMA
 /// coherence and its DMA reach come from its tree node and the buses above it
-/// (RFC-0098 C3/C4) and travel to the kernel as one descriptor.
+/// (RFC-0098 C3/C4) and travel to the kernel as one descriptor. The ONE site a device window
+/// leaves init by, and so where a page gets its one owner (ADR-0114): a range with a page
+/// another service holds is refused before a capability exists, as a policy denial is
+/// (`Ok(Some(false))`), and a range is recorded once it is in the service.
 pub(crate) fn grant_mmio_cap(
     pid: u32,
     svc_name: &str,
@@ -280,6 +310,14 @@ pub(crate) fn grant_mmio_cap(
         debug_write_bytes(b" cap=");
         debug_write_str(cap_name);
         debug_write_byte(b'\n');
+        return Ok(Some(false));
+    }
+    // ADR-0114: the page has one owner. Asked after policyd (its denial keeps its own line) and
+    // before the capability is made; nothing else grants between this and the record below.
+    let mut ledger = granted();
+    let (base64, len64) = (base as u64, len as u64);
+    if let Err(why) = ledger.check(subject_id, base64, len64) {
+        grant_refused(cap_name, why);
         return Ok(Some(false));
     }
 
@@ -345,6 +383,19 @@ pub(crate) fn grant_mmio_cap(
     };
 
     let _ = nexus_abi::cap_close(cap);
+    // The service holds the range from here on, whichever slot it landed in.
+    match ledger.record(subject_id, base64, len64) {
+        Ok(()) => {
+            for ([owner, at, bytes], (held_by, held_at, held_bytes)) in
+                GRANTED.iter().zip(ledger.grants())
+            {
+                owner.store(held_by, Ordering::Relaxed);
+                at.store(held_at, Ordering::Relaxed);
+                bytes.store(held_bytes, Ordering::Relaxed);
+            }
+        }
+        Err(why) => grant_refused(cap_name, why),
+    }
     if slot != expected_slot {
         debug_write_bytes(b"init: mmio grant slot mismatch svc=");
         debug_write_str(svc_name);

@@ -178,9 +178,10 @@ selftest restart storm):
    a hang: every client wait is bounded (RFC-0025).
 2. **Staleness is answered, not guessed.** The resolve authority (init
    responder + RouteTable; ADR-0057) marks the dead service's route stale
-   and answers route requests with `STATUS_STALE` until the respawn has
-   re-provisioned the endpoint. Clients must treat `STATUS_STALE` as
-   "retry bounded", not as `NOT_FOUND`.
+   and holds route requests until the respawn has re-provisioned the endpoint
+   (RFC-0093 §1). A service that stays down — `blocked`, no restart policy, a
+   respawn that failed — is answered `STATUS_STALE` at once, held requests
+   included; the client decides, it does not ask again in a loop.
 3. **Re-resolve, then re-attach.** Recovery is always: re-resolve the route
    (bounded retry budget), obtain fresh slots, resume the protocol from a
    client-side known state. Session state held by the dead instance is gone

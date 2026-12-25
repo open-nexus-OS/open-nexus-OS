@@ -47,18 +47,31 @@ pub enum AdmaError {
 /// were written. Nothing past them is touched; on an error the table's content is
 /// unspecified and must not be handed to the controller.
 pub fn build(runs: &[DmaRun], len: usize, table: &mut [u8]) -> Result<usize, AdmaError> {
+    build_at(runs, 0, len, table)
+}
+
+/// [`build`] for the `len` bytes behind the first `skip` ones of `runs`.
+pub fn build_at(
+    runs: &[DmaRun],
+    skip: usize,
+    len: usize,
+    table: &mut [u8],
+) -> Result<usize, AdmaError> {
     if len == 0 {
         return Err(AdmaError::Empty);
     }
     let capacity = table.len() / DESC_BYTES;
+    let mut skip = skip as u64;
     let mut left = len as u64;
     let mut n = 0usize;
     for run in runs {
         if left == 0 {
             break;
         }
-        let mut addr = run.bus;
-        let mut take = run.len.min(left);
+        let before = skip.min(run.len);
+        skip -= before;
+        let mut addr = run.bus + before;
+        let mut take = (run.len - before).min(left);
         while take > 0 {
             let piece = take.min(MAX_PIECE);
             if addr % 4 != 0 || piece % 4 != 0 {
@@ -142,6 +155,17 @@ mod tests {
         assert_eq!(build(&[run(0x1_0000_0000, 512)], 512, &mut table), Err(AdmaError::Above4G));
         let runs = [run(0x1000, 512), run(0x3000, 512), run(0x5000, 512)];
         assert_eq!(build(&runs, 1536, &mut table), Err(AdmaError::TableFull));
+    }
+
+    #[test]
+    fn a_range_inside_scattered_runs_starts_where_it_should() {
+        let runs = [run(0x7000_0000, 4096), run(0x3000_0000, 4096), run(0x5000_0000, 4096)];
+        let mut table = [0u8; 64];
+        assert_eq!(build_at(&runs, 4096 + 1024, 4096, &mut table), Ok(2));
+        assert_eq!(desc(&table, 0), (ATTR_VALID | ATTR_TRAN, 3072, 0x3000_0400));
+        assert_eq!(desc(&table, 1), (ATTR_VALID | ATTR_TRAN | ATTR_END, 1024, 0x5000_0000));
+        assert_eq!(build_at(&runs, 3 * 4096 - 512, 1024, &mut table), Err(AdmaError::Short));
+        assert_eq!(build_at(&runs, 4 * 4096, 4, &mut table), Err(AdmaError::Short));
     }
 
     #[test]

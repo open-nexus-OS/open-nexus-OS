@@ -72,10 +72,12 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             // ADR-0112 (TASK-0194 P2): fetchd fetches from the lane's lab server over TLS — after
             // the clock is known, since a certificate's dates are checked against it.
             crate::os_lite::tls_fetch::tls_proofs(false);
-            // RFC-0134 (TASK-0377 P2), the kill lane alone: the driver ends under a transfer and
-            // comes back. Last: everything above ran on the driver of the boot.
+            // The lane with the lab's peer alone: the network's speed (TASK-0249 P0), then the
+            // driver ends under a transfer and comes back (RFC-0134, TASK-0377 P2). Last:
+            // everything above ran on the driver of the boot.
             if boot_cfg::runtime_profile() == Some(RuntimeProfile::NetKill) {
-                if let Some(peer) = net::driver_restart::peer(false) {
+                if let Some(peer) = net::lab_stream::peer(false) {
+                    net::perf::perf(n, peer);
                     net::driver_restart::driver_restart_proof(n, false, peer);
                 }
             }
@@ -135,13 +137,16 @@ fn board(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     // TASK-0194 P2: the same fetches over Ethernet, from the desk's lab server (an image built
     // without its address says `skipped`).
     crate::os_lite::tls_fetch::tls_proofs(true);
-    // TASK-0377 P2: an image built with the desk's stream address ends the MAC's driver under
-    // it; any other board image leaves the driver alone and prints nothing.
-    if let (Some(n), Some(peer)) = (session.as_mut(), net::driver_restart::peer(true)) {
+    // An image built with the desk's address reads the network's speed (TASK-0249 P0) and then
+    // ends the MAC's driver under a stream (TASK-0377 P2); any other does neither, silently.
+    if let (Some(n), Some(peer)) = (session.as_mut(), net::lab_stream::peer(true)) {
+        net::perf::perf(n, peer);
         net::driver_restart::driver_restart_proof(n, true, peer);
     }
     if let Some(n) = session {
         n.finish();
     }
+    // TASK-0248 P2: the WiFi chip's driver and the SD host's owner end and come back.
+    crate::os_lite::probes::wlan_restart::restart_proof();
     Ok(())
 }

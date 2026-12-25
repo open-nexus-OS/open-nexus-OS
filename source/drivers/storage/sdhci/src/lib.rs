@@ -5,7 +5,8 @@
 //! it speaks to the controller through `nexus_hal::Bus` (aligned 32-bit words only) and to
 //! its environment through [`Platform`] (a clock, a wait for the interrupt), so the host is
 //! the oracle — `tests/` drive the whole driver against a behavioural controller and card
-//! model with an exact non-coherent cache. Two layers: the standard core (reset, power, the
+//! model with an exact non-coherent cache. Two card protocols stand on one engine: an eMMC
+//! ([`Card`], [`Disk`]) and an SDIO function ([`sdio`], TASK-0248). Two layers: the standard core (reset, power, the
 //! clock divider, the command engine with R1/R1b/R2/R3, PIO and ADMA2 data with 32-bit
 //! descriptors built from `DmaRun`s, line resets after an error) and the K1 layer ([`k1`]:
 //! the vendor PHY registers, HS400 enhanced strobe with the DLL). [`Card::init`] takes an
@@ -25,7 +26,8 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: unit tests (divider, descriptors, protocol decoding, the board's measured
 //!   EXT_CSD); `tests/sdhci.rs` (init to HS52 and HS400ES, the K1 register sequence, ADMA and
-//!   PIO transfers under a non-coherent cache, the `test_reject_*` matrix, determinism)
+//!   PIO transfers under a non-coherent cache, the `test_reject_*` matrix, determinism);
+//!   `tests/sdio.rs` (an SDIO function against the stock system's recorded start)
 //! INVARIANTS: every wait is bounded and named ([`Stage`]); the only polls are controller
 //!   states that raise no interrupt (reset, internal clock, command/data inhibit, the DLL
 //!   lock); card data (responses, CID/CSD, EXT_CSD) is untrusted and range-checked; no
@@ -48,6 +50,7 @@ pub mod k1;
 pub mod os;
 pub mod proto;
 pub mod regs;
+pub mod sdio;
 
 /// Every bound a wait has, named in one place (each wait's [`Stage`] says which ran out).
 pub mod timeouts {
@@ -62,7 +65,7 @@ pub mod timeouts {
 pub use card::{Card, Ceiling, InitFailure, Mode};
 pub use disk::Disk;
 pub use error::{Error, Stage};
-pub use host::{Host, HostConfig, HostReset, Layer, Timing};
+pub use host::{quiesce, Host, HostConfig, HostReset, Layer, Looks, Timing};
 
 /// What the core needs from where it runs: time, and a way to wait for the controller.
 pub trait Platform {
@@ -79,4 +82,13 @@ pub trait Platform {
     /// True when [`Platform::wait_irq`] sleeps on the controller's interrupt line: the core
     /// then signals its status bits on the line; false for a polling platform.
     fn irq(&self) -> bool;
+    /// Between two reads of a status that is due within microseconds.
+    fn relax(&mut self) {
+        core::hint::spin_loop();
+    }
+    /// The owner sleeps in a loop of its own beside [`Platform::wait_irq`], and that loop took a
+    /// notification of the line.
+    fn line_taken(&mut self) {}
+    /// That loop goes to sleep now: a claim still held is completed, or the line stays silent.
+    fn before_sleep(&mut self) {}
 }

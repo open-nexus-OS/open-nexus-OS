@@ -24,11 +24,13 @@ pub enum DevicePlane {
     Net = 0,
     /// An I2C controller (RFC-0130): the devices behind it are named by tree path.
     I2c = 1,
+    /// An SD host with an SDIO function behind it (ADR-0114), and every host in its register page.
+    Sdio = 2,
 }
 
 impl DevicePlane {
     /// Every plane.
-    pub const ALL: [DevicePlane; 2] = [DevicePlane::Net, DevicePlane::I2c];
+    pub const ALL: [DevicePlane; 3] = [DevicePlane::Net, DevicePlane::I2c, DevicePlane::Sdio];
 
     /// The name init's lines carry (`init: net plane none …`).
     #[must_use]
@@ -36,6 +38,7 @@ impl DevicePlane {
         match self {
             Self::Net => "net",
             Self::I2c => "i2c",
+            Self::Sdio => "sdio",
         }
     }
 
@@ -44,16 +47,23 @@ impl DevicePlane {
     }
 }
 
-/// The driver processes of each plane: the holders of a device's window and line. Which of them
-/// runs is the tree's answer (init binds the driver of the device the tree names). A driver of
-/// a plane is the only kind of service the stack accepts a device ring from (RFC-0105 §1
-/// `ATTACH`).
+/// The driver processes of each plane: the holders of a device's window and line, or the client of
+/// the bus owner that holds them ([`PLANE_CLIENTS`]). Which of them runs is the tree's answer (init
+/// binds the driver of the device the tree names). A driver of a plane is the only kind of service
+/// the stack accepts a device ring from (RFC-0105 §1 `ATTACH`).
 pub const PLANE_DRIVERS: &[(ServiceId, DevicePlane)] = &[
     (ServiceId::Virtionetd, DevicePlane::Net), // virtio-net (RFC-0105)
     (ServiceId::Emacd, DevicePlane::Net),      // the board's Ethernet MAC (TASK-0138)
     (ServiceId::I2cd, DevicePlane::I2c),       // the SoC's I2C controller (RFC-0130)
+    (ServiceId::Sdhostd, DevicePlane::Sdio),   // the SDIO host's page (ADR-0114)
+    (ServiceId::Wifid, DevicePlane::Net),      // the WiFi chip behind it (ADR-0115)
 ];
 const _: () = assert!(PLANE_DRIVERS.len() <= 8, "the bound-driver set is one byte");
+
+/// The drivers whose device is behind another plane's bus: they hold no window and reach it through
+/// that plane's driver, which serves nobody else (RFC-0135 "Control": the kernel's sender id is a
+/// service of this list). init binds such a driver with the bus it stands on.
+pub const PLANE_CLIENTS: &[(ServiceId, DevicePlane)] = &[(ServiceId::Wifid, DevicePlane::Sdio)];
 
 /// The services that run only on a machine with the plane, besides its drivers: the services
 /// whose whole job stands on it. A client that merely may call the stack (the proof harness) is
@@ -128,6 +138,12 @@ pub fn driver_plane(service: ServiceId) -> Option<DevicePlane> {
 pub fn needs_plane(service: ServiceId) -> Option<DevicePlane> {
     driver_plane(service)
         .or_else(|| PLANE_NEEDS.iter().find(|(svc, _)| *svc == service).map(|(_, plane)| *plane))
+}
+
+/// The plane whose bus `service`'s device is behind, if it holds no window of its own.
+#[must_use]
+pub fn client_of(service: ServiceId) -> Option<DevicePlane> {
+    PLANE_CLIENTS.iter().find(|(svc, _)| *svc == service).map(|(_, plane)| *plane)
 }
 
 /// The drivers of `plane`, in table order.
@@ -216,6 +232,31 @@ mod tests {
                 svc.name(),
                 plane.name()
             );
+        }
+    }
+
+    /// A client of a bus drives a device of ANOTHER plane, has a declared route to the bus owner,
+    /// and is told by it, over a declared route back, that what it holds is void (RFC-0135).
+    #[test]
+    fn test_reject_a_bus_client_without_a_route_to_its_owner_and_back() {
+        use crate::NamedSlot;
+        let routed = |from, to| crate::REQUIRED_ROUTES.contains(&(from, to));
+        let holds = |svc, name| crate::extra_slot(svc, name).is_some();
+        for (client, bus) in PLANE_CLIENTS {
+            let driven = driver_plane(*client).expect("a bus client is a driver");
+            assert!(driven != *bus, "{} is a client of its own plane", client.name());
+            assert_eq!(client_of(*client), Some(*bus));
+            // Each end holds both halves of its own doorbell and moves SEND over; the client has no
+            // line of a device.
+            assert!(holds(*client, NamedSlot::SdioBusNotifyRecv));
+            assert!(holds(*client, NamedSlot::SdioBusNotifySend));
+            assert!(!holds(*client, NamedSlot::IrqNotify));
+            for owner in drivers_of(*bus) {
+                assert!(routed(*client, owner) && routed(owner, *client));
+                assert_eq!(client_of(owner), None, "{} is a bus owner", owner.name());
+                assert!(holds(owner, NamedSlot::SdioRequestNotifyRecv));
+                assert!(holds(owner, NamedSlot::SdioRequestNotifySend));
+            }
         }
     }
 

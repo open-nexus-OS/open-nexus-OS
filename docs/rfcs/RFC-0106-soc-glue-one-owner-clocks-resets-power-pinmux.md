@@ -6,7 +6,7 @@ status: in_progress
 status_note: "Phases 0–1 ✅; Phases 2–3 proven on the board for storage, display and USB"
 owners: ["@runtime", "@kernel-team"]
 created: 2026-09-22
-updated: 2026-10-10
+updated: 2026-12-24
 subsystem: hardware
 tasks: [TASK-0245B, TASK-0246, TASK-0251, TASK-0328, TASK-0329, TASK-0248, TASK-0138, TASK-0194]
 links:
@@ -157,6 +157,19 @@ clock-framework API (rates are read, not set, beyond what a node's binding deman
   (`test_reject_soc_glue_class_net_*` in the existing pattern). The MAC's two controller bits
   beyond the table's clock/reset bits and its delay-line word are `nexus,glue-words` entries with
   the measured values (`docs/board/measurements/2026-12-14-ethernet-entropy-clock/`).
+- **What stands in a slot** (amendment 2026-12-23, TASK-0248 P2): an SD host's `vmmc-supply` (a
+  `regulator-fixed` with a `gpio`; the level that switches it on is `enable-active-high`, as the
+  binding says) and `mmc-pwrseq` (`mmc-pwrseq-simple`: `reset-gpios`, `power-off-delay-us`,
+  `post-power-on-delay-ms`) are glue of that host. After the host's own steps: the pads both nodes
+  name, the enable lines asserted, the supply on, one hold (the longer of `startup-delay-us` and
+  `power-off-delay-us`), the lines released, the chip's start-up time — the existing GPIO and settle
+  steps under the existing bound. A supply with `off-on-delay-us` is switched OFF first and held off
+  that long (amendment 2026-12-25): bringing the host up again resets the chip behind it only then.
+  The enable line alone reset nothing: a chip stopped in the change to 1.8 V held the bus through it
+  (`docs/board/measurements/2026-12-22-wifi-sdio/`, "Power"). A supply
+  or a sequence of another kind is refused, never taken for powered; a host with neither property
+  (a card slot, an eMMC on a rail that is always on) gets no step. The board's values:
+  `docs/board/measurements/2026-12-22-wifi-sdio/` ("Power").
 - **The node operations** (`nexus_soc::bring_up`, `nexus_soc::clock_rate`; TASK-0246B P2) are
   the one definition of "up" and of "the rate": `socd` answers `OP_BRING_UP` and
   `OP_CLOCK_RATE` with them, and nothing else re-derives them.

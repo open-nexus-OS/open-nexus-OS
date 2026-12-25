@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-18
+verified: 2026-12-23
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -94,6 +94,7 @@ Generated from `policies/base.toml [allow]`.
 | `device.mmio.net` | emacd, virtionetd |
 | `device.mmio.rng` | rngd |
 | `device.mmio.rtc` | time-syncd |
+| `device.mmio.sdio` | sdhostd |
 | `device.mmio.syscon` | socd |
 | `device.mmio.usb` | xhcid |
 | `device.pubkey.read` | selftest-client |
@@ -101,7 +102,7 @@ Generated from `policies/base.toml [allow]`.
 | `fs.verify` | bundlemgrd |
 | `i2c.eeprom` | emacd |
 | `i2c.rtc` | time-syncd |
-| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, fetchd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, windowd, xhcid |
+| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, fetchd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, sdhostd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, wifid, windowd, xhcid |
 | `net.configure` | app:settings |
 | `net.expose` | selftest-client |
 | `net.fetch` | selftest-client |
@@ -116,7 +117,7 @@ Generated from `policies/base.toml [allow]`.
 | `soc.glue.i2c` | i2cd |
 | `soc.glue.net` | emacd |
 | `soc.glue.rng` | rngd |
-| `soc.glue.storage` | blkd |
+| `soc.glue.storage` | blkd, sdhostd |
 | `soc.glue.usb` | xhcid |
 | `statefs.admin` | selftest-client |
 | `statefs.boot` | bootctld, selftest-client, updated |

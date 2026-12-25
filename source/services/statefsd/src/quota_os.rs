@@ -39,7 +39,10 @@ impl QuotaState {
     pub(crate) const fn new() -> Self {
         Self {
             latch: WarnLatch::new(),
-            denies: nexus_metrics::deny_counter::DenyCounter::new("quota_denies_total"),
+            denies: nexus_metrics::deny_counter::DenyCounter::new(
+                "quota_denies_total",
+                nexus_service_topology::slots::statefsd::METRICSD.send,
+            ),
         }
     }
 

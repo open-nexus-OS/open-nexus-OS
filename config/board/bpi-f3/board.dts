@@ -260,6 +260,37 @@
 		vbus-delay-ms = <200>;
 	};
 
+	// The WiFi chip soldered to the SDIO host (TASK-0248 P2; measured 2026-12-23,
+	// docs/board/measurements/2026-12-22-wifi-sdio/): GPIO 67 switches its supply (the
+	// Bluetooth half of the chip hangs on it too), GPIO 116 is its enable line, both driven
+	// high by the stock system. Bank 2 line n = GPIO 64 + n, bank 3 line n = GPIO 96 + n.
+	// socd drives them as part of the host's bring-up (RFC-0106, amended): enable low, supply
+	// off, on, a hold, enable high — so bringing the host up is the chip's reset. The supply
+	// makes it one: measured 2026-12-25, a pulse on the enable line leaves the chip selected on
+	// its bus, 100 us without supply end that; 10 ms are chosen. The stock system starts the
+	// bus at most 26 ms after it starts this sequence; the hold after the supply comes on is
+	// chosen too (the stock system switches it on once, seconds before).
+	wlan_vmmc: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_power_cfg>;
+		gpio = <&gpio 2 3 0>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+		off-on-delay-us = <10000>;
+	};
+	wlan_pwrseq: wlan-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_enable_cfg>;
+		reset-gpios = <&gpio 3 20 1>;
+		power-off-delay-us = <10000>;
+		post-power-on-delay-ms = <20>;
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <2>;
@@ -460,6 +491,34 @@
 				};
 			};
 
+			// The SDIO host's six pads and the WiFi chip's two lines (TASK-0248 P2; stock
+			// words 2026-12-23: 0xd401e040..0x054 = 0xd041 (function 1, pulled up, the clock
+			// too), GPIO 67 at 0x110 = 0xc440 and GPIO 116 at 0x220 = 0xd040 (function 0,
+			// pulled up)).
+			mmc2_cfg: mmc2-cfg {
+				mmc2-pins {
+					pinmux = <K1_PADCONF(15, 1)>,	/* mmc2_d3 */
+						 <K1_PADCONF(16, 1)>,	/* mmc2_d2 */
+						 <K1_PADCONF(17, 1)>,	/* mmc2_d1 */
+						 <K1_PADCONF(18, 1)>,	/* mmc2_d0 */
+						 <K1_PADCONF(19, 1)>,	/* mmc2_cmd */
+						 <K1_PADCONF(20, 1)>;	/* mmc2_clk */
+					bias-pull-up;
+				};
+			};
+			wlan_power_cfg: wlan-power-cfg {
+				wlan-power-pins {
+					pinmux = <K1_PADCONF(67, 0)>;	/* gpio 67 */
+					bias-pull-up;
+				};
+			};
+			wlan_enable_cfg: wlan-enable-cfg {
+				wlan-enable-pins {
+					pinmux = <K1_PADCONF(116, 0)>;	/* gpio 116 */
+					bias-pull-up;
+				};
+			};
+
 			// The two I2C buses (RFC-0130; stock words 2026-12-14, i2c-regs.txt): bus 2's
 			// pads 0x154/0x158 = 0xd044 (function 4, pulled up), bus 8's 0x1d4/0x1d8 =
 			// 0xd040 (function 0, pulled up).
@@ -657,6 +716,10 @@
 				resets = <&syscon_apmu RESET_SDH_AXI>, <&syscon_apmu RESET_SDH1>;
 				reset-names = "axi", "sdh";
 				power-domains = <&syscon_apmu K1_PD_BUS>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&mmc2_cfg>;
+				vmmc-supply = <&wlan_vmmc>;
+				mmc-pwrseq = <&wlan_pwrseq>;
 				bus-width = <4>;
 				non-removable;
 				no-mmc;

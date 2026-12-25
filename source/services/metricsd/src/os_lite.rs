@@ -23,9 +23,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use nexus_abi::nsec;
-use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::service_loop::{self, Responder, ServiceLoop};
-use nexus_ipc::KernelServer;
 use nexus_metrics::snapshot::{
     decode_snapshot_request, encode_snapshot_response, OP_SNAPSHOT,
     STATUS_DENIED as SNAPSHOT_STATUS_DENIED,
@@ -48,7 +46,6 @@ pub type MetricsResult<T> = Result<T, MetricsError>;
 // metricsd's capability slots are declared by the topology and pinned there by init
 // (TASK-0324 P4f-4).
 use nexus_service_topology::slots::metricsd as declared;
-use nexus_service_topology::SlotPair;
 
 /// Errors surfaced by the metricsd os-lite backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,10 +72,6 @@ impl ReadyNotifier {
 
 /// Main metricsd runtime loop.
 pub fn service_main_loop(notifier: ReadyNotifier) -> MetricsResult<()> {
-    let server = match route_metricsd_blocking() {
-        Some(server) => server,
-        None => return Err(MetricsError::Ipc),
-    };
     nexus_log::configure_sink_logd(declared::LOGD.send);
     notifier.notify();
     let _ = nexus_service_entry::ready("metricsd: ready");
@@ -97,9 +90,8 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> MetricsResult<()> {
 
     nexus_abi::service_verdict_flush("metricsd");
     kernel_memory::record(&mut state.registry);
-    // The loop serves the routed (or declared fallback) pair; no answer is cap-less.
-    let (recv_slot, send_slot) = server.slots();
-    ServiceLoop::new("metricsd", SlotPair::new(send_slot, recv_slot), on_request).run(&mut state)
+    // The declared pair, pinned before the first run; no answer is cap-less.
+    ServiceLoop::new("metricsd", declared::SERVER, on_request).run(&mut state)
 }
 
 /// What the loop's request handler works on.
@@ -330,23 +322,6 @@ fn reject_rsp(op: u8, nonce: u32, reject: RejectReason) -> (Vec<u8>, Option<u8>)
         RejectReason::NotFound => STATUS_NOT_FOUND,
     };
     (encode_status_response(op, nonce, status), Some(status))
-}
-
-fn route_metricsd_blocking() -> Option<KernelServer> {
-    if let Some((send_slot, recv_slot)) = route_blocking(b"metricsd") {
-        return KernelServer::new_with_slots(recv_slot, send_slot).ok();
-    }
-    // Routing budget expired (slow boots — e.g. the virgl GPU bringup delays
-    // init's wiring past the 2s budget). Fall back to the declared server slots.
-    emit_line("metricsd: route fallback slots");
-    KernelServer::new_with_slots(declared::SERVER.recv, declared::SERVER.send).ok()
-}
-
-fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
-        RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
-        _ => None,
-    }
 }
 
 fn log_counter_snapshot(name: &[u8], value: u64) {

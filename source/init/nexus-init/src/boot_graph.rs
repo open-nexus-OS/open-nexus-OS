@@ -20,7 +20,7 @@
 //!   tier always present, driver split honest).
 //! ADR: docs/adr/0055-bootctld-single-boot-state-authority.md
 
-use crate::service_topology::{DevicePlane, Planes, ServiceId};
+use crate::service_topology::{driver_plane, DevicePlane, Planes, ServiceId};
 
 /// Boot target as carried on the bootctld wire (0/1/2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,9 +82,17 @@ const CORE: &[&str] = &[
 ];
 
 /// Non-essential services withheld from the `safe` graph (session works,
-/// networking/telemetry/compute-batch stay down).
+/// networking/telemetry/compute-batch stay down), besides the network's drivers
+/// ([`drives_the_network`]).
 const SAFE_EXCLUDED: &[&str] =
-    &["virtionetd", "netstackd", "ingressd", "fetchd", "dsoftbusd", "metricsd", "pinched"];
+    &["netstackd", "ingressd", "fetchd", "dsoftbusd", "metricsd", "pinched"];
+
+/// `true` for a driver of a network device and for the owner of the bus such a device is behind:
+/// read from the topology, so a new network driver is withheld from `safe` by being declared.
+fn drives_the_network(service: &str) -> bool {
+    let plane = ServiceId::from_name(service.as_bytes()).and_then(driver_plane);
+    matches!(plane, Some(DevicePlane::Net | DevicePlane::Sdio))
+}
 
 /// `true` if `service` is in wave 1 (the always-on core).
 pub fn in_core(service: &str) -> bool {
@@ -97,7 +105,7 @@ pub fn includes(graph: BootGraph, service: &str) -> bool {
     match graph {
         BootGraph::Normal => true,
         BootGraph::Recovery => in_core(service),
-        BootGraph::Safe => !SAFE_EXCLUDED.contains(&service),
+        BootGraph::Safe => !SAFE_EXCLUDED.contains(&service) && !drives_the_network(service),
     }
 }
 
@@ -237,6 +245,17 @@ mod tests {
                 assert!(includes(BootGraph::Normal, name), "{name} in safe but not normal");
             }
         }
+    }
+
+    /// The `safe` graph has no network, whichever device the machine has: not one driver of it
+    /// runs, on whatever bus. The other planes' drivers stay (the I2C owner reads the clock).
+    #[test]
+    fn test_reject_a_network_driver_in_the_safe_graph() {
+        for name in ["virtionetd", "emacd", "wifid", "sdhostd"] {
+            assert!(!includes(BootGraph::Safe, name), "{name} runs in safe");
+            assert!(includes(BootGraph::Normal, name));
+        }
+        assert!(includes(BootGraph::Safe, "i2cd"));
     }
 
     /// Every core entry is a real service name (typo guard).

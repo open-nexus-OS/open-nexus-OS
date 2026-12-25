@@ -938,7 +938,7 @@ macro_rules! metrics_span_guard_start {
     }};
 }
 
-#[cfg(all(feature = "os-lite", nexus_env = "os"))]
+#[cfg(any(test, all(feature = "os-lite", nexus_env = "os")))]
 pub mod deny_counter;
 #[cfg(test)]
 mod tests;

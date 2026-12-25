@@ -16,7 +16,7 @@
 use nexus_hal::Bus;
 
 use crate::cmd::{r2, Command, Resp};
-use crate::engine::{blocks_of, SECTOR};
+use crate::engine::{blocks_of, Blocks, SECTOR};
 use crate::host::{Host, HostReset, Timing};
 use crate::proto::{self, ext, index, state, status, Cid, Csd, ExtCsd};
 use crate::{Error, Platform, Stage};
@@ -155,7 +155,7 @@ impl<B: Bus, P: Platform> Card<B, P> {
     fn read_pio_inner(&mut self, lba: u32, blocks: u16, buf: &mut [u8]) -> Result<(), Error> {
         self.set_block_count(blocks)?;
         let cmd = Command::new(index::READ_MULTIPLE_BLOCK, lba, Resp::R1);
-        let r1 = self.host.read_pio(cmd, buf)?;
+        let r1 = self.host.read_pio(cmd, Blocks::sectors(blocks), buf)?;
         check(r1, cmd.index, Some(state::TRANSFER))
     }
 
@@ -172,7 +172,7 @@ impl<B: Bus, P: Platform> Card<B, P> {
     fn write_pio_inner(&mut self, lba: u32, blocks: u16, buf: &[u8]) -> Result<(), Error> {
         self.set_block_count(blocks)?;
         let cmd = Command::new(index::WRITE_MULTIPLE_BLOCK, lba, Resp::R1);
-        let r1 = self.host.write_pio(cmd, buf)?;
+        let r1 = self.host.write_pio(cmd, Blocks::sectors(blocks), buf)?;
         check(r1, cmd.index, Some(state::TRANSFER))?;
         // An error found while programming shows in the status that follows.
         card_status(&mut self.host, Some(state::TRANSFER))?;
@@ -197,7 +197,7 @@ impl<B: Bus, P: Platform> Card<B, P> {
         self.set_block_count(blocks)?;
         let op = if write { index::WRITE_MULTIPLE_BLOCK } else { index::READ_MULTIPLE_BLOCK };
         let cmd = Command::new(op, lba, Resp::R1);
-        let r1 = self.host.adma(cmd, write, blocks, table)?;
+        let r1 = self.host.adma(cmd, write, Blocks::sectors(blocks), table)?;
         check(r1, cmd.index, Some(state::TRANSFER))?;
         if write {
             // An error found while programming shows in the status that follows.
@@ -292,7 +292,7 @@ fn switch_quiet<B: Bus, P: Platform>(
 fn read_ext_csd<B: Bus, P: Platform>(host: &mut Host<B, P>) -> Result<[u8; 512], Error> {
     let mut raw = [0u8; SECTOR];
     let cmd = Command::new(index::SEND_EXT_CSD, 0, Resp::R1);
-    let r1 = host.read_pio(cmd, &mut raw)?;
+    let r1 = host.read_pio(cmd, Blocks::sectors(1), &mut raw)?;
     check(r1, cmd.index, Some(state::TRANSFER))?;
     Ok(raw)
 }

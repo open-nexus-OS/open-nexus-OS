@@ -41,7 +41,7 @@ pub(crate) fn restart_proof() {
     // dead-endpoint caps is the drift the resource discipline forbids).
     let mut prev_send: Option<u32> = None;
     for _cycle in 0..CYCLES {
-        let Some(send_slot) = resolve_pinched(&mut prev_send) else {
+        let Some(send_slot) = resolve("pinched", &mut prev_send) else {
             emit_line(crate::markers::M_SELFTEST_SERVICE_RESTART_FAIL);
             return;
         };
@@ -55,7 +55,7 @@ pub(crate) fn restart_proof() {
         // that died with it, and the session's endpoint lost its last sender). A refused ask
         // (the supervisor gave the service up) is the failure, said at once.
         loop {
-            let Some(send_slot) = resolve_pinched(&mut prev_send) else {
+            let Some(send_slot) = resolve("pinched", &mut prev_send) else {
                 emit_line(crate::markers::M_SELFTEST_SERVICE_RESTART_FAIL);
                 return;
             };
@@ -76,13 +76,13 @@ pub(crate) fn restart_proof() {
     }
 }
 
-/// Asks init for the route to pinched (the ask parks while the service is down) and keeps the
+/// Asks init for the route to `service` (the ask parks while the service is down) and keeps the
 /// client's table clean: the previous SEND capability is closed once a fresh one is handed
 /// out — a client hoarding capabilities to dead endpoints is the drift the proof forbids.
-fn resolve_pinched(prev_send: &mut Option<u32>) -> Option<u32> {
+pub(crate) fn resolve(service: &str, prev_send: &mut Option<u32>) -> Option<u32> {
     use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
     let RouteRetryOutcome::Success { send_slot, .. } =
-        route::route_with_nonce(b"pinched", NonceMismatchBudget::new(64))
+        route::route_with_nonce(service.as_bytes(), NonceMismatchBudget::new(64))
     else {
         return None;
     };

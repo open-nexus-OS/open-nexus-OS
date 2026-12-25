@@ -26,6 +26,11 @@ use crate::cli_ledger::{LedgerAction, LedgerArgs, NewKind, SeriesAction};
 use crate::error::{ExecResult, ExitClass, NxError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The repository root, for a command that reads the ledger's data files.
+pub(crate) fn root() -> Result<std::path::PathBuf, String> {
+    repo::find_root()
+}
+
 pub(crate) fn handle_ledger(args: LedgerArgs) -> ExecResult {
     let root = repo::find_root().map_err(|e| NxError::new(ExitClass::Usage, e))?;
     let mut repo = repo::load(&root);

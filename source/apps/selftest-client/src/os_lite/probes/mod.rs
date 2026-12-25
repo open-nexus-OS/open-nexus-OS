@@ -49,5 +49,6 @@ pub(crate) mod thread_lib;
 pub(crate) mod thread_life;
 pub(crate) mod unitsoak;
 mod vsoak;
+pub(crate) mod wlan_restart;
 pub(crate) mod word_wait;
 pub(crate) mod workpool;

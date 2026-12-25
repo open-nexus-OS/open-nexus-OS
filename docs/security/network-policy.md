@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [source/services/ingressd, source/services/netstackd/src/os/authz.rs, userspace/nexus-net-os/src/udp.rs, userspace/policy/src/expose.rs, userspace/policy/src/learn_gen.rs, tests/security_v2_host, tests/ingress_host]
 contracts: [RFC-0091, RFC-0092, RFC-0105, ADR-0061, ADR-0106]
-verified: 2026-12-18
+verified: 2026-12-25
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -67,7 +67,7 @@ Refusals are lines with the library's label: `fetchd: get refused (reason=…)`,
 ## Audit and counters
 
 - policyd record on logd scope `policyd.audit`: `audit v1 op=abi_eval decision=deny subject=0x<seam> reason=egress-denied` (or `ingress-denied`). Reasons come from `nexus_ipc::audit::DenyReason`.
-- Counters `egress_denies_total{subject=0x<sid>}` and `ingress_denies_total{subject}` are counted in policyd and sent to metricsd. `quota_denies_total` is counted in statefsd. Each flushes at most once per second and keeps at most 15 subject series plus `subject=0xother`.
+- Counters `egress_denies_total{subject=0x<sid>}` and `ingress_denies_total{subject}` are counted in policyd and sent to metricsd; ingressd counts its own refusals (address range, rate) under `ingress_denies_total` too. `quota_denies_total` is counted in statefsd. Each flushes at most once per second and keeps at most 15 subject series plus `subject=0xother`.
 
 ## The raw-NIC boundary
 

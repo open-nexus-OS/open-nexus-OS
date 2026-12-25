@@ -20,7 +20,7 @@ use nexus_driverkit::MmioAt;
 use nexus_service_topology::slots;
 
 use super::bind::{self, BindError, Wiring};
-use super::{emit, now, State};
+use super::{emit, now, Mac};
 use crate::device::{Device, Found, ResetDone, RxFilter, Step};
 
 /// The DMA side as a line's words: never an address.
@@ -55,7 +55,7 @@ pub(super) fn filter_line(f: &RxFilter) {
     ));
 }
 
-impl State {
+impl Mac {
     /// The reset's due step; `true` = the MAC runs now and wants its first pass.
     pub(super) fn step_reset(&mut self, now: u64) -> bool {
         let Some((reset, wiring)) = self.reset.take() else {
@@ -93,10 +93,7 @@ impl State {
         }
         self.object = Some(object);
         // The clock again: the hand-over waited for the stack.
-        let mut dev = Device::start(done, rings, wiring.mac, wiring.phy_addr, now());
-        self.hops.open();
-        dev.open_sums(&self.hops);
-        self.dev = Some(dev);
+        self.dev = Some(Device::start(done, rings, wiring.mac, wiring.phy_addr, now()));
         let _ = nexus_service_entry::ready("emacd: ready");
         Ok(())
     }

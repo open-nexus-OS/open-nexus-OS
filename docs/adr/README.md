@@ -118,3 +118,5 @@ Note: **ADR-0019 was never filed; the number is retired to keep history stable.*
 - [ADR-0112: fetchd owns outbound HTTPS for callers without a connection of their own](0112-fetchd-owns-outbound-https-for-callers-without-a-connection-of-their-own.md) — Proposed (TASK-0194 P2)
 - [ADR-0113: launch arguments travel authority → parent → the app's event channel; the compositor only raises](0113-launch-arguments-travel-authority-parent-event-channel-the-compositor-only-raises.md) — Proposed (TASK-0122B)
 - [ADR-0114: a page of registers is one device with one owner; the SD host service owns both hosts of the shared page](0114-a-page-of-registers-is-one-device-with-one-owner.md) — Proposed (TASK-0248)
+- [ADR-0115: the WiFi station is a library in the chip driver's process; the driver never sees a passphrase](0115-the-wifi-station-is-a-library-in-the-chip-driver-s-process.md) — Proposed (TASK-0249)
+- [ADR-0116: chip firmware, register tables and derived chip code each have one place, a digest and a notice](0116-vendor-firmware-and-derived-chip-code-have-a-place-a-digest-and-a-notice.md) — Proposed (TASK-0248)

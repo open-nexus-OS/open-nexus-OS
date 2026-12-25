@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [source/services/vfsd, source/services/packagefsd, source/services/statefsd, source/services/nxfsd, source/services/blkd, userspace/nexus-vfs]
 contracts: [ADR-0043, ADR-0044, ADR-0067, RFC-0072, RFC-0097, RFC-0042, RFC-0133]
-verified: 2026-12-20
+verified: 2026-12-25
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -37,7 +37,8 @@ container's root is `/` (`/Bilder`, `/Dokumente`, … seeded on first format) �
 All stores sit on one disk with one owner, `blkd`. nxboot records the boot disk in
 `/chosen/nexus,boot-disk`; init grants `blkd` exactly that device; the grant's kind selects the
 backend — virtio-blk on QEMU (`source/drivers/storage/virtio-blk/`), the SDHCI core on the board
-and in the `ci-os-sdhci` lane (`source/drivers/storage/sdhci/`). Before it touches the controller
+and in the `ci-os-sdhci` lane (`source/drivers/storage/sdhci/`; the same core speaks to an SDIO
+function, see [../network/wifi-chip.md](../network/wifi-chip.md)). Before it touches the controller
 `blkd` asks `socd` to bring the disk's node up (RFC-0106).
 
 `blkd` serves GPT partitions over `blockproto` (`userspace/storage/src/blockproto.rs`,

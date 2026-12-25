@@ -188,7 +188,7 @@ pub(crate) fn pin_declared_waits(pid: u32, svc: ServiceId) {
     }
     // (RECV, SEND, what, queue depth). A push channel (TASK-0253B: xhcid's HID class pushes a
     // frame per drain) is deeper than a timer's one pending fire.
-    const PAIRS: [(NamedSlot, NamedSlot, &[u8], usize); 10] = [
+    const PAIRS: [(NamedSlot, NamedSlot, &[u8], usize); 12] = [
         (NamedSlot::TimerNotifyRecv, NamedSlot::TimerNotifySend, b"timer-notify", 8),
         // RFC-0078/0083: the settings and session push channels a service subscribes with (its
         // SEND half moved to settingsd/sessiond, the RECV half a waitset member) — minted here
@@ -216,6 +216,10 @@ pub(crate) fn pin_declared_waits(pid: u32, svc: ServiceId) {
         (NamedSlot::NetDeviceNotifyRecv, NamedSlot::NetDeviceNotifySend, b"net-device-notify", 8),
         (NamedSlot::NetRingNotifyRecv, NamedSlot::NetRingNotifySend, b"net-ring-notify", 8),
         (NamedSlot::NetEventsRecv, NamedSlot::NetEventsSend, b"net-events", 8),
+        // RFC-0135 (TASK-0248 P2): the SDIO transport's two doorbells, under the same rule; the
+        // function driver's also carries the host's two answers to its control frames.
+        (NamedSlot::SdioRequestNotifyRecv, NamedSlot::SdioRequestNotifySend, b"sdio-request", 8),
+        (NamedSlot::SdioBusNotifyRecv, NamedSlot::SdioBusNotifySend, b"sdio-bus", 8),
     ];
     for (recv_name, send_name, what, depth) in PAIRS {
         if extra_slot(svc, recv_name).is_none() {

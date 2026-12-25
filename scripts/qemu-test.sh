@@ -2135,8 +2135,9 @@ if [[ "${QEMU_NETDEV:--netdev user,id=n0}" == *"user"* ]]; then
     echo "[warn] qemu-test: no lab TLS server (target/debug/nx missing or lab-init failed, see $lab_tls_log) — SELFTEST: tls fetch FAIL expected" >&2
   fi
 fi
-# RFC-0134 (TASK-0377 P2): the kill lane's stream (`nx lab bulk`) — the harness reads it at the
-# user-net gateway, port 12500, while the network driver is ended and comes back.
+# The kill lane's peer (`nx lab bulk`) at the user-net gateway, port 12500: the harness reads the
+# network's speed against it (TASK-0249 P0), then a stream while the network driver is ended and
+# comes back (RFC-0134, TASK-0377 P2).
 LAB_BULK_PID=""
 lab_bulk_stop() {
   if [[ -n "$LAB_BULK_PID" ]]; then
@@ -2920,6 +2921,14 @@ for m in \
     exit 1
   fi
 done
+# TASK-0330 P10: execd repeats its exit storm when the system's counts moved under it — on the
+# board, where somebody may open an app meanwhile. Nobody does here: the first storm is judged.
+if grep -aFq "execd: exit storm again (" "$UART_LOG"; then
+  echo "[error] first_failed_phase=exec missing_marker='SELFTEST: exit storm ok (procs='" >&2
+  echo "[error] the exit storm left something behind and was run again" >&2
+  grep -a "exit storm" "$UART_LOG" | head -n 6 >&2
+  exit 1
+fi
 # TASK-0051B guards: a degraded container write in a proof boot means the
 # canonical at-rest artifact path is broken (the .nmd fallback kept the
 # evidence, but the claim ".nxcd is THE artifact" would be fake green); a
@@ -3900,11 +3909,17 @@ if [[ "${PROFILE:-}" == "net-kill" ]]; then
     exit 1
   }
   lab_bulk_json="$(cat "$(dirname "$UART_LOG")/lab-bulk.json" 2>/dev/null || true)"
-  if [[ "$lab_bulk_json" != '{"connections":1,"complete":1}' ]]; then
+  if [[ "$lab_bulk_json" != '{"whole":1,"endless":4,"take":4,"broken":0}' ]]; then
     echo "[error] first_failed_phase=net missing_marker='lab bulk served one whole stream'" >&2
-    echo "[error] nx lab bulk counted ${lab_bulk_json:-nothing}, want one connection and one complete stream" >&2
+    echo "[error] nx lab bulk counted ${lab_bulk_json:-nothing}, want one whole stream (the kill) and four runs each way (the speed), none broken" >&2
     exit 1
   fi
+  # TASK-0249 P0: the speed reading is whole (both directions, their cost, no FAIL). Its numbers
+  # are the emulator's: printed, never judged.
+  "$ROOT/target/debug/nx" net perf "$UART_LOG" --check || {
+    echo "[error] first_failed_phase=net missing_marker='SELFTEST: net perf sum (if='" >&2
+    exit 1
+  }
 fi
 
 # TASK-0348 Phase 6 (RFC-0112): the many-windows lane's restart. The ladder is a presence check;

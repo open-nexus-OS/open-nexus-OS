@@ -8,8 +8,8 @@
 //! `max_series_total`; an overflow subject folds into `subject=other`) and
 //! flushes the pending deltas to metricsd at most once per
 //! `FLUSH_INTERVAL_NS`, so a deny storm costs one bounded IPC per second,
-//! never one per refusal. Pure accounting here (host-tested); the OS flush
-//! lives in `client::DenyCounter`.
+//! never one per refusal. Pure accounting here (host-tested); the flush lives
+//! in `deny_counter`.
 //! OWNERS: @runtime @security
 //! STATUS: Experimental
 //! API_STABILITY: Internal
@@ -77,17 +77,15 @@ impl DenyTally {
                 || now_ns.saturating_sub(self.last_flush_ns) >= FLUSH_INTERVAL_NS)
     }
 
-    /// Hands every pending (subject, delta) to `sink` and clears them.
-    /// `subject == OTHER_SUBJECT` is the overflow bucket.
-    pub fn drain(&mut self, now_ns: u64, mut sink: impl FnMut(u64, u64)) {
+    /// Hands every pending (subject, delta) to `sink` and clears those it took (`true`); the
+    /// others stay pending. `subject == OTHER_SUBJECT` is the overflow bucket.
+    pub fn drain(&mut self, now_ns: u64, mut sink: impl FnMut(u64, u64) -> bool) {
         for i in 0..self.used {
-            if self.pending[i] != 0 {
-                sink(self.subjects[i], self.pending[i]);
+            if self.pending[i] != 0 && sink(self.subjects[i], self.pending[i]) {
                 self.pending[i] = 0;
             }
         }
-        if self.pending[MAX_SUBJECTS] != 0 {
-            sink(OTHER_SUBJECT, self.pending[MAX_SUBJECTS]);
+        if self.pending[MAX_SUBJECTS] != 0 && sink(OTHER_SUBJECT, self.pending[MAX_SUBJECTS]) {
             self.pending[MAX_SUBJECTS] = 0;
         }
         self.last_flush_ns = now_ns;
@@ -132,7 +130,10 @@ mod tests {
         t.note(9);
         assert!(t.flush_due(5), "first flush is immediate");
         let mut got = std::vec::Vec::new();
-        t.drain(5, |s, d| got.push((s, d)));
+        t.drain(5, |s, d| {
+            got.push((s, d));
+            true
+        });
         assert_eq!(got, std::vec![(7, 2), (9, 1)]);
         assert!(!t.flush_due(10));
         t.note(7);
@@ -144,7 +145,10 @@ mod tests {
             t.note(s);
         }
         let mut got = std::vec::Vec::new();
-        t.drain(1, |s, d| got.push((s, d)));
+        t.drain(1, |s, d| {
+            got.push((s, d));
+            true
+        });
         assert_eq!(got.len(), MAX_SUBJECTS + 1);
         assert_eq!(got[MAX_SUBJECTS], (OTHER_SUBJECT, 3));
         assert_eq!(t.total(), MAX_SUBJECTS as u64 + 3);

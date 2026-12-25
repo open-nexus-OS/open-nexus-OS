@@ -672,6 +672,58 @@ phase = "bringup"
 proves = "TASK-0194 P1: socd brought the TRNG node up, the step machine delivered words (the first after enable discarded, the seed never counted), and 1024 bytes passed the repetition-count and adaptive-proportion tests before any reached the conditioner"
 emit_when = { profile = "board-headless" }
 
+# TASK-0248 P2 (ADR-0114, ADR-0115, RFC-0135): the page both SD hosts share has one owner, and the
+# WiFi chip behind it runs its firmware and answers. Both end once more and come back.
+[marker."init: sdio plane from tree (base="]
+phase = "bringup"
+proves = "TASK-0248 P2: init read the page that holds the SDIO host from the tree — every host in it, each line, one window for one owner — and granted it to sdhostd alone"
+emit_when = { profile = "board-headless" }
+
+[marker."sdhostd: ready (hosts=2 fn=1 id=024c:b852 "]
+phase = "bringup"
+proves = "TASK-0248 P2: socd brought both hosts of the page up and gave the card its power, both were reset and read back before the page was claimed, and the card enumerated from power-on is the chip measured on the stock system (vendor and device out of its own information structure); mode and clock as it runs"
+emit_when = { profile = "board-headless" }
+
+[marker."sdhostd: stats (open=1 "]
+phase = "bringup"
+proves = "TASK-0248 P2: the transport's counters at the chip's first answer: operations against notifies (at most a quarter), the short looks and the sleeps on the line; a measurement"
+emit_when = { profile = "board-headless" }
+
+[marker."wifid: firmware up (version="]
+phase = "bringup"
+proves = "TASK-0248 P2: the listed image went into the chip over the transport and the chip said that it runs; the MAC is set up, the receive side open and its interrupt armed; the time counts from the open"
+emit_when = { profile = "board-headless" }
+
+[marker."wifid: ready (first event ms="]
+phase = "bringup"
+proves = "TASK-0248 P2: the firmware carried out a command and said so — its event came through the card's interrupt, the read of the queue and the codec, with the command's own number and result 0"
+emit_when = { profile = "board-headless" }
+
+[marker."wifid: selftest crash requested (running="]
+phase = "net"
+proves = "TASK-0248 P2: the harness alone (the kernel's sender id) asked wifid to end with the chip running; nothing is written and nobody told"
+emit_when = { profile = "board-headless" }
+
+[marker."sdhostd: selftest crash requested (open=1 "]
+phase = "net"
+proves = "TASK-0248 P2: the harness alone asked the SD host's owner to end with a session open; no register is written, the client is not told"
+emit_when = { profile = "board-headless" }
+
+[marker."wifid: ends (the bus is gone)"]
+phase = "net"
+proves = "TASK-0248 P2: the doorbell's end — the host service died — ended the chip's driver; no clock was asked"
+emit_when = { profile = "board-headless" }
+
+[marker."SELFTEST: wlan driver restart ok"]
+phase = "net"
+proves = "TASK-0248 P2: wifid was ended twice and sdhostd once; each time a new instance answered, wifid only after its chip had, and init recorded exactly these restarts (three of wifid, one of sdhostd)"
+emit_when = { profile = "board-headless" }
+
+[marker."SELFTEST: wlan driver restart FAIL"]
+phase = "net"
+proves = "an instance did not come back, or init recorded other restarts than the harness caused"
+forbidden_when = { profile = "board-headless" }
+
 # TASK-0138 P2: the net phase's board step — the lease held, one A record of the reserved
 # documentation name through the stack's `RESOLVE` (the name servers the lease named).
 [marker."SELFTEST: net resolve ok"]

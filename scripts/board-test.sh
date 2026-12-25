@@ -332,6 +332,15 @@ ladder_headless=(
   "SELFTEST: net config denied ok"
   "execd: app events pair granted svc=net"
   "apphost: net applied"
+  # TASK-0248 P2 (ADR-0114, ADR-0115, RFC-0135): the page both SD hosts share has one owner, the
+  # card behind the second host is the measured chip, its firmware runs and answers; both services
+  # end and come back (their lines in order and the transport's counters: 3a').
+  "init: sdio plane from tree (base="
+  "sdhostd: ready (hosts=2 fn=1 id=024c:b852 "
+  "wifid: firmware up (version="
+  "wifid: ready (first event ms="
+  "sdhostd: stats (open=1 "
+  "SELFTEST: wlan driver restart ok"
 )
 # Block 1's desktop (TASK-0251 P2a step 2): windowd granted the controller's framebuffer, the
 # reveal switched the controller from the splash to it, windowd heard the reveal ack. Block 2's
@@ -454,7 +463,7 @@ fi
 # anchor on the bare marker never saw them (26 board traces with `bkl budget FAIL` judged green,
 # found 2026-10-10).
 # RFC-0113: a key lost on the way (a sequence gap, a failed send, a key windowd could not hand on).
-fail_re="^(\[[A-Z]+ [^]]*\] )?(K?SELFTEST): .* FAIL|^gpud: FAIL|^xhcid: FAIL|^emacd: FAIL|^inputd: FAIL (input gap|key send)|^WINDOWD: FAIL key input"
+fail_re="^(\[[A-Z]+ [^]]*\] )?(K?SELFTEST): .* FAIL|^gpud: FAIL|^xhcid: FAIL|^emacd: FAIL|^sdhostd: FAIL|^wifid: FAIL|^init: FAIL plane|^inputd: FAIL (input gap|key send)|^WINDOWD: FAIL key input"
 fail_lines="$(grep -aE "$fail_re" "$LOG" || true)"
 for allow in "$ALLOW" "$ALLOW_BOARD"; do
   if [ -n "$fail_lines" ] && [ -f "$allow" ]; then
@@ -501,6 +510,21 @@ elif grep -aFq "emacd: selftest crash requested (" "$LOG"; then
   bash "$ROOT/scripts/check-net-restart.sh" --driver emacd --log "$LOG" \
     || fail "the net driver did not come back as RFC-0134 says (the steps above)"
 fi
+
+# ---- 3a. the network's speed (TASK-0249 P0): the same image reads it against the same peer before
+# the kill. A reading that is not whole is red; a rate under the target (80 % of the stock system's
+# on the same path) is said by the tool and stays green (best effort).
+if grep -aFq "SELFTEST: net perf " "$LOG"; then
+  "$ROOT/target/debug/nx" net perf "$LOG" --check \
+    || fail "the network's speed was not read (the lines above)"
+else
+  log "net: perf not read — the image carries no desk address (NEXUS_LAB_BULK_ADDR)"
+fi
+
+# ---- 3a'. the WiFi chip behind the SD host service (TASK-0248 P2): the transport's counters at the
+# chip's first answer, and both services ended by the harness and back.
+bash "$ROOT/scripts/check-wlan.sh" --log "$LOG" \
+  || fail "the WiFi chip did not start or come back as RFC-0135 says (the steps above)"
 
 # ---- 3b'. the network's state as the stack last said it (TASK-0139): `nx net status` over the
 # stack's `net: state` lines. The board ends bound, switched on; a line the tool cannot parse is

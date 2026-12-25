@@ -5,7 +5,8 @@
 //!          series add <uart.log>` reads one board cycle's gate lines — `gpud: gpu gate scene`
 //!          (cold, pipelined, hover), `gpud: gpu work` (ns a pixel, the run's median), `gpud: ux
 //!          frame` (dropped of frames, the slowest), `gpud: gpu pass sweep` (the 16x16 frame, the
-//!          full quad under a 16x16 damage) — into `docs/board/measurements/series.toml`, one
+//!          full quad under a 16x16 damage) — and, when the cycle read it, the network's speed
+//!          (`net_perf`, TASK-0249 P0: per medium) with the idle wakes, into `docs/board/measurements/series.toml`, one
 //!          table per cycle. `nx ledger lint --fix` renders two files from it, `lint` holds them
 //!          current: the series as a table (`docs/board/measurements/series.md`) and the last
 //!          cycle's values as constants the device server prints as `last=` on every gate line
@@ -19,6 +20,8 @@
 
 use std::fs;
 use std::path::Path;
+
+use crate::net_perf::{self, Values};
 
 pub(crate) const SERIES: &str = "docs/board/measurements/series.toml";
 pub(crate) const TABLE: &str = "docs/board/measurements/series.md";
@@ -40,7 +43,15 @@ pub(crate) struct Cycle {
     pub(crate) ux_max_us: u64,
     pub(crate) q16_us: u64,
     pub(crate) area16_us: u64,
+    /// The network's speed over each of [`MEDIA`], when the cycle read it.
+    pub(crate) net: [Values; MEDIA.len()],
+    /// Wakes a second in the quietest idle window.
+    pub(crate) idle_wakes: u64,
 }
+
+/// The media the stack names, in the order of [`Cycle::net`].
+const MEDIA: [&str; 2] = ["eth", "wlan"];
+const IDLE_WAKES: &str = "idle_wakes";
 
 const FIELDS: [&str; 9] = [
     "cold_us",
@@ -136,6 +147,12 @@ pub(crate) fn read_log(id: &str, text: &str) -> Option<Cycle> {
     if !gate {
         return None;
     }
+    if let Some(reading) = net_perf::read(text) {
+        if let Some(at) = MEDIA.iter().position(|m| *m == reading.medium) {
+            c.net[at] = reading.values;
+        }
+    }
+    c.idle_wakes = net_perf::idle_wakes(text).unwrap_or(0);
     ns.sort_unstable();
     c.ns_per_px = ns.get(ns.len() / 2).copied().unwrap_or(0);
     Some(c)
@@ -170,6 +187,16 @@ pub(crate) fn load(root: &Path) -> Result<Vec<Cycle>, String> {
                     cycle.set(f, u64::try_from(*n).unwrap_or(0));
                 }
             }
+            if let Some(toml::Value::Integer(n)) = c.get(IDLE_WAKES) {
+                cycle.idle_wakes = u64::try_from(*n).unwrap_or(0);
+            }
+            for (medium, values) in MEDIA.iter().zip(&mut cycle.net) {
+                for (key, slot) in net_perf::KEYS.iter().zip(&mut values.0) {
+                    if let Some(toml::Value::Integer(n)) = c.get(&format!("{medium}_{key}")) {
+                        *slot = u64::try_from(*n).unwrap_or(0);
+                    }
+                }
+            }
             out.push(cycle);
         }
     }
@@ -190,6 +217,15 @@ pub(crate) fn add(root: &Path, cycle: Cycle) -> Result<usize, String> {
         text.push_str(&format!("\n[[cycle]]\nid = \"{}\"\n", c.id));
         for f in FIELDS {
             text.push_str(&format!("{f} = {}\n", c.get(f)));
+        }
+        // Only what the cycle read: most images carry no desk address and measure no network.
+        if c.idle_wakes > 0 {
+            text.push_str(&format!("{IDLE_WAKES} = {}\n", c.idle_wakes));
+        }
+        for (medium, values) in MEDIA.iter().zip(&c.net) {
+            for (key, v) in net_perf::KEYS.iter().zip(values.0).filter(|(_, v)| *v > 0) {
+                text.push_str(&format!("{medium}_{key} = {v}\n"));
+            }
         }
     }
     let path = root.join(SERIES);
@@ -221,7 +257,27 @@ pub(crate) fn render_table(all: &[Cycle]) -> String {
             n(c.area16_us)
         ));
     }
+    render_network(all, &mut s);
     s
+}
+
+/// The network's rows: the cycles that read its speed, by medium.
+fn render_network(all: &[Cycle], s: &mut String) {
+    let mut rows = String::new();
+    for c in all {
+        for (medium, values) in MEDIA.iter().zip(&c.net).filter(|(_, v)| **v != Values::default()) {
+            rows.push_str(&format!("| {} | {medium} |", c.id));
+            for v in values.0.into_iter().chain([c.idle_wakes]) {
+                rows.push_str(&if v == 0 { " — |".to_string() } else { format!(" {v} |") });
+            }
+            rows.push('\n');
+        }
+    }
+    if rows.is_empty() {
+        return;
+    }
+    s.push_str("\n## The network\n\nOne TCP connection to the desk (`nx net perf`, the stock system's values: net-reference.toml). Rates in kbit/s, cost in microseconds of one hart per megabyte, answer time in microseconds, wakes a second in the quietest idle window.\n\n| cycle | medium | down | up | cost down | cost up | rtt p50 | rtt p99 | idle wakes |\n|---|---|---|---|---|---|---|---|---|\n");
+    s.push_str(&rows);
 }
 
 /// The last cycle as the device server's constants.
@@ -333,6 +389,21 @@ mod tests {
         assert_eq!(c.ns_per_px, 13, "the median of 11, 13, 17");
         assert_eq!((c.ux_dropped, c.ux_frames, c.ux_max_us), (3, 64, 120228));
         assert_eq!((c.q16_us, c.area16_us), (900, 3900));
+        assert_eq!(c.net, [Values::default(); 2], "a cycle without a desk measured no network");
+        assert!(!render_table(&[c]).contains("## The network"));
+    }
+
+    #[test]
+    fn a_cycle_that_read_the_network_keeps_it_through_the_file() {
+        let log = format!("{LOG}{}", include_str!("../../../tests/fixtures/net/perf.txt"));
+        let c = read_log("2026-12-23T10-00-00", &log).expect("a cycle");
+        let dir = tempfile::tempdir().expect("dir");
+        assert_eq!(add(dir.path(), c.clone()), Ok(1));
+        assert_eq!(load(dir.path()), Ok(vec![c.clone()]));
+        let md = render_table(&[c]);
+        let row =
+            "| 2026-12-23T10-00-00 | eth | 640000 | 500000 | 12000 | 6000 | 1900 | 18700 | 17 |";
+        assert!(md.contains(row), "{md}");
     }
 
     #[test]

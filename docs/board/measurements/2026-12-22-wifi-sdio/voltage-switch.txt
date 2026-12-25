@@ -1,0 +1,103 @@
+# The change of the bus to 1.8 V on the stock system, 2026-12-25 (`vsrec.c`, stock system, WiFi module reloaded).
+# One line a change: microseconds after CMD0, what, where, its new value. `CMD>` a command begins (its
+# argument), `CMD<` it is done (its answer). Host registers as offsets from the host's base, GPIO banks
+# and pads from theirs; the first block is every register at the start of the window. Left out: changes of
+# 0x24 in bits 0 and 24 alone (a command on the line). The stock host starts the card twice; both are here.
+# 163 changes, 66 of them left out.
+       0.0  CMD<     0 00000000
+    2901.6  CMD<     5 90ffffff
+    3270.6  CMD<     5 91ffffff
+    3298.2  host 0x024 01f60000  present state: bits 20-23 DAT0-3, 24 CMD
+    3298.7  host 0x028 00000f00  host control
+    3298.9  host 0x02c 0000d547  clock
+    3299.2  host 0x030 00000000
+    3299.4  host 0x034 00ff0003
+    3299.6  host 0x038 00ff0003
+    3299.8  host 0x03c 40080000  signalling: bit 19 1.8 V, 30 async interrupt
+    3300.0  host 0x100 101a1312
+    3300.5  host 0x104 000000ce
+    3300.6  host 0x108 75090400  OP_EXT: bits 11, 12 clock kept on
+    3300.8  host 0x10c 4a000005
+    3301.2  host 0x110 3fff0000
+    3301.6  host 0x114 0f000800
+    3301.7  host 0x118 00000000
+    3302.0  host 0x11c 403700c5
+    3302.2  host 0x120 00002827
+    3302.4  host 0x160 ffffffff
+    3302.6  host 0x178 ffffffff
+    3303.1  gpio 0x008 0406780a  GPIO bank 2
+    3303.7  gpio 0x100 38084002  GPIO bank 3
+    3304.9  pad 0x040 0000d041
+    3305.6  pad 0x044 0000d041
+    3305.9  pad 0x048 0000d041
+    3306.2  pad 0x04c 0000d041
+    3306.6  pad 0x050 0000d041
+    3306.9  pad 0x054 0000d041
+    6985.7  CMD>    11 00000000
+    7005.2  host 0x028 00000f01
+    7302.8  host 0x024 01060001
+    7304.0  host 0x114 00000800
+    7307.1  host 0x030 00000001
+    7311.0  host 0x030 00000000
+    7315.4  CMD<    11 00001e00
+    7318.3  host 0x028 00000f00
+    8690.9  host 0x02c 00000000
+   21810.0  host 0x114 0f000800
+   21811.6  gpio 0x100 38084003
+   21814.7  host 0x024 01f60000
+   21815.0  host 0x02c 0000d547
+   21815.8  host 0x108 75091c00
+   22948.1  CMD>     3 00000000
+   22963.5  host 0x108 75090400
+   22966.9  host 0x028 00000f01
+   23237.2  host 0x030 00000001
+   23248.2  host 0x030 00000000
+   23249.5  CMD<     3 00010000
+   23601.6  CMD<     7 00001e00
+  163758.7  CMD<     0 00000000
+  168951.7  CMD<     0 00000000
+  172154.1  CMD<     5 90ffffff
+  172483.7  CMD<     5 91ffffff
+  172517.2  CMD>    11 00000000
+  172519.5  host 0x028 00000f01
+  172519.7  host 0x02c 0000d547
+  172520.1  host 0x030 00000000
+  172520.4  host 0x034 00ff0003
+  172520.6  host 0x038 00ff0003
+  172520.8  host 0x03c 40080000
+  172521.0  host 0x100 101a1312
+  172521.6  host 0x104 000000ce
+  172521.8  host 0x108 75090400
+  172522.0  host 0x10c 4a000005
+  172522.2  host 0x110 3fff0000
+  172522.6  host 0x114 0f000800
+  172522.7  host 0x118 00000004
+  172522.9  host 0x11c c03700c5
+  172523.1  host 0x120 00002827
+  172523.3  host 0x160 ffffffff
+  172523.5  host 0x178 ffffffff
+  172523.8  gpio 0x008 0406780a
+  172524.5  gpio 0x100 38184002
+  172525.1  pad 0x040 0000d041
+  172526.0  pad 0x044 0000d041
+  172526.3  pad 0x048 0000d041
+  172526.6  pad 0x04c 0000d041
+  172527.0  pad 0x050 0000d041
+  172527.3  pad 0x054 0000d041
+  172825.8  host 0x114 00000800
+  172828.5  host 0x024 00060000
+  172828.9  host 0x030 00000001
+  172831.5  CMD<    11 00001e00
+  172832.7  host 0x028 00000f00
+  172832.9  host 0x030 00000000
+  174109.0  host 0x02c 00000000
+  187113.5  host 0x02c 0000d543
+  187114.2  host 0x108 75091c00
+  187117.3  host 0x02c 0000d547
+  187131.6  host 0x024 01f60000
+  187132.7  host 0x114 0f000800
+  188375.9  host 0x108 75090400
+  188376.8  CMD>     3 00000000
+  188378.9  host 0x028 00000f01
+  188666.5  CMD<     3 00010000
+  189000.3  CMD<     7 00001e00

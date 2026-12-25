@@ -95,6 +95,9 @@ pub type RequestHandler<S> = fn(&mut S, &Request<'_>, &mut Responder<'_>);
 /// Handles one frame of a notify endpoint.
 pub type NotifyHandler<S> = fn(&mut S, &nexus_abi::MsgHeader, &[u8]);
 
+/// Handles the end of the notify endpoint with this index (in declaration order).
+pub type ClosedHook<S> = fn(&mut S, usize);
+
 /// A declared notify endpoint (an interrupt, a ring's doorbell, a death notice). The loop
 /// drains it — every wake, so its member can never stay ready — and hands each frame to
 /// `on_frame`.
@@ -114,6 +117,7 @@ pub struct ServiceLoop<S, const N: usize, const D: usize> {
     deadlines: [DeadlineSource<S>; D],
     timer: Option<SlotPair>,
     drained: Option<DrainedHook<S>>,
+    closed: Option<ClosedHook<S>>,
     breaker: CircuitBreaker,
 }
 
@@ -128,6 +132,7 @@ impl<S> ServiceLoop<S, 0, 0> {
             deadlines: [],
             timer: None,
             drained: None,
+            closed: None,
             breaker: CircuitBreaker::new(DEFECT_LIMIT, ERROR_LINES_MAX),
         }
     }
@@ -147,6 +152,7 @@ impl<S, const D: usize> ServiceLoop<S, 0, D> {
             deadlines: self.deadlines,
             timer: self.timer,
             drained: self.drained,
+            closed: self.closed,
             breaker: self.breaker,
         }
     }
@@ -168,6 +174,7 @@ impl<S, const N: usize> ServiceLoop<S, N, 0> {
             deadlines,
             timer: Some(timer),
             drained: self.drained,
+            closed: self.closed,
             breaker: self.breaker,
         }
     }
@@ -184,6 +191,15 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
     /// (`AfterDrain`). A loop with a hook always takes the waitset form.
     pub fn on_drained(mut self, hook: DrainedHook<S>) -> Self {
         self.drained = Some(hook);
+        self
+    }
+
+    /// Declares the hook that hears of a notify endpoint nobody can send on any more: the peer
+    /// that held its SEND half died (RFC-0079). An interrupt's endpoint never had a sender and
+    /// never ends. It runs once per wake that finds the endpoint so; a service whose peer is its
+    /// reason to live ends in it.
+    pub fn on_notify_closed(mut self, hook: ClosedHook<S>) -> Self {
+        self.closed = Some(hook);
         self
     }
 
@@ -284,16 +300,22 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
         let Some(notify) = self.notifies.get(index) else {
             return;
         };
+        let mut flags = nexus_abi::IPC_SYS_NONBLOCK | nexus_abi::IPC_SYS_TRUNCATE;
+        if self.closed.is_some() {
+            flags |= nexus_abi::IPC_SYS_EOF;
+        }
         for _ in 0..NOTIFY_BURST {
             let mut hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, 0);
-            let Ok(len) = nexus_abi::ipc_recv_v1(
-                notify.recv_slot,
-                &mut hdr,
-                recv_frame,
-                nexus_abi::IPC_SYS_NONBLOCK | nexus_abi::IPC_SYS_TRUNCATE,
-                0,
-            ) else {
-                return;
+            let got = nexus_abi::ipc_recv_v1(notify.recv_slot, &mut hdr, recv_frame, flags, 0);
+            let len = match got {
+                Ok(len) => len,
+                Err(nexus_abi::IpcError::PeerClosed) => {
+                    if let Some(closed) = self.closed {
+                        closed(state, index);
+                    }
+                    return;
+                }
+                Err(_) => return,
             };
             self.breaker.on_success();
             (notify.on_frame)(state, &hdr, &recv_frame[..len.min(recv_frame.len())]);

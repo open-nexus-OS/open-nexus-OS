@@ -1,0 +1,47 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "wifid"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The WiFi chip's driver process (ADR-0115): a client of the SD host service over the SDIO transport (RFC-0135); it holds no register window, no interrupt line and no DMA memory"
+
+[features]
+default = []
+os-lite = [
+    "dep:nexus-ipc",
+    "dep:nexus-service-entry",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 8
+features = ["os-lite"]
+
+[dependencies]
+nexus-abi = { path = "../../../libs/nexus-abi" }
+# The transport's client side and its frames, the net drivers' control frames.
+nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
+# The chip itself; under its own licence (ADR-0116).
+wlan-chip = { path = "chip" }
+nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default-features = false }
+nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+
+[[bin]]
+name = "wifid"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+# The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
+# warning-free under the hard warning gate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

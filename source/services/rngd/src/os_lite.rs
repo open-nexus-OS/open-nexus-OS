@@ -26,11 +26,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use nexus_ipc::route;
-use nexus_ipc::route::{NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::service_loop::{DeadlineKind, DeadlineSource, Request, Responder, ServiceLoop};
 use nexus_ipc::{KernelServer, Server as _, Wait};
-use nexus_service_topology::SlotPair;
+use nexus_service_topology::slots::rngd as topo;
 
 use crate::health::Test;
 use crate::pipeline::{Event, Next, Pipeline};
@@ -124,25 +122,26 @@ impl State {
 /// - Entropy bytes are NEVER logged.
 /// - Bounded requests only (max 256 bytes).
 pub fn service_main_loop(notifier: ReadyNotifier) -> RngdResult<()> {
-    // Route to get our IPC endpoint.
-    let server = route_rngd_blocking().ok_or(RngdError::Ipc("route failed"))?;
+    // The declared pair, pinned before the first run: keystored waits for this service, and init
+    // for services behind keystored, so it never asks init for a route.
+    let server = KernelServer::new_with_slots(topo::SERVER.recv, topo::SERVER.send)
+        .map_err(|_| RngdError::Ipc("server pair"))?;
 
     // RFC-0068: emit rngd's folded bring-up markers as one `rngd N/N` grid line before the loop,
     // so the service is visible as a group (expand with `NEXUS_LOG_EXPAND=rngd`); proof prints raw.
     nexus_abi::service_verdict_flush("rngd");
-    // The loop serves the routed (or declared fallback) pair; transient errors continue, a
-    // disconnected or defective endpoint ends the service with one line. `rngd: ready` waits
-    // for the seed (ADR-0108 §6): the Device deadline binds and steps the source from now on.
-    let (recv_slot, send_slot) = server.slots();
+    // Transient errors continue, a disconnected or defective endpoint ends the service with one
+    // line. `rngd: ready` waits for the seed (ADR-0108 §6): the Device deadline binds and steps
+    // the source from now on.
     let mut state = State {
         server,
         phase: Phase::Binding { tree: None },
         deadline: Some(0),
         notifier: Some(notifier),
     };
-    ServiceLoop::new("rngd", SlotPair::new(send_slot, recv_slot), on_request)
+    ServiceLoop::new("rngd", topo::SERVER, on_request)
         .with_deadlines(
-            nexus_service_topology::slots::rngd::TIMER,
+            topo::TIMER,
             // The device fixes it: the TRNG's poll delay (trng-mmio `POLL_NS`) or "at once"
             // after a word, run exactly when due.
             [DeadlineSource {
@@ -308,33 +307,17 @@ fn seed_swap_key(pipeline: Option<&mut Pipeline<OsSource>>) -> bool {
 
 /// Check if the caller has the required capability via policyd.
 fn policyd_allows(subject_id: u64, cap: &[u8]) -> bool {
-    // RFC-0066: the shared route-based CAP_MOVE policy check
-    // (`nexus_ipc::policyd::check_cap_delegated`, one `exchange::call_matching`).
+    // RFC-0066: the shared CAP_MOVE policy check, on this service's declared leg.
     matches!(
-        nexus_ipc::policyd::check_cap_delegated(subject_id, cap),
+        nexus_ipc::policyd::check_cap_on(
+            topo::POLICYD.send,
+            topo::REPLY.send,
+            topo::REPLY.recv,
+            subject_id,
+            cap
+        ),
         nexus_ipc::policyd::CapDecision::Allow
     )
-}
-
-fn route_blocking(name: &[u8]) -> Option<(u32, u32)> {
-    match route::route_with_nonce(name, NonceMismatchBudget::new(64)) {
-        RouteRetryOutcome::Success { send_slot, recv_slot } => Some((send_slot, recv_slot)),
-        _ => None,
-    }
-}
-
-fn route_rngd_blocking() -> Option<KernelServer> {
-    if let Some((send_slot, recv_slot)) = route_blocking(b"rngd") {
-        return KernelServer::new_with_slots(recv_slot, send_slot).ok();
-    }
-    // Routing budget expired (slow boots — e.g. the virgl GPU bringup delays
-    // init's wiring past the 2s budget). Fall back to the declared server slots init pins.
-    emit_line("rngd: route fallback slots");
-    KernelServer::new_with_slots(
-        nexus_service_topology::slots::rngd::SERVER.recv,
-        nexus_service_topology::slots::rngd::SERVER.send,
-    )
-    .ok()
 }
 
 fn emit_line(message: &str) {

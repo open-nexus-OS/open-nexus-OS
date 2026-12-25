@@ -245,12 +245,15 @@ fn announce_service_exit(
 ) {
     let name =
         channels.iter().find(|chan| chan.pid == pid).map(|chan| chan.svc_name).unwrap_or("unknown");
-    // ADR-0057: the moment a service is known dead, its routes answer STALE
-    // instead of handing out slots that dangle on the corpse. Cleared when a
-    // restarted instance is re-provisioned (PR-B3b).
+    // ADR-0057: the moment a service is known dead, nobody is handed slots that dangle on the
+    // corpse. An ask waits only while a restart is scheduled; the new instance's re-provisioning
+    // answers it (PR-B3b).
     if let Some(id) = crate::service_topology::ServiceId::from_name(name.as_bytes()) {
-        route_table.mark_stale(id);
-        respawner.on_service_exit(id, reason, code);
+        if respawner.on_service_exit(id, reason, code) {
+            route_table.mark_stale(id);
+        } else {
+            route_table.mark_gone(id);
+        }
     }
     crate::bootstrap::diag::emit_marker_atomic(
         &[

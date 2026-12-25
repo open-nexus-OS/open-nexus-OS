@@ -673,7 +673,7 @@ where
             ask: init_ask,
             stage_fence,
             windowd: crate::bootstrap::windowd_respawn::WindowdKept::of(&eps),
-            net: crate::bootstrap::plane_respawn::NetPlaneKept::of(&eps, devices, pol_route),
+            planes: crate::bootstrap::plane_respawn::PlanesKept::of(&eps, devices, pol_route),
         },
         ctrl_channels,
         route_table,

@@ -42,7 +42,7 @@ pub(crate) enum LabAction {
     Sntp(crate::lab_sntp::SntpArgs),
     /// Serve HTTPS from the lab PKI (the lanes' TLS peer).
     Tls(crate::lab_tls::TlsServeArgs),
-    /// Stream a fixed pattern to every TCP connection (the network driver's kill proof).
+    /// Stream a fixed pattern either way over TCP (the network's speed, the driver's kill proof).
     Bulk(crate::lab_bulk::BulkArgs),
     /// The desk-side bus node of the real-link proof (TASK-0331 P1).
     Peer(crate::lab_peer::PeerArgs),

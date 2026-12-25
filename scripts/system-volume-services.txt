@@ -26,6 +26,10 @@ virtionetd
 # tree binds its plane (emacd reads its address through i2cd).
 emacd
 i2cd
+# ADR-0114, ADR-0115 (TASK-0248 P2): the owner of the SD hosts' shared page and the WiFi chip's
+# driver, its client — both resumed only where the tree binds the Sdio plane.
+sdhostd
+wifid
 netstackd
 ingressd
 # ADR-0112 (TASK-0194 P2): outbound HTTPS for holders of `net.fetch`; follows the stack.

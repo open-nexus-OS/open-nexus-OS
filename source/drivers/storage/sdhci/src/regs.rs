@@ -71,6 +71,8 @@ pub const CMD_DATA: u32 = 1 << 5;
 pub const PS_CMD_INHIBIT: u32 = 1 << 0;
 /// Present state: the data lines are busy.
 pub const PS_DAT_INHIBIT: u32 = 1 << 1;
+/// Present state: the level of DAT0 (low = the card holds it, busy).
+pub const PS_DAT0: u32 = 1 << 20;
 
 /// Host control 1: 4-bit bus.
 pub const HC1_WIDTH_4: u32 = 1 << 1;
@@ -122,10 +124,15 @@ pub const INT_XFER_COMPLETE: u32 = 1 << 1;
 pub const INT_BUF_WRITE: u32 = 1 << 4;
 /// Interrupt: the buffer holds a block (PIO read).
 pub const INT_BUF_READ: u32 = 1 << 5;
+/// Interrupt: the card asks (SDIO). A level: it stays while the card asserts it, so it is masked
+/// in `INT_ENABLE`, never cleared.
+pub const INT_CARD: u32 = 1 << 8;
 /// Error: the command got no response.
 pub const ERR_CMD_TIMEOUT: u32 = 1 << 16;
 /// Error: the response failed its CRC.
 pub const ERR_CMD_CRC: u32 = 1 << 17;
+/// Error: the response did not end where it has to (a card that holds the command line low).
+pub const ERR_CMD_END: u32 = 1 << 18;
 /// Error: the data did not arrive in time.
 pub const ERR_DATA_TIMEOUT: u32 = 1 << 20;
 /// Error: the data failed its CRC.
@@ -140,10 +147,17 @@ pub const INT_USED: u32 =
 
 /// Host control 2: the UHS mode field.
 pub const HC2_UHS_MASK: u32 = 7 << 16;
+/// Host control 2: SDR25 (up to 50 MHz; SDR12 is the field at 0).
+pub const HC2_UHS_SDR25: u32 = 1 << 16;
+/// Host control 2: SDR50 (up to 100 MHz).
+pub const HC2_UHS_SDR50: u32 = 2 << 16;
 /// Host control 2: HS400.
 pub const HC2_UHS_HS400: u32 = 5 << 16;
 /// Host control 2: 1.8 V signalling.
 pub const HC2_1V8: u32 = 1 << 19;
+
+/// Host control 2: the card's interrupt is taken without a running clock.
+pub const HC2_ASYNC_INT: u32 = 1 << 30;
 
 /// Capabilities: the base clock field starts here (MHz; 8 bits from 3.00, 6 before).
 pub const CAP_BASE_CLOCK_SHIFT: u32 = 8;
@@ -157,6 +171,8 @@ pub const CAP_330: u32 = 1 << 24;
 pub const CAP_300: u32 = 1 << 25;
 /// Capabilities: 1.8 V.
 pub const CAP_180: u32 = 1 << 26;
+/// Capabilities: the card's interrupt without a running clock.
+pub const CAP_ASYNC_INT: u32 = 1 << 29;
 
 /// Specification 3.00 (`VERSION[23:16]` = 2): the 10-bit divider, host control 2.
 pub const SPEC_300: u8 = 2;

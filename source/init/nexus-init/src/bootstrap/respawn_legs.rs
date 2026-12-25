@@ -58,8 +58,22 @@ pub(crate) fn repin_clients(
     req: u32,
     rsp: u32,
 ) -> usize {
+    repin_clients_but(server, channels, req, rsp, |_| false)
+}
+
+/// [`repin_clients`] without the clients `waits` names: a client that is down and comes back
+/// itself has no process to pin into, and its own respawn pins the leg — from a kept handle that
+/// follows `server`'s respawn (`respawn_plan::PlaneLegs`). Naming it a failure here would be a
+/// false alarm; any other client that cannot be pinned is still said by name.
+pub(crate) fn repin_clients_but(
+    server: ServiceId,
+    channels: &[CtrlChannel],
+    req: u32,
+    rsp: u32,
+    waits: impl Fn(ServiceId) -> bool,
+) -> usize {
     let mut repinned = 0;
-    for leg in client_legs_of(server) {
+    for leg in client_legs_of(server).filter(|leg| !waits(leg.client)) {
         let Some(client) = channels
             .iter()
             .find(|c| ServiceId::from_name(c.svc_name.as_bytes()) == Some(leg.client))

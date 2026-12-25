@@ -25,6 +25,13 @@ pub enum Stage {
     Busy,
     /// A card that did not finish power-up (CMD1) within the eMMC's second.
     OpCond,
+    /// A card that took the switch to 1.8 V and did not hold DAT0 low for it.
+    SwitchBegin,
+    /// A card that did not let DAT0 go when the clock ran again at 1.8 V. It holds the bus until
+    /// it loses its power.
+    SwitchEnd,
+    /// An SDIO function that did not report ready after it was enabled.
+    FunctionReady,
     /// The K1 PHY DLL that did not lock.
     DllLock,
     /// A card that did not return to the transfer state after an error.
@@ -72,6 +79,17 @@ pub enum Error {
         /// Blocks not moved.
         remaining: u16,
     },
+    /// An SDIO card's response to command `cmd` carries error flags (R5, bits 15..8).
+    Io {
+        /// The command index.
+        cmd: u8,
+        /// The response's flags.
+        flags: u8,
+    },
+    /// No SDIO card answered, or it has no such function.
+    NoFunction,
+    /// The card information structure is not one this driver can follow.
+    Cis,
     /// The card is byte-addressed (2 GiB or less): only sector-addressed cards are driven.
     ByteAddressed,
     /// The card's OCR shares no voltage with the window the host offered.

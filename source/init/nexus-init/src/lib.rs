@@ -37,6 +37,9 @@ extern crate alloc;
 mod cap_hygiene_tests;
 
 pub mod affinity;
+/// ADR-0114: a page of registers has one owner — the SDIO plane's page group from the tree and the
+/// ledger of granted page ranges; pure, host-tested.
+pub mod page_group;
 pub mod ready_table;
 /// Owed route replies (TASK-0370 P0): bounded, in ask order per channel — host-tested.
 pub mod reply_outbox;

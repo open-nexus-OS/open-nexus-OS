@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed - 2026-12-25 (the board cycles of the WiFi driver)
+
+- **A boot could stand still without a desktop.** statefsd's first refused write asked init for the
+  way to metricsd while init waited for statefsd. Services init waits for no longer ask it for a
+  route: policyd, statefsd, ingressd, updated, logd, rngd and metricsd use declared legs, refusals
+  are counted by one message without an answer, and a host test walks the chain
+  (`wait_chain_tests.rs`, RFC-0093 §4). policyd's and statefsd's refusals reach metricsd at all now.
+- **A service init gave up is said to be gone.** Asks for its route were held for good, and the
+  asker with them; they are answered `STATUS_STALE` (RFC-0093 §1).
+- **The WiFi chip survives the change to 1.8 V**: the SD host stops its clock for it, and the chip's
+  reset takes its supply away (RFC-0106). Before, the chip held the bus and answered nothing.
+- **The WiFi chip starts at the first try**: what the card says about the command *before* no longer
+  ends its start (it is counted: `missed=`), and after that change the clock runs for the
+  specified 1 ms. One start of nine failed there and was repaired by the next open.
+- **The exit storm no longer counts other people's threads**: an app opened during it is told from
+  something left behind by running the storm again, which the log says.
+
+### Added - 2026-12-23 (the network's speed is a number)
+
+- **`nx net perf <uart.log>`**: one TCP connection's rate each way, the answer time, the CPU cost per
+  megabyte and the idle wakes, in one line and beside the stock system's values on the same path
+  (`docs/board/measurements/net-reference.toml`). The harness reads it against `nx lab bulk`, which
+  now streams either way, in the lane `net-kill` and on a board image that names the desk;
+  `nx ledger series add` keeps the values per board cycle.
+
+### Added - 2026-12-23 (WiFi: the bus to the chip)
+
+- **The SD controller core speaks to an SDIO function** (`storage_sdhci::sdio`): from CMD5 to an
+  enabled function in the fastest mode that needs no tuning, one register or one buffer per command,
+  the card's interrupt. A host test replays the stock system's recorded start command for command.
+- **A driver reaches a function in another process through a shared ring** (RFC-0135,
+  `nexus_driverkit::sdio`): operations go in sequences, not one message each; the host side checks
+  every one against the function's window before the card sees it.
+- **The board's WiFi chip has a driver process** (`wifid`) behind the owner of both SD hosts
+  (`sdhostd`, ADR-0114): init grants the page the hosts share to that one service from the tree
+  (`init: sdio plane from tree (`), socd powers and resets the chip as part of the host's bring-up
+  (RFC-0106), the firmware runs and answers a command. Either process may die: init brings it back
+  (`scripts/check-wlan.sh`). It carries no traffic yet.
+- **Memory a driver named to its device dies with its last holder** (`DmaVmo::drop` closes instead of
+  destroying): a client that still maps the shared object keeps it.
+- **Network drivers share one service loop** (`nexus_driverkit::netring::shell`,
+  `nexus_ipc::netdev`); emacd and virtionetd keep only what is their device's.
+- **The public WiFi firmware runs on the board's chip** (measured on the stock system: scan, join,
+  traffic; `docs/board/measurements/2026-12-23-wifi-public-firmware/`), so it is the one we ship.
+- **The chip's host side** (`wlan-chip`, host-tested): power-on and preparation as the stock driver
+  wrote them on the bus, the firmware's download, commands and events. An image is loaded only when
+  its digest is listed for the chip's cut (ADR-0116; `docs/network/wifi-chip.md`).
+- **An 802.11 station for any chip** (`nexus-wlan`, ADR-0115, host-tested): scan, choice of the
+  network, join, the WPA2 key handshake and its renewals, protected management frames, a channel
+  switch, the country's rules from the public database, the order of received frames, and the state
+  record the surfaces will read (RFC-0136). Proven against a model access point in an air that loses,
+  repeats and delays, and against a handshake recorded from an independent implementation.
+
 ### Added - 2026-12-22 (a dead driver's device writes into nobody's memory; the network driver comes back)
 
 - **A driver claims its device before it names memory to it** (syscall 79 `device_claim`, RFC-0134,

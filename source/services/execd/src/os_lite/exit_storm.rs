@@ -8,7 +8,12 @@
 //! the storm proves is that nothing is left: every address space freed, every task released.
 //! The kernel's memory record counts both (`mm_stats`' `spaces` and `tasks`), read before the
 //! first spawn and after the last reap. Run on the selftest's order (`IMG_STORM`): every launch
-//! is execd's own, so nothing else is born while execd is here.
+//! is execd's own, so no other process is born while execd is here — but the record counts the
+//! whole system, and a process that lives already may start threads: an app the user opened a
+//! moment before made its eight workers during the storm (board, 2026-12-25). A storm whose
+//! COUNTS do not come out is therefore run again, at most `STORMS` times, and says so; one that
+//! leaves something behind leaves it every time. Where nobody opens an app the line itself is
+//! the failure (`scripts/qemu-test.sh`).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -32,18 +37,34 @@ const TASKS_EACH: u64 = 3;
 /// reap (a thread killed while it ran dies at its hart's next trap).
 const SETTLE_NS: u64 = 2_000_000_000;
 
-/// What the storm counted.
+/// Storms at most, when the counts say something else moved.
+const STORMS: usize = 3;
+
+/// What one storm counted.
 #[derive(Default)]
 struct Tally {
     procs: u64,
     threads: u64,
+    spaces_left: u64,
+    zombies_left: u64,
     /// The first step that failed, if any.
-    failed: Option<&'static str>,
+    failed: Option<Failed>,
+}
+
+#[derive(Clone, Copy)]
+struct Failed {
+    why: &'static str,
+    /// Judged by the system's counts, which somebody else can move.
+    counted: bool,
 }
 
 impl Tally {
     fn fail(&mut self, why: &'static str) {
-        self.failed.get_or_insert(why);
+        self.failed.get_or_insert(Failed { why, counted: false });
+    }
+
+    fn miscount(&mut self, why: &'static str) {
+        self.failed.get_or_insert(Failed { why, counted: true });
     }
 }
 
@@ -95,7 +116,7 @@ fn wave(image: u32, kill: bool, tally: &mut Tally) {
         if settled(|| counts().is_some_and(|(_, tasks)| tasks >= all)) {
             tally.threads += started as u64 * TASKS_EACH;
         } else {
-            tally.fail("threads not born");
+            tally.miscount("threads not born");
         }
         for pid in pids {
             if nexus_abi::task_kill(*pid).is_err() {
@@ -115,40 +136,31 @@ fn wave(image: u32, kill: bool, tally: &mut Tally) {
     }
 }
 
-/// Runs the storm and prints its verdict; `true` when nothing was left.
-pub(super) fn run() -> bool {
-    let (Ok(exits), Ok(spins)) = (
-        nexus_abi::sealed_image(DEMO_STORM_EXIT_ELF),
-        nexus_abi::sealed_image(DEMO_STORM_SPIN_ELF),
-    ) else {
-        emit_line("SELFTEST: exit storm FAIL (image seal)");
-        return false;
-    };
+/// One storm: every wave, then the counts back where they began.
+fn storm(exits: u32, spins: u32) -> Tally {
+    let mut tally = Tally::default();
     let Some((spaces_before, tasks_before)) = counts() else {
-        emit_line("SELFTEST: exit storm FAIL (stats)");
-        return false;
+        tally.fail("stats");
+        return tally;
     };
     let start = nexus_abi::nsec().unwrap_or(0);
-    let mut tally = Tally::default();
     for n in 0..WAVES {
         let kill = n % 2 == 0;
         wave(if kill { spins } else { exits }, kill, &mut tally);
     }
     let reaped = nexus_abi::nsec().unwrap_or(start);
     // A killed thread that was running dies at its hart's next trap, after its leader's reap:
-    // the counts come back within a tick or two. No process is born meanwhile — every launch
-    // is execd's, and execd is here; one that dies elsewhere only lowers the counts.
+    // the counts come back within a tick or two. A process that dies elsewhere only lowers them.
     let back = settled(|| {
         counts().is_some_and(|(spaces, tasks)| spaces <= spaces_before && tasks <= tasks_before)
     });
     let end = nexus_abi::nsec().unwrap_or(reaped);
     let (spaces, tasks) = counts().unwrap_or((u64::MAX, u64::MAX));
-    let (spaces_left, zombies_left) =
-        (spaces.saturating_sub(spaces_before), tasks.saturating_sub(tasks_before));
+    tally.spaces_left = spaces.saturating_sub(spaces_before);
+    tally.zombies_left = tasks.saturating_sub(tasks_before);
     if !back {
-        tally.fail("left behind");
+        tally.miscount("left behind");
     }
-    let (_, _) = (nexus_abi::cap_close(exits), nexus_abi::cap_close(spins));
     DebugLine::new()
         .put(b"execd: exit storm (waves=")
         .u64(WAVES as u64)
@@ -158,9 +170,37 @@ pub(super) fn run() -> bool {
         .u64(end.saturating_sub(reaped) / 1000)
         .put(b")")
         .emit();
-    let ok = tally.failed.is_none();
+    tally
+}
+
+/// Runs the storm and prints its verdict; `true` when nothing was left.
+pub(super) fn run() -> bool {
+    let (Ok(exits), Ok(spins)) = (
+        nexus_abi::sealed_image(DEMO_STORM_EXIT_ELF),
+        nexus_abi::sealed_image(DEMO_STORM_SPIN_ELF),
+    ) else {
+        emit_line("SELFTEST: exit storm FAIL (image seal)");
+        return false;
+    };
+    let mut tally = storm(exits, spins);
+    for _ in 1..STORMS {
+        let Some(Failed { why, counted: true }) = tally.failed else {
+            break;
+        };
+        DebugLine::new()
+            .put(b"execd: exit storm again (why=")
+            .put(why.as_bytes())
+            .put(b" spaces=")
+            .u64(tally.spaces_left)
+            .put(b" tasks=")
+            .u64(tally.zombies_left)
+            .put(b")")
+            .emit();
+        tally = storm(exits, spins);
+    }
+    let (_, _) = (nexus_abi::cap_close(exits), nexus_abi::cap_close(spins));
     let line = DebugLine::new()
-        .put(if ok {
+        .put(if tally.failed.is_none() {
             b"SELFTEST: exit storm ok (procs="
         } else {
             b"SELFTEST: exit storm FAIL (procs="
@@ -169,12 +209,12 @@ pub(super) fn run() -> bool {
         .put(b" threads=")
         .u64(tally.threads)
         .put(b" spaces_left=")
-        .u64(spaces_left)
+        .u64(tally.spaces_left)
         .put(b" zombies_left=")
-        .u64(zombies_left);
+        .u64(tally.zombies_left);
     match tally.failed {
         None => line.put(b")").emit(),
-        Some(why) => line.put(b" why=").put(why.as_bytes()).put(b")").emit(),
+        Some(Failed { why, .. }) => line.put(b" why=").put(why.as_bytes()).put(b")").emit(),
     }
-    ok
+    tally.failed.is_none()
 }

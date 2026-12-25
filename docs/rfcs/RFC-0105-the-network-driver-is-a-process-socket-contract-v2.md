@@ -275,7 +275,10 @@ parking. An acknowledge-drain loop is bounded (8 rounds); a status bit still set
 behind it is masked, counted and named once (`test_reject_irq_status_bit_that_never_clears`).
 `start` resets the device before any DMA (a restarted driver takes over a device in any state). The
 stats line carries `wakes irq ring deadline empty rx tx tx_batches`; idle gate for every net driver:
-`empty == 0` and `wakes ≤ rx + 2·tx_batches + deadlines`.
+`empty == 0` and `wakes ≤ rx + 2·tx_batches + deadlines`. The shape exists once (2026-12-23,
+TASK-0249 P1): driverkit's `netring::shell` holds the pass, the control requests, the attach watch
+and the chain's lines, pure over the trait `NetDriver`; `nexus_ipc::netdev::serve` binds it to the
+declared endpoints. A driver writes its device, not its loop.
 
 **§1 — driver gone and restart.** netstackd holds its own SEND half of `DEVICE_NOTIFY`, so a dead
 driver is seen at the first failing doorbell send: interface `Absent`, `net: link down (driver

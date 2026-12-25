@@ -35,7 +35,7 @@ verified: 2026-12-23
 <!-- gen:markers -->
 | # | phase | markers | declared in |
 |---|---|---|---|
-| 1 | `bringup` | 708 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
+| 1 | `bringup` | 713 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
 | 2 | `ipc_kernel` | 29 | ipc_kernel.toml |
 | 3 | `mmio` | 14 | mmio.toml |
 | 4 | `routing` | 56 | routing.toml |
@@ -44,11 +44,11 @@ verified: 2026-12-23
 | 7 | `exec` | 79 | exec.toml |
 | 8 | `logd` | 56 | logd.toml |
 | 9 | `vfs` | 29 | vfs.toml |
-| 10 | `net` | 75 | board.toml, net.toml |
+| 10 | `net` | 85 | board.toml, net.toml |
 | 11 | `remote` | 52 | remote.toml |
 | 12 | `end` | 221 | board.toml, end.toml, ui.toml, usb.toml |
 
-1446 markers in 15 files.
+1461 markers in 15 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker
@@ -88,6 +88,8 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 | Chain contract | `scripts/check-chain-markers.sh` | a chain group of `tools/nx/chains/markers.txt` the lane covers is missing | `MARKER_CONTRACT=0` |
 | Net-lease chain | `scripts/check-net-lease-chain.sh` (QEMU lanes and `scripts/board-test.sh`) | a link up's segment reaches no address, a server answer reads `xid=other`, `bad≠none` or `repeat=yes`, a DHCP frame the driver never resolved, or stack and driver sums of one frame differ (order and budgets: `tools/nx/chains/net-lease.txt`; an exceeded budget is a WARN); a restarted driver counts its frames from 1 again, so frames are matched within one life of the driver | `MARKER_CONTRACT=0` |
 | Network driver's return | `scripts/check-net-restart.sh --driver virtionetd\|emacd` (lane `net-kill`; `scripts/board-test.sh` when the log holds a kill) | of seven steps one is missing or out of order: the driver asked to end with its device running, the device orphaned, the death seen by init, the device found running, the claim that freed bytes, the device up again, the transfer whole; or init did not say `service restarted` exactly once | — |
+| WiFi chip behind the SD host service | `scripts/check-wlan.sh` (`scripts/board-test.sh` section 3a') | the transport's counters at the chip's first answer: more than one notify in four operations, the controller's line never fired, a wait in place beyond 20 µs, an operation refused; or one of the harness's three kills (`wifid` twice, `sdhostd` once): a step missing or out of order (asked to end with the chip running, the exit or the device orphaned, the claim that freed bytes, `sdhostd: ready`, the firmware up, its first event), `wifid` not ended by the host service's death, or init saying other restarts than three and one. A first event after 1,493 ms (120 % of the stock system's) is said and stays green | — |
+| Network speed | `nx net perf <uart.log> --check` (lane `net-kill`; `scripts/board-test.sh` section 3a when the image carries the desk's address) | the reading is not whole: a direction without a run, no kernel window behind its sum (its cost is unknown), or a `SELFTEST: net perf FAIL` line. A rate under 80 % of the stock system's on the same path (`docs/board/measurements/net-reference.toml`) is said and stays green | — |
 | Network state | `nx net status <uart.log> --check` (QEMU lanes whose log has a `net: state` line; `scripts/board-test.sh` adds `--expect bound`, `NET_EXPECT=<state>` for a cycle that ends otherwise) | a `net: state` line the stack's own codec cannot parse, or (board) no interface ends in the expected state | `MARKER_CONTRACT=0` |
 | TLS fetch | `scripts/qemu-test.sh` under `REQUIRE_QEMU_DHCP=1` (the lane starts `nx lab tls` and writes `lab-tls.json`); `scripts/board-test.sh` section 3d | a `SELFTEST: tls fetch`/`tls reject` marker or `fetchd: trust loaded (roots=1 pins=7)` is missing, the lab server counted other than 3 requests and 3 completed handshakes (QEMU), or a `fetchd:` line names a host, an address or a URL. A board image without a lab endpoint says `SELFTEST: tls fetch skipped (no lab endpoint)`: reported, not a proof | — |
 | Bus on the real link | `scripts/board-test.sh` section 3e → `nx lab peer judge` (the desk ran `just lab-peer run` while the board booted) | the board's `SELFTEST: quic data transfer ok (bytes=262144`, `mux bulk ok` or `bus ping ok` is missing; the desk's summary is missing, not `ok`, not on a LAN interface or not reached by the group; the lab peer's id, the run's trace id or the stranger's id of the summary is not in the board's `dsoftbusd:` lines (a summary of another boot); no `dsoftbusd: msg1 refused (unadmitted)`; or a `SELFTEST:` line of the step carries an id or an address. An image without a lab peer says `SELFTEST: bus real link skipped (no lab peer)`: reported, not a proof | — |
@@ -103,6 +105,8 @@ The lease path, hop by hop with
 times and the first divergence: `scripts/check-net-lease-chain.sh --log <uart.log>` (`--self-test` proves the checker).
 What the stack last said of each interface — switch, link, state, where the address came from, the states
 it went through — with no value that identifies the device or its network: `nx net status [<uart.log>]`.
+The network's speed in one line, then beside the stock system's: `nx net perf [<uart.log>]`; per board cycle:
+`nx ledger series add <uart.log>`.
 
 ## Kinds of lines
 

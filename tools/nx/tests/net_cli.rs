@@ -1,13 +1,14 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-//! CONTEXT: Process-boundary tests for `nx net status`: the last state per interface and the
+//! CONTEXT: Process-boundary tests for `nx net perf` (a whole reading beside the stock system's, one
+//!          that is not whole) and for `nx net status`: the last state per interface and the
 //!          states it went through, the switch held and off, a line the console cut, a log
 //!          without the stack, the JSON record, and that nothing identifying can be printed.
 //! OWNERS: @tools-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: 6 integration tests over fixtures/net/*.txt (synthetic lines).
+//! TEST_COVERAGE: 8 integration tests over fixtures/net/*.txt (synthetic lines).
 //!
 //! TEST_SCOPE:
 //!   - the_last_state_and_the_way_there
@@ -16,6 +17,8 @@
 //!   - test_reject_an_expected_state_the_log_does_not_end_in
 //!   - a_log_without_the_stack_says_so
 //!   - json_carries_the_record
+//!   - a_speed_reading_stands_beside_the_stock_system_s
+//!   - test_reject_a_log_without_a_whole_speed_reading
 //!
 //! ADR: docs/adr/0111-an-app-hears-the-network-through-its-own-stack-session.md
 
@@ -122,4 +125,42 @@ fn json_carries_the_record() {
             "unexpected field {key}"
         );
     }
+}
+
+fn perf(log: &std::path::Path, extra: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nx"))
+        .args(["net", "perf"])
+        .arg(log)
+        .args(extra)
+        .output()
+        .expect("nx runs")
+}
+
+#[test]
+fn a_speed_reading_stands_beside_the_stock_system_s() {
+    let log = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/net/perf.txt");
+    let o = perf(&log, &["--check"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // The repo's own reference is found from the test's working directory.
+    for needle in ["net: perf (if=eth down=640.0 up=500.0", "% of the stock system's", "check ok"] {
+        assert!(out.contains(needle), "missing {needle:?} in:\n{out}");
+    }
+}
+
+#[test]
+fn test_reject_a_log_without_a_whole_speed_reading() {
+    let dir = tempfile::tempdir().expect("dir");
+    let log = dir.path().join("uart.log");
+    std::fs::write(&log, "net: smoltcp iface up\n").expect("log");
+    let o = perf(&log, &["--check"]);
+    assert!(
+        !o.status.success() && text(&o).contains("no `SELFTEST: net perf` line"),
+        "{}",
+        text(&o)
+    );
+    assert!(perf(&log, &[]).status.success(), "without --check it only says so");
+    std::fs::write(&log, "SELFTEST: net perf FAIL (dir=up)\n").expect("log");
+    let o = perf(&log, &["--check"]);
+    assert!(!o.status.success() && text(&o).contains("perf FAIL (dir=up)"), "{}", text(&o));
 }

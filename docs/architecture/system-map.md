@@ -30,7 +30,7 @@ source/
   apps/init-lite/       the OS init binary over nexus-init
   apps/selftest-client/ the proof client and its proof manifest
   services/<name>d/     userspace daemons (windowd, policyd, samgrd, execd, memd, …)
-  drivers/              userspace drivers: gpud, virtio-*, sdhci, xhcid, socd, emacd, i2cd, …
+  drivers/              userspace drivers: gpud, virtio-*, sdhci, xhcid, socd, emacd, i2cd, sdhostd, wifid, …
   libs/                 shared no_std libraries (nexus-abi, nexus-driverkit, nexus-wire, …)
 userspace/              host-testable domain crates (nexus_env = host | os)
 userspace/apps/         DSL `.nx` apps (desktop-shell, launcher, settings, …) and window-kit

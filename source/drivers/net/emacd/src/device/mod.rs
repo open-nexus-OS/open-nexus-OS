@@ -71,17 +71,7 @@ const DATA_BITS: u32 = IRQ_TX_DONE | IRQ_RX_DONE;
 /// device has hundreds of descriptors left, far more than one interrupt's coalescing count).
 pub const RX_LOW_WATER: usize = RING_DESCS / 2;
 
-/// What the loop's handlers recorded since the last pass. All false: a pass the hook asked for
-/// again (`Pass::again`, or `sleep_arm` said not to park), not a wake.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Wake {
-    /// The interrupt line was delivered (the kernel masks it until it is completed).
-    pub irq: bool,
-    /// The stack's doorbell.
-    pub ring: bool,
-    /// The `Device` deadline ran.
-    pub deadline: bool,
-}
+pub use nexus_driverkit::netring::shell::Wake;
 
 /// Why the device was closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

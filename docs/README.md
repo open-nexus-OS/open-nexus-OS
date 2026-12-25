@@ -29,7 +29,7 @@ verified: 2026-11-02
 | [storage/](storage/README.md) | packagefs, vfs, statefs, nxfs, VMOs, quotas |
 | [packaging/](packaging/nxb.md) | `.nxb` bundles, artifact kinds, supply chain |
 | [updates/](updates/README.md) | OTA, delta updates, system sets |
-| [network/](network/dsoftbus.md) | DSoftBus, network authority, address matrix, TLS and fetch |
+| [network/](network/dsoftbus.md) | DSoftBus, network authority, address matrix, TLS and fetch, WiFi |
 | [reliability/](reliability/observability.md) | logging, metrics, tracing, crash dumps, recovery, break-glass tokens |
 | [graphics-ui/](graphics-ui/README.md) | windowd, gpud, the display chain, app surfaces, nexus-gfx |
 | [testing/](testing/README.md) | test layers, QEMU profiles, markers, run logs, evidence |
@@ -100,6 +100,8 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 | [bus-real-link.md](network/bus-real-link.md) | guide | The bus on the real link (board and desk) |
 | [dsoftbus.md](network/dsoftbus.md) | guide | DSoftBus (dsoftbusd) |
 | [tls.md](network/tls.md) | guide | TLS and fetch (nexus-tls, fetch) |
+| [wifi-chip.md](network/wifi-chip.md) | guide | The WiFi chip: its driver, its bus, its firmware |
+| [wifi.md](network/wifi.md) | guide | WiFi: the layers and the station |
 
 **packaging/**
 

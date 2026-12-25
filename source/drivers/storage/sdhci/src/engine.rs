@@ -4,7 +4,9 @@
 //! CONTEXT: The command engine: issue a command, wait for its completion on the interrupt (errors
 //! first), read the response; move a data phase by PIO or ADMA2; reset the lines after an
 //! error so the next command starts clean. Waits sleep on the interrupt until a deadline
-//! (`Platform::wait_irq`); only the inhibit bits — which raise no interrupt — are polled.
+//! (`Platform::wait_irq`); only the inhibit bits — which raise no interrupt — are polled. A host
+//! that asks for it (an SDIO function: a register access ends in microseconds) reads the status for
+//! a bounded time first and lets it drive the line only when it then sleeps.
 //! OWNERS: @runtime @drivers
 
 use nexus_hal::Bus;
@@ -24,12 +26,31 @@ pub const READ_TIMEOUT_US: u64 = 250_000;
 pub const WRITE_TIMEOUT_US: u64 = 1_000_000;
 /// The per-block allowance on top of a data deadline.
 pub const PER_BLOCK_US: u64 = 1_000;
-/// The one block size (sector-addressed eMMC).
+/// The one block size of a sector-addressed eMMC.
 pub const SECTOR: usize = 512;
 
-/// The block-size word: 512-byte blocks, the largest SDMA boundary (unused), `count` blocks.
-fn block_word(count: u16) -> u32 {
-    (u32::from(count) << 16) | (7 << 12) | SECTOR as u32
+/// The data phase of a command: `count` blocks of `size` bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct Blocks {
+    pub size: u16,
+    pub count: u16,
+}
+
+impl Blocks {
+    /// `count` sectors.
+    pub fn sectors(count: u16) -> Self {
+        Self { size: SECTOR as u16, count }
+    }
+
+    /// The block word: the size, the largest SDMA boundary (unused), the count.
+    fn word(self) -> u32 {
+        (u32::from(self.count) << 16) | (7 << 12) | u32::from(self.size & 0xFFF)
+    }
+
+    /// The transfer mode's bits: counted, and more than one.
+    fn mode(self) -> u32 {
+        TM_BLOCK_COUNT | if self.count > 1 { TM_MULTI } else { 0 }
+    }
 }
 
 impl<B: Bus, P: Platform> Host<B, P> {
@@ -45,7 +66,7 @@ impl<B: Bus, P: Platform> Host<B, P> {
     }
 
     fn command_inner(&mut self, cmd: Command, busy_us: u64) -> Result<[u32; 4], Error> {
-        self.issue(&cmd, 0, false, 0)?;
+        self.issue(&cmd, 0, None)?;
         let deadline = self.platform.now_us().saturating_add(COMMAND_TIMEOUT_US);
         self.wait(INT_CMD_COMPLETE, Stage::Command, deadline, cmd.index)?;
         let resp = self.response(cmd.resp);
@@ -56,26 +77,36 @@ impl<B: Bus, P: Platform> Host<B, P> {
         Ok(resp)
     }
 
-    /// A read command whose data moves by PIO into `buf` (whole blocks); returns the R1.
-    pub(crate) fn read_pio(&mut self, cmd: Command, buf: &mut [u8]) -> Result<u32, Error> {
-        let result = self.read_pio_inner(cmd, buf);
+    /// A read command whose data moves by PIO into `buf` (exactly `blocks`); returns the R1.
+    pub(crate) fn read_pio(
+        &mut self,
+        cmd: Command,
+        blocks: Blocks,
+        buf: &mut [u8],
+    ) -> Result<u32, Error> {
+        let result = self.read_pio_inner(cmd, blocks, buf);
         if result.is_err() {
             let _ = self.reset_lines(RESET_CMD | RESET_DATA);
         }
         result
     }
 
-    fn read_pio_inner(&mut self, cmd: Command, buf: &mut [u8]) -> Result<u32, Error> {
-        let blocks = blocks_of(buf.len())?;
-        let multi = if blocks > 1 { TM_MULTI } else { 0 };
-        self.issue(&cmd, TM_READ | TM_BLOCK_COUNT | multi, true, blocks)?;
+    fn read_pio_inner(
+        &mut self,
+        cmd: Command,
+        blocks: Blocks,
+        buf: &mut [u8],
+    ) -> Result<u32, Error> {
+        self.issue(&cmd, TM_READ | blocks.mode(), Some(blocks))?;
         let r1 = self.response_r1(cmd.index)?;
-        let deadline = self.data_deadline(blocks, false);
-        let total = buf.len() / SECTOR;
-        for (i, block) in buf.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
+        let deadline = self.data_deadline(blocks.count, false);
+        let total = usize::from(blocks.count);
+        for (i, block) in buf.chunks_mut(usize::from(blocks.size)).enumerate() {
             self.next_block(INT_BUF_READ, deadline, cmd.index, total - i)?;
-            for word in block.as_chunks_mut::<4>().0 {
-                word.copy_from_slice(&self.bus.read(DATA_PORT).to_le_bytes());
+            // The port is a word; a block's last bytes are the low ones of its last word.
+            for word in block.chunks_mut(4) {
+                let read = self.bus.read(DATA_PORT).to_le_bytes();
+                word.copy_from_slice(&read[..word.len()]);
             }
         }
         self.wait(INT_XFER_COMPLETE, Stage::Data, deadline, cmd.index)?;
@@ -86,25 +117,30 @@ impl<B: Bus, P: Platform> Host<B, P> {
     /// A write command whose data moves by PIO from `buf` (whole blocks); returns the R1.
     /// Transfer complete follows the card's busy, so the blocks are programmed when this
     /// returns (the boot loader's path: it writes the BSB before it loads).
-    pub(crate) fn write_pio(&mut self, cmd: Command, buf: &[u8]) -> Result<u32, Error> {
-        let result = self.write_pio_inner(cmd, buf);
+    pub(crate) fn write_pio(
+        &mut self,
+        cmd: Command,
+        blocks: Blocks,
+        buf: &[u8],
+    ) -> Result<u32, Error> {
+        let result = self.write_pio_inner(cmd, blocks, buf);
         if result.is_err() {
             let _ = self.reset_lines(RESET_CMD | RESET_DATA);
         }
         result
     }
 
-    fn write_pio_inner(&mut self, cmd: Command, buf: &[u8]) -> Result<u32, Error> {
-        let blocks = blocks_of(buf.len())?;
-        let multi = if blocks > 1 { TM_MULTI } else { 0 };
-        self.issue(&cmd, TM_BLOCK_COUNT | multi, true, blocks)?;
+    fn write_pio_inner(&mut self, cmd: Command, blocks: Blocks, buf: &[u8]) -> Result<u32, Error> {
+        self.issue(&cmd, blocks.mode(), Some(blocks))?;
         let r1 = self.response_r1(cmd.index)?;
-        let deadline = self.data_deadline(blocks, true);
-        let total = buf.len() / SECTOR;
-        for (i, block) in buf.as_chunks::<SECTOR>().0.iter().enumerate() {
+        let deadline = self.data_deadline(blocks.count, true);
+        let total = usize::from(blocks.count);
+        for (i, block) in buf.chunks(usize::from(blocks.size)).enumerate() {
             self.next_block(INT_BUF_WRITE, deadline, cmd.index, total - i)?;
-            for word in block.as_chunks::<4>().0 {
-                self.bus.write(DATA_PORT, u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+            for bytes in block.chunks(4) {
+                let mut word = [0u8; 4];
+                word[..bytes.len()].copy_from_slice(bytes);
+                self.bus.write(DATA_PORT, u32::from_le_bytes(word));
             }
         }
         self.wait(INT_XFER_COMPLETE, Stage::Data, deadline, cmd.index)?;
@@ -118,7 +154,7 @@ impl<B: Bus, P: Platform> Host<B, P> {
         &mut self,
         cmd: Command,
         write: bool,
-        blocks: u16,
+        blocks: Blocks,
         table: u32,
     ) -> Result<u32, Error> {
         if self.caps & CAP_ADMA2 == 0 {
@@ -135,34 +171,33 @@ impl<B: Bus, P: Platform> Host<B, P> {
         &mut self,
         cmd: Command,
         write: bool,
-        blocks: u16,
+        blocks: Blocks,
         table: u32,
     ) -> Result<u32, Error> {
         rmw(&self.bus, HOST_CTRL, HC1_DMA_MASK, HC1_ADMA2_32);
         self.bus.write(ADMA_ADDR, table);
         self.bus.write(ADMA_ADDR_HI, 0);
         let dir = if write { 0 } else { TM_READ };
-        let multi = if blocks > 1 { TM_MULTI } else { 0 };
-        self.issue(&cmd, TM_DMA | TM_BLOCK_COUNT | dir | multi, true, blocks)?;
+        self.issue(&cmd, TM_DMA | dir | blocks.mode(), Some(blocks))?;
         let r1 = self.response_r1(cmd.index)?;
-        let deadline = self.data_deadline(blocks, write);
+        let deadline = self.data_deadline(blocks.count, write);
         self.wait(INT_XFER_COMPLETE, Stage::Data, deadline, cmd.index)?;
         self.residual()?;
         Ok(r1)
     }
 
     /// Wait for the lines, program the block word and the argument, issue.
-    fn issue(&mut self, cmd: &Command, mode: u32, data: bool, blocks: u16) -> Result<(), Error> {
-        let busy = data || cmd.resp == Resp::R1b;
+    fn issue(&mut self, cmd: &Command, mode: u32, data: Option<Blocks>) -> Result<(), Error> {
+        let busy = data.is_some() || cmd.resp == Resp::R1b;
         let inhibit = PS_CMD_INHIBIT | if busy { PS_DAT_INHIBIT } else { 0 };
         poll(&self.bus, &mut self.platform, Stage::Inhibit, INHIBIT_TIMEOUT_US, POLL_US, |b| {
             b.read(PRESENT) & inhibit == 0
         })?;
-        if data {
-            self.bus.write(BLOCK, block_word(blocks));
+        if let Some(blocks) = data {
+            self.bus.write(BLOCK, blocks.word());
         }
         self.bus.write(ARGUMENT, cmd.arg);
-        self.bus.write(XFER_CMD, cmd.word(mode, data));
+        self.bus.write(XFER_CMD, cmd.word(mode, data.is_some()));
         Ok(())
     }
 
@@ -221,11 +256,15 @@ impl<B: Bus, P: Platform> Host<B, P> {
 
     /// Waits for any bit of `want`; returns the ones that fired (cleared).
     fn wait_for(&mut self, want: u32, stage: Stage, deadline: u64, cmd: u8) -> Result<u32, Error> {
-        loop {
+        let began = self.spin_us.map(|us| (self.platform.now_us(), us));
+        let spin = began.map(|(now, us)| now.saturating_add(us));
+        let mut asked = false;
+        let ended = loop {
             let status = self.bus.read(INT_STATUS);
+            self.note_card_irq(status);
             if status & ERR_ALL != 0 {
                 self.bus.write(INT_STATUS, status & INT_USED);
-                return Err(if status & ERR_ADMA != 0 {
+                break Err(if status & ERR_ADMA != 0 {
                     Error::Adma { cmd, status: self.bus.read(ADMA_ERROR) & 0xFF }
                 } else {
                     Error::Controller { cmd, status: status & ERR_ALL }
@@ -233,13 +272,35 @@ impl<B: Bus, P: Platform> Host<B, P> {
             }
             if status & want != 0 {
                 self.bus.write(INT_STATUS, status & want);
-                return Ok(status & want);
+                break Ok(status & want);
             }
-            if self.platform.now_us() >= deadline {
-                return Err(Error::Timeout(stage));
+            let now = self.platform.now_us();
+            if now >= deadline {
+                break Err(Error::Timeout(stage));
+            }
+            if let Some(until) = spin {
+                if now < until {
+                    self.platform.relax();
+                    continue;
+                }
+                if !asked {
+                    // A status that latched before this drives the line at once: no wake is lost.
+                    asked = true;
+                    self.signal(want | ERR_ALL);
+                }
             }
             self.platform.wait_irq(deadline);
+        };
+        if asked {
+            self.signal(0);
+            self.looks.slept += 1;
+        } else if let Some((began, _)) = began {
+            let took = self.platform.now_us().saturating_sub(began);
+            self.looks.ended += 1;
+            self.looks.total_us += took;
+            self.looks.longest_us = self.looks.longest_us.max(took);
         }
+        ended
     }
 }
 

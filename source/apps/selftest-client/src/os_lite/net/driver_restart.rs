@@ -18,20 +18,17 @@
 
 use nexus_driverkit::netring::control;
 use nexus_net::client::Tcp;
-use nexus_net::layout::event;
-use nexus_net::wire::WireAddr;
+use nexus_net::wire::{WireAddr, LOG2_DEFAULT};
 use nexus_service_topology::slots::selftest_client::{EMACD, VIRTIONETD};
 
+use super::lab_stream::{self, pattern, Ask};
+use super::session::Arrival;
 use super::Net;
 use crate::markers::{self as m, emit_bytes, emit_line, emit_u64};
 use crate::os_lite::probes::pinched_restart::restart_count;
 
-/// The lane's peer: user-mode networking maps the gateway to the host's loopback.
-const LAB_ON_QEMU: WireAddr = WireAddr { ip: [10, 0, 2, 2], port: 12_500 };
 /// The stream's length (`nx lab bulk`'s default).
 const TOTAL: usize = 8 * 1024 * 1024;
-/// The pattern's period: the byte at position `p` is `p % PERIOD`.
-const PERIOD: usize = 251;
 /// The driver is ended once this much arrived: far more than one window is still to come.
 const END_AT: usize = 1024 * 1024;
 /// The FAIL witness of one silence: init's backoff, the driver's start, a link's negotiation and
@@ -44,15 +41,6 @@ fn driver(board: bool) -> (u32, &'static str) {
         (EMACD.send, "emacd")
     } else {
         (VIRTIONETD.send, "virtionetd")
-    }
-}
-
-/// Where the peer is; `None` on a board whose image names none: its driver is not ended.
-pub(crate) fn peer(board: bool) -> Option<WireAddr> {
-    if board {
-        crate::os_lite::tls_fetch::parse_endpoint(option_env!("NEXUS_LAB_BULK_ADDR")?)
-    } else {
-        Some(LAB_ON_QEMU)
     }
 }
 
@@ -72,7 +60,7 @@ struct Read {
 pub(crate) fn driver_restart_proof(net: &mut Net, board: bool, peer: WireAddr) {
     let (endpoint, service) = driver(board);
     let before = restart_count(service);
-    let Some(mut stream) = net.connect(peer) else {
+    let Some(mut stream) = lab_stream::open(net, peer, Ask::Whole, LOG2_DEFAULT) else {
         emit_line(m::M_SELFTEST_NET_DRIVER_KILL_SKIPPED_NO_TRAFFIC);
         return;
     };
@@ -103,11 +91,10 @@ fn read_through(net: &mut Net, stream: &mut Tcp, driver: u32) -> Read {
     let mut chunk = [0u8; 1024];
     let mut arrivals = 0u32;
     let mut last = now_ms();
-    let handle = stream.handle();
     loop {
         let n = net.session.read(stream, &mut chunk);
         if n > 0 {
-            if chunk[..n].iter().enumerate().any(|(k, b)| *b != ((read.bytes + k) % PERIOD) as u8) {
+            if chunk[..n].iter().enumerate().any(|(k, b)| *b != pattern(read.bytes + k)) {
                 return read;
             }
             read.bytes += n;
@@ -125,22 +112,14 @@ fn read_through(net: &mut Net, stream: &mut Tcp, driver: u32) -> Read {
             }
             continue;
         }
-        // Stale edges go before the level is read again; one raised after it is kept.
-        net.session.discard(|e| e.sock == handle && e.kind == event::READABLE);
-        if stream.readable() > 0 {
-            continue;
-        }
-        if stream.finished() {
-            read.whole = read.bytes == TOTAL;
-            return read;
-        }
-        let woke = net.wait_for(SILENCE_MS, |e| {
-            e.sock == handle && matches!(e.kind, event::READABLE | event::CLOSED | event::ERROR)
-        });
-        match woke {
-            Some(e) if e.kind == event::ERROR => return read,
-            Some(_) => arrivals += 1,
-            None => return read,
+        match net.arrival(stream, SILENCE_MS) {
+            Arrival::Ready => {}
+            Arrival::Woke => arrivals += 1,
+            Arrival::End => {
+                read.whole = read.bytes == TOTAL;
+                return read;
+            }
+            Arrival::Broken => return read,
         }
     }
 }

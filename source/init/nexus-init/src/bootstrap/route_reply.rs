@@ -170,8 +170,8 @@ pub(crate) fn send_route_malformed(chan: &CtrlChannel) {
     );
 }
 
-/// Answers every parked ask whose target became resolvable again (the supervisor
-/// re-provisioned its routes). Exactly one reply per parked ask — RFC-0093 §1.
+/// Answers every parked ask whose target is no longer waited for: the supervisor re-provisioned
+/// its routes, or gave it up. Exactly one reply per parked ask — RFC-0093 §1.
 pub(crate) fn answer_parked_routes(
     replies: &mut RouteReplies,
     park: &mut crate::route_park::RoutePark,
@@ -191,19 +191,22 @@ pub(crate) fn answer_parked_routes(
         let Some(chan) = ctrl_channels.get(ask.chan as usize) else {
             continue;
         };
-        let (status, send_slot, recv_slot) = match route_table
+        let (line, status, send_slot, recv_slot): (&[u8], _, _, _) = match route_table
             .lookup_by_name(chan.svc_name.as_bytes(), ask.target.name().as_bytes())
         {
-            Ok(route) => (nexus_abi::routing::STATUS_OK, route.send.slot, route.recv.slot),
-            Err(_) => (nexus_abi::routing::STATUS_NOT_FOUND, 0u32, 0u32),
+            Ok(route) => (
+                b"init: route resumed svc=",
+                nexus_abi::routing::STATUS_OK,
+                route.send.slot,
+                route.recv.slot,
+            ),
+            Err(crate::route_table::RouteError::TargetGone) => {
+                (b"init: route given up svc=", nexus_abi::routing::STATUS_STALE, 0, 0)
+            }
+            Err(_) => (b"init: route lost svc=", nexus_abi::routing::STATUS_NOT_FOUND, 0, 0),
         };
         crate::bootstrap::diag::emit_marker_atomic(
-            &[
-                b"init: route resumed svc=",
-                chan.svc_name.as_bytes(),
-                b" -> ",
-                ask.target.name().as_bytes(),
-            ],
+            &[line, chan.svc_name.as_bytes(), b" -> ", ask.target.name().as_bytes()],
             None,
         );
         replies.send(ask.chan as usize, chan, status, send_slot, recv_slot, ask.nonce);

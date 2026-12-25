@@ -17,7 +17,6 @@ use nexus_driverkit::Mmio;
 use nexus_service_topology::slots;
 
 use crate::device::{Net, Quiet, StartError, BUFFERS, QUEUES_BYTES};
-use nexus_driverkit::netring::Drained;
 
 /// The started card on this process's memory.
 pub(super) type Card = Net<Mmio, Arc<MappedMem>>;
@@ -78,10 +77,4 @@ pub(super) fn bind() -> Result<Bound, BindError> {
     let object = Arc::new(MappedMem::of_dma(object));
     let card = quiet.start(queues, queues_bus, object.clone(), object.runs()).map_err(virtio)?;
     Ok(Bound { card, object, irq: info.irq })
-}
-
-/// Completes the interrupt line. Takes the proof that the device was acknowledged and both
-/// used rings were then drained to empty (`Net::pass`).
-pub(super) fn complete(irq: u32, _drained: Drained) {
-    let _ = nexus_abi::irq_complete(irq);
 }

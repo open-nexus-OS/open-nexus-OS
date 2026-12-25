@@ -1,0 +1,21 @@
+# The network's speed on the board's stock system (TASK-0249 P0): what `nx net perf` sets our own
+# reading against. One TCP connection to the desk, 4 s a run (cable) and 3 s (WiFi), the median of
+# three runs each way; cost = busy time of all harts per megabyte; answer time = 300 echoes 20 ms
+# apart. The desk sat on WiFi in both cases, so the air is part of both paths. Measured 2026-12-23
+# (docs/board/measurements/2026-12-23-network-speed/README.md). A target, best effort: 80 %.
+
+[eth]
+down_kbit = 712800
+up_kbit = 639100
+down_cpu_us_mb = 4500
+up_cpu_us_mb = 2700
+rtt_p50_us = 1900
+rtt_p99_us = 18700
+
+[wlan]
+down_kbit = 98100
+up_kbit = 34700
+down_cpu_us_mb = 78000
+up_cpu_us_mb = 52100
+rtt_p50_us = 3380
+rtt_p99_us = 22800

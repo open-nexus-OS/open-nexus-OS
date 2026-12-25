@@ -24,13 +24,16 @@ pub(crate) const POLICYD: ServiceSpec = ServiceSpec {
     reply_inbox: true,
     // TASK-0324 P4f-2: the policy authority. Its server pair and init's two check channels
     // are pinned in the core plane (policyd runs before the wiring phase); the generic arm
-    // provisions the audit inbox and the logd leg. It never routes through the responder,
-    // which is why it holds no `ipc.core` grant (see the policy coverage test).
-    routes_to: &[Route {
-        to: ServiceId::Logd,
-        kind: RouteKind::ReplyInbox,
-        slots: slots::policyd::LOGD,
-    }],
+    // provisions the audit inbox, the logd and the metricsd leg. It never routes through the
+    // responder, which is why it holds no `ipc.core` grant (see the policy coverage test).
+    routes_to: &[
+        Route { to: ServiceId::Logd, kind: RouteKind::ReplyInbox, slots: slots::policyd::LOGD },
+        Route {
+            to: ServiceId::Metricsd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::policyd::METRICSD,
+        },
+    ],
     announce: true,
     server_slots: slots::policyd::SERVER,
     reply_slots: slots::policyd::REPLY,
@@ -101,6 +104,11 @@ pub(crate) const INGRESSD: ServiceSpec = ServiceSpec {
             to: ServiceId::Netstackd,
             kind: RouteKind::ReplyInbox,
             slots: slots::ingressd::NETSTACKD,
+        },
+        Route {
+            to: ServiceId::Metricsd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::ingressd::METRICSD,
         },
     ],
     announce: true,
@@ -257,6 +265,47 @@ pub(crate) const EMACD: ServiceSpec = ServiceSpec {
         NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::emacd::TIMER.recv },
         NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::emacd::TIMER.send },
         NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::emacd::DEVICE_TREE },
+    ],
+};
+
+/// The declaration of `wifid` (ADR-0115, RFC-0135, TASK-0248 P2): the WiFi chip's driver process, a
+/// Net plane driver without a device window: the chip is behind the SD host service, the one leg it
+/// has beyond another net driver's.
+pub(crate) const WIFID: ServiceSpec = ServiceSpec {
+    id: ServiceId::Wifid,
+    stage: Stage::Platform,
+    exposes_server: true,
+    reply_inbox: true,
+    routes_to: &[
+        Route {
+            to: ServiceId::Netstackd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::wifid::NETSTACKD,
+        },
+        Route { to: ServiceId::Sdhostd, kind: RouteKind::ReplyInbox, slots: slots::wifid::SDHOSTD },
+    ],
+    announce: false,
+    server_slots: slots::wifid::SERVER,
+    reply_slots: slots::wifid::REPLY,
+    extra_slots: &[
+        NamedSlotBinding {
+            name: NamedSlot::SdioBusNotifyRecv,
+            slot: slots::wifid::BUS_NOTIFY.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::SdioBusNotifySend,
+            slot: slots::wifid::BUS_NOTIFY.send,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetRingNotifyRecv,
+            slot: slots::wifid::RING_NOTIFY.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::NetRingNotifySend,
+            slot: slots::wifid::RING_NOTIFY.send,
+        },
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::wifid::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::wifid::TIMER.send },
     ],
 };
 

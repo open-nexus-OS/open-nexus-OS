@@ -1,0 +1,53 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sdhostd"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The one owner of the SD hosts that share a page of registers (ADR-0114): it brings an SDIO card up and carries its function's driver over the SDIO transport (RFC-0135)"
+
+[features]
+default = []
+os-lite = [
+    "dep:nexus-ipc",
+    "dep:nexus-service-entry",
+    "dep:nexus-wire",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+    "storage-sdhci/os-lite",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 8
+features = ["os-lite"]
+
+[dependencies]
+nexus-abi = { path = "../../../libs/nexus-abi" }
+nexus-hal = { path = "../../../libs/nexus-hal" }
+nexus-fdt = { path = "../../../libs/nexus-fdt" }
+# The transport's host side and its frames; the register window, the cache maintenance.
+nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
+# The controllers it binds (`slots::sdhostd::COMPATIBLES`, shared with init), its declared slots
+# and who may open a function (`PLANE_CLIENTS`).
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+# The controller and the card protocol: one core for the block owner and for this service.
+storage-sdhci = { path = "../../storage/sdhci" }
+nexus-wire = { path = "../../../libs/nexus-wire", optional = true }
+nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default-features = false }
+nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
+
+[dev-dependencies]
+storage-sdhci-model = { path = "../../storage/sdhci/model" }
+
+[[bin]]
+name = "sdhostd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

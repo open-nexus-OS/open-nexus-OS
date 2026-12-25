@@ -1,21 +1,23 @@
 ---
 schema: 1
 id: TASK-0249
-title: "The WiFi driver on the board: scan, join the desk's network, the link as a second network device beside Ethernet, back after a drop, the radio asleep when idle"
-status: draft
-status_note: "Body still describes the old virtionetd bring-up (superseded by TASK-0375, RFC-0105); header recut 2026-12-22 for N1, body rewritten when the build starts"
+title: "The WiFi driver on the board: the network's speed as a number, an 802.11 station for every chip, scan, join, a second network device beside Ethernet, back after a drop, fast and asleep when idle"
+status: in_progress
+status_note: "Recut 2026-12-23 for N1 after the softmac result (operator: WiFi has priority)"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-22
+updated: 2026-12-23
 subsystem: networking
 kind: driver
 novelty: first
-estimate: 5
+estimate: 9
+started: 2026-12-23
+dates_source: recorded
 goal:
-  metric: "the board on WiFi: join-to-lease time, recovery, idle cost"
-  baseline: "no WiFi on the board (TASK-0248 brings the chip's firmware up)"
-  target: "the desk's network in the scan, join and a lease within 150 % of the stock timeline (TASK-0248 P0); the lease back after the AP drops and after wifid is killed; 0 empty wakeups of the driver and the stack on an idle associated link"
-  instrument: "board cycle: wifid lines, net-lease chain, KINIT wake top"
+  metric: "the board on WiFi: join-to-lease time, recovery, speed beside the stock system's, idle cost"
+  baseline: "no WiFi on the board (TASK-0248 brings the chip's firmware up); our own network speed never measured on the board; stock system 2026-12-23, same path: cable 713 down / 639 up Mbit/s, WiFi 98 down / 35 up"
+  target: "the desk's network in the scan, join and a lease within 150 % of the stock timeline (TASK-0248 P0); the lease back after the AP drops and after wifid is killed; >= 80 % of the stock system's rate on both links; 0 empty wakeups of the driver and the stack on an idle associated link"
+  instrument: "board cycle: net: perf in the series, wifid lines, net-lease chain, KINIT wake top"
 consumer: TASK-0378
 depends_on: [TASK-0248]
 follow_ups: []
@@ -31,184 +33,104 @@ links:
     target: tasks/TASK-0138-network-basics-v1a-offline-controlplane-daemons.md
 phases:
   - id: P1
-    story: "wifid scans and joins the desk's network and hands the stack a second device ring beside emacd's; the stack takes a lease over it"
-    state: planned
-    gate: "board: wifid: scan lists the desk's network, assoc ok, keys installed, a lease from the desk's router; join start to lease <= 150 % of the stock timeline (TASK-0248 P0), best effort; with the cable in, Ethernet stays the default route; host: join state machine suites with test_reject_* (wrong passphrase, deauth during the handshake, a key frame replayed)"
+    story: "nexus-wlan, the 802.11 station without a chip or a board: scan, authentication, association, the WPA2 key handshake and rekey, protected management frames, the country's rules, against a simulated access point; and the loop both network drivers repeat today lifted into the driver kit"
+    state: done
+    gate: "host: station suites against the simulated access point (join, group rekey, drop and return), the standard's published vectors and one handshake recorded from an independent implementation; test_reject_* for a wrong passphrase, a replayed key frame, a key installed twice, a forged deauthentication under protected management frames, a truncated or oversized information element, a transmit outside the country's rules; the crate names no chip, bus or board; emacd and virtionetd on the shared loop with their lines unchanged (QEMU lane, board cycle)"
+    started: 2026-12-23
+    done: 2026-12-23
+    evidence: build/logs/board--2026-12-23T15-30-19
   - id: P2
-    story: "the link comes back: after the access point drops, and after wifid is killed (device tenure, TASK-0377: init respawns it, it claims the chip after its reset)"
+    story: "the radio: channels, calibration and the transmit limits of the country, and the board lists the networks in reach"
     state: planned
-    gate: "board: AP off/on -> the lease back within 10 s of the AP's return, 3 of 3; wifid killed under traffic -> respawned, device claim with freed == parked, the lease back, no USER-PF; cable out with WiFi joined -> a fetchd fetch over WiFi succeeds"
+    gate: "board: wifid: scan lists the desk's network on a radar channel after a passive scan, signal within 6 dB of the stock system, best effort; no transmission before a country's limits are known (host: test_reject_transmit_without_a_country)"
   - id: P3
-    story: "the radio sleeps on an idle link and wakes on traffic"
+    story: "the board joins a network from Settings and hands the stack a second device ring beside emacd's; the stack takes a lease over it"
     state: planned
-    gate: "board: on an idle associated link the chip in its power-save state and wifid empty delta 0 over 10 s (wakes <= rx + 2*tx_batches + deadlines, as emacd); driver IRQ/s <= the stock idle IRQ/s of TASK-0248 P0, best effort"
+    gate: "host: two devices in one stack (RFC-0137), settingsd's gates and the secret's path (RFC-0136); QEMU: the simulated radio joined from Settings, a lease on the second interface, the default's move both ways, the driver killed and back; board: assoc ok, keys installed, a lease over WiFi; join start to lease <= 150 % of the stock timeline (TASK-0248 P0), best effort; no log line carries a passphrase, a network name or an address"
+  - id: P0
+    story: "the network's speed is a number in every board cycle: rate both ways, answer time, CPU cost and idle wakeups, first over the cable, beside the stock system's on the same path"
+    state: done
+    gate: "board-test prints net: perf (down= up= Mbit/s, rtt p50/p99, cpu ms per MB, idle wakeups/s) and nx ledger series keeps it per cycle; the stock system measured on the same path for cable and WiFi; >= 80 % of stock over the cable, best effort"
+    started: 2026-12-23
+    done: 2026-12-23
+    evidence: build/logs/board--2026-12-23T15-30-19
+  - id: P4
+    story: "both links together: the cable leads, WiFi takes over when it is pulled, and the WiFi link comes back after the access point drops and after wifid is killed"
+    state: planned
+    gate: "board: cable out with WiFi joined -> a fetch over WiFi succeeds, cable in -> the default route is the cable; AP off/on -> the lease back within 10 s of its return, 3 of 3; wifid killed under traffic -> respawned, the claim frees what was parked, the lease back, no USER-PF"
+  - id: P5
+    story: "fast and quiet: aggregation and the firmware's rate adaptation by the metric, the tuned bus clock if the bus is the bound, the radio asleep on an idle link and awake on traffic"
+    state: planned
+    gate: "board: net: perf over WiFi >= 80 % of the stock system on the same path, best effort; on an idle link the chip in its power-save state and wifid empty delta 0 over 10 s; driver IRQ/s <= the stock idle IRQ/s of TASK-0248 P0, best effort"
+  - id: P6
+    story: "WPA3: the station joins with SAE"
+    state: planned
+    gate: "host: the published SAE test vectors, test_reject_* for a reflected commit and an invalid group element; board: a join to a WPA3 network with test credentials"
 ---
 
-## Context
+## The ask
 
-We need OS/QEMU integration for RISC-V Bring-up v1.2:
+Milestone step N1. Operator 2026-12-23: WiFi has priority, even if it takes longer; the general
+parts must serve other boards; a metric must say how fast the network is; Settings, the top bar and
+the Control Center follow (TASK-0378).
 
-- `virtionetd` service (userspace virtio-net),
-- `netstackd` service (DHCP stub + loopback),
-- `fetchd` client smoke (HTTP-like over loopback),
-- `echod` server (optional UDP echo),
-- TAP setup/teardown.
+The body before 2026-12-23 described a virtio-net bring-up with a DHCP stub, an echo service and a
+TAP device. TASK-0375, TASK-0138 and TASK-0194 delivered that subject another way.
 
-The prompt proposes these services. `TASK-0003` already plans virtio-net + smoltcp for DSoftBus.
+## Measured before the cut
 
-**Important extraction note (anti-drift):**
+`docs/board/measurements/2026-12-22-wifi-sdio/README.md`: the chip is a softmac. The host builds and
+parses the 802.11 frames, runs the key handshake, chooses rates and calibrates the radio.
 
-- `TASK-0003` now explicitly requires a **minimal networking ownership slice** (a `netstackd`-style owner that
-  allows other services like `dsoftbusd` to use networking without owning MMIO).
-- This task (`TASK-0249`) remains a **bring-up alternative/expansion** (TAP + DHCP stub + loopback + fetch/echo),
-  and MUST NOT become an implicit prerequisite for completing `TASK-0003`.
+The network's speed on our system was never measured on the board. The stock system's is the
+reference: the same path, the same day, both links.
 
-## Goal
+## Who owns what
 
-On OS/QEMU:
+There is no second network SDK. `nexus-net` is the one for apps and services (RFC-0105 §2). What was
+missing is the driver side, cut so that another board changes only the lower rows:
 
-1. **DTB & runner updates**:
-   - update `pkg://dts/virt-nexus.dts`: add `virtio_mmio@10002000` node for net (IRQ distinct from blk), `status = "okay"`
-   - runner/QEMU: add TAP-backed NIC (deterministic, no external network): `-netdev tap,id=n0,script=no,ifname=${TAP_IF:-tap0} -device virtio-net-device,netdev=n0`
-   - provide helper script `tools/net/setup-tap.sh` to create local, isolated tap0 bridged to nothing and pre-seed host echo daemon on tap interface; no root-persisting changes; teardown on exit
-2. **virtionetd service** (`source/services/virtionetd/`):
-   - implement virtio-mmio net frontend using library from `TASK-0248`
-   - probe MMIO base/IRQ from DT
-   - negotiate a minimal, proven feature set:
-     - no multi-queue
-     - checksum offload off
-     - accept `VIRTIO_NET_F_MRG_RXBUF` when required by the QEMU backend, and derive virtio-net header length
-       from the accepted feature set (10 bytes vs 12 bytes `virtio_net_hdr_mrg_rxbuf`)
-   - TX/RX rings with fixed-size descriptors; RX pre-posted buffers from a slab
-   - deterministic MAC (e.g., `02:00:00:00:00:01`) exposed in config
-   - API (`net.capnp`): `info()` (name, mac, mtu, up), `send(frame)` (raw Ethernet), `recv()` (blocking with bounded wait)
-   - markers: `virtionetd: ready`, `virtionetd: mmio=0x... irq=... mac=02:00:00:00:00:01 mtu=1500`, `virtionetd: rx frame len=...`
-3. **netstackd service** (`source/services/netstackd/`):
-   - loopback `lo` (127.0.0.1/8) with raw socket shim for `fetchd`
-   - static IPv4 for `virt0` (from virtionetd) if DHCP disabled
-   - DHCP stub: perform single-host deterministic lease by exchanging frames with built-in stub server when TAP is up; DISCOVER → OFFER/ACK with fixed lease (10.0.2.15/24, gw 10.0.2.2, dns 10.0.2.3)
-   - simple ARP cache, minimal ICMP echo reply on `lo`
-   - API (`net.capnp`): `ifUp(name)`, `ifDown(name)`, `dhcp(name)` → `addr`, `addrSet(name, addr)`, `addrGet(name)` → `addr`
-   - markers: `netstackd: ready`, `netstackd: lo up`, `netstackd: virt0 dhcp addr=10.0.2.15`, `netstackd: recv arp who-has`
-4. **echod service** (`source/services/echod/`):
-   - optional UDP echo on `virt0` to validate RX/TX internally
-   - marker: `echod: ready`, `echod: listen udp/7`
-5. **fetchd service** (`source/services/fetchd/`):
-   - minimal HTTP-like client over loopback: perform `GET /hello` from `echo://` shim or `http://127.0.0.1:8080/hello` and print body to log
-   - integrate with `packagefs` to request `pkg://fixtures/hello.txt` via `fetchd` resolver for future webview plumbing
-   - marker: `fetchd: ready`, `fetchd: get http://127.0.0.1:8080/hello ok bytes=...`
-6. **nexus-init bring-up order**:
-   - start in order: `virtionetd` → `netstackd` (`lo up`, DHCP virt0) → `echod` → `fetchd` smoke request → finish
-   - markers for each step; bounded timeouts
-7. **CLI diagnostics** (`tools/nx-net/`):
-   - `nx net if`, `nx net addr virt0`, `nx net dhcp virt0`, `nx net sendraw --hex "..."`, `nx net ping 127.0.0.1 -c 2`, `nx net fetch http://127.0.0.1:8080/hello`
-   - markers: `nx: net if n=2`, `nx: net fetch bytes=...`
-8. **Host echo daemon** (`tools/net/echo-host.sh`):
-   - binds to tap0 with tiny userland echo (UDP 7 or TCP 8080) returning deterministic payloads
-9. **OS selftests + postflight**.
+| Part | Knows | Does not know |
+|---|---|---|
+| `nexus-net`, the stack | sockets, addresses, routes, two devices | that a device is a radio |
+| `nexus-wlan` (new) | 802.11: scan, join, keys, rates, the country's rules | a chip, a bus, a board |
+| `wifid` | one chip family: its firmware, its commands, its radio | SDHCI, DMA, pages, file systems |
+| `nexus-driverkit` | the device ring, the SDIO bus as an interface, the loop every network driver runs | any device |
+| the SD host service | SDHCI, SD and SDIO, DMA (ADR-0114) | 802.11 |
+| the device tree | pins, power, the interrupt | |
 
-## Non-Goals
+A chip that joins by itself (fullmac) would answer the same control contract above `nexus-wlan`.
+The contract allows it; nothing is built for it here.
 
-- Full smoltcp stack (handled by `TASK-0003`).
-- Real DHCP server (in-process stub only).
-- Multi-VM networking (single-VM only).
+## Three lenses
 
-## Constraints / invariants (hard requirements)
+- **Scope**
+  - In: the metric, the station, the radio of this chip family, the second device in the stack, the
+    change between cable and WiFi, power save, WPA3.
+  - Out: an access point of our own, Bluetooth and its sharing of the antenna, roaming between
+    access points by our own choice, a fullmac chip.
+- **Invariant**
+  - Every byte from the air is untrusted: bounded before it is parsed, in a process without a
+    register window or DMA.
+  - The radio sends nothing before a country's limits are known.
+  - No log line, dump or measurement carries a passphrase, a key, a network name or an address.
+  - The passphrase goes from the page to settingsd to `wifid` and nowhere else.
+- **Contract**: RFC-0105 (the device ring), RFC-0134 (the claim), ADR-0114 (the SD host service). New
+  and decided before the code: the SDIO transport and the WiFi control contract, one RFC each.
 
-- **No duplicate virtio-net authority**: `virtionetd` uses the library from `TASK-0248`. `TASK-0003` uses smoltcp for DSoftBus. If both coexist, they must share MMIO access and not conflict. Document the relationship explicitly.
-- **No duplicate network stack authority**: this task's `netstackd`/loopback/DHCP stack is a bring-up alternative
-  to the smoltcp-based system path in `TASK-0003`. If both exist, document which one is authoritative for the boot profile.
-- **Determinism**: virtio-net operations, DHCP stub, and loopback must be stable given the same inputs.
-- **Bounded resources**: DHCP stub is in-process only; loopback is bounded.
-- **Device access**: assumes `TASK-0010` (device MMIO access model) is Done for userspace virtio-net.
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
+The chip's code is derived from the open driver of the family, which is licensed GPL-2.0 OR
+BSD-3-Clause; we take it under BSD-3-Clause, and every derived file says so (operator 2026-12-23).
 
-## Red flags / decision points
+## Not doing here
 
-- **RED (virtio-net authority drift)**:
-  - Do not create a parallel virtio-net service that conflicts with `TASK-0003` (smoltcp). If both coexist, they must share MMIO access and not conflict. Document the relationship explicitly.
-- **RED (network stack authority drift)**:
-  - Do not create a parallel network stack that conflicts with smoltcp (`TASK-0003`). `netstackd` is a lightweight alternative for bring-up. Document the relationship explicitly.
-- **YELLOW (TAP setup)**:
-  - TAP setup requires root or CAP_NET_ADMIN. Document the requirements explicitly and provide helper script.
+- The WiFi page, the top bar and the Control Center: TASK-0378, in the same package as P3.
+- The lock screen's network: TASK-0139 P3, after WiFi.
 
-## Contract sources (single source of truth)
+## Definition of Done
 
-- QEMU marker contract: `scripts/qemu-test.sh`
-- Bring-up core: `TASK-0248`
-- Networking baseline: `TASK-0003` (virtio-net + smoltcp)
-- Device MMIO access: `TASK-0010` (prerequisite)
-
-## Stop conditions (Definition of Done)
-
-### Proof (OS/QEMU) — gated
-
-UART markers:
-
-- `virtionetd: ready`
-- `virtionetd: mmio=0x... irq=... mac=02:00:00:00:00:01 mtu=1500`
-- `netstackd: ready`
-- `netstackd: lo up`
-- `netstackd: virt0 dhcp addr=10.0.2.15`
-- `echod: ready`
-- `echod: listen udp/7`
-- `fetchd: ready`
-- `fetchd: get http://127.0.0.1:8080/hello ok bytes=...`
-- `SELFTEST: net lo ping ok`
-- `SELFTEST: net fetch echo ok`
-- `SELFTEST: net udp echo ok`
-
-### Docs gate (keep architecture entrypoints in sync)
-
-- If init sequencing, networking owner boundaries, or marker ownership changes, update (or create):
-  - `docs/boot-init/boot.md` (boot/bring-up pipeline)
-  - `docs/boot-init/nexus-init.md` (bring-up orchestration order + init marker ownership)
-  - `docs/README.md` (contract pointers for networking bring-up vs baseline tasks)
-  - and the index `docs/architecture/README.md`
-
-## Touched paths (allowlist)
-
-- `pkg://dts/virt-nexus.dts` (extend: virtio-net device)
-- `source/services/virtionetd/` (new)
-- `source/services/netstackd/` (new)
-- `source/services/echod/` (new)
-- `source/services/fetchd/` (new)
-- `source/init/nexus-init/` (extend: start net services + smoke sequence)
-- `scripts/run-qemu-rv64.sh` (extend: TAP-backed NIC)
-- `tools/net/setup-tap.sh` (new)
-- `tools/net/echo-host.sh` (new)
-- `tools/nx-net/` (new)
-- `source/apps/selftest-client/` (markers)
-- `docs/bringup/virt_net_v1_2.md` (new)
-- `docs/network/fetchd.md` (new)
-- `tools/postflight-bringup-rv_virt-v1_2.sh` (new)
-
-## Plan (small PRs)
-
-1. **DTB & runner updates**
-   - DTB: virtio-net device
-   - runner: TAP-backed NIC
-   - TAP setup/teardown script
-
-2. **virtionetd + netstackd**
-   - virtionetd service
-   - netstackd service (DHCP stub + loopback)
-   - markers
-
-3. **echod + fetchd + init wiring**
-   - echod service
-   - fetchd service
-   - nexus-init bring-up order
-   - markers
-
-4. **CLI + selftests**
-   - nx-net CLI
-   - host echo daemon
-   - OS selftests + postflight
-
-## Acceptance criteria (behavioral)
-
-- `virtionetd` probes & exchanges frames.
-- `netstackd` brings up `lo` and deterministic DHCP on `virt0`.
-- `fetchd` successfully retrieves from host echo.
-- All three OS selftest markers are emitted.
+- Every phase `done` with its evidence; the goal's target reached on the instrument.
+- Host tests, the QEMU lanes and the board cycle the phases name are green.
+- Security-relevant work has its `test_reject_*` and hardening markers
+  (`docs/standards/SECURITY_STANDARDS.md`).
+- Docs swept: CHANGELOG, affected docs, the RFC's status; `active_days` and, when the estimate
+  missed, a `variance_note`.

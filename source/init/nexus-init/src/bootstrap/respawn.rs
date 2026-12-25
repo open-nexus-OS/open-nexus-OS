@@ -13,8 +13,8 @@
 //! a SEND clone to its client, and the RouteTable entry updated so the
 //! client's STALE re-resolve returns the fresh slots. Which services come
 //! back is `respawn_plan::respawnable`; each class has its arm: the pilot
-//! here, the compositor in `windowd_respawn` (RFC-0112), the net plane's
-//! drivers in `plane_respawn` (RFC-0134).
+//! here, the compositor in `windowd_respawn` (RFC-0112), the net and the SDIO
+//! plane's drivers in `plane_respawn` (RFC-0134, ADR-0114).
 //! OWNERS: @runtime @reliability
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -54,8 +54,9 @@ pub struct RespawnContext {
     pub stage_fence: u32,
     /// RFC-0112: what windowd's respawn pins its legs from.
     pub windowd: crate::bootstrap::windowd_respawn::WindowdKept,
-    /// RFC-0134: what a net driver's respawn is granted and pins its legs from.
-    pub net: crate::bootstrap::plane_respawn::NetPlaneKept,
+    /// RFC-0134, ADR-0114: what the respawn of a net or SDIO plane driver is granted and pins
+    /// its legs from; the handles follow the drivers that came back.
+    pub planes: crate::bootstrap::plane_respawn::PlanesKept,
 }
 
 /// Restart driver for real services: one engine per service in a restart cycle (a second death
@@ -88,14 +89,14 @@ impl Respawner {
         Self { ctx, engines: alloc::vec::Vec::new(), persist }
     }
 
-    /// A supervised service died (already announced + marked stale by the
-    /// sweep). Feed the SSOT policy through the engine.
-    pub(crate) fn on_service_exit(&mut self, id: ServiceId, reason: ExitReason, code: i32) {
+    /// A supervised service died. Feeds the SSOT policy through the engine; `true` when its
+    /// restart is scheduled, `false` when it stays down for this boot.
+    pub(crate) fn on_service_exit(&mut self, id: ServiceId, reason: ExitReason, code: i32) -> bool {
         if !crate::respawn_plan::respawnable(id) {
-            return;
+            return false;
         }
         let Some((_criticality, restart)) = supervision_for(id) else {
-            return;
+            return false;
         };
         let mut child = match self.engines.iter().position(|(prev, _)| *prev == id) {
             Some(at) => self.engines.swap_remove(at).1,
@@ -104,6 +105,7 @@ impl Respawner {
         match child.on_exit(reason, code, now_ns()) {
             EngineDecision::RestartAt { .. } => {
                 self.engines.push((id, child));
+                return true;
             }
             EngineDecision::Blocked => {
                 crate::bootstrap::diag::emit_marker_atomic(
@@ -118,6 +120,7 @@ impl Respawner {
             }
             EngineDecision::Rest => {}
         }
+        false
     }
 
     /// The next scheduled respawn, if any (the responder arms its one-shot timer at it).
@@ -139,9 +142,22 @@ impl Respawner {
                     crate::bootstrap::windowd_respawn::respawn_windowd(&self.ctx, persist, channels)
                 }
                 ServiceId::Pinched => respawn_pinched(&self.ctx, persist, channels, route_table),
-                driver => crate::bootstrap::plane_respawn::respawn_net_driver(
-                    &self.ctx, driver, persist, channels,
-                ),
+                driver => {
+                    // Who else waits for its own respawn: its legs are pinned then, not now.
+                    let down: alloc::vec::Vec<ServiceId> = self
+                        .engines
+                        .iter()
+                        .filter(|(other, child)| *other != driver && child.due_ns().is_some())
+                        .map(|(other, _)| *other)
+                        .collect();
+                    crate::bootstrap::plane_respawn::respawn_plane_driver(
+                        &mut self.ctx,
+                        driver,
+                        &down,
+                        persist,
+                        channels,
+                    )
+                }
             };
             // Acked either way, so a permanently failing respawn cannot busy-spin; the
             // paired-marker guard stays the alarm.
@@ -154,10 +170,13 @@ impl Respawner {
                         Some(pid as u64),
                     );
                 }
-                None => crate::bootstrap::diag::emit_marker_atomic(
-                    &[b"init: FAIL service respawn name=", id.name().as_bytes()],
-                    None,
-                ),
+                None => {
+                    route_table.mark_gone(id);
+                    crate::bootstrap::diag::emit_marker_atomic(
+                        &[b"init: FAIL service respawn name=", id.name().as_bytes()],
+                        None,
+                    );
+                }
             }
         }
     }

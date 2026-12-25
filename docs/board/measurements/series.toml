@@ -445,3 +445,60 @@ ux_frames = 2528
 ux_max_us = 119326
 q16_us = 477
 area16_us = 472
+
+[[cycle]]
+id = "2026-12-23T15-30-19"
+cold_us = 27183
+pipelined_us = 20499
+hover_us = 446
+ns_per_px = 3
+ux_dropped = 637
+ux_frames = 1344
+ux_max_us = 632953
+q16_us = 456
+area16_us = 439
+idle_wakes = 6
+eth_down_kbit = 172254
+eth_up_kbit = 181916
+eth_down_cpu_us_mb = 36777
+eth_up_cpu_us_mb = 35482
+eth_rtt_p50_us = 1961
+eth_rtt_p99_us = 22753
+
+[[cycle]]
+id = "2026-12-25T16-39-03"
+cold_us = 27379
+pipelined_us = 20469
+hover_us = 457
+ns_per_px = 3
+ux_dropped = 2
+ux_frames = 32
+ux_max_us = 33029
+q16_us = 446
+area16_us = 447
+idle_wakes = 12
+eth_down_kbit = 181733
+eth_up_kbit = 177594
+eth_down_cpu_us_mb = 25763
+eth_up_cpu_us_mb = 32375
+eth_rtt_p50_us = 1988
+eth_rtt_p99_us = 101663
+
+[[cycle]]
+id = "2026-12-25T17-17-44"
+cold_us = 27175
+pipelined_us = 20490
+hover_us = 445
+ns_per_px = 4
+ux_dropped = 5
+ux_frames = 64
+ux_max_us = 32979
+q16_us = 440
+area16_us = 442
+idle_wakes = 12
+eth_down_kbit = 200183
+eth_up_kbit = 158500
+eth_down_cpu_us_mb = 24259
+eth_up_cpu_us_mb = 29834
+eth_rtt_p50_us = 1922
+eth_rtt_p99_us = 83618

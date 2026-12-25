@@ -90,6 +90,11 @@ pub(crate) const STATEFSD: ServiceSpec = ServiceSpec {
             slots: slots::statefsd::POLICYD,
         },
         Route { to: ServiceId::Logd, kind: RouteKind::ReplyInbox, slots: slots::statefsd::LOGD },
+        Route {
+            to: ServiceId::Metricsd,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::statefsd::METRICSD,
+        },
     ],
     announce: true,
     server_slots: slots::statefsd::SERVER,
@@ -264,6 +269,45 @@ pub(crate) const I2CD: ServiceSpec = ServiceSpec {
         NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::i2cd::TIMER.recv },
         NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::i2cd::TIMER.send },
         NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::i2cd::DEVICE_TREE },
+    ],
+};
+
+/// The declaration of `sdhostd` (ADR-0114, RFC-0135, TASK-0248 P2): the owner of the register page
+/// the SDIO host lies in, the Sdio plane's driver. It asks socd for the hosts' nodes and tells the
+/// function's driver when what that holds is void; everything else reaches it as a request.
+pub(crate) const SDHOSTD: ServiceSpec = ServiceSpec {
+    id: ServiceId::Sdhostd,
+    stage: Stage::Platform,
+    exposes_server: true,
+    reply_inbox: true,
+    routes_to: &[
+        Route { to: ServiceId::Socd, kind: RouteKind::ReplyInbox, slots: slots::sdhostd::SOCD },
+        Route { to: ServiceId::Wifid, kind: RouteKind::ReplyInbox, slots: slots::sdhostd::WIFID },
+    ],
+    announce: false,
+    server_slots: slots::sdhostd::SERVER,
+    reply_slots: slots::sdhostd::REPLY,
+    extra_slots: &[
+        NamedSlotBinding { name: NamedSlot::IrqNotify, slot: slots::sdhostd::IRQ_NOTIFY },
+        NamedSlotBinding {
+            name: NamedSlot::SdioRequestNotifyRecv,
+            slot: slots::sdhostd::REQ_NOTIFY.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::SdioRequestNotifySend,
+            slot: slots::sdhostd::REQ_NOTIFY.send,
+        },
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::sdhostd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::sdhostd::TIMER.send },
+        NamedSlotBinding {
+            name: NamedSlot::DeviceWatchdogRecv,
+            slot: slots::sdhostd::WATCHDOG.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::DeviceWatchdogSend,
+            slot: slots::sdhostd::WATCHDOG.send,
+        },
+        NamedSlotBinding { name: NamedSlot::DeviceTree, slot: slots::sdhostd::DEVICE_TREE },
     ],
 };
 
