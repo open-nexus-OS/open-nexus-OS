@@ -101,6 +101,7 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 | [dsoftbus.md](network/dsoftbus.md) | guide | DSoftBus (dsoftbusd) |
 | [tls.md](network/tls.md) | guide | TLS and fetch (nexus-tls, fetch) |
 | [wifi-chip.md](network/wifi-chip.md) | guide | The WiFi chip: its driver, its bus, its firmware |
+| [wifi-radio.md](network/wifi-radio.md) | guide | The WiFi radio: channels, calibration, limits, a scan |
 | [wifi.md](network/wifi.md) | guide | WiFi: the layers and the station |
 
 **packaging/**

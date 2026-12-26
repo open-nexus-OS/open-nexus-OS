@@ -40,7 +40,7 @@ pub fn setup<B: Bus>(io: &mut Io<B>) -> Result<(), Error> {
 }
 
 /// The baseband out of its reset and the converters' supply, so the MAC's clocks run.
-fn radio_side<B: Bus>(io: &mut Io<B>) -> Result<(), Error> {
+pub(crate) fn radio_side<B: Bus>(io: &mut Io<B>) -> Result<(), Error> {
     io.mask8(SYS_FUNC_EN, 0, FEN_BB_GLB_RSTN | FEN_BBRSTB)?;
     io.mask32(SPS_DIG_ON_CTRL0, REG_ZCDC_H_MASK, 1 << 17)?;
     io.set32(WLRF_CTRL, AFC_AFEDIG)?;

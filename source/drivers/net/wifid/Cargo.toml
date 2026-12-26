@@ -28,6 +28,8 @@ nexus-abi = { path = "../../../libs/nexus-abi" }
 nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
 # The chip itself; under its own licence (ADR-0116).
 wlan-chip = { path = "chip" }
+# The station (ADR-0115).
+nexus-wlan = { path = "../../../../userspace/nexus-wlan" }
 nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default-features = false }
 nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
 

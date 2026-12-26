@@ -44,19 +44,18 @@ const RX_QUEUE: u32 = 0x1F00;
 const INT_RX: u32 = 1 << 0;
 /// One of the chip's own interrupts ([`HIMR0`]): the firmware stopped.
 const INT_CHIP: u32 = 1 << 16;
-/// Two bytes of the interface's control, written as recorded: what they select is not documented.
-const LOCAL_CTRL: [(u32, u8); 2] = [(0x1000, 0x48), (0x1001, 0x20)];
 
 /// Opens the receive side: packets are gathered into one read, and the interrupt fires for them.
+///
+/// The stock driver sets one more bit here, `0x20` at `0x1001`. It stays off: with it the chip takes
+/// a transfer that is longer than its address says for an error, and the firmware stops (measured
+/// 2026-12-26). A command above one block goes out in whole blocks, so it is longer.
 pub fn open<B: Bus>(io: &mut Io<B>) -> Result<(), Error> {
     if io.bus().data_bytes() < DATA_BYTES {
         return Err(Error::NoRoom);
     }
     io.wr32(LOCAL_INT_MASK, INT_CHIP)?;
     io.wr32(HIMR0, HALT_C2H_INT_EN)?;
-    for (addr, value) in LOCAL_CTRL {
-        io.local8(addr, value)?;
-    }
     io.wr32(RXAGG_0, RXAGG_0_GATHER)?;
     io.wr32(RXAGG_1, RXAGG_1_GATHER)?;
     io.wr32(LOCAL_INT_MASK, INT_CHIP | INT_RX)
@@ -123,11 +122,21 @@ pub(crate) fn put<B: Bus>(
     io.wr_data(wire::tx_addr(CHANNEL_COMMAND, end - at), at as u32, on_bus as u32)
 }
 
+/// Why the firmware stopped by itself, in its own number; `None` = it runs.
+pub fn halt<B: Bus>(io: &mut Io<B>) -> Result<Option<u32>, Error> {
+    if io.rd32(HALT_C2H_CTRL)? == 0 {
+        return Ok(None);
+    }
+    io.rd32(HALT_C2H).map(Some)
+}
+
 /// What the interrupt said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waiting {
     /// Nothing: arm again.
     Nothing,
+    /// The chip's own reason: the firmware stopped ([`halt`] says why).
+    Stopped,
     /// This many bytes are to be read ([`Receive::read`]).
     Bytes(u32),
 }
@@ -149,14 +158,14 @@ impl Receive {
         })
     }
 
-    /// What waits. An error: the firmware stopped, or a length no read may have.
+    /// What waits. An error: a length no read may have.
     pub fn waiting(&self, delivery: &Delivery) -> Result<Waiting, Error> {
         let (Some(status), Some(bytes)) = (delivery.value(self.status), delivery.value(self.bytes))
         else {
             return Err(Error::Interrupt);
         };
         if status & INT_CHIP != 0 {
-            return Err(Error::Halted);
+            return Ok(Waiting::Stopped);
         }
         match bytes {
             0 => Ok(Waiting::Nothing),

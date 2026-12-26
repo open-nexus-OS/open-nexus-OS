@@ -8,10 +8,11 @@
 //! INVARIANTS:
 //! - One read is out at a time: the place it lands in is not written again before it was copied.
 //! - Every error ends the driver ([`Stop`]); none is repaired here.
-//! - A command that asked for its answer has a deadline; it is judged after what came was taken,
-//!   and never while a read is out.
+//! - A command that asked for its answer, and a scan, have a deadline; it is judged after what came
+//!   was taken, and never while a read is out.
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use nexus_abi::SharedMem;
@@ -21,9 +22,12 @@ use nexus_driverkit::sdio::seq::{Delivery, Seq};
 use nexus_driverkit::sdio::BUS_UP;
 use wlan_chip::bus::{Io, Sdio};
 use wlan_chip::channel::{self, Commands, Receive, Waiting};
-use wlan_chip::wire::{self, Acks, Answer, Command, RxKind};
-use wlan_chip::{Error, DEVICE, VENDOR};
+use wlan_chip::scan::Step;
+use wlan_chip::station::Sent;
+use wlan_chip::wire::{self, Answer, Command, RxKind};
+use wlan_chip::{Error, Running, DEVICE, VENDOR};
 
+use crate::air::{Air, Lost};
 use crate::firmware;
 
 /// How long a command may take to be carried out: what the open driver of the chip family gives it.
@@ -55,6 +59,8 @@ pub enum Stop {
     NoAnswer(Command),
     /// It says that it did not carry one out.
     Refused { command: Command, result: u8 },
+    /// A scan began and never ended.
+    ScanLost,
 }
 
 impl From<Error> for Stop {
@@ -63,6 +69,12 @@ impl From<Error> for Stop {
             Error::Bus(BusError::Gone) => Self::BusGone,
             other => Self::Chip(other),
         }
+    }
+}
+
+impl From<Lost> for Stop {
+    fn from(_: Lost) -> Self {
+        Self::ScanLost
     }
 }
 
@@ -82,23 +94,34 @@ pub struct Stats {
     /// Events the driver knows, and those it does not.
     pub events: u64,
     pub unknown: u64,
-    /// Frames and reports: nothing takes them yet.
+    /// Management frames the station got, and those whose report did not come.
+    pub frames: u64,
+    pub unreported: u64,
+    /// What nothing takes yet: data, damaged frames, packets of other kinds.
     pub others: u64,
     /// Reads whose packets did not fit their own lengths.
     pub bad: u64,
 }
 
-/// A command whose answer is awaited.
+/// A command whose answer is awaited: the last one that asked for it.
 struct Awaited {
-    command: Command,
-    sequence: u8,
+    sent: Sent,
     until_ns: u64,
+}
+
+/// What a chip that came up leaves to the loop.
+struct Up {
+    commands: Commands,
+    air: Air,
+    receive: Receive,
+    asked: Sent,
 }
 
 /// See the module.
 pub struct Driver<M, P> {
     io: Io<Sdio<M, P>>,
     commands: Commands,
+    air: Air,
     receive: Receive,
     /// The read that is out, and its bytes (0 = the interrupt was only armed again).
     reading: Option<(Ticket, u32)>,
@@ -110,8 +133,9 @@ pub struct Driver<M, P> {
 }
 
 impl<M: SharedMem, P: Process> Driver<M, P> {
-    /// From an opened function to a chip that runs and was asked for its first answer. It blocks in
-    /// [`Host::sleep`] while the sequences run. `began_ns` = when the function was asked for.
+    /// From an opened function to a radio that is a station and was asked for its first answer. It
+    /// blocks in [`Host::sleep`] while the sequences run. `began_ns` = when the function was asked
+    /// for.
     pub fn start(client: ClientSide<M>, process: P, began_ns: u64) -> Result<Self, Stop> {
         let facts = client.facts();
         if (facts.vendor, facts.device) != (VENDOR, DEVICE) {
@@ -119,19 +143,12 @@ impl<M: SharedMem, P: Process> Driver<M, P> {
         }
         let mut io = Io::new(Sdio { client, host: process });
         let running = wlan_chip::start(&mut io, &firmware::IMAGE)?;
-        channel::open(&mut io)?;
-        let mut arm = Seq::new();
-        let receive = Receive::arm(&mut arm);
-        let bus = io.bus_mut()?;
-        bus.client.run(arm, &mut bus.host)?;
-        let ([major, minor, sub, index], cut) = (running.firmware, running.cut);
-        let ms = millis(began_ns, bus.host.now_ns());
-        bus.host.line(&format!(
-            "wifid: firmware up (version={major}.{minor}.{sub}.{index} cut={cut} ms={ms})"
-        ));
+        let up = Self::bring_up(&mut io, running, began_ns).map_err(|why| behind(&mut io, why))?;
+        let Up { commands, air, receive, asked } = up;
         let mut driver = Self {
             io,
-            commands: Commands::default(),
+            commands,
+            air,
             receive,
             reading: None,
             packets: Vec::new(),
@@ -140,27 +157,58 @@ impl<M: SharedMem, P: Process> Driver<M, P> {
             ready: false,
             stats: Stats::default(),
         };
-        driver.ask(Command::ROLE, &wire::station())?;
+        driver.wait_for(asked)?;
         Ok(driver)
     }
 
-    /// Sends a command and awaits how it went. One is awaited at a time.
-    fn ask(&mut self, command: Command, body: &[u8]) -> Result<(), Stop> {
-        let sequence = self.commands.send(&mut self.io, command, Acks::DONE, body)?;
+    /// Behind the firmware's start: the radio, the first interrupt armed.
+    fn bring_up(io: &mut Io<Sdio<M, P>>, running: Running, began_ns: u64) -> Result<Up, Stop> {
+        channel::open(io)?;
+        let ([major, minor, sub, index], cut) = (running.firmware, running.cut);
+        let host = &mut io.bus_mut()?.host;
+        let ms = millis(began_ns, host.now_ns());
+        host.line(&format!(
+            "wifid: firmware up (version={major}.{minor}.{sub}.{index} cut={cut} ms={ms})"
+        ));
+
+        let mut commands = Commands::default();
+        let (air, failed, asked) = Air::start(io, &mut commands, cut)?;
+        let host = &mut io.bus_mut()?.host;
+        let ms = millis(began_ns, host.now_ns());
+        let bad = |parts: [bool; 2]| parts.into_iter().filter(|bad| *bad).count();
+        let (balance, predistortion) = (bad(failed.balance), bad(failed.predistortion));
+        host.line(&format!(
+            "wifid: radio up (paths=2 no-balance={balance} no-predistortion={predistortion} ms={ms})"
+        ));
+
+        let mut arm = Seq::new();
+        let receive = Receive::arm(&mut arm);
+        let bus = io.bus_mut()?;
+        bus.client.run(arm, &mut bus.host)?;
+        Ok(Up { commands, air, receive, asked })
+    }
+
+    /// Awaits how a command went. One is awaited at a time: the last one, whose answer is the last.
+    fn wait_for(&mut self, sent: Sent) -> Result<(), Stop> {
         let until_ns = self.io.bus_mut()?.host.now_ns().saturating_add(ANSWER_NS);
-        self.awaited = Some(Awaited { command, sequence, until_ns });
+        self.awaited = Some(Awaited { sent, until_ns });
         Ok(())
     }
 
-    /// When an answer is overdue; not while a read is out, which may bring it and always ends.
+    /// When an answer is overdue or the station has something to do; not while a read is out, which
+    /// may bring what is waited for and always ends.
     pub fn next_deadline(&self) -> Option<u64> {
-        let reads = matches!(self.reading, Some((_, 1..)));
-        self.awaited.as_ref().filter(|_| !reads).map(|awaited| awaited.until_ns)
+        if matches!(self.reading, Some((_, 1..))) {
+            return None;
+        }
+        let awaited = self.awaited.as_ref().map(|awaited| awaited.until_ns);
+        [awaited, self.air.next_deadline()].into_iter().flatten().min()
     }
 
     /// What came in so far.
     pub fn stats(&self) -> Stats {
-        self.stats
+        let (frames, unreported) = self.air.counts();
+        Stats { frames, unreported, ..self.stats }
     }
 
     /// The first answer came.
@@ -180,12 +228,7 @@ impl<M: SharedMem, P: Process> Driver<M, P> {
 
     /// The one pass of a wake; `true` = nothing is left, the process may sleep on the doorbell.
     pub fn pass(&mut self) -> Result<bool, Stop> {
-        let ended = self.work();
-        // Behind a card that is gone every error is that one.
-        match ended {
-            Err(_) if self.io.bus().client.bus() & BUS_UP == 0 => Err(Stop::BusGone),
-            ended => ended,
-        }
+        self.work().map_err(|why| behind(&mut self.io, why))
     }
 
     fn work(&mut self) -> Result<bool, Stop> {
@@ -195,18 +238,43 @@ impl<M: SharedMem, P: Process> Driver<M, P> {
                 Some(Event::Irq(delivery)) => self.interrupt(&delivery)?,
                 Some(Event::Ran(ticket, seq)) => self.ran(ticket, &seq)?,
                 None => {
-                    let bus = self.io.bus_mut()?;
-                    let now = bus.host.now_ns();
-                    let sleeps = bus.client.sleep_arm()?;
-                    let overdue = sleeps && self.next_deadline().is_some_and(|due| due <= now);
-                    return match &self.awaited {
-                        Some(awaited) if overdue => Err(Stop::NoAnswer(awaited.command)),
-                        _ => Ok(sleeps),
-                    };
+                    if !self.due()? {
+                        return Ok(self.io.bus_mut()?.client.sleep_arm()?);
+                    }
                 }
             }
         }
         Ok(false)
+    }
+
+    /// Everything that came was taken: what the clock asks for is done now. `true` = there was
+    /// something to do.
+    fn due(&mut self) -> Result<bool, Stop> {
+        let now = self.io.bus_mut()?.host.now_ns();
+        if self.next_deadline().is_none_or(|due| now < due) {
+            return Ok(false);
+        }
+        // What the chip put down in the meantime lies in the ring: it counts.
+        if !self.io.bus_mut()?.client.sleep_arm()? {
+            return Ok(true);
+        }
+        self.io.bus_mut()?.client.sleep_disarm();
+        if let Some(late) = self.awaited.as_ref().filter(|awaited| awaited.until_ns <= now) {
+            return Err(Stop::NoAnswer(late.sent.command));
+        }
+        self.air.tick(now)?;
+        self.carry_out()?;
+        Ok(true)
+    }
+
+    /// What the station made of the last events goes to the chip.
+    fn carry_out(&mut self) -> Result<(), Stop> {
+        let now = self.io.bus_mut()?.host.now_ns();
+        let mut lines: Vec<String> = Vec::new();
+        let asked = self.air.carry_out(&mut self.io, &mut self.commands, now, &mut lines)?;
+        let host = &mut self.io.bus_mut()?.host;
+        lines.iter().for_each(|line| host.line(line));
+        asked.map_or(Ok(()), |sent| self.wait_for(sent))
     }
 
     /// The interrupt's reason and length are here: read what waits, arm it again.
@@ -215,6 +283,7 @@ impl<M: SharedMem, P: Process> Driver<M, P> {
         let mut seq = Seq::new();
         let bytes = match self.receive.waiting(delivery)? {
             Waiting::Nothing => 0,
+            Waiting::Stopped => return Err(Error::Interrupt.into()),
             Waiting::Bytes(bytes) => {
                 Receive::read(&mut seq, bytes);
                 bytes
@@ -246,45 +315,73 @@ impl<M: SharedMem, P: Process> Driver<M, P> {
         }
         self.stats.reads += 1;
         self.stats.bytes += u64::from(bytes);
-        let taken = wire::received(&packets).try_for_each(|rx| self.packet(rx));
+        let now = self.io.bus_mut()?.host.now_ns();
+        let taken = wire::received(&packets).try_for_each(|rx| self.packet(rx, now));
         self.packets = packets;
-        taken
+        taken?;
+        self.carry_out()
     }
 
-    fn packet(&mut self, rx: Result<wire::Rx<'_>, wire::Bad>) -> Result<(), Stop> {
-        match rx.map(|rx| (rx.kind, wire::Event::parse(rx.packet))) {
-            Err(_) => self.stats.bad += 1,
-            Ok((RxKind::Event, Ok(event))) => {
-                self.stats.events += 1;
-                if let Some(answer) = Answer::of(&event) {
-                    return self.answered(answer);
-                }
-            }
-            Ok((RxKind::Event, Err(_))) => self.stats.unknown += 1,
-            Ok(_) => self.stats.others += 1,
+    fn packet(&mut self, rx: Result<wire::Rx<'_>, wire::Bad>, now: u64) -> Result<(), Stop> {
+        let Ok(rx) = rx else {
+            self.stats.bad += 1;
+            return Ok(());
+        };
+        match rx.kind {
+            RxKind::Frame => self.stats.others += u64::from(!self.air.frame(&rx)),
+            RxKind::Reception => self.air.report(&rx, now),
+            RxKind::Event => return self.event(rx.packet),
+            RxKind::Other(_) => self.stats.others += 1,
         }
         Ok(())
+    }
+
+    fn event(&mut self, packet: &[u8]) -> Result<(), Stop> {
+        let Ok(event) = wire::Event::parse(packet) else {
+            self.stats.unknown += 1;
+            return Ok(());
+        };
+        self.stats.events += 1;
+        if let Some(step) = Step::of(&event) {
+            self.air.step(step);
+        }
+        Answer::of(&event).map_or(Ok(()), |answer| self.answered(answer))
     }
 
     fn answered(&mut self, answer: Answer) -> Result<(), Stop> {
-        let ours = |awaited: &Awaited| {
-            (awaited.command, awaited.sequence) == (answer.command, answer.sequence)
-        };
-        let (Some(result), true) = (answer.result, self.awaited.as_ref().is_some_and(ours)) else {
-            // Of a command nobody waits for, or only that one arrived.
-            return Ok(());
-        };
-        self.awaited = None;
+        // `None`: it only arrived.
+        let Some(result) = answer.result else { return Ok(()) };
         if result != 0 {
             return Err(Stop::Refused { command: answer.command, result });
         }
+        let sent = Sent { command: answer.command, sequence: answer.sequence };
+        if self.awaited.as_ref().is_none_or(|awaited| awaited.sent != sent) {
+            return Ok(());
+        }
+        self.awaited = None;
         if !self.ready {
             self.ready = true;
             let host = &mut self.io.bus_mut()?.host;
-            let ms = millis(self.began_ns, host.now_ns());
-            host.ready(&format!("wifid: ready (first event ms={ms})"));
+            let now = host.now_ns();
+            host.ready(&format!("wifid: ready (first event ms={})", millis(self.began_ns, now)));
+            self.air.open(now);
         }
         Ok(())
+    }
+}
+
+/// What is behind an error once the firmware ran: a card that is gone, or a firmware that stopped,
+/// explains every other.
+fn behind<M: SharedMem, P: Process>(io: &mut Io<Sdio<M, P>>, why: Stop) -> Stop {
+    if io.bus().client.bus() & BUS_UP == 0 {
+        return Stop::BusGone;
+    }
+    if matches!(why, Stop::BusGone | Stop::Chip(Error::Bus(_))) {
+        return why;
+    }
+    match channel::halt(io) {
+        Ok(Some(number)) => Stop::Chip(Error::Halted(number)),
+        _ => why,
     }
 }
 

@@ -38,6 +38,11 @@ pub(crate) mod xtal {
     pub const LDO_LPS: u32 = 0x70;
     pub const XMD_4: u32 = 0x26;
     pub const LPS_CAP: u32 = 0x0F;
+    /// The crystal's load, on both of its sides.
+    pub const SC_XI: u32 = 0x04;
+    pub const SC_XO: u32 = 0x05;
+    /// The radio's enable in [`WL_RFC_S0`] and [`WL_RFC_S1`].
+    pub const RF_EN: u32 = 0b111;
 }
 
 /// Reads the cut; refuses a chip that was not reset.
@@ -59,6 +64,13 @@ pub(crate) fn xtal_write<B: Bus>(
     let command = WL_XTAL_SI_CMD_POLL | mask << 16 | value << 8 | offset;
     io.wr32(WLAN_XTAL_SI_CTRL, command)?;
     io.wait32(WLAN_XTAL_SI_CTRL, WL_XTAL_SI_CMD_POLL, 0, 50_000)
+}
+
+/// Reads a register on the crystal's side.
+pub(crate) fn xtal_read<B: Bus>(io: &mut Io<B>, offset: u32) -> Result<u8, Error> {
+    io.wr32(WLAN_XTAL_SI_CTRL, WL_XTAL_SI_CMD_POLL | XTAL_SI_READ | offset)?;
+    io.wait32(WLAN_XTAL_SI_CTRL, WL_XTAL_SI_CMD_POLL, 0, 50_000)?;
+    Ok(io.rd32(WLAN_XTAL_SI_CTRL)?.to_le_bytes()[1])
 }
 
 /// Switches the MAC's power on.

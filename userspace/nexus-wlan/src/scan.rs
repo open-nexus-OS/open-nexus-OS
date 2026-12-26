@@ -236,13 +236,13 @@ const STAY_ASKING: u16 = 40;
 const STAY_LISTENING: u16 = 120;
 
 /// The stops of a scan over every channel the radio may tune to. Where the rules forbid asking it
-/// only listens (RFC-0136, "Rules of the radio").
+/// only listens (RFC-0136, "Rules of the radio"), and everywhere if the radio does not ask (`asks`).
 #[must_use]
-pub fn plan(gate: &Gate) -> Vec<Stop> {
+pub fn plan(gate: &Gate, asks: bool) -> Vec<Stop> {
     Channel::all()
         .filter(|channel| channel.number() != 14 && gate.listen(Span::narrow(*channel)))
         .map(|channel| {
-            let ask = gate.may_ask(channel);
+            let ask = asks && gate.may_ask(channel);
             Stop { channel, stay: if ask { STAY_ASKING } else { STAY_LISTENING }, ask }
         })
         .collect()

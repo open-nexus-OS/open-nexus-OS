@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-26 (the WiFi radio runs and lists the networks in reach)
+
+- **The board looks for networks by itself**: after the chip's start `wifid` listens on every channel
+  its country allows, 120 ms each, and says how many networks and access points it heard, on radar
+  channels too (`wifid: scan done (…)`). It sends nothing. While no network is joined it looks again
+  after 5 s, then after longer gaps up to 80 s. On the board: 38 channels in 4.9 s, the strongest
+  access points within 6 dB of the stock system's values. Joining is the next step.
+- **The radio's code is held to its reference**: channels, calibration, transmit limits and the scan
+  commands write exactly what the openly licensed driver writes, compared on made-up registers in
+  12 cases (`chip/oracle/`). Its tables lie as numbers with their provenance in `chip/tables/`.
+- **A firmware that stops is named**: `wifid` asks the chip before it ends, so its last line says
+  `Halted` with the firmware's number instead of the part that no longer answered. The first board
+  run needed it: one bit of the bus interface made the chip refuse every command above one block.
+- **`nexus-wlan` can be told that a radio only listens** (`station::Radio::asks`): every stop is then
+  long enough for a beacon.
+
 ### Fixed - 2026-12-25 (the board cycles of the WiFi driver)
 
 - **A boot could stand still without a desktop.** statefsd's first refused write asked init for the

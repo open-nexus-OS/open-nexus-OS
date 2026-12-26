@@ -15,7 +15,8 @@ use wifid::driver::{Driver, Process, Stop};
 use wifid::firmware;
 use wlan_chip::channel::{DATA_BYTES, RX_BYTES};
 use wlan_chip::image::{self, KIND_NORMAL};
-use wlan_chip::model::Chip;
+use wlan_chip::model::{Chip, Heard, ScanEnds, HALT_DMA};
+use wlan_chip::radio::Unit;
 use wlan_chip::wire::Command;
 use wlan_chip::{Error, DEVICE, VENDOR};
 
@@ -105,11 +106,12 @@ fn from_an_opened_function_to_the_first_answer() {
     assert!(bench.driver.next_deadline().is_some());
     bench.settle().unwrap();
     assert!(bench.driver.is_ready());
-    assert_eq!(bench.driver.next_deadline(), None);
     let lines = bench.lines.borrow();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(lines[0].starts_with("wifid: firmware up (version=0.29.29."), "{}", lines[0]);
-    assert!(lines[1].starts_with("wifid: ready (first event ms="), "{}", lines[1]);
+    assert!(lines[1].starts_with("wifid: radio up (paths=2 no-"), "{}", lines[1]);
+    assert!(lines[2].starts_with("wifid: ready (first event ms="), "{}", lines[2]);
+    assert!(lines[3].starts_with("wifid: scan done (n=0 bands=0 ms="), "{}", lines[3]);
 }
 
 /// Many packets in one read, reads one after the other, kinds nobody takes yet.
@@ -127,7 +129,7 @@ fn what_the_queue_brings_is_taken_and_the_interrupt_armed_again() {
         bench.settle().unwrap();
         let got = bench.driver.stats();
         assert_eq!(got.reads, before.reads + round + 1);
-        assert_eq!(got.others, 2 * (round + 1));
+        assert_eq!(got.others, round + 1);
         assert_eq!(got.unknown, round + 1);
         assert_eq!(got.events, before.events + round + 1);
         assert_eq!(got.bad, 0);
@@ -155,8 +157,9 @@ fn a_read_costs_at_most_two_notifies() {
 #[test]
 fn a_command_the_firmware_refuses_ends_the_driver() {
     let mut bench = started(|chip| chip.result = Some(3));
-    let refused = Stop::Refused { command: Command::ROLE, result: 3 };
-    assert_eq!(bench.settle(), Err(refused));
+    // The first of those that make it a station.
+    let got = bench.settle();
+    assert!(matches!(got, Err(Stop::Refused { result: 3, .. })), "{got:?}");
     assert!(!bench.driver.is_ready());
 }
 
@@ -168,7 +171,9 @@ fn a_firmware_that_says_nothing_is_given_its_time_and_no_more() {
     bench.now.set(due - 1);
     bench.settle().unwrap();
     bench.now.set(due);
-    assert_eq!(bench.settle(), Err(Stop::NoAnswer(Command::ROLE)));
+    // The last of those that make it a station.
+    let last = Command { category: 1, class: 5, function: 2 };
+    assert_eq!(bench.settle(), Err(Stop::NoAnswer(last)));
 }
 
 /// The answer lies in the queue when the time is over, or is being read: it counts.
@@ -188,8 +193,8 @@ fn an_answer_that_waits_when_the_time_is_over_counts() {
 fn a_firmware_that_stops_ends_the_driver() {
     let mut bench = started(|_| {});
     bench.settle().unwrap();
-    bench.bus.borrow_mut().card.halted = true;
-    assert_eq!(bench.settle(), Err(Stop::Chip(Error::Halted)));
+    bench.bus.borrow_mut().card.halted = Some(HALT_DMA);
+    assert_eq!(bench.settle(), Err(Stop::Chip(Error::Halted(HALT_DMA))));
 }
 
 #[test]
@@ -244,4 +249,127 @@ fn test_reject_another_function() {
 fn the_image_is_the_published_one() {
     let container = include_bytes!("../../../../../../resources/firmware/wlan/rtw8852b_fw-2.bin");
     assert_eq!(image::find(container, 1, KIND_NORMAL).unwrap(), &firmware::IMAGE[..]);
+}
+
+const NAME: &[u8] = b"desk network";
+
+/// A beacon of a made-up access point with the last byte `last` of its address.
+fn beacon(last: u8, name: &[u8], channel: u8) -> Vec<u8> {
+    let mut frame = vec![0x80, 0, 0, 0];
+    frame.extend_from_slice(&[0xFF; 6]);
+    for _ in 0..2 {
+        frame.extend_from_slice(&[0x02, 0, 0, 0, 0, last]);
+    }
+    frame.extend_from_slice(&[0; 2 + 8]);
+    // Every 100 units, a network with an access point.
+    frame.extend_from_slice(&[100, 0, 0x01, 0]);
+    frame.extend_from_slice(&[0, name.len() as u8]);
+    frame.extend_from_slice(name);
+    frame.extend_from_slice(&[1, 4, 0x8C, 0x98, 0xB0, 0x60, 3, 1, channel]);
+    frame
+}
+
+fn heard(last: u8, name: &[u8], channel: u8, signal: i8) -> Heard {
+    Heard { channel, signal, frame: beacon(last, name, channel) }
+}
+
+/// Access points of both bands, one of them on a radar channel and in the same network as another.
+#[test]
+fn a_scan_lists_the_networks_in_reach_and_sends_nothing() {
+    let mut bench = started(|chip| {
+        chip.air =
+            vec![heard(1, NAME, 6, -60), heard(2, NAME, 100, -47), heard(3, b"next door", 1, -80)];
+    });
+    bench.settle().unwrap();
+    let lines = bench.lines.borrow();
+    let from = lines.iter().position(|line| line.starts_with("wifid: scan done (")).unwrap();
+    assert!(lines[from].starts_with("wifid: scan done (n=2 bands=2 ms="), "{}", lines[from]);
+    assert!(lines[from].ends_with(" points=3 radar=1 stops=38)"), "{}", lines[from]);
+    assert_eq!(lines[from + 1], "wifid: scan heard (band=2 ch=6 dbm=-60)");
+    assert_eq!(lines[from + 2], "wifid: scan heard (band=5 ch=100 dbm=-47)");
+    assert!(lines.iter().all(|line| !line.contains("desk") && !line.contains("door")));
+    assert_eq!((bench.driver.stats().frames, bench.driver.stats().unreported), (3, 0));
+
+    // Long enough on each channel for a beacon to come by; only commands left the host.
+    let card = &bench.bus.borrow().card;
+    assert!(card.stops.iter().all(|(_, stay)| *stay == 120), "{:?}", card.stops);
+    assert!(card.sent.iter().all(|sent| sent.addr >> 12 & 0xF == 12), "only commands");
+}
+
+#[test]
+fn a_scan_comes_again_after_a_longer_gap_each_time() {
+    let mut bench = started(|chip| chip.air = vec![heard(1, NAME, 6, -60)]);
+    let scans = |bench: &Bench| {
+        bench.lines.borrow().iter().filter(|line| line.starts_with("wifid: scan done (n=1")).count()
+    };
+    let mut gaps = Vec::new();
+    for round in 1..=8 {
+        bench.settle().unwrap();
+        assert_eq!(scans(&bench), round);
+        let due = bench.driver.next_deadline().unwrap();
+        gaps.push((due - bench.now.get()).div_ceil(1_000_000_000));
+        bench.now.set(due - 1);
+        bench.settle().unwrap();
+        assert_eq!(scans(&bench), round, "not before its time");
+        bench.now.set(due);
+    }
+    assert_eq!(gaps, [5, 10, 20, 40, 80, 80, 80, 80]);
+}
+
+#[test]
+fn a_scan_that_fails_is_said_and_one_that_never_ends_ends_the_driver() {
+    let mut bench = started(|chip| chip.scan_ends = ScanEnds::Badly);
+    bench.settle().unwrap();
+    let last = bench.lines.borrow().last().unwrap().clone();
+    assert!(last.starts_with("wifid: scan failed (stops=38 ms="), "{last}");
+
+    let mut bench = started(|chip| chip.scan_ends = ScanEnds::Never);
+    bench.settle().unwrap();
+    let due = bench.driver.next_deadline().unwrap();
+    bench.now.set(due - 1);
+    bench.settle().unwrap();
+    bench.now.set(due);
+    assert_eq!(bench.settle(), Err(Stop::ScanLost));
+}
+
+/// Frames of a scan with a length or a report that lies: none of them is in the list.
+#[test]
+fn test_reject_what_no_access_point_sends() {
+    let mut bench = started(|chip| {
+        let mut cut = heard(1, NAME, 6, -60);
+        cut.frame.truncate(30);
+        let mut lies = heard(2, NAME, 6, -60);
+        lies.frame[37] = 200;
+        chip.air = vec![cut, lies, Heard { channel: 6, signal: -60, frame: vec![0x80] }];
+    });
+    bench.settle().unwrap();
+    let last = bench.lines.borrow().last().unwrap().clone();
+    assert!(last.starts_with("wifid: scan done (n=0 bands=0 "), "{last}");
+}
+
+#[test]
+fn a_radio_that_holds_no_frequency_ends_the_driver() {
+    let mut chip = Chip::default();
+    chip.radio.holds(false);
+    let why = begin(chip, facts()).err();
+    assert_eq!(why, Some(Stop::Chip(Error::Radio(Unit::Synthesizer))));
+}
+
+/// The board's red run of 2026-12-26: the firmware stopped at the radio's first command, and the
+/// line named a part of the radio.
+#[test]
+fn a_firmware_that_stops_during_the_start_is_what_the_driver_names() {
+    let mut chip = Chip::default();
+    chip.halts_after = Some(0);
+    let why = begin(chip, facts()).err();
+    assert_eq!(why, Some(Stop::Chip(Error::Halted(HALT_DMA))));
+}
+
+/// Thousands of register accesses in a few hundred sequences: a wake each way for each of them.
+#[test]
+fn the_start_costs_a_wake_in_fourteen_operations_at_most() {
+    let bench = started(|_| {});
+    let bus = bench.bus.borrow();
+    let stats = bus.stats();
+    assert!(14 * (bus.notify_in + stats.notify_out) <= stats.ops, "{} {stats:?}", bus.notify_in);
 }

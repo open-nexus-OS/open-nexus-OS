@@ -9,7 +9,7 @@ use wlan_chip::bus::{Io, Sdio};
 use wlan_chip::channel::{self, Commands, Receive, Waiting, RX_BYTES};
 use wlan_chip::download::{self, State};
 use wlan_chip::image::{self, Image, Refused, KIND_NORMAL};
-use wlan_chip::model::{Chip, Sent, Write};
+use wlan_chip::model::{Chip, Sent, Write, HALT_DMA};
 use wlan_chip::wire::{self, Acks, Answer, Command};
 use wlan_chip::{power, start, Error, DEVICE, VENDOR};
 
@@ -281,7 +281,6 @@ fn the_image_says_its_version() {
     assert_eq!(Image::admit(published(), 1).unwrap().version(), [0, 29, 29, 19]);
 }
 
-/// Wherever the function stops to answer, the start ends with the bus's word for it.
 /// The other half of the setup file: the opening of the receive side, access for access.
 #[test]
 fn the_recorded_opening_of_the_receive_side() {
@@ -323,7 +322,13 @@ fn events(io: &mut Bench, receive: Receive) -> Result<Vec<Vec<u8>>, Error> {
             }
         }
     };
-    let Waiting::Bytes(bytes) = receive.waiting(&delivery)? else { return Ok(Vec::new()) };
+    let bytes = match receive.waiting(&delivery)? {
+        Waiting::Nothing => return Ok(Vec::new()),
+        Waiting::Stopped => {
+            return Err(channel::halt(io)?.map_or(Error::Interrupt, Error::Halted));
+        }
+        Waiting::Bytes(bytes) => bytes,
+    };
     let mut seq = Seq::new();
     Receive::read(&mut seq, bytes);
     bus.client.run(seq, &mut bus.host).unwrap();
@@ -348,7 +353,7 @@ fn running(chip: Chip) -> (Bench, Receive) {
 fn the_firmware_answers_the_command_it_was_asked_about() {
     let (mut io, receive) = running(Chip::default());
     let mut commands = Commands::default();
-    let body = wire::station();
+    let body = [0, 0x20, 0, 0];
     commands.send(&mut io, Command::ROLE, Acks::NONE, &body).unwrap();
     let asked = commands.send(&mut io, Command::ROLE, Acks::DONE, &body).unwrap();
     let got = events(&mut io, receive).unwrap();
@@ -387,8 +392,33 @@ fn test_reject_a_length_no_read_may_have() {
 
 #[test]
 fn a_firmware_that_stops_is_named() {
-    let (mut io, receive) = running(chip(|c| c.halted = true));
-    assert_eq!(events(&mut io, receive), Err(Error::Halted));
+    let (mut io, receive) = running(Chip::default());
+    assert_eq!(channel::halt(&mut io), Ok(None));
+    io.bus_mut().unwrap().host.card.halted = Some(HALT_DMA);
+    assert_eq!(events(&mut io, receive), Err(Error::Halted(HALT_DMA)));
+}
+
+/// Measured on the chip 2026-12-26: with one bit of the interface's control set, which the stock
+/// driver sets behind its last long command, the firmware stops at a command above one block,
+/// because the bus carries it in whole blocks. The driver leaves the bit off.
+#[test]
+fn a_long_command_needs_an_interface_that_does_not_count() {
+    const CONTROL: u32 = 0x1000;
+    const EXACT: u32 = 0x2000;
+    let long = [0x5A; 1176];
+    let (mut io, _receive) = running(Chip::default());
+    assert_eq!(io.rd32(CONTROL).unwrap() & EXACT, 0, "the bit stays off");
+    let mut commands = Commands::default();
+    commands.send(&mut io, Command::ROLE, Acks::NONE, &long).unwrap();
+    assert_eq!(channel::halt(&mut io), Ok(None));
+    assert_eq!(io.bus().host.card.commands[0][8..], long);
+
+    let control = io.rd32(CONTROL).unwrap();
+    io.wr32(CONTROL, control | EXACT).unwrap();
+    commands.send(&mut io, Command::ROLE, Acks::NONE, &long[..64]).unwrap();
+    assert_eq!(channel::halt(&mut io), Ok(None), "a short one is as long as it says");
+    commands.send(&mut io, Command::ROLE, Acks::NONE, &long).unwrap();
+    assert_eq!(channel::halt(&mut io), Ok(Some(HALT_DMA)));
 }
 
 #[test]
@@ -397,6 +427,7 @@ fn an_interrupt_without_bytes_is_nothing() {
     assert_eq!(events(&mut io, receive), Ok(Vec::new()));
 }
 
+/// Wherever the function stops to answer, the start ends with the bus's word for it.
 #[test]
 fn a_bus_that_dies_ends_the_start() {
     let mut io = bench(Chip::default());

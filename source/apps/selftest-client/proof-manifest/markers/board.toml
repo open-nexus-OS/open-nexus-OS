@@ -694,9 +694,19 @@ phase = "bringup"
 proves = "TASK-0248 P2: the listed image went into the chip over the transport and the chip said that it runs; the MAC is set up, the receive side open and its interrupt armed; the time counts from the open"
 emit_when = { profile = "board-headless" }
 
+[marker."wifid: radio up (paths=2 "]
+phase = "bringup"
+proves = "TASK-0249 P2: the radio took its tables, holds the frequency of channel 1 and was calibrated there without sending; how many of the two paths kept no balance or no predistortion is said"
+emit_when = { profile = "board-headless" }
+
 [marker."wifid: ready (first event ms="]
 phase = "bringup"
-proves = "TASK-0248 P2: the firmware carried out a command and said so — its event came through the card's interrupt, the read of the queue and the codec, with the command's own number and result 0"
+proves = "TASK-0248 P2, TASK-0249 P2: the firmware made this a station and said so — the last command's event came through the card's interrupt, the read of the queue and the codec, with the command's own number and result 0"
+emit_when = { profile = "board-headless" }
+
+[marker."wifid: scan done (n="]
+phase = "net"
+proves = "TASK-0249 P2: the firmware went over every channel the rules let it listen on and said that it is through; the networks and access points are those whose beacons came in this scan, each with the receiver's own report. Nothing was sent"
 emit_when = { profile = "board-headless" }
 
 [marker."wifid: selftest crash requested (running="]

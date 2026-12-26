@@ -1,0 +1,19 @@
+# The desk's half of the instrument. Not a member of the project's workspace.
+[package]
+name = "wlan-from-the-desk"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "wlan-from-the-desk"
+path = "main.rs"
+
+[dependencies]
+wlan-chip = { path = "../../../../../source/drivers/net/wifid/chip" }
+wifid = { path = "../../../../../source/drivers/net/wifid" }
+nexus-driverkit = { path = "../../../../../source/libs/nexus-driverkit" }
+nexus-abi = { path = "../../../../../source/libs/nexus-abi" }

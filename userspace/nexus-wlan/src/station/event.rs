@@ -26,6 +26,11 @@ pub struct Radio {
     pub five: Vec<u8>,
     /// Frames an aggregate may be ahead of a missing one; 0 = the chip takes no aggregates.
     pub window: u16,
+    /// The driver sends the probe requests of a scan ([`Station::probe`]); if not, a scan only
+    /// listens.
+    ///
+    /// [`Station::probe`]: super::Station::probe
+    pub asks: bool,
     /// The country the chip was programmed for.
     pub country: Option<Country>,
 }

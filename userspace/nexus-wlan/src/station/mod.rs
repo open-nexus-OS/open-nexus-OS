@@ -145,7 +145,7 @@ impl Station {
         self.table.expire(now.saturating_sub(SCAN_MEMORY), keep);
         self.scanning = true;
         out.push(Action::Rules(self.gate));
-        out.push(Action::Scan(plan(&self.gate)));
+        out.push(Action::Scan(plan(&self.gate, self.radio.asks)));
     }
 
     /// The probe request of a scan's stop on `band`, asking for every network. The driver sends it

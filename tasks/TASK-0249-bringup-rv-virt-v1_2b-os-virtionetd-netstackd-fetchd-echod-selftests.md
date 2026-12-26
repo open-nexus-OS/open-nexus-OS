@@ -6,7 +6,7 @@ status: in_progress
 status_note: "Recut 2026-12-23 for N1 after the softmac result (operator: WiFi has priority)"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-23
+updated: 2026-12-26
 subsystem: networking
 kind: driver
 novelty: first
@@ -41,8 +41,11 @@ phases:
     evidence: build/logs/board--2026-12-23T15-30-19
   - id: P2
     story: "the radio: channels, calibration and the transmit limits of the country, and the board lists the networks in reach"
-    state: planned
+    state: done
     gate: "board: wifid: scan lists the desk's network on a radar channel after a passive scan, signal within 6 dB of the stock system, best effort; no transmission before a country's limits are known (host: test_reject_transmit_without_a_country)"
+    started: 2026-12-25
+    done: 2026-12-26
+    evidence: build/logs/board--2026-12-26T12-38-35
   - id: P3
     story: "the board joins a network from Settings and hands the stack a second device ring beside emacd's; the stack takes a lease over it"
     state: planned

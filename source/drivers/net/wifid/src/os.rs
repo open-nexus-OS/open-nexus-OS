@@ -122,7 +122,7 @@ impl Service {
     fn say_stats(&self) {
         let s = self.chip.stats();
         emit(&format!(
-            "wifid: stats (ready={} irqs={} reads={} bytes={} events={} unknown={} others={} bad={})",
+            "wifid: stats (ready={} irqs={} reads={} bytes={} events={} unknown={} others={} bad={} frames={} unreported={})",
             u8::from(self.chip.is_ready()),
             s.irqs,
             s.reads,
@@ -130,7 +130,9 @@ impl Service {
             s.events,
             s.unknown,
             s.others,
-            s.bad
+            s.bad,
+            s.frames,
+            s.unreported
         ));
     }
 }

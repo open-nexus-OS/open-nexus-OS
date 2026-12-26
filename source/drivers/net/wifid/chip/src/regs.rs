@@ -83,6 +83,7 @@ pub const OCP_L1_MASK: u32 = 0b111 << 13;
 
 pub const WLAN_XTAL_SI_CTRL: u32 = 0x0270;
 pub const WL_XTAL_SI_CMD_POLL: u32 = 1 << 31;
+pub const XTAL_SI_READ: u32 = 1 << 24;
 
 pub const EECS_EESK_FUNC_SEL: u32 = 0x02D8;
 pub const PINMUX_EESK_FUNC_SEL_MASK: u32 = 0xF0;
@@ -277,6 +278,8 @@ pub const RX_FLTR_OPT: u32 = 0xCE20;
 /// Frames to this station, broadcast, multicast, beacons of its network, power management, ranging
 /// requests; at most 22 x 512 bytes; the first of the users' filters.
 pub const RX_FILTER: u32 = 1 << 27 | 22 << 16 | 0x44BE;
+/// Those of its bits that ask for this station or its network.
+pub const RX_FILTER_OWN: u32 = 0x86;
 pub const CTRL_FLTR: u32 = 0xCE24;
 pub const MGNT_FLTR: u32 = 0xCE28;
 pub const DATA_FLTR: u32 = 0xCE2C;
@@ -293,6 +296,143 @@ pub const SSN_SEL: u8 = 1 << 2;
 pub const RX_SR_CTRL: u32 = 0xCE4A;
 pub const BSSID_SRC_CTRL: u32 = 0xCE4B;
 pub const PLCP_SRC_EN: u8 = 1 << 0;
+
+/// The arbiter between the chip's two radios, and the pins it can use instead.
+pub const GPIO_MUXCFG: u32 = 0x0040;
+pub const ENBT: u32 = 1 << 5;
+pub const BTMODE_MASK: u32 = 0b11 << 6;
+pub const SYS_SDIO_CTRL: u32 = 0x0070;
+/// This radio decides who has the antenna.
+pub const LTE_MUX_CTRL_PATH: u32 = 1 << 26;
+pub const RSP_CHK_BTCCA: u32 = 1 << 25;
+pub const BTCCA_BRK_TXOP_EN: u32 = 1 << 9;
+pub const BT_PLT: u32 = 0xC67C;
+pub const PLT_EN: u32 = 1 << 8;
+pub const RX_PLT_GNT_WL: u32 = 1 << 4;
+pub const TX_PLT_GNT_WL: u32 = 1 << 0;
+pub const WL_PRI_MSK: u32 = 0xDA10;
+pub const PTA_WL_PRI_MASK_BCNQ: u32 = 1 << 8;
+pub const BTC_FUNC_EN: u32 = 0xDA20;
+pub const PTA_WL_TX_EN: u32 = 1 << 1;
+pub const BTC_BREAK_TABLE: u32 = 0xDA2C;
+pub const BTC_BT_COEX_MSK_TABLE: u32 = 0xDA30;
+pub const BTC_PRI_MASK_TX_RESP: u32 = 1 << 3;
+pub const BT_COEX_CFG_2: u32 = 0xDA34;
+pub const GNT_BT_POLARITY: u32 = 1 << 8;
+pub const CSR_MODE: u32 = 0xDA40;
+pub const BT_CNT_RST: u32 = 1 << 16;
+pub const WL_ACT_MSK: u32 = 1 << 3;
+pub const STATIS_BT_EN: u32 = 1 << 2;
+pub const TDMA_MODE: u32 = 0xDA4C;
+pub const RTK_BT_ENABLE: u32 = 1 << 0;
+pub const BT_COEX_CFG_5: u32 = 0xDA6C;
+pub const BT_RPT_SAMPLE_RATE_MASK: u32 = 0x3F;
+/// The way to the arbiter's own registers: a command with the register, a word each way.
+pub const LTE_CTRL: u32 = 0xDAF0;
+pub const LTE_READ: u32 = 0x800F_0000;
+pub const LTE_WRITE: u32 = 0xC00F_0000;
+pub const LTE_READY: u32 = 1 << 29;
+pub const LTE_WDATA: u32 = 0xDAF4;
+pub const LTE_RDATA: u32 = 0xDAF8;
+/// Who has the antenna, set by hand.
+pub const LTE_SW_CFG_1: u32 = 0x0038;
+/// This radio on both paths, at the radio and at the baseband; the other one nowhere.
+pub const GRANT_THIS: u32 = 0x7700_7700;
+pub const LTE_SW_CFG_2: u32 = 0x003C;
+pub const WL_RX_CTRL: u32 = 1 << 8;
+
+/// The firmware's mailbox: four words each way, a byte that says they are there, their counters.
+pub const H2CREG_DATA0: u32 = 0x8140;
+pub const C2HREG_DATA0: u32 = 0x8150;
+pub const H2CREG_CTRL: u32 = 0x8160;
+pub const C2HREG_CTRL: u32 = 0x8164;
+pub const UDM1_HALMAC_H2C_DEQ_CNT_MASK: u32 = 0xF << 8;
+pub const UDM1_HALMAC_C2H_ENQ_CNT_MASK: u32 = 0xF << 12;
+
+/// The store of what the factory wrote. Its content is this chip's identity.
+pub const EFUSE_CTRL: u32 = 0x0030;
+pub const EF_RDY: u32 = 1 << 29;
+pub const EF_ADDR_SHIFT: u32 = 16;
+
+/// What goes to the host with a frame.
+pub const HW_RPT_FWD: u32 = 0x9C18;
+pub const FWD_PPDU_STAT_MASK: u32 = 0b11;
+pub const FWD_TO_HOST: u32 = 1;
+pub const PPDU_STAT: u32 = 0xCE40;
+pub const PPDU_STAT_RPT_CRC32: u32 = 1 << 5;
+pub const APP_PLCP_HDR_RPT: u32 = 1 << 3;
+pub const APP_MAC_INFO_RPT: u32 = 1 << 1;
+pub const PPDU_STAT_RPT_EN: u32 = 1 << 0;
+
+/// The air side's idea of the channel, and its queues.
+pub const WMAC_RFMOD: u32 = 0xC010;
+pub const WMAC_RFMOD_MASK: u32 = 0b11;
+pub const CTN_TXEN: u32 = 0xC348;
+pub const TXRATE_CHK: u32 = 0xC628;
+pub const BAND_MODE: u32 = 1 << 4;
+pub const RTS_LIMIT_IN_OFDM6: u32 = 1 << 1;
+pub const CHECK_CCK_EN: u32 = 1 << 0;
+
+/// The first port: a station's clock and what it does around its network's beacons.
+pub const PORT_CFG_P0: u32 = 0xC400;
+pub const BRK_SETUP: u32 = 1 << 16;
+pub const TBTT_PROHIB_EN: u32 = 1 << 13;
+pub const BCNTX_EN: u32 = 1 << 12;
+pub const NET_TYPE_MASK: u32 = 0b11 << 10;
+pub const RX_BSSID_FIT_EN: u32 = 1 << 4;
+pub const TSF_UDT_EN: u32 = 1 << 3;
+pub const PORT_FUNC_EN: u32 = 1 << 2;
+pub const TXBCN_RPT_EN: u32 = 1 << 1;
+pub const RXBCN_RPT_EN: u32 = 1 << 0;
+pub const TBTT_PROHIB_P0: u32 = 0xC404;
+/// How long nothing is sent, and the time to get ready.
+pub const TBTT_AROUND_MASK: u32 = 0xFFF << 16 | 0xFF;
+pub const BCN_AREA_P0: u32 = 0xC408;
+pub const BCN_MSK_AREA_MASK: u32 = 0xFFF << 16;
+pub const BCNERLYINT_CFG_P0: u32 = 0xC40C;
+pub const TBTTERLY_MASK: u32 = 0xFFF << 16;
+pub const BCNERLY_MASK: u32 = 0xFFF;
+pub const TBTT_AGG_P0: u32 = 0xC410;
+pub const TBTT_AGG_NUM_MASK: u32 = 0xFF << 24;
+pub const BCN_SPACE_CFG_P0: u32 = 0xC414;
+pub const BCN_SPACE_MASK: u32 = 0xFFFF;
+pub const BCN_ERR_FLAG_P0: u32 = 0xC424;
+pub const DTIM_NUM_MASK: u32 = 0xFF << 24;
+pub const MBSSID_CTRL: u32 = 0xC568;
+pub const P0MB_ALL_MASK: u32 = 0xFF_FFFE;
+pub const P0MB_HGQ_WINDOW_CFG_0: u32 = 0xC590;
+pub const MBSSID_DROP_0: u32 = 0xC63C;
+pub const PORT_DROP_P0: u32 = 1 << 16 | 1 << 0;
+pub const PTCL_BSS_COLOR_0: u32 = 0xC6A0;
+pub const BSS_COLOR_P0: u32 = 0x3F;
+pub const MD_TSFT_STMP_CTL: u32 = 0xCA08;
+pub const UPD_HGQMD: u32 = 1 << 1;
+pub const UPD_TIMIE: u32 = 1 << 0;
+pub const BCN_PSR_RPT_P0: u32 = 0xCE84;
+pub const BCAID_P0_MASK: u32 = 0x7FF;
+
+/// The chip's memories behind one window: what it shows, and the window.
+pub const FILTER_MODEL_ADDR: u32 = 0x0C04;
+pub const INDIR_ACCESS_ENTRY: u32 = 0x4_0000;
+
+/// The transmit power unit.
+pub const PWR_RATE_CTRL: u32 = 0xD200;
+pub const PWR_REF: u32 = 0x3_FFFF << 10;
+pub const PWR_RATE_OFST_CTRL: u32 = 0xD204;
+pub const PWR_COEXT_CTRL: u32 = 0xD220;
+pub const PWR_UL_CTRL0: u32 = 0xD240;
+pub const PWR_UL_CTRL2: u32 = 0xD248;
+pub const PWR_UL_CFO_MASK: u32 = 0b111;
+pub const PWR_UL_TB_CTRL: u32 = 0xD288;
+pub const PWR_UL_TB_CTRL_EN: u32 = 1 << 31;
+pub const PWR_UL_TB_1T: u32 = 0xD28C;
+pub const PWR_UL_TB_2T: u32 = 0xD290;
+pub const PWR_UL_TB_MASK: u32 = 0x1F;
+pub const PWR_BY_RATE: u32 = 0xD2C0;
+pub const PWR_LMT: u32 = 0xD2EC;
+pub const PWR_RU_LMT: u32 = 0xD33C;
+pub const PWR_MACID_LMT_TABLE0: u32 = 0xD36C;
+pub const PWR_MACID_LMT_TABLE127: u32 = 0xD568;
 
 /// Which errors of which unit the firmware hears of, as recorded: the DMA side unit by unit, the
 /// air side, then the two masks over all of them.

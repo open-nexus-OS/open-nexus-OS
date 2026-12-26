@@ -44,8 +44,16 @@ pub mod mac;
 pub mod model;
 /// From a cold chip to one whose registers answer.
 pub mod power;
+/// The radio: its start, channels, calibration, how strong it may send.
+pub mod radio;
+/// What the chip says about a frame, and how it was received.
+pub mod reception;
 /// The registers.
 mod regs;
+/// A scan the firmware runs.
+pub mod scan;
+/// This chip as a station.
+pub mod station;
 /// What the bus carries: descriptors, commands, events.
 pub mod wire;
 
@@ -71,12 +79,20 @@ pub enum Error {
     Firmware(download::State),
     /// More than the shared data area holds.
     NoRoom,
-    /// The firmware stopped by itself.
-    Halted,
-    /// What the interrupt was to bring did not come.
+    /// The firmware stopped by itself, and its number for why.
+    Halted(u32),
+    /// What the interrupt was to bring did not come, or it came without a reason.
     Interrupt,
     /// The chip says that more waits than a read may take.
     Length(u32),
+    /// A table of the radio has no rows for this chip.
+    Table,
+    /// What the factory wrote into the chip cannot be read.
+    Store,
+    /// A part of the radio did not come up.
+    Radio(radio::Unit),
+    /// The firmware answered another question than the one asked.
+    Answer(u8),
 }
 
 impl From<image::Refused> for Error {

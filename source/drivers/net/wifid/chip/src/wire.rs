@@ -73,13 +73,6 @@ pub struct Command {
     pub function: u8,
 }
 
-/// The body of [`Command::ROLE`] that makes this chip a station: the first entry of its tables, the
-/// first port of its one band.
-pub const fn station() -> [u8; 4] {
-    const ROLE_STATION: u32 = 1 << 13;
-    ROLE_STATION.to_le_bytes()
-}
-
 /// What the firmware is asked to answer to a command.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Acks(u32);

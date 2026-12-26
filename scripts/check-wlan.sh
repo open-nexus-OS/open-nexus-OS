@@ -9,13 +9,15 @@
 #          `wifid` twice, then `sdhostd`; each end is followed by the lines it causes, in order: a
 #          dead `wifid` comes back over a chip that starts again; a dead `sdhostd` leaves a device
 #          without a steward, takes `wifid` with it, and the next one's claim frees what the dead
-#          one had named. init says exactly these restarts.
+#          one had named. init says exactly these restarts. SCAN (TASK-0249 P2): the radio came up,
+#          no scan was given up, one heard a network, and no line of `wifid` holds an address; the
+#          time over all channels stands beside the stock system's (a target, reported).
 # OWNERS: @runtime @drivers
 # STATUS: Functional
 # API_STABILITY: Unstable
 # TEST_COVERAGE: --self-test (a good log, two orders of init's lines; too many notifies; a wait
 #          beyond its bound; a claim that freed nothing; a driver that never came back; a restart
-#          init did not say; one kill only)
+#          init did not say; one kill only; no scan, one that heard nothing, one given up; an address)
 #
 # Usage: check-wlan.sh [--log <uart.log>] [--self-test]
 # Exit:  0 as the contract says · 1 a check failed · 2 usage
@@ -52,8 +54,14 @@ check() {
       target = 1493
       # The longest wait in place the transport allows (RFC-0135).
       look = 20
+      # The stock system: 4352 ms over all channels; again 120 %.
+      scan_target = 5222
     }
     { line = $0; sub(/\r$/, "", line) }
+    # What identifies a device has no place in a log.
+    index(line, "wifid: ") && line ~ /[0-9a-fA-F][0-9a-fA-F](:[0-9a-fA-F][0-9a-fA-F])(:[0-9a-fA-F][0-9a-fA-F])(:[0-9a-fA-F][0-9a-fA-F])/ {
+      fail("wifid names an address (line " NR ")"); next
+    }
     index(line, "sdhostd: stats (open=1 ") && !started {
       started = 1; print "  " line
       ops = num(line, "ops") + 0; notes = num(line, "notify_in") + num(line, "notify_out")
@@ -79,6 +87,17 @@ check() {
       if (num(line, "open") != "1") { fail("no session was open when the host service ended") }
       next
     }
+    # The radio: beside the kills, each start of the driver scans.
+    index(line, "wifid: radio up (") && !radio { radio = 1; print "  " line; next }
+    index(line, "wifid: scan done (") {
+      if (!scans++) { print "  " line }
+      ms = num(line, "ms") + 0; heard += num(line, "n"); radar += num(line, "radar")
+      if (num(line, "stops") + 0 < 1) { fail("a scan without a stop: " line) }
+      if (ms > scan_target && !slow++) { print "  [note] a scan took " ms " ms (target " scan_target ", best effort)" }
+      next
+    }
+    index(line, "wifid: scan failed (") { fail("the firmware gave a scan up: " line); next }
+    index(line, "wifid: scan heard (") { if (scans == 1) { print "  " line } next }
     !kills { next }
     index(line, "init: service restarted name=wifid ") { back_chip++; next }
     index(line, "init: service restarted name=sdhostd ") { back_host++; next }
@@ -98,6 +117,11 @@ check() {
     victim == "sdhostd" && index(line, "wifid: ends (the bus is gone)") { ended++; print "  " line; next }
     END {
       if (!started) { fail("no counters: the chip never answered") }
+      if (!radio) { fail("the radio never came up") }
+      if (!scans) { fail("no scan ended") }
+      # The board stands on a desk with a network in reach.
+      if (scans && !heard) { fail("no scan heard a network") }
+      if (scans) { print "  scans=" scans " networks=" heard + 0 " on radar channels=" radar + 0 " (sums)" }
       closed()
       if (of_chip != 2 || of_host != 1) { fail("kills: " of_chip + 0 " of wifid, " of_host + 0 " of sdhostd, want 2 and 1") }
       if (ended != 1) { fail("wifid did not end with the host service (" ended + 0 " lines, want 1)") }
@@ -135,21 +159,29 @@ init: service restarted name=sdhostd pid=0x0000000000000074
 sdhostd: ready (hosts=2 fn=1 id=024c:b852 mode=High-1v8 mhz=46)
 init: service restarted name=wifid pid=0x0000000000000075
 wifid: firmware up (version=0.29.29.19 cut=1 ms=700)
-wifid: ready (first event ms=702)
+wifid: radio up (paths=2 no-balance=0 no-predistortion=0 ms=900)
+wifid: ready (first event ms=902)
+wifid: scan done (n=3 bands=2 ms=4700 points=5 radar=1 stops=38)
+wifid: scan heard (band=2 ch=6 dbm=-60)
+wifid: scan heard (band=5 ch=100 dbm=-50)
 EOF
   # wifid may see the end before the kernel's line is out.
   awk 'NR==17{held=$0;next} {print} NR==18{print held}' "$dir/good.log" >"$dir/good2.log"
   sed 's/notify_in=190/notify_in=2900/' "$dir/good.log" >"$dir/notifies.log"
   sed 's/look_max_us=19/look_max_us=210/' "$dir/good.log" >"$dir/look.log"
   sed 's/freed=2166784 objects=2/freed=0 objects=0/' "$dir/good.log" >"$dir/leak.log"
-  sed '$d' "$dir/good.log" >"$dir/never.log"
+  sed '/first event ms=902/d' "$dir/good.log" >"$dir/never.log"
   sed '/restarted name=sdhostd/d' "$dir/good.log" >"$dir/unsaid.log"
   sed '/sdhostd: selftest/,$d' "$dir/good.log" >"$dir/one.log"
+  sed '/wifid: scan done/d' "$dir/good.log" >"$dir/silent.log"
+  sed 's/scan done (n=3 bands=2/scan done (n=0 bands=0/' "$dir/good.log" >"$dir/deaf.log"
+  sed 's/scan done (n=3 bands=2/scan failed (stops=9/' "$dir/good.log" >"$dir/broke.log"
+  sed 's/heard (band=2/heard (at=02:00:00:00:00:01 band=2/' "$dir/good.log" >"$dir/names.log"
   local rc name
   for name in good good2; do
     check "$dir/$name.log" >/dev/null || { echo "[self-test] $name was refused" >&2; return 1; }
   done
-  for name in notifies look leak never unsaid one; do
+  for name in notifies look leak never unsaid one silent deaf broke names; do
     rc=0; check "$dir/$name.log" >/dev/null || rc=$?
     [[ $rc -eq 1 ]] || { echo "[self-test] $name: exit $rc, want 1" >&2; return 1; }
   done

@@ -5797,6 +5797,7 @@ dependencies = [
  "nexus-ipc",
  "nexus-service-entry",
  "nexus-service-topology",
+ "nexus-wlan",
  "wlan-chip",
 ]
 

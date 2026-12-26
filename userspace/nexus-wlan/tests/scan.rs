@@ -146,14 +146,17 @@ fn a_known_row_keeps_its_name_and_moves_its_signal_by_half() {
 
 #[test]
 fn a_scan_asks_only_where_the_rules_allow_it() {
-    let world = plan(&Gate::new(None));
+    let world = plan(&Gate::new(None), true);
     assert!(world.iter().all(|stop| stop.ask == (stop.channel.number() <= 11)));
     assert_eq!(world.len(), 13 + 8 + 12 + 5, "no channel 14, none above 165");
     let mut gate = Gate::new(None);
     gate.set_country(Some(Country(*b"DE")));
-    let asked: Vec<_> =
-        plan(&gate).iter().filter(|stop| stop.ask).map(|stop| stop.channel.number()).collect();
+    let asked: Vec<_> = plan(&gate, true)
+        .iter()
+        .filter(|stop| stop.ask)
+        .map(|stop| stop.channel.number())
+        .collect();
     assert_eq!(asked[13..17], [36, 40, 44, 48]);
     assert!(!asked.contains(&52) && !asked.contains(&100), "radar channels are listened to");
-    assert!(plan(&gate).iter().filter(|stop| !stop.ask).all(|stop| stop.stay > 102));
+    assert!(plan(&gate, true).iter().filter(|stop| !stop.ask).all(|stop| stop.stay > 102));
 }

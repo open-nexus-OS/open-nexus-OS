@@ -37,10 +37,44 @@ phases:
 
 ## The ask
 
+Operator, 2026-12-26, for Settings (what is simple is built, what is large is drawn and disabled):
+
+1. **The row in Connections stays as it looks**: "WLAN", under it the name of the joined network, the
+   switch at the right.
+2. **A tap on the row opens all networks**: the switch again at the top, below it the networks. Each
+   has a gear at its right.
+3. **The gear opens the one network**: security, passphrase with an eye, join by itself, manage the
+   router, then "More". The action bar: QR code, share, remove.
+
+| Built (real) | Why it is simple |
+|---|---|
+| the row, the page with its switch, the list with signal and lock, the gear | the record of RFC-0136 has all of it; the pattern is the Ethernet page |
+| security | in the record |
+| the eye while a passphrase is typed | the text field masks by a value |
+| join by itself | a field of the saved network; needs one small operation in RFC-0136 |
+| IP address, gateway, name servers, the hardware address and its kind (random, one per network) | the stack's interface record; the kind is a fact of the saved network |
+| "More" that opens the rest | layout only |
+| remove | `NET_FORGET` of RFC-0136 |
+
+| Drawn, disabled | What it needs |
+|---|---|
+| show the passphrase of a saved network | RFC-0136 says never: only the derived key is kept. It needs the passphrase itself at rest, the login asked again, and a decision |
+| QR code, share | the same passphrase, a QR encoder; share also a share sheet, which does not exist |
+| manage the router | the browser (W3); the gateway's address is known already |
+| IP settings by hand | a saved address per network and its way into the stack |
+| proxy | nothing in the stack or in `fetchd` knows one |
+| metered | nobody would act on it yet; first consumer: updates |
+| another kind of hardware address | the driver would use the chip's own address: a privacy choice per network |
+| send the device's name | the device has no name yet; then one DHCP option |
+
+A disabled row says nothing it does not know: no made-up value.
+
 ## Measured before the cut
 
 ## Three lenses
 
 ## Not doing here
+
+- What the second table lists: drawn and disabled here, built when its need is met.
 
 ## Definition of Done

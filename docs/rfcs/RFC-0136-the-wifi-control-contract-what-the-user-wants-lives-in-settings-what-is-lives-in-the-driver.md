@@ -71,7 +71,8 @@ app-facing wire, the rules of the radio, the lines. Not: enterprise networks, an
   flight, at least 5 s apart, else `BUSY`.
 - *Security kinds joined*: WPA2 with CCMP, with protected management frames when offered; SAE (P6).
   Open networks only by the user's explicit choice, never `auto`. TKIP and WEP: listed, not joined.
-- *Lines*, classes and counts only: `wifid: scan done (n= bands= ms=)`,
+- *Lines*, classes and counts only: `wifid: scan done (n= bands= ms= points= radar= stops=)`,
+  `wifid: scan heard (band= ch= dbm=)` for the strongest of a band,
   `wifid: join (sec= band= dfs=)`, `wifid: joined (ms=)`, `wifid: join failed (reason=)`,
   `wifid: link down (reason=)`, `wifid: address from profile`.
 

@@ -338,9 +338,12 @@ ladder_headless=(
   "init: sdio plane from tree (base="
   "sdhostd: ready (hosts=2 fn=1 id=024c:b852 "
   "wifid: firmware up (version="
+  "wifid: radio up (paths=2 "
   "wifid: ready (first event ms="
   "sdhostd: stats (open=1 "
   "SELFTEST: wlan driver restart ok"
+  # TASK-0249 P2: the radio listened on every channel the rules allow and lists who it heard.
+  "wifid: scan done (n="
 )
 # Block 1's desktop (TASK-0251 P2a step 2): windowd granted the controller's framebuffer, the
 # reveal switched the controller from the splash to it, windowd heard the reveal ack. Block 2's

@@ -56,7 +56,7 @@ and deleted. What is in this folder:
 | bus | SDR104, 1.8 V, 4 bit, 208 MHz asked, **187.5 MHz actual**; tuning runs in the stock host driver; host uses ADMA |
 | enumeration | CMD0, CMD8 (times out: not a memory card), CMD5 ×2, CMD11 (1.8 V), CMD3, CMD7, then CCCR/CIS by CMD52; **31 ms** to the first function register |
 | function setup | block size 512 (`0x110/0x111`), I/O enable (`0x2` = 2), interrupt enable (`0x4` = 3) only at 448 ms |
-| data path | CMD53, function 1, incrementing address. Chip registers at `0x10000 + register`; the function's own at `0x1000`; an indirect window at `0x1040..0x1048` until the card is powered; transmit queues at `0x1c000`; receive queue at `0x1f00`, its state (28 bytes) at `0x1110` |
+| data path | CMD53, function 1, incrementing address. Chip registers at their own address, the baseband's at `0x10000 + register` (corrected 2026-12-26); the function's own at `0x1000`; an indirect window at `0x1040..0x1048` until the card is powered; transmit queues at `0x1c000`; receive queue at `0x1f00`, its state (28 bytes) at `0x1110` |
 | commands per bring-up | 15,260 until the second firmware download has ended, 64,717 until the lease: almost all are 4-byte register accesses |
 
 ### Softmac: the host runs the join

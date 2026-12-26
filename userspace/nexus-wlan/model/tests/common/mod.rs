@@ -18,7 +18,12 @@ pub const NAME: &str = "test-net";
 pub const PASSPHRASE: &str = "correct horse battery";
 
 pub fn station() -> Station {
-    Station::new(Radio { window: 64, country: Some(Country(*b"DE")), ..Radio::default() })
+    Station::new(Radio {
+        window: 64,
+        asks: true,
+        country: Some(Country(*b"DE")),
+        ..Radio::default()
+    })
 }
 
 pub fn config(last: u8, channel: u8) -> Config {

@@ -31,6 +31,10 @@ const WINDOW_TRIES: u16 = 100;
 const WINDOW_GAP_US: u16 = 20;
 /// Between two looks at a register that takes its time.
 const LOOK_US: u32 = 100;
+/// The highest address of a register that is reached at its own address: 17 bits.
+const LAST_DIRECT: u32 = 0x1_FFFF;
+/// Between two looks at a register that is about to change.
+const SOON_US: u32 = 10;
 /// Free pages for a transmit in the low half.
 const LOCAL_FREE_PAGES: u32 = 0x1110;
 /// Between two looks at them.
@@ -83,6 +87,12 @@ impl<B: Bus> Io<B> {
     /// For a chip whose power is off.
     pub fn new(bus: B) -> Self {
         Self { bus, seq: Seq::new(), powered: false }
+    }
+
+    /// For a chip whose power is on.
+    #[cfg(nexus_env = "host")]
+    pub fn powered(bus: B) -> Self {
+        Self { bus, seq: Seq::new(), powered: true }
     }
 
     /// The transport, once what was written down ran.
@@ -200,7 +210,7 @@ impl<B: Bus> Io<B> {
 
     /// Writes a register.
     pub fn wr32(&mut self, reg: u32, value: u32) -> Result<(), Error> {
-        if self.powered {
+        if self.powered && reg <= LAST_DIRECT {
             self.room(1)?.wr32(reg, value);
         } else {
             self.window(reg, 6, &value.to_le_bytes())?;
@@ -274,6 +284,47 @@ impl<B: Bus> Io<B> {
             self.delay_us(LOOK_US)?;
         }
         Err(Error::NotReached { reg, value })
+    }
+
+    /// Looks for at most about `within_us` whether `value & mask` becomes `want`. What was written
+    /// down runs first; `None` = it did not, which is an answer here and no error.
+    pub(crate) fn reached(
+        &mut self,
+        reg: u32,
+        mask: u32,
+        want: u32,
+        within_us: u32,
+    ) -> Result<Option<u32>, Error> {
+        let gap = within_us.div_ceil(MAX_TRIES).clamp(SOON_US, MAX_GAP_US);
+        let tries = (within_us / gap).clamp(1, MAX_TRIES);
+        self.flush()?;
+        let val = self.seq.until(reg, 4, mask, want, tries as u16, gap as u16);
+        match self.run() {
+            Ok(ran) => {
+                let value = ran.value(val);
+                self.reuse(ran);
+                Ok(Some(value))
+            }
+            Err(Error::NotReached { .. }) => Ok(None),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// Runs `ops` operations of a caller's own, together with what was written down before them.
+    pub(crate) fn with<V>(
+        &mut self,
+        ops: usize,
+        write_down: impl FnOnce(&mut Seq) -> V,
+    ) -> Result<V, Error> {
+        Ok(write_down(self.room(ops)?))
+    }
+
+    /// Runs what was written down and gives `read` its values.
+    pub(crate) fn values<T>(&mut self, read: impl FnOnce(&Seq) -> T) -> Result<T, Error> {
+        let ran = self.run()?;
+        let values = read(&ran);
+        self.reuse(ran);
+        Ok(values)
     }
 
     /// Waits at most about `within_us` until the chip has `pages` free for a transmit.

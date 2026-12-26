@@ -366,6 +366,12 @@ impl Gate {
         known(self.in_force()) && self.chip.and_then(Country::rules).is_none_or(known)
     }
 
+    /// Whether an access point on `channel` has to look for radar, under the rules in force.
+    #[must_use]
+    pub fn is_radar(&self, channel: Channel) -> bool {
+        covered(self.in_force(), Span::narrow(channel)).is_some_and(|rule| rule.flags & RADAR != 0)
+    }
+
     fn in_force(&self) -> &'static [Rule] {
         let world = table::SETS.get(table::WORLD).copied().unwrap_or(&[]);
         self.country.and_then(Country::rules).unwrap_or(world)

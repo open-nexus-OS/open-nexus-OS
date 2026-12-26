@@ -4,8 +4,16 @@
 //! The chip on the host, as far as its host side was recorded: the register window and what it
 //! takes before the power is on, the power-on's own bits, the firmware's way in with the page count
 //! of the transmit side, the receive queue with its interrupt, a firmware that answers a command it
-//! is asked about. It answers what was measured and asserts what the chip cannot forgive; it is no
-//! radio.
+//! is asked about, and a scan that hears what the test puts on the air. It answers what was measured
+//! and asserts what the chip cannot forgive.
+
+/// What it hears.
+mod air;
+/// What the radio's registers answer.
+mod radio;
+
+pub use air::{Heard, ScanEnds};
+pub use radio::Radio;
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
@@ -36,6 +44,19 @@ pub struct Sent {
     pub word2: u32,
 }
 
+/// From here on the registers are the radio's.
+const RADIO: u32 = 0x1_0000;
+
+/// The calibration unit's registers.
+const CALIBRATION: u32 = 0x1_8000;
+const CALIBRATION_END: u32 = 0x1_9000;
+
+/// The bit of the interface's control that makes a transfer longer than its address an error.
+const EXACT: u8 = 0x20;
+
+/// The firmware's number for an error of the chip's DMA part.
+pub const HALT_DMA: u32 = 0x1000;
+
 /// Pages of 64 bytes the transmit side has while an image comes in.
 const PAGES: u32 = 640;
 
@@ -59,11 +80,23 @@ pub struct Chip {
     pub result: Option<u8>,
     /// The commands the running firmware got: head and body.
     pub commands: Vec<Vec<u8>>,
-    /// The firmware stopped.
-    pub halted: bool,
+    /// The firmware stopped, and its number for why.
+    pub halted: Option<u32>,
+    /// It stops at the command after this many.
+    pub halts_after: Option<usize>,
     /// What the chip says waits, in place of what does.
     pub claims: Option<u32>,
+    /// The access points in reach.
+    pub air: Vec<Heard>,
+    /// How a scan ends.
+    pub scan_ends: ScanEnds,
+    /// Channel and stay of each stop of the last scan.
+    pub stops: Vec<(u8, u8)>,
+    pub radio: Radio,
+    playing: air::Playing,
     waiting: Vec<u8>,
+    /// What waited when the host last asked: a read takes that much, later packets stay.
+    said: usize,
     line: bool,
     words: BTreeMap<u32, u32>,
     local: BTreeMap<u32, u8>,
@@ -87,9 +120,16 @@ impl Default for Chip {
             dies_after: None,
             result: Some(0),
             commands: Vec::new(),
-            halted: false,
+            halted: None,
+            halts_after: None,
             claims: None,
+            air: Vec::new(),
+            scan_ends: ScanEnds::Well,
+            stops: Vec::new(),
+            radio: Radio::new(1, 1),
+            playing: air::Playing::default(),
             waiting: Vec::new(),
+            said: 0,
             line: false,
             words: BTreeMap::new(),
             local: BTreeMap::new(),
@@ -99,6 +139,7 @@ impl Default for Chip {
             ns: 0,
             mem: None,
         };
+        chip.radio.holds(true);
         chip.set(SYS_CFG1, 0x1000);
         chip.set(SYS_PW_CTRL, RDY_SYSPWR | EN_WLON | AFSM_WLSUS_EN);
         chip.set(WDE_INI_STATUS, DLE_INI_RDY);
@@ -113,9 +154,23 @@ impl Chip {
         self.words.insert(reg & !3, value);
     }
 
-    /// A register's value.
+    /// A register's value. One of the radio nobody wrote yet holds a number made up.
     pub fn get(&self, reg: u32) -> u32 {
-        self.words.get(&(reg & !3)).copied().unwrap_or(0)
+        let reg = reg & !3;
+        let unknown = || if reg >= RADIO { self.radio.unknown(reg) } else { 0 };
+        self.words.get(&reg).copied().unwrap_or_else(unknown)
+    }
+
+    /// What a register reads.
+    fn reads(&self, reg: u32) -> u32 {
+        let stored = self.get(reg);
+        match (reg & !3, self.halted) {
+            (HALT_C2H_CTRL, halted) => u32::from(halted.is_some()),
+            (HALT_C2H, Some(why)) => why,
+            // The firmware takes the baseband's release away as it stops.
+            (CALIBRATION..CALIBRATION_END, Some(_)) => 0,
+            (reg, _) => self.radio.answers(reg, stored).unwrap_or(stored),
+        }
     }
 
     /// Puts a packet of `kind` (10 = an event) into the receive queue.
@@ -130,12 +185,19 @@ impl Chip {
     /// The reasons of the interrupt, whether they are let through or not.
     fn reasons(&self) -> u32 {
         let waits = !self.waiting.is_empty() || self.claims.is_some();
-        u32::from(waits) | u32::from(self.halted) << 16
+        u32::from(waits) | u32::from(self.halted.is_some()) << 16
     }
 
     /// A command to the running firmware; asked how it went, it says so.
     fn command(&mut self, packet: &[u8]) {
+        if self.halts_after == Some(self.commands.len()) {
+            self.halted = Some(HALT_DMA);
+        }
+        if self.halted.is_some() {
+            return;
+        }
         self.commands.push(packet.to_vec());
+        self.scan_command(packet);
         let Some(result) = self.result.filter(|_| packet[5] >> 7 != 0) else { return };
         let (id, function, sequence) = (packet[0], packet[1], packet[3]);
         // Category 1, class 0, function 1: carried out.
@@ -192,7 +254,7 @@ impl Chip {
             Some(5) => 16,
             Some(6) => 32,
             Some(8) => {
-                let value = self.get(reg) >> shift;
+                let value = self.reads(reg) >> shift;
                 return self.local_write(0x1044, &value.to_le_bytes());
             }
             other => panic!("the window knows no command {other:?}"),
@@ -211,6 +273,7 @@ impl Chip {
 
     /// The bits that do something.
     fn store(&mut self, reg: u32, value: u32) {
+        self.radio.wrote(reg, value);
         let value = match reg {
             SYS_PW_CTRL if value & (APFN_ONMAC | EN_WLON) == APFN_ONMAC | EN_WLON => {
                 self.set(IC_PWR_STATE, 1 << 8);
@@ -260,6 +323,11 @@ impl Chip {
         assert_eq!(bytes.len(), wire::bus_len(len), "the bus's length for {len} bytes");
         self.used += (len as u32).div_ceil(64);
         assert!(self.used <= PAGES, "the chip's pages overran");
+        let exact = self.local.get(&0x1001).is_some_and(|control| control & EXACT != 0);
+        if exact && bytes.len() > 8 * (addr & 0xFFF) as usize {
+            self.halted = Some(HALT_DMA);
+            return;
+        }
         let packet = &bytes[wire::TX_HEAD..len];
         if self.taken.is_some() {
             return self.command(packet);
@@ -305,9 +373,12 @@ impl Card for Chip {
                 0x20 << 16 | (PAGES - self.used)
             }
             0x1104 => self.reasons(),
-            0x1108 => self.claims.unwrap_or(self.waiting.len() as u32),
+            0x1108 => {
+                self.said = self.waiting.len();
+                self.claims.unwrap_or(self.said as u32)
+            }
             0x1000..0x2000 => self.local32(at.addr),
-            reg => self.get(reg),
+            reg => self.reads(reg),
         })
     }
 
@@ -324,8 +395,11 @@ impl Card for Chip {
     fn read_data(&mut self, at: At, offset: usize, len: u32) -> Result<(), Fail> {
         self.answers()?;
         assert!(at.addr == 0x1F00 && !at.fixed, "bulk beside the receive queue");
-        let mut bytes = core::mem::take(&mut self.waiting);
-        assert_eq!(len as usize, wire::read_len(bytes.len()), "the read is as long as what waits");
+        assert_eq!(len as usize, wire::read_len(self.said), "the read is as long as was said");
+        let later = self.waiting.len().min(self.said.next_multiple_of(8));
+        let later = self.waiting.split_off(later);
+        let mut bytes = core::mem::replace(&mut self.waiting, later);
+        self.said = 0;
         bytes.resize(len as usize, 0);
         match &self.mem {
             Some(mem) => mem.write(offset, &bytes),
@@ -369,6 +443,7 @@ impl ModelCard for Chip {
     }
 
     fn irq_line(&mut self) -> bool {
+        self.play();
         self.line && self.reasons() & self.local32(0x1100) != 0
     }
 }

@@ -502,3 +502,22 @@ eth_down_cpu_us_mb = 24259
 eth_up_cpu_us_mb = 29834
 eth_rtt_p50_us = 1922
 eth_rtt_p99_us = 83618
+
+[[cycle]]
+id = "2026-12-26T12-38-35"
+cold_us = 27347
+pipelined_us = 20487
+hover_us = 451
+ns_per_px = 3
+ux_dropped = 26
+ux_frames = 160
+ux_max_us = 33455
+q16_us = 445
+area16_us = 449
+idle_wakes = 9
+eth_down_kbit = 190219
+eth_up_kbit = 186935
+eth_down_cpu_us_mb = 38216
+eth_up_cpu_us_mb = 50625
+eth_rtt_p50_us = 1970
+eth_rtt_p99_us = 22684
