@@ -4,7 +4,7 @@
 //! CONTEXT: the stack's turn and its park decision — the service loop's drained hook
 //! (`build/agents/arch-net-package-2026-12-09.md` Decision 3, RFC-0125's consumer rule). One
 //! turn: (1) the engine applies every socket's client words, the UDP records and the device's
-//! done rings, (2) polls both interfaces (≤ 8 rounds), (3) publishes heads, leases, records and
+//! done rings, (2) polls every interface (≤ 8 rounds), (3) publishes heads, leases, records and
 //! buffers; then the stack turns what was raised into session events, runs its own give-ups,
 //! wakes the driver and the sessions. (4) Progress → `Again`; else arm, re-check, `Park`.
 //! OWNERS: @runtime
@@ -26,12 +26,14 @@ use nexus_abi::shared_mem::SharedMem;
 use nexus_ipc::service_loop::AfterDrain;
 use nexus_net::layout::{event, tcp as word};
 use nexus_net::wire::{status, WireAddr};
+use nexus_net_os::engine::NicId;
 use nexus_net_os::store::TcpObject;
 use nexus_net_os::udp::UdpId;
 use nexus_net_os::TcpState;
 
 use super::authz;
 use super::events::ev;
+use super::ifaces::CABLE;
 use super::observability;
 use super::state::{Owner, Phase, Place, Session, Sock, Stack, Sys};
 
@@ -62,9 +64,11 @@ impl<K: Sys> Stack<K> {
     pub fn turn(&mut self, now: u64) -> bool {
         // Before the engine's events: the link marker precedes the address markers; the
         // role's one read of the link word precedes the turn that sends what it started.
-        let was_bound = self.iface_state() == super::address::IfaceState::Bound;
-        self.mark_iface();
-        self.watch_link(now);
+        let bound = |s: &Self| NicId::ALL.map(|n| s.iface_state(n).bound());
+        let was_bound = bound(self);
+        self.mark_ifaces();
+        self.watch_links(now);
+        self.settle_routes();
         let mut raised = core::mem::take(&mut self.scratch);
         let progress = {
             let Self { engine, sys, sessions, owners, counters, .. } = self;
@@ -79,18 +83,22 @@ impl<K: Sys> Stack<K> {
             self.on_engine_event(event);
         }
         self.scratch = raised;
-        let acted = self.sweep(now);
-        if progress.notify_driver {
-            if let Some(doorbell) = self.device.doorbell {
+        let mut acted = self.sweep(now);
+        for nic in NicId::ALL.into_iter().filter(|n| progress.notify_driver[n.idx()]) {
+            if let Some(doorbell) = self.ports[nic.idx()].device.doorbell {
                 if !self.sys.notify(doorbell) {
-                    self.driver_gone();
+                    self.driver_gone(nic);
                 }
             }
         }
-        if !was_bound && self.iface_state() == super::address::IfaceState::Bound {
-            self.sys.line(&alloc::format!("netstackd: chain N6 bound t_us={}", now / 1000));
+        let is_bound = bound(self);
+        for nic in NicId::ALL.into_iter().filter(|n| !was_bound[n.idx()] && is_bound[n.idx()]) {
+            self.say(nic, &alloc::format!("netstackd: chain N6 bound t_us={}", now / 1000));
         }
-        self.publish_level(now);
+        // What this turn learned of the links and addresses, before a client hears of it.
+        self.settle_routes();
+        acted |= core::mem::take(&mut self.again);
+        self.publish_levels(now);
         self.flush_events(now);
         // A socket reset in this turn sends its RST with the next turn's poll.
         progress.any() || acted || self.lingering.iter().any(|l| l.aborted)
@@ -100,11 +108,11 @@ impl<K: Sys> Stack<K> {
     /// way out, connect give-ups, dead backlog places; recomputes the stack's own deadline.
     /// `true` = the next turn has work.
     fn sweep(&mut self, now: u64) -> bool {
-        self.watch_device();
+        self.watch_devices();
         self.sweep_lingering(now);
-        // The role's part of the one deadline: a held lease's expiry while it is the role's.
-        let mut next: Option<u64> = self.lease_deadline(now);
-        let mut again = self.take_again();
+        // The roles' part of the one deadline: a held lease's expiry while it is the role's.
+        let mut next: Option<u64> = self.lease_deadlines(now);
+        let mut again = false;
         let mut fold = |at: u64| next = Some(next.map_or(at, |n: u64| n.min(at)));
         for linger in self.lingering.iter().filter(|l| !l.aborted) {
             fold(linger.until);
@@ -162,58 +170,65 @@ impl<K: Sys> Stack<K> {
 
     /// The DHCP frames of this turn as the `net-lease` chain's N2 / N5 hops, one line each.
     fn chain_lines(&mut self, now: u64) {
-        let Some(notes) = self.engine.device().map(|d| d.take_notes()) else { return };
-        if notes.is_empty() {
-            return;
-        }
-        for note in notes.iter() {
-            self.sys.line(&observability::chain_dhcp(note, now / 1000));
-        }
-        if notes.lost != 0 {
-            self.sys.line(&alloc::format!("netstackd: frame notes lost (n={})", notes.lost));
+        for nic in NicId::ALL {
+            let Some(notes) = self.engine.device(nic).map(|d| d.take_notes()) else { continue };
+            for note in notes.iter() {
+                self.say(nic, &observability::chain_dhcp(note, now / 1000));
+            }
+            if notes.lost != 0 {
+                self.say(nic, &alloc::format!("netstackd: frame notes lost (n={})", notes.lost));
+            }
         }
     }
 
-    /// `SELFTEST: net iface ok`, once: the device is attached (its header accepted), wired
+    /// `SELFTEST: net iface ok` (the cable's; the radio's is `net: iface ok`), once: the device is attached (its header accepted), wired
     /// both ways (the driver holds the stack's notify endpoint, the stack its doorbell) and
     /// its link word says up.
-    fn mark_iface(&mut self) {
-        if self.marks.iface_ok || !self.device.attached || self.device.doorbell.is_none() {
-            return;
-        }
-        if self.engine.device().is_some_and(|d| d.link_up()) {
-            self.marks.iface_ok = true;
-            self.sys.line("SELFTEST: net iface ok");
-            if let Some(state) = self.marks.address_due.take() {
-                self.address_lines(&state);
+    fn mark_ifaces(&mut self) {
+        for nic in NicId::ALL {
+            let port = &mut self.ports[nic.idx()];
+            let wired = port.device.attached && port.device.doorbell.is_some();
+            if port.iface_ok || !wired || !self.engine.device(nic).is_some_and(|d| d.link_up()) {
+                continue;
+            }
+            port.iface_ok = true;
+            let due = port.address_due.take();
+            self.say(nic, if nic == CABLE { "SELFTEST: net iface ok" } else { "net: iface ok" });
+            if let Some(state) = due {
+                self.address_lines(nic, &state);
             }
         }
     }
 
     /// A driver that broke its ring loses the device; sockets live on.
-    fn watch_device(&mut self) {
-        if self.engine.device().is_some_and(|d| d.broken()) {
-            self.engine.drop_device();
-            self.device.attached = false;
-            if let Some(doorbell) = self.device.doorbell.take() {
-                self.sys.close(doorbell);
+    fn watch_devices(&mut self) {
+        for nic in NicId::ALL {
+            if self.engine.device(nic).is_some_and(|d| d.broken()) {
+                self.lose_device(nic);
+                self.say(nic, "netstackd: device closed (the driver broke the ring)");
+                self.iface_closed(nic);
             }
-            self.sys.line("netstackd: device closed (the driver broke the ring)");
-            self.iface_closed();
         }
+    }
+
+    fn lose_device(&mut self, nic: NicId) {
+        self.engine.drop_device(nic);
+        let device = &mut self.ports[nic.idx()].device;
+        device.attached = false;
+        if let Some(doorbell) = device.doorbell.take() {
+            self.sys.close(doorbell);
+        }
+        // Its desk goes with it: nobody is introduced to a driver the stack knows gone.
+        self.set_desk(nic, None);
     }
 
     /// The doorbell's peer is gone (RFC-0105 §1 "driver gone and restart": the stack holds
     /// its own SEND half of `DEVICE_NOTIFY`, so the driver's death shows here and nowhere
     /// else): the device is dropped — its lent buffers are never touched again — the DHCP
     /// unit parked, address and sockets kept. The driver's restart attaches a new object.
-    fn driver_gone(&mut self) {
-        self.engine.drop_device();
-        self.device.attached = false;
-        if let Some(doorbell) = self.device.doorbell.take() {
-            self.sys.close(doorbell);
-        }
-        self.iface_gone();
+    fn driver_gone(&mut self, nic: NicId) {
+        self.lose_device(nic);
+        self.iface_gone(nic);
     }
 
     /// Closed sockets leave once their FIN or RST is out, or their linger is over. A socket

@@ -16,6 +16,7 @@ use nexus_dsl_core::{check_file, format_file, has_errors, lower_file, parse_file
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod dispatch;
 mod explain;
 mod i18n_cmd;
 mod png;

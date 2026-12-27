@@ -6,7 +6,7 @@
 
 use sha2::{Digest, Sha256};
 use wlan_chip::bus::{Io, Sdio};
-use wlan_chip::channel::{self, Commands, Receive, Waiting, RX_BYTES};
+use wlan_chip::channel::{self, Commands, Receive, Waiting, RX_NEVER};
 use wlan_chip::download::{self, State};
 use wlan_chip::image::{self, Image, Refused, KIND_NORMAL};
 use wlan_chip::model::{Chip, Sent, Write, HALT_DMA};
@@ -333,7 +333,7 @@ fn events(io: &mut Bench, receive: Receive) -> Result<Vec<Vec<u8>>, Error> {
     Receive::read(&mut seq, bytes);
     bus.client.run(seq, &mut bus.host).unwrap();
     let mut read = Vec::new();
-    assert!(Receive::take(io, bytes, &mut read));
+    assert_eq!(Receive::take(io, bytes, &mut read), Some(bytes));
     Ok(wire::received(&read).map(|rx| rx.unwrap().packet.to_vec()).collect())
 }
 
@@ -384,7 +384,7 @@ fn commands_keep_their_order_and_their_bytes_over_all_places() {
 
 #[test]
 fn test_reject_a_length_no_read_may_have() {
-    for claims in [RX_BYTES + 1, u32::MAX] {
+    for claims in [RX_NEVER, u32::MAX] {
         let (mut io, receive) = running(chip(|c| c.claims = Some(claims)));
         assert_eq!(events(&mut io, receive), Err(Error::Length(claims)));
     }
@@ -398,27 +398,30 @@ fn a_firmware_that_stops_is_named() {
     assert_eq!(events(&mut io, receive), Err(Error::Halted(HALT_DMA)));
 }
 
-/// Measured on the chip 2026-12-26: with one bit of the interface's control set, which the stock
-/// driver sets behind its last long command, the firmware stops at a command above one block,
-/// because the bus carries it in whole blocks. The driver leaves the bit off.
+/// Measured on the chip 2026-12-26: with one bit of the interface's control set, as the stock driver
+/// sets it, the address of a write above one block says what was filled up, not the length; the
+/// firmware stops at a length. The driver sets the bit once the firmware runs.
 #[test]
-fn a_long_command_needs_an_interface_that_does_not_count() {
+fn a_long_command_says_what_was_filled_up() {
     const CONTROL: u32 = 0x1000;
-    const EXACT: u32 = 0x2000;
+    const SAYS_WHAT_IS_FILLED: u32 = 0x2000;
     let long = [0x5A; 1176];
     let (mut io, _receive) = running(Chip::default());
-    assert_eq!(io.rd32(CONTROL).unwrap() & EXACT, 0, "the bit stays off");
+    assert_ne!(io.rd32(CONTROL).unwrap() & SAYS_WHAT_IS_FILLED, 0);
     let mut commands = Commands::default();
-    commands.send(&mut io, Command::ROLE, Acks::NONE, &long).unwrap();
-    assert_eq!(channel::halt(&mut io), Ok(None));
-    assert_eq!(io.bus().host.card.commands[0][8..], long);
-
-    let control = io.rd32(CONTROL).unwrap();
-    io.wr32(CONTROL, control | EXACT).unwrap();
-    commands.send(&mut io, Command::ROLE, Acks::NONE, &long[..64]).unwrap();
-    assert_eq!(channel::halt(&mut io), Ok(None), "a short one is as long as it says");
-    commands.send(&mut io, Command::ROLE, Acks::NONE, &long).unwrap();
-    assert_eq!(channel::halt(&mut io), Ok(Some(HALT_DMA)));
+    let from = io.bus().host.card.sent.len();
+    for body in [&long[..], &long[..64], &long[..480], &long[..481], &long[..]] {
+        commands.send(&mut io, Command::ROLE, Acks::NONE, body).unwrap();
+        assert_eq!(channel::halt(&mut io), Ok(None), "{} bytes", body.len());
+        assert_eq!(io.bus().host.card.commands.last().unwrap()[8..], *body);
+    }
+    // 32 bytes stand before a body: the third one fills a block, the fourth one is 7 bytes short of
+    // the next 8 and lies in two of them.
+    let low: Vec<u32> =
+        io.bus().host.card.sent[from..].iter().map(|sent| sent.addr & 0xFFF).collect();
+    let filled = |len: usize| (len.next_multiple_of(512) - len.next_multiple_of(8)) as u32 / 2;
+    let long = filled(1208);
+    assert_eq!(low, [long | 1, 96 / 8, 512 / 8, filled(513), long | 1]);
 }
 
 #[test]

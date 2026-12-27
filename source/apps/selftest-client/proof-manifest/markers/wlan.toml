@@ -1,0 +1,94 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CONTEXT: The simulated radio's lanes (TASK-0249 P3, TASK-0378, RFC-0136, RFC-0137): the network
+#          joined on Settings' page (`wlan-sim`), and known at the next boot (`wlan-sim-again`). No
+#          line names a network, an address of the air or a passphrase: the names here are the whole
+#          vocabulary, and `scripts/check-wlan-sim.sh` looks for the made-up names in the log.
+# OWNERS: @runtime @drivers
+# STATUS: Functional
+# API_STABILITY: Unstable
+
+[marker."net: simulated radio up"]
+phase = "net"
+proves = "the driver of the simulated radio runs its loop: the shell of every net driver around the model's air"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: ready"]
+phase = "net"
+proves = "the simulated radio made its ring and hands it to the stack; the profile in /chosen alone starts it"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."netstackd: radio desk (gen="]
+phase = "net"
+proves = "the stack holds the request endpoint of the radio's driver, moved to it by the driver itself; the number is another one after every change"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again", "board-headless"] }
+
+[marker."wlansimd: scan done (n="]
+phase = "net"
+proves = "the station listened on every channel the country's rules allow; numbers only"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: join (sec="]
+phase = "net"
+proves = "a join was started: the kind of security, the band, whether the channel needs a radar check; no name"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: joined (ms="]
+phase = "net"
+proves = "association and the key handshake ran through; the link is up and the stack may ask for a lease"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: selftest crash requested ("]
+phase = "net"
+proves = "the harness alone (the kernel's sender id) asked the driver to end; nobody was told"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."net: default route if="]
+phase = "net"
+proves = "the interface everything without a nearer way leaves by, when it changed (RFC-0137): every lane with a lease says it once, the cable's"
+
+[marker."apphost: wlan watched (gen="]
+phase = "net"
+proves = "an app asked the stack for the radio's driver, was admitted by policyd, and follows the driver's record"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again", "board-headless"] }
+
+[marker."apphost: wlan applied"]
+phase = "net"
+proves = "the radio's record reached the page as an event"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again", "board-headless"] }
+
+[marker."settingsd: net save (known="]
+phase = "net"
+proves = "a user's wish passed net.configure, the key was derived, both secrets are in the vault and the network is known"
+emit_when = { profile = ["wlan-sim", "board-headless"] }
+
+[marker."SELFTEST: wlan sim join ok"]
+phase = "net"
+proves = "the radio's interface holds a lease the harness did not cause, its router answers an echo through it, and the cable still leads"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim join FAIL"]
+phase = "net"
+proves = "no lease over the radio, its router was silent, or the radio led beside a bound cable"
+forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim default ok"]
+phase = "net"
+proves = "the cable's driver ended and the radio led; it came back and the cable led again, with an answer from its router"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim default FAIL"]
+phase = "net"
+proves = "the default way did not move to the radio and back"
+forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim restart ok"]
+phase = "net"
+proves = "the radio's driver ended and init started exactly one other, which joined the known network by itself and got its lease confirmed"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim restart FAIL"]
+phase = "net"
+proves = "the radio did not come back joined, or init did not record exactly one restart"
+forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }

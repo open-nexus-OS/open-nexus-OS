@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tools/os2vm.sh, scripts/qemu-test.sh, scripts/board-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/nx/src/lab_peer, tools/nx/src/lab_bulk.rs, tools/nx/src/net_perf.rs, tools/pcap_summary.py]
 contracts: [RFC-0007, RFC-0010, ADR-0025]
-verified: 2026-12-23
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -27,10 +27,11 @@ verified: 2026-12-23
 | Host E2E | discovery → auth → remote proxy over `FakeNet` | `cargo test -p remote_e2e` |
 | QEMU 1-VM | smoltcp interface, DHCP; dsoftbusd's discovery socket (no session without a peer) | `just ci-os-dhcp`, `just ci-os-dhcp-strict` |
 | QEMU 1-VM, driver killed | the network's speed is read; then the driver exits with its device running; init restarts it, the new one resets and claims the device, lease and sockets live on (RFC-0134) | `just ci-os-net-kill` |
+| QEMU 1-VM, a second device | a simulated WiFi joined from Settings, a lease on the second interface, the default way to the radio and back, both drivers ended and back; the next boot joins without a user (RFC-0136, RFC-0137) | `just ci-os-wlan-sim` |
 | QEMU 2-VM | discovery and admission (UDP group), the QUIC session over a lossy link, mux, remote packagefs/statefs, diag transfer, acl, trace, obs, perf budgets, soak | `just ci-os-os2vm` |
 | Board ↔ desk | discovery, admission, session, 256 KiB each way, ping, a traced resolve, a refused right, a stranger — over the desk's LAN | `just lab-peer run` + `scripts/board-test.sh` section 3e ([bus-real-link.md](../network/bus-real-link.md)) |
 
-`just ci-network` runs `ci-os-dhcp`, `ci-os-net-kill` and `ci-os-os2vm`. It is not part of `just test-all` or CI.
+`just ci-network` runs `ci-os-dhcp`, `ci-os-net-kill`, `ci-os-wlan-sim` and `ci-os-os2vm`. It is not part of `just test-all` or CI.
 
 ## Single-VM gates (`scripts/qemu-test.sh`)
 
@@ -41,26 +42,25 @@ Every lane requires `net: smoltcp iface up`. Profiles add:
 | `dhcp` | `REQUIRE_QEMU_DHCP=1` | a DHCP lease (no fallback by deadline, RFC-0105 §2) |
 | `dhcp-strict` | + `REQUIRE_QEMU_DHCP_STRICT=1` | DHCP bound, ping and DNS proof; DNS fail markers rejected |
 | `net-kill` | `NEXUS_SELFTEST_PROFILE=net-kill` (extends `dhcp`) | a whole speed reading (`nx net perf --check`), the seven steps of a driver's return in order (`scripts/check-net-restart.sh`), and `nx lab bulk` counted one whole stream and four runs each way, none broken |
+| `wlan-sim`, `wlan-sim-again` | `NEXUS_SELFTEST_PROFILE=wlan-sim`; the second boots the first one's disk | the join and both returns in order, no name or passphrase in the log (`scripts/check-wlan-sim.sh`) |
 | `os2vm` | `OS2VM_DROP_SESSION_EVERY=13` | runs under `tools/os2vm.sh` (below), not this script |
 
 No lease? Read the stack's own account first: `nx net status <uart.log>` prints the switch, the link
 and the state each interface ended in. `switch held` = the settings never said `net.ethernet`
 (`net: admin held (settings)` with no `net: admin up` after it: settingsd did not answer the watch);
-`switch off` = the key is `off`; `link down` = the driver's word. The switch's gate is proven by
-`SELFTEST: net config denied ok`; its line `settingsd: set denied key=net.ethernet policy=<deny|unreachable|unattributed>`
-names why a write was refused.
+`switch off` = the key is `off`; `link down` = the driver's word. `SELFTEST: net config denied ok`
+proves the gate; the line `settingsd: set denied key=net.ethernet policy=<deny|unreachable|unattributed>`
+names why a write was refused. The same marker covers the known WiFi networks (RFC-0136): the harness
+asks to save, join, change, forget and list, and each is refused with its own line,
+`settingsd: net denied op=<op> policy=<…>`.
 
-How fast is the network? `nx net perf <uart.log>` prints the rate each way, the answer time, the CPU
-cost per megabyte and the idle wakes in one `net: perf (…)` line, then each value beside the stock
-system's. Read before the kill: 100 echoes, three runs of a second each way with an app's default
-windows, one with the widest (`run=0`). The cost is all harts' busy time in the kernel window that
-ends after a direction's sum. A board needs an
+How fast is the network? `nx net perf <uart.log>` prints rate, answer time, CPU cost per megabyte
+and idle wakes, each beside the stock system's. A board needs an
 image with `NEXUS_LAB_BULK_ADDR=<desk>:12500` and `nx lab bulk --listen <desk>:12500`;
 `nx ledger series add` keeps the cycle's values.
 
 A bus session needs a peer (RFC-0128): a single VM prints `dsoftbusd: discovery up (group
-239.42.0.1:37020)` and `dsoftbusd: ready` and no session. There is no single-VM DSoftBus probe
-and no DSoftBus entry in `config/fail-marker-allow.txt` any more.
+239.42.0.1:37020)` and `dsoftbusd: ready` and no session.
 
 ## 2-VM harness (`tools/os2vm.sh`)
 
@@ -91,9 +91,7 @@ Node A's `recovery` and `backpressure` counts come from the diag transfer's own 
 (`SELFTEST: quic transfer stats (retransmits=… lost=… pto=… send_full=…)` prints them). Node B's
 selftest plays the unlisted device: 40 announces of an unpinned self-certified id to the group
 and two MSG1-shaped datagrams to 10.42.0.10:34567 from one client socket (two, so a deterministic
-every-Nth drop cannot lose both). `SELFTEST: mux pri control ok` is not part of the ladder: the
-local API is synchronous, so no control call is answered while the same caller's bulk transfer
-runs.
+every-Nth drop cannot lose both).
 
 ### Knobs
 
@@ -195,7 +193,7 @@ Filters: `arp`, `udp.port == 37020` (discovery), `tcp.port == 34567 || tcp.port 
 ## Other aids
 
 - **Slot mismatch:** sends succeed but the receiver's queue stays empty and waits time out. Compare
-  the slot init assigned (init log) with the constant the service uses; prefer routing-query
+  init's slot (init log) with the service's constant; prefer routing-query
   resolution.
 - **Init diagnostics:** `INIT_LITE_LOG_TOPICS=general,svc-meta,probe RUN_UNTIL_MARKER=1 just test-os`
-  (topics are baked in at build time).
+  (baked in at build time).

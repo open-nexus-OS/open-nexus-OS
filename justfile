@@ -148,6 +148,7 @@ help:
     @echo "  just ci-os-dhcp           # QEMU smoke with DHCP requested (deterministic fallback allowed)"
     @echo "  just ci-os-dhcp-strict    # QEMU smoke with strict DHCP gate (requires net: dhcp bound)"
     @echo "  just ci-os-net-kill       # the network driver killed under traffic: it comes back, the running transfer finishes"
+    @echo "  just ci-os-wlan-sim       # a simulated WiFi: joined from Settings, the drivers killed, joined again at the next boot"
     @echo "  just ci-os-os2vm          # 2-VM DSoftBus QEMU harness via PROFILE=os2vm"
     @echo "  just test-dsoftbus-2vm-pcap # 2-VM DSoftBus harness + PCAP capture (legacy; keep for diagnostics)"
     @echo "  just test-dsoftbus-mux    # TASK-0020: requirement-named mux host suites"
@@ -547,6 +548,15 @@ ci-os-dhcp-strict:
 ci-os-net-kill:
     RUN_TIMEOUT=${RUN_TIMEOUT:-240s} just test-os net-kill
 
+# TASK-0249 P3, TASK-0378 (`[profile.wlan-sim]`, `[profile.wlan-sim-again]`): WiFi without a chip —
+# a network joined on Settings' page with its passphrase, a lease on the second interface, the
+# default way to the radio and back, the radio's driver ended and back; then the same machine boots
+# again without a user and joins the network it knows.
+# A simulated WiFi: joined from Settings, joined again at the next boot.
+ci-os-wlan-sim:
+    RUN_UNTIL_MARKER=1 RUN_TIMEOUT=${RUN_TIMEOUT:-700s} just test-os wlan-sim
+    RUN_UNTIL_MARKER=1 RUN_TIMEOUT=${RUN_TIMEOUT:-420s} just test-os wlan-sim-again
+
 # 2-VM DSoftBus lane: `test-os` runs the profile's declared runner (tools/os2vm.sh) and checks
 # the os2vm marker group. The single-VM `quic-required` lane is folded in here (TASK-0331 P0):
 # the bus has one transport, and a QUIC lane without a peer proves nothing.
@@ -557,6 +567,7 @@ ci-os-os2vm:
 ci-network:
     just ci-os-dhcp
     just ci-os-net-kill
+    just ci-os-wlan-sim
     just ci-os-os2vm
 
 # -----------------------------------------------------------------------------

@@ -36,6 +36,9 @@ keymaps = { path = "../../../userspace/keymaps", optional = true }
 time-sync = { path = "../../../userspace/time_sync" }
 # Wire SSOT (watch table builds OP_EVENT frames; host-testable).
 nexus-wire = { path = "../../libs/nexus-wire" }
+# RFC-0136: a network's record is the station library's, and so is the derivation of its key.
+nexus-wlan = { path = "../../../userspace/nexus-wlan" }
+zeroize = { version = "1", default-features = false }
 # OS boot service (TASK-0072 Phase 8).
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }

@@ -15,6 +15,7 @@ use nexus_driverkit::sdio::client::{BusError, ClientSide, Host};
 use nexus_driverkit::sdio::ops::{Kind, Status, MAX_DELAY_US, MAX_GAP_US, MAX_TRIES};
 use nexus_driverkit::sdio::seq::{Seq, Val};
 
+use crate::wire;
 use crate::Error;
 
 /// The window: the register's address with bit 31 set.
@@ -36,7 +37,7 @@ const LAST_DIRECT: u32 = 0x1_FFFF;
 /// Between two looks at a register that is about to change.
 const SOON_US: u32 = 10;
 /// Free pages for a transmit in the low half.
-const LOCAL_FREE_PAGES: u32 = 0x1110;
+pub(crate) const FREE_PAGES: u32 = 0x1110;
 /// Between two looks at them.
 const PAGES_GAP_US: u32 = 500;
 
@@ -81,18 +82,20 @@ pub struct Io<B> {
     bus: B,
     seq: Seq,
     powered: bool,
+    /// The address of a long write says what was filled up; the bit that changes with each of them.
+    filled: Option<bool>,
 }
 
 impl<B: Bus> Io<B> {
     /// For a chip whose power is off.
     pub fn new(bus: B) -> Self {
-        Self { bus, seq: Seq::new(), powered: false }
+        Self { bus, seq: Seq::new(), powered: false, filled: None }
     }
 
     /// For a chip whose power is on.
     #[cfg(nexus_env = "host")]
     pub fn powered(bus: B) -> Self {
-        Self { bus, seq: Seq::new(), powered: true }
+        Self { bus, seq: Seq::new(), powered: true, filled: None }
     }
 
     /// The transport, once what was written down ran.
@@ -118,6 +121,12 @@ impl<B: Bus> Io<B> {
         self.flush()?;
         self.powered = true;
         Ok(())
+    }
+
+    /// From here on the address of a write above one block says what was filled up behind the packet
+    /// instead of its length: the chip was told so.
+    pub(crate) fn says_what_is_filled(&mut self) {
+        self.filled = Some(false);
     }
 
     /// Runs what was written down so far.
@@ -331,12 +340,12 @@ impl<B: Bus> Io<B> {
     pub(crate) fn wait_pages(&mut self, pages: u32, within_us: u32) -> Result<(), Error> {
         let mut waited = 0;
         loop {
-            let free = self.rd32(LOCAL_FREE_PAGES)?;
+            let free = self.rd32(FREE_PAGES)?;
             if free & 0xFFFF >= pages {
                 return Ok(());
             }
             if waited >= within_us {
-                return Err(Error::NotReached { reg: LOCAL_FREE_PAGES, value: free });
+                return Err(Error::NotReached { reg: FREE_PAGES, value: free });
             }
             waited += PAGES_GAP_US;
             self.delay_us(PAGES_GAP_US)?;
@@ -354,15 +363,29 @@ impl<B: Bus> Io<B> {
         Ok(())
     }
 
-    /// Writes `len` bytes of the data area at `at` to `addr`; the address moves with the bytes.
-    pub(crate) fn wr_data(&mut self, addr: u32, at: u32, len: u32) -> Result<(), Error> {
-        self.room(1)?.wr_data(addr, false, at, len);
+    /// Writes the packet of `len` bytes that lies at `at` of the data area to one of the chip's
+    /// channels.
+    pub(crate) fn wr_packet(&mut self, channel: u32, at: u32, len: usize) -> Result<(), Error> {
+        let on_bus = wire::bus_len(len);
+        let addr = match &mut self.filled {
+            Some(odd) if on_bus > wire::BLOCK => {
+                *odd = !*odd;
+                wire::tx_addr_filled(channel, len, *odd)
+            }
+            _ => wire::tx_addr(channel, len),
+        };
+        self.room(1)?.wr_data(addr, false, at, on_bus as u32);
         Ok(())
+    }
+
+    /// What was written down, for the driver to hand over by itself.
+    pub(crate) fn take(&mut self) -> Seq {
+        core::mem::take(&mut self.seq)
     }
 }
 
 /// A wait that was not met is the chip's answer, everything else the bus's.
-fn why(error: BusError) -> Error {
+pub(crate) fn why(error: BusError) -> Error {
     match error {
         BusError::Failed { op, done }
             if op.kind == Kind::Until && done.status == Status::NotMet =>

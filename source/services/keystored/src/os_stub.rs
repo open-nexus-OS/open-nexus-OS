@@ -1,12 +1,13 @@
 // Copyright 2024 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Keystored (os-lite) — key/value shim plus device identity key operations (bring-up)
+//! CONTEXT: Keystored (os-lite) — the service loop and the dispatch of its wire: the key-value ops
+//!   (`shim_os`), the device key (`device_key_os`), the vault (`vault_os`), verify and sign
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: 9 unit tests (os-lite)
-//! ADR: docs/adr/0017-service-architecture.md
+//! TEST_COVERAGE: unit tests below (os-lite); the QEMU ladder's `keystored` markers
+//! ADR: docs/adr/0017-service-architecture.md, docs/adr/0117 (the vault)
 //!
 //! SECURITY INVARIANTS:
 //! - Never log entropy bytes or private key material
@@ -20,13 +21,18 @@ use alloc::vec::Vec;
 
 use core::fmt;
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicU32, Ordering};
 
-use nexus_ipc::service_loop::{Request, Responder, ServiceLoop};
+use nexus_ipc::service_loop::{NotifySource, Request, Responder, ServiceLoop};
 use nexus_ipc::{KernelServer, Server as _, Wait};
+use nexus_service_topology::slots::keystored as topo;
 use statefs::StatefsError;
+use zeroize::Zeroizing;
 
-use crate::store_os::{KeyStore, MAX_KEY_LEN};
+use crate::device_key_os::{self as device_key, DeviceKeyPair};
+use crate::protocol::*;
+use crate::shim_os;
+use crate::store_os::KeyStore;
+use crate::vault_os::{self, VaultService};
 
 /// Result type surfaced by the lite keystored shim.
 pub type LiteResult<T> = Result<T, ServerError>;
@@ -118,46 +124,6 @@ pub fn run_with_transport_default_anchors<T: Transport>(_transport: &mut T) -> L
     Err(ServerError::Unsupported("keystored run_with_transport_default_anchors"))
 }
 
-// KeyStore / StatefsStore moved to `crate::store_os` (TASK-0025 step 4:
-// Integrity-envelope read-modify-write lives there; this file keeps the
-// wire protocol + handlers within its LOC grandfather).
-/// Device identity keypair storage.
-/// Stores the signing key (private) and allows deriving the verifying key (public).
-struct DeviceKeyPair {
-    signing_key: Option<ed25519_dalek::SigningKey>,
-}
-
-impl DeviceKeyPair {
-    const fn new() -> Self {
-        Self { signing_key: None }
-    }
-
-    fn load_from_bytes(&mut self, bytes: [u8; 32]) {
-        self.signing_key = Some(ed25519_dalek::SigningKey::from_bytes(&bytes));
-    }
-
-    fn is_generated(&self) -> bool {
-        self.signing_key.is_some()
-    }
-
-    fn generate(&mut self, entropy: &[u8; 32]) -> bool {
-        if self.signing_key.is_some() {
-            return false; // Already generated
-        }
-        self.signing_key = Some(ed25519_dalek::SigningKey::from_bytes(entropy));
-        true
-    }
-
-    fn public_key(&self) -> Option<[u8; 32]> {
-        self.signing_key.as_ref().map(|sk| sk.verifying_key().to_bytes())
-    }
-
-    fn sign(&self, message: &[u8]) -> Option<[u8; 64]> {
-        use ed25519_dalek::Signer;
-        self.signing_key.as_ref().map(|sk| sk.sign(message).to_bytes())
-    }
-}
-
 /// Main service loop (`nexus_ipc::service_loop`); notifies readiness first.
 pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     // Signal readiness to init as early as possible; init sequences service spawns based on this.
@@ -182,11 +148,23 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     if let Some(bytes) = store.device_key_bytes() {
         device_keypair.load_from_bytes(bytes);
     }
-    let mut state =
-        State { server, store, device_keypair, logged_capmove: false, logged_capmove_req: false };
+    let mut state = State {
+        server,
+        store,
+        device_keypair,
+        vault: VaultService::new(),
+        logged_capmove: false,
+        logged_capmove_req: false,
+    };
+    vault_os::watch_session();
     // The loop's ONE request buffer is the transport cap (`MAX_REQUEST_FRAME` is that cap):
-    // no request is cut.
-    ServiceLoop::new("keystored", nexus_service_topology::slots::keystored::SERVER, on_request)
+    // no request is cut. A request can hold a secret (the vault's put): none stays behind.
+    ServiceLoop::new("keystored", topo::SERVER, on_request)
+        .with_notifies([NotifySource {
+            recv_slot: topo::SESSION_WATCH.recv,
+            on_frame: |state: &mut State, _hdr, frame| state.vault.on_session(frame),
+        }])
+        .wiping_frames()
         .run(&mut state)
 }
 
@@ -196,6 +174,7 @@ struct State {
     server: KernelServer,
     store: KeyStore,
     device_keypair: DeviceKeyPair,
+    vault: VaultService,
     logged_capmove: bool,
     logged_capmove_req: bool,
 }
@@ -206,12 +185,11 @@ fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responde
         emit_line("keystored: capmove seen");
         state.logged_capmove = true;
     }
-    if !state.logged_capmove_req && is_capmove_miss_get(frame) {
+    if !state.logged_capmove_req && shim_os::is_capmove_miss_get(frame) {
         emit_line("keystored: capmove req");
         state.logged_capmove_req = true;
     }
-    let rsp =
-        handle_frame(&mut state.store, &mut state.device_keypair, request.sender_service_id, frame);
+    let rsp = handle_frame(state, request.sender_service_id, frame);
     // The answer leaves at once (never parked), as before the loop.
     if let Some(reply) = responder.take_cap() {
         let _ = reply.reply_and_close(&rsp);
@@ -220,27 +198,11 @@ fn on_request(state: &mut State, request: &Request<'_>, responder: &mut Responde
     }
 }
 
-/// `true` for the selftest's `OP_GET capmove.miss` probe (a well-formed frame only).
-fn is_capmove_miss_get(frame: &[u8]) -> bool {
-    if frame.len() < 7
-        || frame[0] != MAGIC0
-        || frame[1] != MAGIC1
-        || frame[2] != VERSION
-        || frame[3] != OP_GET
-    {
-        return false;
-    }
-    let key_len = frame[4] as usize;
-    let val_len = u16::from_le_bytes([frame[5], frame[6]]) as usize;
-    let total = 7usize.saturating_add(key_len).saturating_add(val_len);
-    frame.len() == total && frame.get(7..7 + key_len) == Some(b"capmove.miss")
-}
-
 fn route_keystored_blocking() -> Option<KernelServer> {
     // The declared server pair is pinned before keystored runs (TASK-0324 P4): present, or
     // init is broken — one look, never a wait against a clock (TASK-0370 P0).
-    const RECV_SLOT: u32 = nexus_service_topology::slots::keystored::SERVER.recv;
-    const SEND_SLOT: u32 = nexus_service_topology::slots::keystored::SERVER.send;
+    const RECV_SLOT: u32 = topo::SERVER.recv;
+    const SEND_SLOT: u32 = topo::SERVER.send;
     // `KernelServer::new_with_slots` does not validate capability presence; probe via cap_clone.
     let recv_ok = nexus_abi::cap_clone(RECV_SLOT).map(nexus_abi::cap_close).is_ok();
     let send_ok = nexus_abi::cap_clone(SEND_SLOT).map(nexus_abi::cap_close).is_ok();
@@ -250,36 +212,6 @@ fn route_keystored_blocking() -> Option<KernelServer> {
     KernelServer::new_with_slots(RECV_SLOT, SEND_SLOT).ok()
 }
 
-const MAGIC0: u8 = b'K';
-const MAGIC1: u8 = b'S';
-const VERSION: u8 = 1;
-
-const OP_PUT: u8 = 1;
-const OP_GET: u8 = 2;
-const OP_DEL: u8 = 3;
-const OP_VERIFY: u8 = 4;
-const OP_SIGN: u8 = 5;
-// Device identity key operations
-const OP_DEVICE_KEYGEN: u8 = 10;
-const OP_GET_DEVICE_PUBKEY: u8 = 11;
-const OP_DEVICE_SIGN: u8 = 12;
-const OP_GET_DEVICE_PRIVKEY: u8 = 13;
-const OP_DEVICE_RELOAD: u8 = 14;
-
-const STATUS_OK: u8 = 0;
-const STATUS_NOT_FOUND: u8 = 1;
-const STATUS_MALFORMED: u8 = 2;
-const STATUS_TOO_LARGE: u8 = 3;
-const STATUS_UNSUPPORTED: u8 = 4;
-const STATUS_DENY: u8 = 5;
-// Device identity key status codes
-const STATUS_KEY_EXISTS: u8 = 10;
-const STATUS_KEY_NOT_FOUND: u8 = 11;
-const STATUS_PRIVATE_EXPORT_DENIED: u8 = 12;
-
-// MAX_KEY_LEN lives in `crate::store_os` (shared with the statefs key-path
-// builder); the statefs path constants moved to `crate::state_record`.
-const MAX_VAL_LEN: usize = 256;
 // The inline verify payload bound must be a limit keystored can actually
 // RECEIVE, not an aspiration: the shared allocating recv path truncates at
 // 512 bytes, so the old 1 MiB claim was unreachable by a factor of 2000 and
@@ -292,89 +224,35 @@ const MAX_VAL_LEN: usize = 256;
 const MAX_REQUEST_FRAME: usize = nexus_abi::IPC_PAYLOAD_MAX;
 /// Verify payload = frame minus the fixed header/key/signature prefix.
 const MAX_VERIFY_PAYLOAD: usize = MAX_REQUEST_FRAME - (4 + 4 + 32 + 64);
-const MAX_SIGN_PAYLOAD: usize = 1 * 1024 * 1024;
+pub(crate) const MAX_SIGN_PAYLOAD: usize = 1 * 1024 * 1024;
 
-fn handle_frame(
-    store: &mut KeyStore,
-    device_keypair: &mut DeviceKeyPair,
-    sender_service_id: u64,
-    frame: &[u8],
-) -> Vec<u8> {
+fn handle_frame(state: &mut State, sender: u64, frame: &[u8]) -> Zeroizing<Vec<u8>> {
+    let State { store, device_keypair: pair, vault, .. } = state;
     // Request: [K, S, ver, op, ...]
     if frame.len() < 4 || frame[0] != MAGIC0 || frame[1] != MAGIC1 {
-        return rsp(OP_GET, STATUS_MALFORMED, &[]);
+        return rsp(OP_GET, STATUS_MALFORMED, &[]).into();
     }
-    let ver = frame[2];
     let op = frame[3];
-    if ver != VERSION {
-        return rsp(op, STATUS_UNSUPPORTED, &[]);
+    if frame[2] != VERSION {
+        return rsp(op, STATUS_UNSUPPORTED, &[]).into();
     }
-    if op == OP_VERIFY {
-        return handle_verify(frame);
-    }
-    if op == OP_SIGN {
-        return handle_sign(sender_service_id, frame);
-    }
-    // Device identity key operations
-    if op == OP_DEVICE_KEYGEN {
-        return handle_device_keygen(device_keypair, store, sender_service_id);
-    }
-    if op == OP_GET_DEVICE_PUBKEY {
-        return handle_get_device_pubkey(device_keypair, store, sender_service_id);
-    }
-    if op == OP_DEVICE_SIGN {
-        return handle_device_sign(device_keypair, store, sender_service_id, frame);
-    }
-    if op == OP_GET_DEVICE_PRIVKEY {
-        return handle_get_device_privkey();
-    }
-    if op == OP_DEVICE_RELOAD {
-        emit_line("keystored: rx reload");
-        return handle_device_reload(device_keypair, store, sender_service_id);
-    }
-
-    // For PUT/GET/DEL, require minimum frame length
-    if frame.len() < 7 {
-        return rsp(op, STATUS_MALFORMED, &[]);
-    }
-
-    let key_len = frame[4] as usize;
-    let val_len = u16::from_le_bytes([frame[5], frame[6]]) as usize;
-    let total = 7usize.saturating_add(key_len).saturating_add(val_len);
-    if key_len == 0 || key_len > MAX_KEY_LEN || val_len > MAX_VAL_LEN || frame.len() != total {
-        return rsp(
-            op,
-            if key_len > MAX_KEY_LEN || val_len > MAX_VAL_LEN {
-                STATUS_TOO_LARGE
-            } else {
-                STATUS_MALFORMED
-            },
-            &[],
-        );
-    }
-    let key_start = 7;
-    let key_end = key_start + key_len;
-    let val_start = key_end;
-    let val_end = val_start + val_len;
-    let key = &frame[key_start..key_end];
-    let val = &frame[val_start..val_end];
-    match op {
-        OP_PUT => match store.put(sender_service_id, key, val) {
-            Ok(()) => rsp(OP_PUT, STATUS_OK, &[]),
-            Err(err) => rsp(OP_PUT, status_from_statefs_error(err), &[]),
-        },
-        OP_GET => match store.get(sender_service_id, key) {
-            Ok(Some(v)) => rsp(OP_GET, STATUS_OK, &v),
-            Ok(None) => rsp(OP_GET, STATUS_NOT_FOUND, &[]),
-            Err(err) => rsp(OP_GET, status_from_statefs_error(err), &[]),
-        },
-        OP_DEL => match store.delete(sender_service_id, key) {
-            Ok(true) => rsp(OP_DEL, STATUS_OK, &[]),
-            Ok(false) => rsp(OP_DEL, STATUS_NOT_FOUND, &[]),
-            Err(err) => rsp(OP_DEL, status_from_statefs_error(err), &[]),
-        },
-        _ => rsp(op, STATUS_UNSUPPORTED, &[]),
-    }
+    let answer = match op {
+        nexus_wire::vault::OP_ITEM_PUT..=nexus_wire::vault::OP_LOGIN_CHECK => {
+            return vault.handle(pair, store, sender, op, frame);
+        }
+        OP_VERIFY => handle_verify(frame),
+        OP_SIGN => handle_sign(sender, frame),
+        OP_DEVICE_KEYGEN => device_key::handle_device_keygen(pair, store, sender),
+        OP_GET_DEVICE_PUBKEY => device_key::handle_get_device_pubkey(pair, store, sender),
+        OP_DEVICE_SIGN => device_key::handle_device_sign(pair, store, sender, frame),
+        OP_GET_DEVICE_PRIVKEY => device_key::handle_get_device_privkey(),
+        OP_DEVICE_RELOAD => {
+            emit_line("keystored: rx reload");
+            device_key::handle_device_reload(pair, store, sender)
+        }
+        _ => shim_os::handle(store, sender, op, frame),
+    };
+    answer.into()
 }
 
 fn handle_verify(frame: &[u8]) -> Vec<u8> {
@@ -416,21 +294,10 @@ fn handle_verify(frame: &[u8]) -> Vec<u8> {
 }
 
 fn handle_sign(sender_service_id: u64, frame: &[u8]) -> Vec<u8> {
-    // SIGN request:
-    // [K, S, ver, OP_SIGN, payload_len:u32le, payload...]
-    const HEADER_LEN: usize = 4 + 4;
-    if frame.len() < HEADER_LEN {
-        return rsp(OP_SIGN, STATUS_MALFORMED, &[]);
+    // SIGN request: [K, S, ver, OP_SIGN, payload_len:u32le, payload...]
+    if let Err(status) = device_key::sign_payload(frame) {
+        return rsp(OP_SIGN, status, &[]);
     }
-    let payload_len = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as usize;
-    if payload_len > MAX_SIGN_PAYLOAD {
-        return rsp(OP_SIGN, STATUS_TOO_LARGE, &[]);
-    }
-    let expected = HEADER_LEN.saturating_add(payload_len);
-    if frame.len() != expected {
-        return rsp(OP_SIGN, STATUS_MALFORMED, &[]);
-    }
-
     if !crate::policy_os::policyd_allows(sender_service_id, b"crypto.sign") {
         return rsp(OP_SIGN, STATUS_DENY, &[]);
     }
@@ -439,304 +306,12 @@ fn handle_sign(sender_service_id: u64, frame: &[u8]) -> Vec<u8> {
     rsp(OP_SIGN, STATUS_UNSUPPORTED, &[])
 }
 
-// =============================================================================
-// Device identity key operations (keygen + pubkey + signing)
-// =============================================================================
-
-/// Handle DEVICE_KEYGEN request.
-/// Generates a device identity keypair using entropy from rngd.
-///
-/// # Security
-/// - Policy-gated via `device.keygen` capability
-/// - Entropy is NOT logged
-fn handle_device_keygen(
-    device_keypair: &mut DeviceKeyPair,
-    store: &mut KeyStore,
-    sender_service_id: u64,
-) -> Vec<u8> {
-    // Policy check: caller must have device.keygen capability
-    if !crate::policy_os::policyd_allows(sender_service_id, b"device.keygen") {
-        return rsp(OP_DEVICE_KEYGEN, STATUS_DENY, &[]);
-    }
-
-    // Check if key already exists
-    if device_keypair.is_generated() {
-        return rsp(OP_DEVICE_KEYGEN, STATUS_KEY_EXISTS, &[]);
-    }
-
-    // Keep-blk device-identity fix (found by the TASK-0027 double-boot
-    // ladder): keystored's initial store load can race statefsd's
-    // mem→virtio backend upgrade, so on a preserved image the in-memory
-    // "no key" belief may be stale. Regenerating would fork the device
-    // identity and orphan every envelope MAC'd under the old key — so
-    // re-read the persisted record before EVER generating.
-    if let Ok(Some(bytes)) = store.reload_device_key() {
-        device_keypair.load_from_bytes(bytes);
-        emit_line("keystored: device key reloaded (pre-keygen)");
-        return rsp(OP_DEVICE_KEYGEN, STATUS_KEY_EXISTS, &[]);
-    }
-
-    // Request entropy from rngd (entropy authority service).
-    let entropy = match request_entropy_from_rngd(32) {
-        Some(bytes) if bytes.len() == 32 => {
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&bytes);
-            arr
-        }
-        _ => {
-            emit_line("keystored: entropy request failed");
-            return rsp(OP_DEVICE_KEYGEN, STATUS_UNSUPPORTED, &[]);
-        }
-    };
-
-    // Persist key bytes before acknowledging generation.
-    if let Err(err) = store.set_device_key_bytes(entropy) {
-        return rsp(OP_DEVICE_KEYGEN, status_from_statefs_error(err), &[]);
-    }
-
-    // Generate the keypair (in-memory cache).
-    // SECURITY: Do NOT log entropy or private key bytes!
-    if device_keypair.generate(&entropy) {
-        emit_line("keystored: device key generated");
-        rsp(OP_DEVICE_KEYGEN, STATUS_OK, &[])
-    } else {
-        rsp(OP_DEVICE_KEYGEN, STATUS_KEY_EXISTS, &[])
-    }
+/// keystored's answer: [K, S, ver, op|0x80, status, val_len:u16le, val...]
+pub(crate) fn rsp(op: u8, status: u8, value: &[u8]) -> Vec<u8> {
+    encode_response(op, status, value)
 }
 
-#[cfg(test)]
-fn handle_device_keygen_with<P, E>(
-    device_keypair: &mut DeviceKeyPair,
-    store: &mut KeyStore,
-    sender_service_id: u64,
-    policy_check: P,
-    entropy_source: E,
-) -> Vec<u8>
-where
-    P: FnOnce(u64) -> bool,
-    E: FnOnce(usize) -> Option<Vec<u8>>,
-{
-    // Policy check: caller must have device.keygen capability
-    if !policy_check(sender_service_id) {
-        return rsp(OP_DEVICE_KEYGEN, STATUS_DENY, &[]);
-    }
-
-    // Check if key already exists
-    if device_keypair.is_generated() {
-        return rsp(OP_DEVICE_KEYGEN, STATUS_KEY_EXISTS, &[]);
-    }
-
-    // Request entropy from rngd (entropy authority service).
-    let entropy = match entropy_source(32) {
-        Some(bytes) if bytes.len() == 32 => {
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&bytes);
-            arr
-        }
-        _ => {
-            emit_line("keystored: entropy request failed");
-            return rsp(OP_DEVICE_KEYGEN, STATUS_UNSUPPORTED, &[]);
-        }
-    };
-
-    // Persist key bytes before acknowledging generation.
-    if let Err(err) = store.set_device_key_bytes(entropy) {
-        return rsp(OP_DEVICE_KEYGEN, status_from_statefs_error(err), &[]);
-    }
-
-    // Generate the keypair (in-memory cache).
-    // SECURITY: Do NOT log entropy or private key bytes!
-    if device_keypair.generate(&entropy) {
-        emit_line("keystored: device key generated");
-        rsp(OP_DEVICE_KEYGEN, STATUS_OK, &[])
-    } else {
-        rsp(OP_DEVICE_KEYGEN, STATUS_KEY_EXISTS, &[])
-    }
-}
-
-/// Handle GET_DEVICE_PUBKEY request.
-/// Returns the device's public key (32 bytes).
-///
-/// # Security
-/// - Policy-gated via `device.pubkey.read` capability
-/// - Only returns public key, NEVER private key
-fn handle_get_device_pubkey(
-    device_keypair: &mut DeviceKeyPair,
-    store: &mut KeyStore,
-    sender_service_id: u64,
-) -> Vec<u8> {
-    if !device_keypair.is_generated() {
-        if let Some(bytes) = store.device_key_bytes() {
-            device_keypair.load_from_bytes(bytes);
-        }
-    }
-    handle_get_device_pubkey_with(device_keypair, sender_service_id, |sid| {
-        crate::policy_os::policyd_allows(sid, b"device.pubkey.read")
-    })
-}
-
-fn handle_get_device_pubkey_with<P>(
-    device_keypair: &DeviceKeyPair,
-    sender_service_id: u64,
-    policy_check: P,
-) -> Vec<u8>
-where
-    P: FnOnce(u64) -> bool,
-{
-    // Policy check: caller must have device.pubkey.read capability
-    if !policy_check(sender_service_id) {
-        return rsp(OP_GET_DEVICE_PUBKEY, STATUS_DENY, &[]);
-    }
-
-    match device_keypair.public_key() {
-        Some(pubkey) => rsp(OP_GET_DEVICE_PUBKEY, STATUS_OK, &pubkey),
-        None => rsp(OP_GET_DEVICE_PUBKEY, STATUS_KEY_NOT_FOUND, &[]),
-    }
-}
-
-/// Handle DEVICE_SIGN: signs a payload with the device's private key.
-/// Policy-gated (TASK-0025 rule in `statefs::derive::device_sign_allowed`):
-/// the exact envelope-derivation label needs `crypto.derive.statefs` (or
-/// `crypto.sign`); any other payload needs full `crypto.sign`. The private
-/// key never leaves keystored; identity is the kernel IPC sender.
-fn handle_device_sign(
-    device_keypair: &mut DeviceKeyPair,
-    store: &mut KeyStore,
-    sender_service_id: u64,
-    frame: &[u8],
-) -> Vec<u8> {
-    // DEVICE_SIGN request: [K, S, ver, OP, payload_len:u32le, payload...]
-    const HEADER_LEN: usize = 4 + 4;
-    if frame.len() < HEADER_LEN {
-        return rsp(OP_DEVICE_SIGN, STATUS_MALFORMED, &[]);
-    }
-    let payload_len = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]) as usize;
-    if payload_len > MAX_SIGN_PAYLOAD {
-        return rsp(OP_DEVICE_SIGN, STATUS_TOO_LARGE, &[]);
-    }
-    let expected = HEADER_LEN.saturating_add(payload_len);
-    if frame.len() != expected {
-        return rsp(OP_DEVICE_SIGN, STATUS_MALFORMED, &[]);
-    }
-
-    let payload = &frame[HEADER_LEN..expected];
-    let allowed = statefs::derive::device_sign_allowed(payload, |cap| {
-        crate::policy_os::policyd_allows(sender_service_id, cap.as_bytes())
-    });
-    if !allowed {
-        return rsp(OP_DEVICE_SIGN, STATUS_DENY, &[]);
-    }
-
-    // Ensure key is loaded (if persisted).
-    if !device_keypair.is_generated() {
-        if let Some(bytes) = store.device_key_bytes() {
-            device_keypair.load_from_bytes(bytes);
-        }
-    }
-    if !device_keypair.is_generated() {
-        return rsp(OP_DEVICE_SIGN, STATUS_KEY_NOT_FOUND, &[]);
-    }
-
-    match device_keypair.sign(payload) {
-        Some(signature) => rsp(OP_DEVICE_SIGN, STATUS_OK, &signature),
-        None => rsp(OP_DEVICE_SIGN, STATUS_KEY_NOT_FOUND, &[]),
-    }
-}
-
-/// GET_DEVICE_PRIVKEY is intentionally unsupported: private-key export is forbidden.
-fn handle_get_device_privkey() -> Vec<u8> {
-    rsp(OP_GET_DEVICE_PRIVKEY, STATUS_PRIVATE_EXPORT_DENIED, &[])
-}
-
-/// Handle DEVICE_RELOAD request.
-///
-/// # Security
-/// - Policy-gated via `device.key.reload` capability
-fn handle_device_reload(
-    device_keypair: &mut DeviceKeyPair,
-    store: &mut KeyStore,
-    sender_service_id: u64,
-) -> Vec<u8> {
-    if !crate::policy_os::policyd_allows(sender_service_id, b"device.key.reload") {
-        emit_line("keystored: reload denied by policy");
-        return rsp(OP_DEVICE_RELOAD, STATUS_DENY, &[]);
-    }
-    emit_line("keystored: reload policy ok");
-    // Re-read from statefsd to prove persistence across reboots
-    match store.reload_device_key() {
-        Ok(Some(bytes)) => {
-            device_keypair.load_from_bytes(bytes);
-            rsp(OP_DEVICE_RELOAD, STATUS_OK, &[])
-        }
-        Ok(None) => rsp(OP_DEVICE_RELOAD, STATUS_KEY_NOT_FOUND, &[]),
-        Err(_) => rsp(OP_DEVICE_RELOAD, STATUS_UNSUPPORTED, &[]),
-    }
-}
-
-/// Request entropy from rngd service.
-///
-/// # Security
-/// - Entropy bytes are NOT logged
-fn request_entropy_from_rngd(n: usize) -> Option<Vec<u8>> {
-    if n == 0 || n > 256 {
-        return None;
-    }
-
-    // Build rngd GET_ENTROPY request with nonce.
-    // Request: [R, G, 1, OP_GET_ENTROPY=1, nonce:u32le, n:u16le]
-    static NONCE: AtomicU32 = AtomicU32::new(0x1000);
-    let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
-    let mut req = Vec::with_capacity(10);
-    req.push(b'R'); // MAGIC0
-    req.push(b'G'); // MAGIC1
-    req.push(1); // VERSION
-    req.push(1); // OP_GET_ENTROPY
-    req.extend_from_slice(&nonce.to_le_bytes());
-    req.extend_from_slice(&(n as u16).to_le_bytes());
-
-    // keystored's declared rngd leg and reply inbox (TASK-0324 P4f-2).
-    use nexus_service_topology::slots::keystored as topo;
-    let rng_send_slot = topo::RNGD.send;
-    // ONE exchange, no clock (TASK-0324 P7-d): rngd does a policyd round-trip before replying;
-    // the wait ends with its answer or its death, never with a budget. keystored's reply inbox
-    // is structurally shared — statefsd, logd, policyd and rngd all answer into it — so the
-    // answer is the frame carrying OUR magic, op and nonce, and everything queued ahead of it
-    // belongs to another leg (TASK-0054C P2-d). The `ReplyBuffer` that used to park those
-    // frames was threaded through eight signatures for this ONE call site and could not park a
-    // foreign protocol anyway: `recv_match` discarded what its extractor did not recognise.
-    // Response: [R, G, 1, OP|0x80, STATUS, nonce:u32le, entropy...] — the header plus at most
-    // `MAX_ENTROPY_BYTES`.
-    let mut buf = [0u8; 9 + 256];
-    let len =
-        nexus_ipc::exchange::call_matching(rng_send_slot, topo::REPLY, &req, &mut buf, |rsp| {
-            (rsp.len() >= 9
-                && rsp[0] == b'R'
-                && rsp[1] == b'G'
-                && rsp[2] == 1
-                && rsp[3] == (1 | 0x80)
-                && rsp[4] == 0
-                && u32::from_le_bytes([rsp[5], rsp[6], rsp[7], rsp[8]]) == nonce)
-                .then(|| rsp.len())
-        })
-        .ok()?;
-    // SECURITY: Do NOT log entropy bytes!
-    Some(buf[9..len].to_vec())
-}
-fn rsp(op: u8, status: u8, value: &[u8]) -> Vec<u8> {
-    // Response: [K, S, ver, op|0x80, status, val_len:u16le, val...]
-    let mut out = Vec::with_capacity(7 + value.len());
-    out.push(MAGIC0);
-    out.push(MAGIC1);
-    out.push(VERSION);
-    out.push(op | 0x80);
-    out.push(status);
-    let len: u16 = (value.len().min(u16::MAX as usize)) as u16;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&value[..len as usize]);
-    out
-}
-
-fn status_from_statefs_error(err: StatefsError) -> u8 {
+pub(crate) fn status_from_statefs_error(err: StatefsError) -> u8 {
     match err {
         StatefsError::NotFound => STATUS_NOT_FOUND,
         StatefsError::AccessDenied => STATUS_DENY,
@@ -770,135 +345,20 @@ pub(crate) fn emit_line(message: &str) {
 mod tests {
     use super::*;
 
-    fn rsp_status(frame: Vec<u8>) -> u8 {
-        assert!(frame.len() >= 5);
-        frame[4]
+    fn sign(sender: &[u8], len: u32, payload: &[u8]) -> u8 {
+        let mut frame = Vec::from([MAGIC0, MAGIC1, VERSION, OP_SIGN]);
+        frame.extend_from_slice(&len.to_le_bytes());
+        frame.extend_from_slice(payload);
+        handle_sign(nexus_abi::service_id_from_name(sender), &frame)[4]
     }
 
     #[test]
     fn test_reject_sign_without_policy() {
-        let payload = vec![0u8; 8];
-        let mut frame = Vec::new();
-        frame.extend_from_slice(&[MAGIC0, MAGIC1, VERSION, OP_SIGN]);
-        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&payload);
-
-        let sender_service_id = nexus_abi::service_id_from_name(b"demo.testsvc");
-        let out = handle_sign(sender_service_id, &frame);
-        assert_eq!(rsp_status(out), STATUS_DENY);
+        assert_eq!(sign(b"demo.testsvc", 8, &[0; 8]), STATUS_DENY);
     }
 
     #[test]
     fn test_reject_sign_oversized_payload() {
-        let payload_len = (MAX_SIGN_PAYLOAD as u32).saturating_add(1);
-        let mut frame = Vec::new();
-        frame.extend_from_slice(&[MAGIC0, MAGIC1, VERSION, OP_SIGN]);
-        frame.extend_from_slice(&payload_len.to_le_bytes());
-        let sender_service_id = nexus_abi::service_id_from_name(b"samgrd");
-        let out = handle_sign(sender_service_id, &frame);
-        assert_eq!(rsp_status(out), STATUS_TOO_LARGE);
-    }
-
-    #[test]
-    fn test_reject_device_key_private_export() {
-        // Private export operation must deterministically reject.
-        let out = handle_get_device_privkey();
-        assert_eq!(rsp_status(out), STATUS_PRIVATE_EXPORT_DENIED);
-    }
-
-    #[test]
-    fn test_device_keygen_denied_by_policy() {
-        let mut keypair = DeviceKeyPair::new();
-        let mut store = KeyStore::new_memory();
-        let out = handle_device_keygen_with(
-            &mut keypair,
-            &mut store,
-            nexus_abi::service_id_from_name(b"demo.testsvc"),
-            |_| false,
-            |_| Some(vec![0u8; 32]),
-        );
-        assert_eq!(rsp_status(out), STATUS_DENY);
-        assert!(!keypair.is_generated());
-    }
-
-    #[test]
-    fn test_device_keygen_entropy_unavailable() {
-        let mut keypair = DeviceKeyPair::new();
-        let mut store = KeyStore::new_memory();
-        let out = handle_device_keygen_with(
-            &mut keypair,
-            &mut store,
-            nexus_abi::service_id_from_name(b"selftest-client"),
-            |_| true,
-            |_| None,
-        );
-        assert_eq!(rsp_status(out), STATUS_UNSUPPORTED);
-        assert!(!keypair.is_generated());
-    }
-
-    #[test]
-    fn test_device_keygen_success_and_pubkey() {
-        let mut keypair = DeviceKeyPair::new();
-        let mut store = KeyStore::new_memory();
-        let out = handle_device_keygen_with(
-            &mut keypair,
-            &mut store,
-            nexus_abi::service_id_from_name(b"selftest-client"),
-            |_| true,
-            |_| Some(vec![0x5a; 32]),
-        );
-        assert_eq!(rsp_status(out), STATUS_OK);
-        assert!(keypair.is_generated());
-        let pubkey_out = handle_get_device_pubkey_with(
-            &keypair,
-            nexus_abi::service_id_from_name(b"selftest-client"),
-            |_| true,
-        );
-        assert_eq!(rsp_status(pubkey_out.clone()), STATUS_OK);
-        let val_len = u16::from_le_bytes([pubkey_out[5], pubkey_out[6]]) as usize;
-        assert_eq!(val_len, 32);
-    }
-
-    #[test]
-    fn test_device_keygen_idempotent() {
-        let mut keypair = DeviceKeyPair::new();
-        let mut store = KeyStore::new_memory();
-        let _ = handle_device_keygen_with(
-            &mut keypair,
-            &mut store,
-            nexus_abi::service_id_from_name(b"selftest-client"),
-            |_| true,
-            |_| Some(vec![0x11; 32]),
-        );
-        let out = handle_device_keygen_with(
-            &mut keypair,
-            &mut store,
-            nexus_abi::service_id_from_name(b"selftest-client"),
-            |_| true,
-            |_| Some(vec![0x22; 32]),
-        );
-        assert_eq!(rsp_status(out), STATUS_KEY_EXISTS);
-    }
-
-    #[test]
-    fn test_device_pubkey_denied_by_policy() {
-        let keypair = DeviceKeyPair::new();
-        let out = handle_get_device_pubkey_with(
-            &keypair,
-            nexus_abi::service_id_from_name(b"demo.testsvc"),
-            |_| false,
-        );
-        assert_eq!(rsp_status(out), STATUS_DENY);
-    }
-
-    #[test]
-    fn test_device_pubkey_missing_key() {
-        let keypair = DeviceKeyPair::new();
-        let out = handle_get_device_pubkey_with(
-            &keypair,
-            nexus_abi::service_id_from_name(b"selftest-client"),
-            |_| true,
-        );
-        assert_eq!(rsp_status(out), STATUS_KEY_NOT_FOUND);
+        assert_eq!(sign(b"samgrd", MAX_SIGN_PAYLOAD as u32 + 1, &[]), STATUS_TOO_LARGE);
     }
 }

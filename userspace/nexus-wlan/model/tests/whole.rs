@@ -23,7 +23,7 @@ type Saved = (Profile, &'static str);
 fn saved(id: u8, name: &str, passphrase: &'static str) -> Saved {
     let name = Name::new(name.as_bytes()).unwrap();
     let address = Addr([2, 0, 0, 0, 0, 0x60 + id]);
-    (Profile { id, name, security: Security::Passphrase, auto: true, address }, passphrase)
+    (Profile { id, name, security: Security::Passphrase, auto: true, address, item: 1 }, passphrase)
 }
 
 struct Driver {

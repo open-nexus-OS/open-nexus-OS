@@ -32,6 +32,9 @@ pub struct Frame {
     pub management: bool,
     /// It did not arrive whole, or its check failed.
     pub damaged: bool,
+    /// The chip deciphered it, and the cipher's check holds. The cipher's header is still in its
+    /// place, its check still behind the frame.
+    pub opened: bool,
 }
 
 impl Frame {
@@ -41,11 +44,15 @@ impl Frame {
             return None;
         }
         const CRC_OR_CHECK: u32 = 0b11 << 9;
+        const LEFT_AS_IT_WAS: u32 = 1 << 1;
+        const DECIPHERED: u32 = 1 << 2;
         let kind = word(rx.head, 4)? & 0b11;
+        let state = word(rx.head, 3)?;
         Some(Self {
             group: group(rx)?,
             management: kind == 0,
-            damaged: word(rx.head, 3)? & CRC_OR_CHECK != 0,
+            damaged: state & CRC_OR_CHECK != 0,
+            opened: state & (DECIPHERED | LEFT_AS_IT_WAS | CRC_OR_CHECK) == DECIPHERED,
         })
     }
 }

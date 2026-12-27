@@ -8,6 +8,9 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental (TASK-0249 P1)
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use nexus_wlan::addr::{Addr, Name};
 use nexus_wlan::cipher::{bip_seal, ccmp_header, ccmp_open, ccmp_seal, read_ccmp_header};
 use nexus_wlan::crypto::{PairKeys, Secret};
@@ -15,6 +18,7 @@ use nexus_wlan::frame::{Header, Kind, Subtype};
 use nexus_wlan::ie::{find, id};
 
 use crate::air::MILLISECOND;
+use crate::net::{Net, ROUTER_MAC};
 
 mod config;
 mod keys;
@@ -98,7 +102,9 @@ pub struct AccessPoint {
     pub aggregates_granted: bool,
     /// So many fourth messages of a key handshake do not get through.
     pub fourth_lost: u8,
-    /// Ethernet payloads the station sent, decrypted.
+    /// The network behind it, if it has one.
+    pub behind: Option<Net>,
+    /// Ethernet payloads the station sent, decrypted, that the network behind did not answer.
     pub delivered: Vec<Vec<u8>>,
 }
 
@@ -129,6 +135,7 @@ impl AccessPoint {
             flow: 4090,
             aggregates_granted: false,
             fourth_lost: 0,
+            behind: None,
             delivered: Vec::new(),
         };
         own.group = [own.fresh_key(), own.fresh_key()];
@@ -231,7 +238,7 @@ impl AccessPoint {
         let mut frame = vec![0x08, 0x02, 0, 0];
         frame.extend_from_slice(&to.0);
         frame.extend_from_slice(&self.config.addr.0);
-        frame.extend_from_slice(&[2, 0, 0, 0, 9, 9]);
+        frame.extend_from_slice(&ROUTER_MAC);
         frame.extend_from_slice(&[0, 0]);
         let mut body = vec![0xaa, 0xaa, 3, 0, 0, 0];
         body.extend_from_slice(&kind.to_be_bytes());
@@ -294,6 +301,7 @@ impl AccessPoint {
             Subtype::AssociationResponse => 1,
             Subtype::ProbeResponse => 5,
             Subtype::Beacon => 8,
+            Subtype::Disassociation => 10,
             Subtype::Authentication => 11,
             Subtype::Deauthentication => 12,
             Subtype::Action => 13,
@@ -459,6 +467,12 @@ impl AccessPoint {
             }
             Subtype::Authentication => {
                 let keep = known && self.guest.protected && self.guest.keys.is_some();
+                if known && self.guest.associated && !keep {
+                    // As a real one was heard to do (2026-12-27): first the old connection ends.
+                    let mut end = self.management(Subtype::Disassociation, from);
+                    end.extend_from_slice(&[1, 0]);
+                    self.transmit(end);
+                }
                 if !keep {
                     self.guest = Guest { addr: from, ..Guest::default() };
                 }
@@ -512,6 +526,7 @@ impl AccessPoint {
         answer.extend_from_slice(&status.to_le_bytes());
         answer.extend_from_slice(&0xc001u16.to_le_bytes());
         answer.extend_from_slice(&[1, 8, 0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108]);
+        answer.extend_from_slice(&self.config.extra);
         if status == 30 {
             // Come back in 300 units; meanwhile it asks for the keys and hears nothing.
             answer.extend_from_slice(&[56, 5, 3]);
@@ -543,7 +558,10 @@ impl AccessPoint {
         if kind == 0x888e {
             self.key_message(&body[8..], now);
         } else if self.guest.step == Step::Done && (header.protected || self.config.key.is_none()) {
-            self.delivered.push(body[8..].to_vec());
+            match self.behind.as_mut().and_then(|net| net.receive(kind, &body[8..])) {
+                Some(answer) => self.send_data(answer.kind, &answer.payload, answer.all),
+                None => self.delivered.push(body[8..].to_vec()),
+            }
         }
     }
 

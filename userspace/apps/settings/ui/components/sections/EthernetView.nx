@@ -19,112 +19,117 @@ Component EthernetView {
     Stack {
         List($state.netIfaces) { e in
             Stack {
-                SetGroup { label: "", note: "" } {
-                    rows {
-                        if e.enabled {
-                            Stack {
-                                SetRow { title: @t("con.eth"), subtitle: @t("con.ethSub"), icon: "cable", showChevron: false } {
-                                    trailing { Toggle { checked: true, label: @t("con.eth") } }
+                if e.medium == "ethernet" {
+                Stack {
+                    SetGroup { label: "", note: "" } {
+                        rows {
+                            if e.enabled {
+                                Stack {
+                                    SetRow { title: @t("con.eth"), subtitle: @t("con.ethSub"), icon: "cable", showChevron: false } {
+                                        trailing { Toggle { checked: true, label: @t("con.eth") } }
+                                    }
                                 }
-                            }
-                            on Tap -> dispatch(SetEthernet("off"))
-                        } else {
-                            Stack {
-                                SetRow { title: @t("con.eth"), subtitle: @t("con.ethSub"), icon: "cable", showChevron: false } {
-                                    trailing { Toggle { checked: false, label: @t("con.eth") } }
+                                on Tap -> dispatch(SetEthernet("off"))
+                            } else {
+                                Stack {
+                                    SetRow { title: @t("con.eth"), subtitle: @t("con.ethSub"), icon: "cable", showChevron: false } {
+                                        trailing { Toggle { checked: false, label: @t("con.eth") } }
+                                    }
                                 }
+                                on Tap -> dispatch(SetEthernet("on"))
                             }
-                            on Tap -> dispatch(SetEthernet("on"))
+                        }
+                    }
+                    if $state.netError == 4 {
+                        Text(@t("con.ethDenied")).textStyle(caption).fg(danger)
+                    } else if $state.netError != 0 {
+                        Text(@t("set.applyFailed")).textStyle(caption).fg(danger)
+                    } else {
+                        Stack { }
+                    }
+                    SetGroup { label: @t("con.ethGDetails"), note: "" } {
+                        rows {
+                            SetRow { title: @t("con.ethStatus"), subtitle: "", icon: "", showChevron: false } {
+                                trailing { NetStateValue { status: e.status } }
+                            }
+                            if e.address != "" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethAddress"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: e.address } }
+                                    }
+                                }
+                                .gap(0)
+                            }
+                            if e.gateway != "" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethGateway"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: e.gateway } }
+                                    }
+                                }
+                                .gap(0)
+                            }
+                            if e.dns != "" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethDns"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: e.dns } }
+                                    }
+                                }
+                                .gap(0)
+                            }
+                            if e.source == "dhcp" && e.leaseUntil != "" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: @t("con.ethDhcpUntil") + " " + e.leaseUntil } }
+                                    }
+                                }
+                                .gap(0)
+                            } else if e.source == "dhcp" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: @t("con.ethDhcp") } }
+                                    }
+                                }
+                                .gap(0)
+                            } else if e.source == "declared" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: @t("con.ethDeclared") } }
+                                    }
+                                }
+                                .gap(0)
+                            }
+                            if e.speed != "" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethSpeed"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: e.speed } }
+                                    }
+                                }
+                                .gap(0)
+                            }
+                            if e.mac != "" {
+                                Stack {
+                                    SetHairline { }
+                                    SetRow { title: @t("con.ethMac"), subtitle: "", icon: "", showChevron: false } {
+                                        trailing { SetValue { value: e.mac } }
+                                    }
+                                }
+                                .gap(0)
+                            }
                         }
                     }
                 }
-                if $state.netError == 4 {
-                    Text(@t("con.ethDenied")).textStyle(caption).fg(danger)
-                } else if $state.netError != 0 {
-                    Text(@t("set.applyFailed")).textStyle(caption).fg(danger)
-                } else {
-                    Stack { }
-                }
-                SetGroup { label: @t("con.ethGDetails"), note: "" } {
-                    rows {
-                        SetRow { title: @t("con.ethStatus"), subtitle: "", icon: "", showChevron: false } {
-                            trailing { NetStateValue { status: e.status } }
-                        }
-                        if e.address != "" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethAddress"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: e.address } }
-                                }
-                            }
-                            .gap(0)
-                        }
-                        if e.gateway != "" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethGateway"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: e.gateway } }
-                                }
-                            }
-                            .gap(0)
-                        }
-                        if e.dns != "" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethDns"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: e.dns } }
-                                }
-                            }
-                            .gap(0)
-                        }
-                        if e.source == "dhcp" && e.leaseUntil != "" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: @t("con.ethDhcpUntil") + " " + e.leaseUntil } }
-                                }
-                            }
-                            .gap(0)
-                        } else if e.source == "dhcp" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: @t("con.ethDhcp") } }
-                                }
-                            }
-                            .gap(0)
-                        } else if e.source == "declared" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethAddressing"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: @t("con.ethDeclared") } }
-                                }
-                            }
-                            .gap(0)
-                        }
-                        if e.speed != "" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethSpeed"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: e.speed } }
-                                }
-                            }
-                            .gap(0)
-                        }
-                        if e.mac != "" {
-                            Stack {
-                                SetHairline { }
-                                SetRow { title: @t("con.ethMac"), subtitle: "", icon: "", showChevron: false } {
-                                    trailing { SetValue { value: e.mac } }
-                                }
-                            }
-                            .gap(0)
-                        }
-                    }
+                    .gap(24)
                 }
             }
-            .key("eth")
-            .gap(24)
+            .key(e.index)
+            .gap(0)
         }
     }
     .gap(24)

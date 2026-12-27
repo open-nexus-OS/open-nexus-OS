@@ -25,42 +25,7 @@
 Component CcConnectivity {
     Stack {
         Stack {
-            TileSurface { } {
-                content {
-                    Stack {
-                        TileCircle { icon: "wifi", tint: "accent", active: $state.wifiOn }
-                    }
-                    .direction(row)
-                    .align(center)
-                    .paddingLeading(12)
-                    .paddingTrailing(2)
-                    .paddingY(8)
-                    .rounded(12)
-                    .shrink(0)
-                    .label(@t("control.wifi"))
-                    on Tap -> dispatch(ToggleWifi)
-                    Stack {
-                        Stack {
-                            Text(@t("control.wifi")).textStyle(caption).fontWeight(semibold).fg(label)
-                            WifiTileSub { }
-                        }
-                        .gap(0)
-                        .grow(1)
-                        .minWidth(0)
-                        .direction(column)
-                        Icon { symbol: "chevron.right", size: 12 }
-                            .fg(labelTertiary)
-                    }
-                    .direction(row)
-                    .align(center)
-                    .grow(1)
-                    .paddingLeading(4)
-                    .paddingTrailing(6)
-                    .paddingY(8)
-                    .rounded(12)
-                    on Tap -> dispatch(CcOpen("wifi"))
-                }
-            }
+            WlanTile { }
             TileSurface { } {
                 content {
                     Stack {

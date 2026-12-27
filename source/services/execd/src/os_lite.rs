@@ -1180,10 +1180,10 @@ fn provision_app_service_routes(child_pid: u32, app_grants: Option<&[String]>) {
                     b"execd: FAIL app route grant svc="
                 };
                 DebugLine::new().put(head).str(route.svc).emit();
-                // A route whose service pushes (ADR-0111): its pair exists only beside a
-                // granted route — the app-host probes the pair, never the route.
-                if let (true, Some(pair)) = (ok, route.events) {
-                    crate::child_grants::grant_events_pair(child_pid, route.svc, pair);
+                // A route somebody pushes behind (ADR-0111): its pairs exist only beside a
+                // granted route — the app-host probes a pair, never the route.
+                for pair in route.events.iter().filter(|_| ok) {
+                    crate::child_grants::grant_events_pair(child_pid, route.svc, *pair);
                 }
             }
             None => {

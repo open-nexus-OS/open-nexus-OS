@@ -6,6 +6,9 @@
 //! every mutation flows through settingsd (validation + apply hook +
 //! persistence via statefsd) — no client writes prefs directly.
 
+/// The known WiFi networks (RFC-0136): ops of their own under this magic and version.
+pub mod networks;
+
 /// First magic byte (`'S'`).
 pub const MAGIC0: u8 = b'S';
 /// Second magic byte (`'T'`).

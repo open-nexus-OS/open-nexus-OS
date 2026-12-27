@@ -197,7 +197,7 @@ fn shell_with_dropdown() -> App {
 #[test]
 fn settings_shows_no_ethernet_row_before_the_stack_spoke() {
     let h = settings();
-    assert!(h.shows("MyHomeIsWhereMyWifiIs"), "the Connections section is the landing page");
+    assert!(h.shows("Data usage"), "the Connections section is the landing page");
     assert!(!h.shows("Ethernet"), "no row before an event: {:?}", h.texts());
 }
 
@@ -237,7 +237,7 @@ fn the_ethernet_page_shows_the_lease() {
         assert!(h.shows(needle), "the page shows {needle:?}: {:?}", h.texts());
     }
     // The page replaced the section's rows, and the trail names it.
-    assert!(!h.shows("MyHomeIsWhereMyWifiIs"));
+    assert!(!h.shows("Data usage"));
     assert!(h.texts().iter().filter(|t| *t == "Ethernet").count() >= 2, "row title + crumb");
 }
 
@@ -365,7 +365,7 @@ fn test_reject_a_refused_switch_is_said_and_changes_nothing_on_screen() {
 #[test]
 fn the_dropdown_has_no_wired_row_before_the_stack_spoke() {
     let shell = shell_with_dropdown();
-    assert!(shell.shows("Available networks"), "the dropdown is open: {:?}", shell.texts());
+    assert!(shell.shows("No network"), "the dropdown is open: {:?}", shell.texts());
     assert!(!shell.shows("Ethernet") && !shell.shows("Cable connected"), "{:?}", shell.texts());
 }
 

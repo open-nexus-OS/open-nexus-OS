@@ -13,13 +13,34 @@
 // the percentage is the design's demo "78%" (`control.batteryPct`) and the
 // glyph cannot fill to a charge nobody reads.
 
+// The network's glyph: the joined WLAN's strength, quiet arcs while none is joined, struck through
+// when the radio is off. A machine without a radio shows its cable, in `label` once it has an
+// address.
 Component WifiGlyph {
-    if $state.wifiOn {
-        Icon { symbol: "wifi", size: 13 }
+    if $state.wlanRadio == "on" && $state.wlanIcon != "" {
+        Icon { symbol: $state.wlanIcon, size: 13 }
             .fg(label)
-    } else {
+    } else if $state.wlanRadio == "on" {
+        Icon { symbol: "wifi", size: 13 }
+            .fg(labelSecondary)
+    } else if $state.wlanRadio == "off" || len($state.netIfaces) == 0 {
         Icon { symbol: "wifi.slash", size: 13 }
             .fg(labelSecondary)
+    } else {
+        List($state.netIfaces) { e in
+            Stack {
+                if e.medium == "ethernet" && e.status == "bound" {
+                    Icon { symbol: "cable", size: 13 }
+                        .fg(label)
+                } else if e.medium == "ethernet" {
+                    Icon { symbol: "cable", size: 13 }
+                        .fg(labelSecondary)
+                } else {
+                    Stack { }
+                }
+            }
+            .key(e.index)
+        }
     }
 }
 

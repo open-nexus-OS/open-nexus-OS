@@ -49,11 +49,15 @@ pub(crate) fn reply_slots(svc: ServiceId) -> Option<SlotPair> {
     spec.reply_slots.is_declared().then_some(spec.reply_slots)
 }
 
-/// Pins `svc`'s server pair (recv + send) into its declared slots.
+/// Pins `svc`'s server pair (recv + send) into its declared slots, and the SEND half of its own
+/// request endpoint for a service that hands it on (`NamedSlot::OwnRequestSend`).
 pub(crate) fn pin_server_pair(pid: u32, svc: ServiceId, req: u32, rsp: u32) -> Option<SlotPair> {
     let slots = server_slots(svc)?;
     let recv = pin(pid, req, Rights::RECV, slots.recv, b"server recv")?;
     let send = pin(pid, rsp, Rights::SEND, slots.send, b"server send")?;
+    if crate::service_topology::extra_slot(svc, NamedSlot::OwnRequestSend).is_some() {
+        pin_named(pid, svc, NamedSlot::OwnRequestSend, req, Rights::SEND)?;
+    }
     Some(SlotPair::new(send, recv))
 }
 

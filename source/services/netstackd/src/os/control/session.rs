@@ -23,7 +23,7 @@ use nexus_net::layout::{
     event, Event, EVENT_SLOTS, MAX_SOCKETS, SESSIONS_MAX, SESSIONS_PER_IDENTITY, SESSION_SOCK,
 };
 use nexus_net::wire::{self, status, OpenAnswer};
-use nexus_net_os::engine::{addr_words, TcpRef};
+use nexus_net_os::engine::{addr_words, NicId, TcpRef};
 use nexus_net_os::TcpState;
 
 use super::{Incoming, Outcome, Reply};
@@ -91,10 +91,11 @@ impl<K: Sys> Stack<K> {
             self.sys.close(endpoint);
             return Outcome::taken();
         }
-        // The address is a level: a session opened after it was set hears it as its first edge.
-        if let Some(state) = self.engine.addr() {
-            let (a, b) = addr_words(&state, true);
-            let flags = self.addr_cause_now();
+        // An address is a level: a session opened after it was set hears it as its first edge.
+        for nic in NicId::ALL {
+            let Some(state) = self.engine.addr(nic) else { continue };
+            let (a, b) = addr_words(nic, &state, true);
+            let flags = self.addr_cause_now(nic);
             session.events.push(Event { kind: event::ADDR, flags, sock: SESSION_SOCK, a, b });
         }
         self.sessions.push(session);

@@ -5,6 +5,9 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental (TASK-0249 P1)
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use nexus_wlan::addr::Addr;
 use nexus_wlan::crypto::{Family, Secret};
 

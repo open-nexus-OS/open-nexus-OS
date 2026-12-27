@@ -1,7 +1,7 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: the interface's LEVEL as its readers get it (RFC-0105 amendment 2026-12-17): the
+//! CONTEXT: an interface's LEVEL as its readers get it (RFC-0105 amendment 2026-12-17): the
 //! one `IfInfo` the stack builds per interface — encoded for `IF_INFO`, formatted for the
 //! console's state line —, the `LINK` edge for every session, and the configuration counter
 //! that moves when the level does. The role (`address`) decides the state; nothing here does.
@@ -22,13 +22,15 @@ use nexus_net::wire::{
     if_state, medium, IfInfo, StateLine, IF_ADMIN_DOWN, IF_CONFIGURED, IF_GATEWAY, IF_LEASED,
     NO_TIME,
 };
+use nexus_net_os::engine::NicId;
 
 use super::address::{Admin, IfaceState};
-use super::state::{Stack, Sys, MAX_IFACES};
+use super::ifaces::{wire_medium, CABLE, MAX_IFACES};
+use super::state::{Stack, Sys};
 
 const NS_PER_S: u64 = 1_000_000_000;
 
-/// What the stack last reported of the interface.
+/// What the stack last reported of an interface.
 #[derive(Default)]
 pub(crate) struct Level {
     /// The level with its counter and countdowns cleared, as of the last turn, and whether
@@ -56,25 +58,24 @@ fn seconds_to(at: u64, now: u64) -> u32 {
 }
 
 impl<K: Sys> Stack<K> {
-    /// The interface's level at `now`.
-    pub(crate) fn if_info_now(&self, now: u64) -> IfInfo {
-        let device = self.engine.device();
+    /// `nic`'s level at `now`.
+    pub(crate) fn if_info_now(&self, nic: NicId, now: u64) -> IfInfo {
+        let device = self.engine.device(nic);
+        let port = &self.ports[nic.idx()];
         let mut info = IfInfo {
             link: device.map_or(0, |d| d.link()),
             mac: device.map_or([0; 6], |d| d.mac()),
-            state: wire_state(self.iface_state()),
-            ifindex: 0,
+            state: wire_state(self.iface_state(nic)),
+            ifindex: nic.index(),
             ifaces: MAX_IFACES as u8,
-            // Every declared driver of the Net plane drives a wired MAC; the plane's row says
-            // what a driver is once a radio joins it (TASK-0249).
-            medium: if self.device.bound != 0 { medium::ETHERNET } else { medium::NOT_SAID },
-            config: self.level.config,
+            medium: if port.device.bound != 0 { wire_medium(nic) } else { medium::NOT_SAID },
+            config: port.level.config,
             t1_s: NO_TIME,
             expiry_s: NO_TIME,
-            flags: if self.admin() == Admin::On { 0 } else { IF_ADMIN_DOWN },
+            flags: if self.admin(nic) == Admin::On { 0 } else { IF_ADMIN_DOWN },
             ..IfInfo::default()
         };
-        let Some(addr) = self.engine.addr() else { return info };
+        let Some(addr) = self.engine.addr(nic) else { return info };
         info.prefix = addr.prefix;
         info.flags |= IF_CONFIGURED
             | if addr.leased { IF_LEASED } else { 0 }
@@ -83,7 +84,7 @@ impl<K: Sys> Stack<K> {
         info.gateway = addr.gateway.unwrap_or([0; 4]);
         info.dns = addr.dns;
         info.ntp = addr.ntp;
-        match self.engine.lease() {
+        match self.engine.lease(nic) {
             // The unit possesses the lease: the acknowledgement's own times.
             Some(lease) => {
                 info.lease_server = lease.server;
@@ -95,7 +96,7 @@ impl<K: Sys> Stack<K> {
             }
             // Parked or asking again: the role owns the expiry, nobody renews.
             None => {
-                if let Some(at) = self.held_expiry() {
+                if let Some(at) = self.held_expiry(nic) {
                     info.expiry_s = seconds_to(at, now);
                 }
             }
@@ -104,28 +105,39 @@ impl<K: Sys> Stack<K> {
     }
 
     /// One `LINK` edge for every session: the state after it, the link word, the interface.
-    pub(crate) fn push_link(&mut self) {
-        let flags = wire_state(self.iface_state());
-        let a = self.engine.device().map_or(0, |d| d.link());
+    pub(crate) fn push_link(&mut self, nic: NicId) {
+        let flags = wire_state(self.iface_state(nic));
+        let a = self.engine.device(nic).map_or(0, |d| d.link());
+        let b = u32::from(nic.index());
         for session in &mut self.sessions {
-            session.events.push(Event { kind: event::LINK, flags, sock: SESSION_SOCK, a, b: 0 });
+            session.events.push(Event { kind: event::LINK, flags, sock: SESSION_SOCK, a, b });
         }
     }
 
-    /// The turn's tail: the counter moves when the level did, and the console hears it once per
-    /// level it can tell apart.
-    pub(crate) fn publish_level(&mut self, now: u64) {
-        let level = IfInfo { config: 0, t1_s: NO_TIME, expiry_s: NO_TIME, ..self.if_info_now(now) };
-        let held = self.admin() == Admin::Held;
-        if self.level.seen == Some((level, held)) {
+    /// The turn's tail: an interface's counter moves when its level did, and the console hears it
+    /// once per level it can tell apart. The radio is silent until it has a device.
+    pub(crate) fn publish_levels(&mut self, now: u64) {
+        for nic in NicId::ALL {
+            if nic == CABLE || self.ports[nic.idx()].device.bound != 0 {
+                self.publish_level(nic, now);
+            }
+        }
+    }
+
+    fn publish_level(&mut self, nic: NicId, now: u64) {
+        let info = self.if_info_now(nic, now);
+        let seen = IfInfo { config: 0, t1_s: NO_TIME, expiry_s: NO_TIME, ..info };
+        let held = self.admin(nic) == Admin::Held;
+        let level = &mut self.ports[nic.idx()].level;
+        if level.seen == Some((seen, held)) {
             return;
         }
-        self.level.seen = Some((level, held));
-        self.level.config = self.level.config.wrapping_add(1);
-        let line = self.if_info_now(now).state_line(held);
+        level.seen = Some((seen, held));
+        level.config = level.config.wrapping_add(1);
+        let line = info.state_line(held);
         let class = StateLine { lease_s: None, ..line };
-        if self.level.said != Some(class) {
-            self.level.said = Some(class);
+        if level.said != Some(class) {
+            level.said = Some(class);
             self.sys.line(&alloc::format!("{line}"));
         }
     }

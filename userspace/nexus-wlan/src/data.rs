@@ -1,10 +1,10 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: data frames between the air and the network stack, in place: an 802.11 frame becomes
-//! an Ethernet frame by twelve bytes written before the packet, and the other way round by a new
-//! head in the buffer's head room. What may not reach the stack is refused here: frames of others,
-//! frames in the clear on an encrypted network, aggregates built to smuggle one.
+//! CONTEXT: data frames from the air to the network stack, in place: an 802.11 frame becomes an
+//! Ethernet frame by twelve bytes written before the packet. What may not reach the stack is
+//! refused here: frames of others, frames in the clear on an encrypted network, aggregates built to
+//! smuggle one. Who calls it, and the way out, is [`crate::traffic`].
 //! OWNERS: @runtime @security
 //! STATUS: Experimental (TASK-0249 P1)
 //! TEST_COVERAGE: tests/data.rs
@@ -21,9 +21,9 @@ pub const KEY_FRAME: u16 = 0x888e;
 /// Bytes of an Ethernet header.
 pub const ETHERNET: usize = 14;
 /// What stands before an Ethernet type on the air.
-const SNAP: [u8; 6] = [0xaa, 0xaa, 0x03, 0, 0, 0];
+pub(crate) const SNAP: [u8; 6] = [0xaa, 0xaa, 0x03, 0, 0, 0];
 /// The same for two old protocols (bridged AppleTalk, IPX).
-const TUNNEL: [u8; 6] = [0xaa, 0xaa, 0x03, 0, 0, 0xf8];
+pub(crate) const TUNNEL: [u8; 6] = [0xaa, 0xaa, 0x03, 0, 0, 0xf8];
 /// The subtype bit of a data frame without data.
 const NO_DATA: u8 = 4;
 
@@ -160,75 +160,6 @@ fn place(frame: &mut [u8], start: usize, end: usize, to: Addr, from: Addr) -> Op
     head[..6].copy_from_slice(&to.0);
     head[6..].copy_from_slice(&from.0);
     Some(first..end)
-}
-
-/// The most bytes [`Head`] is longer than the twelve it replaces.
-pub const HEAD_ROOM: usize = 26 + CCMP_HEADER + SNAP.len() - 12;
-
-/// The 802.11 head of an Ethernet frame to send. It replaces the frame's two addresses: written
-/// so that it ends where they ended, it is followed by the Ethernet type and the packet.
-#[derive(Clone, Copy, Debug)]
-pub struct Head {
-    bytes: [u8; HEAD_ROOM + 12],
-    len: u8,
-    pub tid: u8,
-}
-
-impl Head {
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        self.bytes.get(..usize::from(self.len)).unwrap_or(&[])
-    }
-}
-
-impl Link {
-    /// The head for `ethernet`. `room` leaves the packet number's eight bytes free behind the
-    /// 802.11 header, for a chip that fills them. `None` for a frame without an Ethernet type.
-    #[must_use]
-    pub fn wrap(&self, ethernet: &[u8], room: bool) -> Option<Head> {
-        let (head, packet) = ethernet.split_first_chunk::<ETHERNET>()?;
-        let kind = u16::from_be_bytes([head[12], head[13]]);
-        if kind < 0x600 {
-            return None;
-        }
-        // Key frames go at the voice priority, where they wait for nothing.
-        let tid = if kind == KEY_FRAME { 7 } else { priority(kind, packet) };
-        let encrypted = self.protected && kind != KEY_FRAME;
-        let mut out = Head { bytes: [0; HEAD_ROOM + 12], len: 0, tid };
-        let mut len = 0;
-        let mut put = |bytes: &[u8]| {
-            if let Some(to) = out.bytes.get_mut(len..len + bytes.len()) {
-                to.copy_from_slice(bytes);
-                len += bytes.len();
-            }
-        };
-        put(&[0x88, if encrypted { 0x41 } else { 0x01 }, 0, 0]);
-        put(&self.access_point.0);
-        put(&self.station.0);
-        put(&head[..6]);
-        put(&[0, 0, tid, 0]);
-        if encrypted && room {
-            put(&[0; CCMP_HEADER]);
-        }
-        put(if matches!(kind, 0x80f3 | 0x8137) { &TUNNEL } else { &SNAP });
-        out.len = len as u8;
-        Some(out)
-    }
-}
-
-/// The priority of a packet, 0..=7, from the class its IP header names: 0 = ordinary, 1 =
-/// background, 6 and 7 = voice and the network's own control.
-fn priority(kind: u16, packet: &[u8]) -> u8 {
-    let class = match (kind, packet) {
-        (0x0800, [_, class, ..]) => class >> 2,
-        (0x86dd, [first, second, ..]) => (first & 0x0f) << 2 | second >> 6,
-        _ => return 0,
-    };
-    match class {
-        46 | 44 => 6,
-        48..=63 => 7,
-        class => class >> 3,
-    }
 }
 
 /// Fragments put together again: at most [`PARTS`] packets at a time, each no longer than a frame

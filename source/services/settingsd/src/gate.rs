@@ -74,10 +74,11 @@ mod tests {
     }
 
     #[test]
-    fn the_network_switch_names_its_capability_and_no_other_key_does() {
+    fn every_network_key_names_its_capability_and_no_other_key_does() {
         assert_eq!(net_cap(), Some("net.configure"));
-        for key in SettingsRegistry::keys().filter(|k| *k != "net.ethernet") {
-            assert_eq!(SettingsRegistry::write_cap(key), None, "{key} is ungated today");
+        for key in SettingsRegistry::keys() {
+            let cap = key.starts_with("net.").then_some("net.configure");
+            assert_eq!(SettingsRegistry::write_cap(key), cap, "{key}");
         }
         assert_eq!(SettingsRegistry::write_cap("no.such.key"), None);
     }

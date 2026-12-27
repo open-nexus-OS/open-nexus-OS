@@ -8,7 +8,7 @@
 // the stack (`nexus.permission.NETWORK`). There is no `svc.net.*` to call and no timer to
 // re-read with — one mechanism, the push.
 //
-// One `NetIface` record per interface (one today): `index`, `medium` ("ethernet" | "wlan" |
+// One `NetIface` record per interface (the cable's, the radio's): `index`, `medium` ("ethernet" | "wlan" |
 // ""), `enabled`, `status` ("absent" | "off" | "down" | "acquiring" | "unverified" | "bound"),
 // `link` (the cable is in), `speed`, `address` ("a.b.c.d/p"), `gateway`, `dns`, `source`
 // ("dhcp" | "declared" | ""), `leaseUntil`, `mac`. Every text is formatted by the host; an

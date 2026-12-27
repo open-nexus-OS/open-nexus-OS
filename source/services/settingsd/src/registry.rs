@@ -174,7 +174,43 @@ const SPECS: &[KeySpec] = &[
         validate: is_on_off,
         write_cap: Some("net.configure"),
     },
+    // TASK-0249 P3 (RFC-0136): the radio interface's switch, followed by the stack and by the
+    // WiFi driver; the network the user wants; and a count that moves with the known networks'
+    // records (`nets.rs`). No value here carries a network's name.
+    KeySpec {
+        key: "net.wlan",
+        default: "on",
+        validate: is_on_off,
+        write_cap: Some("net.configure"),
+    },
+    KeySpec {
+        key: KEY_WLAN_JOIN,
+        default: "auto",
+        validate: is_wlan_join,
+        write_cap: Some("net.configure"),
+    },
+    KeySpec {
+        key: KEY_WLAN_NETWORKS,
+        default: "0",
+        validate: is_settingsds_own,
+        write_cap: Some("net.configure"),
+    },
 ];
+
+pub use nexus_wire::settingsd::networks::{
+    KEY_JOIN as KEY_WLAN_JOIN, KEY_NETWORKS as KEY_WLAN_NETWORKS,
+};
+
+fn is_wlan_join(v: &str) -> bool {
+    let id = |id: u8| usize::from(id) < nexus_wlan::control::KNOWN_MAX;
+    // One spelling per id: a second one would be a change that is none.
+    v == "auto" || (v.parse().is_ok_and(id) && (v == "0" || !v.starts_with(['0', '+'])))
+}
+
+/// A key settingsd writes itself: no value of a client's is valid, and none is loaded or kept.
+fn is_settingsds_own(_: &str) -> bool {
+    false
+}
 
 /// `ui.icon.style`: the app-icon styles (`nexus-theme-tokens::ICON_STYLES`, append-only), kept
 /// as a literal like the accent palette and pinned by a test.
@@ -240,13 +276,22 @@ impl SettingsRegistry {
         Ok(true)
     }
 
+    /// Counts one of settingsd's own keys up (`is_settingsds_own`): its watchers read what it
+    /// stands for again. It starts anew with the service, like every watch of it.
+    pub fn count_up(&mut self, key: &str) -> Option<&str> {
+        let i = Self::index(key)?;
+        let next = self.get(key)?.parse::<u32>().ok()?.wrapping_add(1);
+        self.values[i] = Some(alloc::format!("{next}"));
+        self.values[i].as_deref()
+    }
+
     /// Serialize every NON-DEFAULT value as `key=value` lines — the persisted
     /// prefs blob (defaults are code, only overrides are state).
     #[must_use]
     pub fn to_prefs_blob(&self) -> String {
         let mut out = String::new();
         for (i, spec) in SPECS.iter().enumerate() {
-            if let Some(v) = &self.values[i] {
+            if let Some(v) = self.values[i].as_ref().filter(|v| (spec.validate)(v)) {
                 out.push_str(spec.key);
                 out.push('=');
                 out.push_str(v);
@@ -299,6 +344,27 @@ mod tests {
     fn a_full_burst_fits_the_push_channel() {
         let keys = SettingsRegistry::keys().count();
         assert!(keys <= nexus_wire::settingsd::WATCH_CHANNEL_DEPTH, "{keys} keys");
+    }
+
+    #[test]
+    fn a_wanted_network_has_one_spelling() {
+        let mut r = SettingsRegistry::new();
+        assert_eq!(r.get(KEY_WLAN_JOIN), Some("auto"));
+        assert_eq!(r.set(KEY_WLAN_JOIN, "0"), Ok(true));
+        assert_eq!(r.set(KEY_WLAN_JOIN, "31"), Ok(true));
+        for bad in ["32", "01", "+1", "-1", "", "300", "on"] {
+            assert_eq!(r.set(KEY_WLAN_JOIN, bad), Err(SetError::InvalidValue), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_reject_a_client_that_writes_settingsds_own_count() {
+        let mut r = SettingsRegistry::new();
+        assert_eq!(r.count_up(KEY_WLAN_NETWORKS), Some("1"));
+        assert_eq!(r.set(KEY_WLAN_NETWORKS, "9"), Err(SetError::InvalidValue));
+        assert_eq!(r.get(KEY_WLAN_NETWORKS), Some("1"));
+        assert_eq!(r.to_prefs_blob(), "", "it is no preference");
+        assert_eq!(r.load_prefs_blob("net.wlan.networks=5\n"), 0);
     }
 
     #[test]

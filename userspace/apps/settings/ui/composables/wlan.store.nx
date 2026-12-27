@@ -1,0 +1,177 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// WLAN domain (TASK-0378, RFC-0136) — the radio's state, the networks in reach, and what the user
+// wants of them.
+//
+// Nothing here asks for the state: the host raises `WlanEvent::RadioChanged` when the driver's record
+// changed what a screen shows (docs/dev/dsl/runtime.md lists its fields). The wishes go the other
+// way — `svc.wlan.*` and the settings key `net.wlan` — and what came of one is the next event, so
+// a page never shows a state the radio does not have. An answer only says whether the wish was
+// taken, and whether it outlives a restart (`false` = the vault could not keep it).
+//
+// The passphrase lives in `wlanSecret` from the first key press until it was taken or the page was
+// left. It is never `@persist`, nothing logs it, and no call gives one back.
+
+Store WlanStore {
+    // "absent" until the first event: a machine without a radio shows no WLAN row at all.
+    wlanRadio: Str = "absent",
+    // "idle" | "scanning" | "joining" | "joined" | "failed".
+    wlanStatus: Str = "idle",
+    // Why the last attempt failed; "" = it did not.
+    wlanFault: Str = "",
+    // The joined network's name; "" = none.
+    wlanName: Str = "",
+    wlanNets: List<WlanNet> = [],
+    // The network whose page is open, and the one this page last asked for.
+    wlanPick: Str = "",
+    wlanPickName: Str = "",
+    wlanTried: Str = "",
+    wlanSecret: Str = "",
+    wlanShowSecret: Bool = false,
+    wlanMore: Bool = false,
+    // What the switch's tap asks for: "on" | "off".
+    wlanWish: Str = "on",
+    // 0 = fine; else the refused wish's code (docs/dev/dsl/services.md, `svc.wlan`).
+    wlanError: Int = 0,
+    // The last wish holds until the next start only: the vault could not keep it.
+    wlanUnkept: Bool = false,
+}
+
+Event WlanEvent {
+    RadioChanged(Str, Str, Str, Str, Str, List<WlanNet>),
+}
+
+Event WlanWishEvent {
+    WlanOpen,
+    WlanLeave,
+    WlanShow(Str, Str),
+    WlanToggle,
+    WlanScan,
+    WlanJoin(Str),
+    WlanSave(Str),
+    WlanAuto(Str, Bool),
+    WlanForget,
+    WlanMoreToggle,
+    WlanSecretToggle,
+    WlanTaken(Bool),
+    WlanLooked(Bool),
+    WlanRefused(Int),
+}
+
+reduce WlanEvent {
+    RadioChanged(radio, status, fault, name, icon, nets) => {
+        state.wlanRadio = radio;
+        state.wlanStatus = status;
+        state.wlanFault = fault;
+        state.wlanName = name;
+        state.wlanNets = nets;
+    },
+}
+
+reduce WlanWishEvent {
+    WlanOpen => state.wlanError = 0,
+    // A page was left: what was typed leaves with it.
+    WlanLeave => {
+        state.wlanSecret = "";
+        state.wlanShowSecret = false;
+        state.wlanError = 0;
+        state.wlanUnkept = false;
+    },
+    WlanShow(id, title) => {
+        state.wlanPick = id;
+        state.wlanPickName = title;
+        state.wlanSecret = "";
+        state.wlanShowSecret = false;
+        state.wlanMore = false;
+        state.wlanError = 0;
+        state.wlanUnkept = false;
+    },
+    WlanToggle => {
+        state.wlanError = 0;
+        if state.wlanRadio == "on" {
+            state.wlanWish = "off";
+        } else {
+            state.wlanWish = "on";
+        }
+    },
+    WlanScan => state.wlanError = 0,
+    WlanJoin(id) => {
+        state.wlanTried = id;
+        state.wlanError = 0;
+    },
+    WlanSave(id) => {
+        state.wlanTried = id;
+        state.wlanError = 0;
+    },
+    WlanAuto(id, alone) => state.wlanError = 0,
+    WlanForget => state.wlanError = 0,
+    WlanMoreToggle => state.wlanMore = !state.wlanMore,
+    WlanSecretToggle => state.wlanShowSecret = !state.wlanShowSecret,
+    WlanTaken(kept) => {
+        state.wlanSecret = "";
+        state.wlanShowSecret = false;
+        state.wlanError = 0;
+        state.wlanUnkept = !kept;
+    },
+    WlanLooked(ok) => state.wlanError = 0,
+    // What was typed stays, so a wrong form can be put right.
+    WlanRefused(code) => state.wlanError = code,
+}
+
+// The row of Verbindungen: its page, and a look around so that the page is not an old list.
+@effect on WlanOpen {
+    dispatch(OpenSub("wlan"));
+    dispatch(WlanScan);
+}
+
+// Every way off a page closes the search field (`navigation.store.nx`), Back included.
+@effect on FindClose {
+    dispatch(WlanLeave);
+}
+
+@effect on WlanShow(id, title) {
+    dispatch(OpenSub("wlan-net"));
+}
+
+@effect on WlanToggle {
+    match svc.settings.set("net.wlan", state.wlanWish) {
+        Ok(ok) => dispatch(WlanLooked(ok)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanScan {
+    match svc.wlan.scan() {
+        Ok(ok) => dispatch(WlanLooked(ok)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanJoin(id) {
+    match svc.wlan.join(id) {
+        Ok(kept) => dispatch(WlanTaken(kept)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanSave(id) {
+    match svc.wlan.save(id, state.wlanSecret) {
+        Ok(kept) => dispatch(WlanTaken(kept)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanAuto(id, alone) {
+    match svc.wlan.auto(id, alone) {
+        Ok(kept) => dispatch(WlanTaken(kept)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanForget {
+    match svc.wlan.forget(state.wlanPick) {
+        Ok(kept) => dispatch(WlanTaken(kept)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}

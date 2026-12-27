@@ -85,6 +85,8 @@ pub(crate) struct VirtioDevices {
     /// The SDIO plane (ADR-0114): the page of the SD host that admits an SDIO function alone,
     /// every SD host in it, as ONE window with that host's line (`page_group`): sdhostd's.
     pub sdio: Option<DeviceWindow>,
+    /// The loader's profile asks for the simulated radio (`respawn_plan::SIMULATED_RADIO_PROFILE`).
+    pub simulated_radio: bool,
     /// Transports seen (for the marker).
     pub transports: usize,
 }
@@ -94,7 +96,8 @@ impl VirtioDevices {
     /// (`service_topology::PLANE_DRIVERS`): the one place the set is built — from the tree,
     /// never from a service's report. The rule is per driver: virtio-net binds `virtionetd`, the
     /// board's MAC `emacd`, its I2C controller `i2cd`, the SDIO host's page `sdhostd` — and with a
-    /// bus, the driver whose device is behind it (`PLANE_CLIENTS`: `wifid` on the SDIO plane).
+    /// bus, the driver whose device is behind it (`PLANE_CLIENTS`: `wifid` on the SDIO plane). The
+    /// simulated radio is no device of the tree: a proof machine's profile binds its driver.
     pub(crate) fn planes(&self) -> crate::service_topology::Planes {
         use crate::service_topology::{ServiceId, PLANE_CLIENTS};
         let owners = [
@@ -104,7 +107,9 @@ impl VirtioDevices {
             (self.sdio, ServiceId::Sdhostd),
         ]
         .into_iter()
-        .filter(|(window, _)| window.is_some())
+        .map(|(window, driver)| (window.is_some(), driver))
+        .chain([(self.simulated_radio, ServiceId::Wlansimd)])
+        .filter(|(bound, _)| *bound)
         .fold(crate::service_topology::Planes::NONE, |planes, (_, driver)| {
             planes.with_driver(driver)
         });
@@ -121,6 +126,7 @@ impl VirtioDevices {
             virtio_net: self.net,
             board_mac: self.emac,
             sdio: self.sdio,
+            simulated_radio: self.simulated_radio,
         }
     }
 }
@@ -292,6 +298,8 @@ pub(crate) fn discover_virtio() -> Result<VirtioDevices> {
         found.rng = first(crate::service_topology::slots::rngd::TRNG_COMPATIBLES);
     }
     found.sdio = sdio_plane(&fdt);
+    found.simulated_radio =
+        chosen_str("boot-profile") == Some(crate::respawn_plan::SIMULATED_RADIO_PROFILE);
     Ok(found)
 }
 

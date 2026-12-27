@@ -37,6 +37,8 @@ pub(crate) fn run(ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
         Some(n) if !ctx.os2vm => {
             // TASK-0043 P3: egress policy at the stack's seam (RFC-0091 `net.connect`).
             net::egress::egress_proofs(n);
+            // RFC-0136: who drives the radio is told to a holder of `net.survey` alone.
+            net::radio_join::deny_proof(n);
             // TASK-0052 P1: inbound default-deny — a non-gateway bind to the NIC-facing
             // address is refused at the seam (RFC-0092 Layer A).
             net::ingress::ingress_proofs(n, ctx.local_ip);

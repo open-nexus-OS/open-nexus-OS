@@ -18,6 +18,10 @@ Component SectionView {
         UpdatesView { }
     } else if $state.section == "connections" && $state.subPage == "ethernet" {
         EthernetView { }
+    } else if $state.section == "connections" && $state.subPage == "wlan" {
+        WlanView { }
+    } else if $state.section == "connections" && $state.subPage == "wlan-net" {
+        WlanNetView { }
     } else if $state.section == "connections" {
         SecConnections { }
     } else if $state.section == "devices" {

@@ -37,6 +37,8 @@ pub const SUBJECT: &str = "keystored";
 pub const PURPOSE_DEVICE_KEY: &str = "device-key";
 /// Envelope meta purpose for the sender-scoped key-value shim records.
 pub const PURPOSE_SCOPED: &str = "scoped-kv";
+/// Envelope meta purpose for the vault's records (RFC-0138).
+pub const PURPOSE_VAULT: &str = "vault";
 
 /// Seal the 32-byte device-key seed as an Integrity envelope.
 pub fn seal_device_key(seq: u64, ts: u64, seed: &[u8; 32]) -> Result<Vec<u8>, StatefsError> {

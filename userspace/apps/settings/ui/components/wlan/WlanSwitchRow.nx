@@ -1,0 +1,37 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The radio's switch as a row: "WLAN", what it is doing (`note`), the switch. The switch SHOWS the
+// radio's own state and its tap writes the settings key `net.wlan`; the next event moves it. Its
+// tap target is the switch alone, so the row around it can open a page.
+
+Component WlanSwitchRow {
+    props: {
+        note: Str,
+    }
+    SetRow { title: @t("con.wifi"), subtitle: $props.note, icon: "wifi", showChevron: false } {
+        trailing {
+            Stack {
+                Toggle { checked: $state.wlanRadio == "on", label: @t("con.wifi") }
+            }
+            .direction(row)
+            .hitSlop(8)
+            on Tap -> dispatch(WlanToggle)
+        }
+    }
+}
+
+// The same row with its note: the joined network's name, or what the radio is doing.
+Component WlanSummary {
+    if $state.wlanRadio == "off" {
+        WlanSwitchRow { note: @t("set.off") }
+    } else if $state.wlanStatus == "joined" && $state.wlanName != "" {
+        WlanSwitchRow { note: $state.wlanName }
+    } else if $state.wlanStatus == "joined" {
+        WlanSwitchRow { note: @t("con.ethBound") }
+    } else if $state.wlanStatus == "joining" {
+        WlanSwitchRow { note: @t("wlan.joining") }
+    } else {
+        WlanSwitchRow { note: @t("wlan.notJoined") }
+    }
+}

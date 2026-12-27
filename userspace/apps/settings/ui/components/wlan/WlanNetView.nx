@@ -1,0 +1,130 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// One network — the page behind its gear (Verbindungen › WLAN › the network): what it is and what
+// it is doing, its passphrase, whether it is joined by itself, the router's page, and "Mehr".
+//
+// It shows the row of the list it was opened from (`wlanPick`), so it follows the driver's record
+// like the list does; a network that left the reach leaves its name and no row that no longer
+// holds. What needs more than there is yet is drawn and disabled, without a value.
+
+Component WlanNetView {
+    Stack {
+        Stack {
+            Text($state.wlanPickName).textStyle(title2).fg(label)
+        }
+        .paddingX(16)
+        .paddingBottom(12)
+        if $state.wlanRadio != "on" {
+            WinEmptyState { icon: "wifi.slash", title: @t("wlan.offTitle"), body: @t("wlan.offBody"), busy: false }
+        } else {
+            Stack { }
+        }
+        List($state.wlanNets) { n in
+            Stack {
+                if n.id == $state.wlanPick {
+                    Stack {
+                        Stack {
+                            SetGroup { label: "", note: "" } {
+                                rows {
+                                    WlanStatusRow { known: n.known, joined: n.joined, icon: n.icon }
+                                    SetHairline { plain: false }
+                                    WlanSecurityRow { security: n.security }
+                                    WlanSecretRows { id: n.id, security: n.security, known: n.known, joined: n.joined }
+                                }
+                            }
+                            WlanFault { }
+                            WlanSaid { }
+                            WlanJoinButton { id: n.id, security: n.security, known: n.known, joined: n.joined }
+                        }
+                        .gap(0)
+                        SetGroup { label: "", note: "" } {
+                            rows {
+                                WlanAutoRow { id: n.id, known: n.known, auto: n.auto }
+                                SetHairline { plain: false }
+                                Stack {
+                                    SetRow { title: @t("wlan.router"), subtitle: @t("wlan.routerSub"), icon: "globe", showChevron: true } {
+                                        trailing { }
+                                    }
+                                }
+                                .disabled(true)
+                            }
+                        }
+                        WlanMore { joined: n.joined, band: n.band }
+                        // The action bar floats over the pane's end: the last row scrolls clear of it.
+                        Stack { }
+                            .height(40)
+                    }
+                    .gap(24)
+                }
+            }
+            .key(n.id)
+            .gap(0)
+        }
+    }
+    .gap(0)
+}
+
+Component WlanStatusRow {
+    props: {
+        known: Bool,
+        joined: Bool,
+        icon: Str,
+    }
+    SetRow { title: @t("con.ethStatus"), subtitle: "", icon: $props.icon, showChevron: false } {
+        trailing {
+            if $props.joined {
+                SetValue { value: @t("con.ethBound") }
+            } else if $state.wlanStatus == "joining" && $state.wlanTried == $state.wlanPick {
+                SetValue { value: @t("wlan.joining") }
+            } else if $props.known {
+                SetValue { value: @t("wlan.known") }
+            } else {
+                SetValue { value: @t("wlan.notJoined") }
+            }
+        }
+    }
+}
+
+Component WlanSecurityRow {
+    props: {
+        security: Str,
+    }
+    SetRow { title: @t("wlan.security"), subtitle: "", icon: "shield", showChevron: false } {
+        trailing {
+            if $props.security == "open" {
+                SetValue { value: @t("wlan.open") }
+            } else if $props.security == "wpa2" {
+                SetValue { value: "WPA2" }
+            } else if $props.security == "wpa3" {
+                SetValue { value: "WPA3" }
+            } else {
+                SetValue { value: @t("wlan.cannot") }
+            }
+        }
+    }
+}
+
+// Joined by itself when it is in reach — a property of a network that is kept.
+Component WlanAutoRow {
+    props: {
+        id: Str,
+        known: Bool,
+        auto: Bool,
+    }
+    if $props.known {
+        Stack {
+            SetRow { title: @t("wlan.auto"), subtitle: "", icon: "arrow.clockwise", showChevron: false } {
+                trailing { Toggle { checked: $props.auto, label: @t("wlan.auto") } }
+            }
+        }
+        on Tap -> dispatch(WlanAuto($props.id, !$props.auto))
+    } else {
+        Stack {
+            SetRow { title: @t("wlan.auto"), subtitle: "", icon: "arrow.clockwise", showChevron: false } {
+                trailing { Toggle { checked: false, label: @t("wlan.auto") } }
+            }
+        }
+        .disabled(true)
+    }
+}

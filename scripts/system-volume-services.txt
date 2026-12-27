@@ -30,6 +30,8 @@ i2cd
 # driver, its client — both resumed only where the tree binds the Sdio plane.
 sdhostd
 wifid
+# RFC-0136 (TASK-0249 P3): the simulated radio, resumed only where the loader's profile asks for it.
+wlansimd
 netstackd
 ingressd
 # ADR-0112 (TASK-0194 P2): outbound HTTPS for holders of `net.fetch`; follows the stack.

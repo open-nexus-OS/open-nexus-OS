@@ -6,8 +6,9 @@
 // switches are `DemoStore` fields with the DSL's automatic two-way binding,
 // so they flip on screen and change nothing below the UI.
 //
-// One row is NOT demo data: "Ethernet" at the head of the network group is the stack's own
-// state (TASK-0139, `network.store.nx`) and opens a real sub-page.
+// Two rows are NOT demo data and open real sub-pages: "WLAN" at the head of the section is the
+// radio's own state (TASK-0378, `wlan.store.nx`), "Ethernet" at the head of the network group the
+// stack's (TASK-0139, `network.store.nx`).
 //
 // The design's four `n` (chevron) rows are rendered here as VALUE rows: the
 // sub-pages land in Phase 2, and a chevron that pushes nothing would promise
@@ -19,10 +20,18 @@ Component SecConnections {
     Stack {
         SetGroup { label: "", note: "" } {
             rows {
-                SetRow { title: @t("con.wifi"), subtitle: @t("con.wifiSub"), icon: "wifi", showChevron: false } {
-                    trailing { Toggle { checked: $state.tgWifi, label: @t("con.wifi") } }
+                // TASK-0378: the radio's own state, drawn only on a machine that has one. The switch
+                // takes its tap, the rest of the row opens the WLAN page.
+                if $state.wlanRadio != "absent" {
+                    Stack {
+                        WlanSummary { }
+                        SetHairline { }
+                    }
+                    .gap(0)
+                    on Tap -> dispatch(WlanOpen)
+                } else {
+                    Stack { }
                 }
-                SetHairline { }
                 // The subtitle names the connected device, so it exists only while Bluetooth is on.
                 if $state.tgBt {
                     SetRow { title: @t("con.bt"), subtitle: @t("con.btSub"), icon: "bluetooth", showChevron: false } {
@@ -68,7 +77,7 @@ Component SecConnections {
                             .gap(0)
                         }
                     }
-                    .key("eth")
+                    .key(e.index)
                     .gap(0)
                 }
                 SetRow { title: @t("con.data"), subtitle: @t("con.dataSub"), icon: "cylinder", showChevron: false } {

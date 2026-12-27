@@ -22,7 +22,7 @@ use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::socket::icmp;
 use smoltcp::wire::{Icmpv4Packet, Icmpv4Repr, IpAddress, Ipv4Address};
 
-use crate::engine::Which;
+use crate::engine::{Which, SETS};
 use crate::tcp::Sockets;
 
 /// Pings outstanding at once.
@@ -57,7 +57,7 @@ struct Ping {
 /// The outstanding pings and the ICMP socket of each interface (made at the first ping).
 #[derive(Default)]
 pub struct Pings {
-    handles: [Option<SocketHandle>; 2],
+    handles: [Option<SocketHandle>; SETS],
     out: Vec<Ping>,
 }
 
@@ -86,7 +86,7 @@ impl Pings {
     }
 
     /// Before the poll: echo requests for pings not sent yet. Returns how many went out.
-    pub(crate) fn before_poll(&mut self, sets: &mut [Sockets; 2], now_ns: u64) -> u32 {
+    pub(crate) fn before_poll(&mut self, sets: &mut [Sockets; SETS], now_ns: u64) -> u32 {
         let mut sent = 0;
         for p in self.out.iter_mut().filter(|p| p.sent_ns.is_none()) {
             let i = p.which.idx();
@@ -112,7 +112,7 @@ impl Pings {
     /// After the poll: replies matched, give-ups taken; `on` hears each finished ping.
     pub(crate) fn after_poll(
         &mut self,
-        sets: &mut [Sockets; 2],
+        sets: &mut [Sockets; SETS],
         now_ns: u64,
         on: &mut dyn FnMut(PingDone),
     ) {

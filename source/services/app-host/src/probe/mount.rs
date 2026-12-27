@@ -170,6 +170,7 @@ impl DslApp {
             drag: None,
             pictures: super::pictures::Pictures::new(),
             net: None,
+            wlan: None,
             text_press: false,
             sent_caret: nexus_display_proto::surface_caret::Caret::HIDDEN,
             field_scroll: (0, 0),

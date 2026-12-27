@@ -6,6 +6,7 @@
 //! programmed, and only then the link word says up. No register is read while that reset is held.
 
 use emacd::device::{Fault, Found, RESET_HOLD_NS};
+use nexus_driverkit::netring::link_word;
 
 use super::*;
 
@@ -60,7 +61,7 @@ fn nothing_is_read_while_the_link_reset_is_held() {
     assert_eq!(w.stats().drops.tx_unsent, 1, "the link is not up yet");
     w.run_while(|w| !w.dev.link_up(), 2 * RESET_HOLD_NS);
     assert!(w.dev.programmed() && w.mac.dma_running());
-    assert_eq!(w.stack.link(), link_word(1, Speed::Mbit1000));
+    assert_eq!(w.stack.link(), link_word(1, Speed::Mbit1000.mbit()));
     w.send(&frame(2));
     w.settle();
     assert_eq!(w.wire(), 1);

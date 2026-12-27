@@ -6,7 +6,7 @@ status: in_progress
 status_note: "Recut 2026-12-23 for N1 after the softmac result (operator: WiFi has priority)"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-26
+updated: 2026-12-27
 subsystem: networking
 kind: driver
 novelty: first
@@ -48,8 +48,12 @@ phases:
     evidence: build/logs/board--2026-12-26T12-38-35
   - id: P3
     story: "the board joins a network from Settings and hands the stack a second device ring beside emacd's; the stack takes a lease over it"
-    state: planned
+    state: done
     gate: "host: two devices in one stack (RFC-0137), settingsd's gates and the secret's path (RFC-0136); QEMU: the simulated radio joined from Settings, a lease on the second interface, the default's move both ways, the driver killed and back; board: assoc ok, keys installed, a lease over WiFi; join start to lease <= 150 % of the stock timeline (TASK-0248 P0), best effort; no log line carries a passphrase, a network name or an address"
+    metric: "joined 117-219 ms after the wish, an address after 160-260 ms, once 10,176 ms (the first request lost, asked again after 10 s); by itself after a reboot; stock 818 ms"
+    started: 2026-12-26
+    done: 2026-12-27
+    evidence: build/logs/board--2026-12-27T12-42-30
   - id: P0
     story: "the network's speed is a number in every board cycle: rate both ways, answer time, CPU cost and idle wakeups, first over the cable, beside the stock system's on the same path"
     state: done
@@ -61,6 +65,7 @@ phases:
     story: "both links together: the cable leads, WiFi takes over when it is pulled, and the WiFi link comes back after the access point drops and after wifid is killed"
     state: planned
     gate: "board: cable out with WiFi joined -> a fetch over WiFi succeeds, cable in -> the default route is the cable; AP off/on -> the lease back within 10 s of its return, 3 of 3; wifid killed under traffic -> respawned, the claim frees what was parked, the lease back, no USER-PF"
+    note: "from the P3 cycle: ask for an address again after 1, 2, 4, 8 s instead of 10 (the first request after a join can be lost); already seen there: cable out/in moves the default, joined again after wifid and sdhostd were killed without traffic"
   - id: P5
     story: "fast and quiet: aggregation and the firmware's rate adaptation by the metric, the tuned bus clock if the bus is the bound, the radio asleep on an idle link and awake on traffic"
     state: planned

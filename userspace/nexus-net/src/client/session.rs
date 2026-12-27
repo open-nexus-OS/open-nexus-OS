@@ -14,6 +14,7 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
+//! The calls about the machine's interfaces are in `session/iface.rs`.
 //! TEST_COVERAGE: the pure halves (`events`, `stream`, `udp`, `wire`) host-tested; this file on
 //!   QEMU (`netstackd: facade up`, the selftest's `SELFTEST: net …` probes, `ingressd: port open`)
 
@@ -24,6 +25,10 @@ use nexus_abi::{IpcError, MsgHeader};
 use nexus_ipc::exchange;
 use nexus_ipc::timer::Waitset;
 use nexus_service_topology::SlotPair;
+
+mod iface;
+
+pub use iface::RadioDriver;
 
 use super::events::Events;
 use super::io::{Io, Kicker};
@@ -384,16 +389,6 @@ impl Session {
         let mut body = [0u8; wire::RESOLVE_HEAD_LEN + wire::NAME_MAX];
         let len = ResolveBody { tag, name }.encode(&mut body).ok_or(CallError::Protocol)?;
         self.plain(wire::OP_RESOLVE, &body[..len])
-    }
-
-    /// `IF_INFO`.
-    pub fn if_info(&mut self) -> Result<IfInfo, CallError> {
-        let answer = self.call(wire::OP_IF_INFO, &[])?;
-        close(answer.cap);
-        if answer.status != status::OK {
-            return Err(CallError::Status(answer.status));
-        }
-        IfInfo::decode(answer.body()).ok_or(CallError::Protocol)
     }
 
     /// `CLOSE_SESSION`: every socket of the session ends with it.

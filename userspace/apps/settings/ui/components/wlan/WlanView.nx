@@ -1,0 +1,74 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// WLAN — a sub-page of Verbindungen: the switch, and below it every network in reach (the joined
+// one first, then the known ones, then by strength — the host's order). A tap on a network joins it
+// (`WlanNetRow`), its gear opens its page. "Suchen" looks around at once; opening the page does too.
+//
+// Everything on it is the driver's record, pushed (`wlan.store.nx`). A radio that is off lists
+// nothing.
+
+Component WlanView {
+    Stack {
+        Stack {
+            SetGroup { label: "", note: "" } {
+                rows {
+                    WlanSummary { }
+                }
+            }
+            WlanSaid { }
+            WlanFault { }
+        }
+        .gap(0)
+        if $state.wlanRadio == "off" {
+            WinEmptyState { icon: "wifi.slash", title: @t("wlan.offTitle"), body: @t("wlan.offBody"), busy: false }
+        } else if len($state.wlanNets) != 0 {
+            WlanNetworks { }
+        } else if $state.wlanStatus == "scanning" {
+            WinEmptyState { icon: "wifi", title: @t("wlan.searching"), body: "", busy: true }
+        } else {
+            Stack {
+                WinEmptyState { icon: "wifi", title: @t("wlan.none"), body: @t("wlan.noneBody"), busy: false }
+                WlanLookAgain { }
+            }
+            .align(center)
+            .gap(12)
+        }
+    }
+    .gap(24)
+}
+
+Component WlanLookAgain {
+    Button { label: @t("wlan.search"), variant: "glass", size: "sm" }
+        .disabled($state.wlanStatus == "scanning")
+    on Tap -> dispatch(WlanScan)
+}
+
+// The list under its label, with "Suchen" at the label's end.
+Component WlanNetworks {
+    Stack {
+        Stack {
+            Text(@t("wlan.networks")).textStyle(overline).fg(labelSecondary)
+            Spacer
+            WlanLookAgain { }
+        }
+        .direction(row)
+        .align(center)
+        .paddingX(16)
+        .paddingBottom(8)
+        Stack {
+            List($state.wlanNets) { n in
+                Stack {
+                    WlanNetRow { id: n.id, name: n.name, icon: n.icon, security: n.security, known: n.known, joined: n.joined }
+                    SetHairline { plain: false }
+                }
+                .key(n.id)
+                .gap(0)
+            }
+        }
+        .gap(0)
+        .rounded(lg)
+        .material(card)
+    }
+    .gap(0)
+}

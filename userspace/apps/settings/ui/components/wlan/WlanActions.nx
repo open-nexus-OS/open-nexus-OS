@@ -1,0 +1,38 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The action bar of a network's page: QR code and share, both of which need the kept passphrase
+// and are disabled until it can be shown, and "Entfernen", which drops the network and its
+// passphrase. A network that is not kept has nothing to remove, so its bar has no such item.
+
+Component WlanActions {
+    if $state.mode == "browse" && $state.section == "connections" && $state.subPage == "wlan-net" {
+        List($state.wlanNets) { n in
+            Stack {
+                if n.id == $state.wlanPick && n.known {
+                    WinActionBar { } {
+                        items {
+                            Stack {
+                                WinActionFace { label: @t("wlan.qr"), icon: "qrcode", kind: "", active: false }
+                            }
+                            .disabled(true)
+                            Stack {
+                                WinActionFace { label: @t("wlan.share"), icon: "square.and.arrow.up", kind: "", active: false }
+                            }
+                            .disabled(true)
+                            WinActionDivider { }
+                            Stack {
+                                WinActionFace { label: @t("wlan.forget"), icon: "trash", kind: "danger", active: false }
+                            }
+                            on Tap -> dispatch(WlanForget)
+                        }
+                    }
+                }
+            }
+            .key(n.id)
+            .gap(0)
+        }
+    } else {
+        Stack { }
+    }
+}

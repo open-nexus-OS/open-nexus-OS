@@ -8,8 +8,8 @@
 //
 // The "Ethernet" row is real: it follows the stack's link and lease events (TASK-0139) and is
 // drawn only once an Ethernet interface reported itself — in use (an address is held) it says
-// the link speed and the address; otherwise whether the cable is in. The WLAN list is DEMO
-// DATA (`WlanList`).
+// the link speed and the address; otherwise whether the cable is in. So is WLAN (TASK-0378): its
+// switch and list are drawn only on a machine that has a radio.
 
 Component WifiPanel {
     Stack {
@@ -42,22 +42,31 @@ Component WifiPanel {
                     .paddingBottom(8)
                 }
             }
-            .key("eth")
+            .key(e.index)
             .gap(0)
         }
-        Stack {
-            SectionTitle { label: @t("panels.wifi") }
-            Spacer
+        if $state.wlanRadio != "absent" {
             Stack {
-                Toggle { checked: $state.wifiOn, label: @t("panels.wifi"), size: "sm" }
+                Stack {
+                    SectionTitle { label: @t("panels.wifi") }
+                    Spacer
+                    Stack {
+                        Toggle { checked: $state.wlanRadio == "on", label: @t("panels.wifi"), size: "sm" }
+                    }
+                    .direction(row)
+                    on Tap -> dispatch(ToggleWifi)
+                }
+                .direction(row)
+                .align(center)
+                .paddingX(2)
+                WlanList { }
             }
-            .direction(row)
-            on Tap -> dispatch(ToggleWifi)
+            .gap(8)
+        } else if len($state.netIfaces) == 0 {
+            ConnEmpty { icon: "wifi.slash", title: @t("wifi.noneTitle"), line1: @t("wifi.noneBody1"), line2: @t("wifi.noneBody2") }
+        } else {
+            Stack { }
         }
-        .direction(row)
-        .align(center)
-        .paddingX(2)
-        WlanList { }
         PanelLink { label: @t("wifi.settings") }
     }
     .width(300)

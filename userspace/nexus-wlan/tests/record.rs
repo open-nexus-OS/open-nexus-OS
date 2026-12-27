@@ -4,6 +4,7 @@
 //! CONTEXT: the state record's bytes (RFC-0136, version 1), and a reader that trusts none of them.
 
 use nexus_wlan::addr::Name;
+use nexus_wlan::app::{self, Heard, Request, FRAME_MAX};
 use nexus_wlan::record::{Failure, Radio, Record, Seen, State, RECORD_MAX, SEEN_MAX};
 use nexus_wlan::regulatory::Band;
 use nexus_wlan::scan::Security;
@@ -79,6 +80,39 @@ fn test_reject_record_with_values_nobody_wrote() {
         assert_eq!(Record::decode(&good[..cut]), None);
     }
     assert_eq!(Record::decode(&[&good[..], &[0]].concat()), None);
+}
+
+#[test]
+fn the_frames_between_an_app_and_the_driver() {
+    assert_eq!(Request::Watch.encode(), *b"WL\x01\x01");
+    for request in [Request::Watch, Request::State, Request::Scan] {
+        assert_eq!(Request::decode(&request.encode()), Some(request));
+    }
+    assert_eq!(app::moved(), *b"WL\x01\x40");
+    assert_eq!(Heard::decode(&app::moved()), Some(Heard::Moved));
+    let state = app::state(&joined());
+    assert_eq!(state[..5], *b"WL\x01\x82\x00");
+    assert_eq!(Heard::decode(&state), Some(Heard::State(joined())));
+    for taken in [true, false] {
+        assert_eq!(Heard::decode(&app::scan(taken)), Some(Heard::Scan(taken)));
+    }
+    let networks = vec![seen(&"n".repeat(32), -60, Security::Sae); SEEN_MAX];
+    assert_eq!(app::state(&Record { networks, ..Record::default() }).len(), FRAME_MAX);
+}
+
+#[test]
+fn test_reject_frames_that_are_none_of_the_wire() {
+    for frame in
+        [&b""[..], b"WL\x01", b"WL\x02\x01", b"WM\x01\x01", b"WL\x01\x04", b"WL\x01\x01\x00"]
+    {
+        assert_eq!(Request::decode(frame), None);
+    }
+    let mut state = app::state(&joined());
+    state.push(0);
+    assert_eq!(Heard::decode(&state), None);
+    for frame in [&b"WL\x01\x82"[..], b"WL\x01\x82\x01", b"WL\x01\x83\x02", b"WL\x01\x83\x00\x00"] {
+        assert_eq!(Heard::decode(frame), None);
+    }
 }
 
 proptest! {

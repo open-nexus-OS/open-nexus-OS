@@ -12,10 +12,17 @@
 //! governed: an un-profiled subject is refused like a deny (`seam_admits`). A refusal answers
 //! `DENY` (a record: dropped and counted by the engine) and writes
 //! `!cap-deny: enforcer=netstackd …` (`dst=<ip>:0` = the echo).
+//!
+//! `RADIO` (the introduction to the radio's driver) is decided by policyd too, as the named
+//! capability `net.survey` (`OP_CHECK_CAP_DELEGATED`; the stack holds `policy.delegate`): a
+//! refusal answers `DENY`, counts, and writes `!cap-deny: enforcer=netstackd cap=net.survey
+//! subject=0x<sid>` (4 lines per boot).
 //! OWNERS: @runtime @security
 //! STATUS: Experimental
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: `tests/contract/policy.rs` (`test_reject_unattributed_connect`,
+//! TEST_COVERAGE: `tests/contract/radio.rs` (`test_reject_radio_without_net_survey`,
+//!   `test_reject_radio_from_an_unattributed_sender`,
+//!   `test_reject_radio_when_policyd_is_unreachable`); `tests/contract/policy.rs` (`test_reject_unattributed_connect`,
 //!   `test_reject_udp_record_to_unadmitted_destination`, a refusal is asked again,
 //!   `test_reject_connect_to_port_zero_never_asks_policy`,
 //!   `test_reject_unprofiled_subject_at_the_network_seam`); the decision itself in nexus-ipc
@@ -34,7 +41,7 @@ use nexus_net::wire::WireAddr;
 use nexus_net_os::udp::UdpId;
 
 use super::observability;
-use super::state::{Counters, Owners, Session, Sock, Sys};
+use super::state::{Counters, Marks, Owners, Session, Sock, Sys};
 
 /// Wire address classes of `OP_ABI_EVAL` (`net.bind`).
 pub(crate) const ADDR_LOOPBACK: u8 = 0;
@@ -45,6 +52,13 @@ pub(crate) const ADMIT_CACHE_ENTRIES: usize = 16;
 
 /// Refusal lines one UDP socket's records may write (every refusal is counted).
 const RECORD_DENY_LINES: u8 = 8;
+
+/// The capability that admits a subject to the radio's driver (`RADIO`).
+const SURVEY: &str = "net.survey";
+/// Senders admitted to it, remembered per boot (a ring: the oldest is asked again).
+const SURVEYORS: usize = 8;
+/// Refusal lines `RADIO` may write per boot (every refusal is counted).
+const SURVEY_DENY_LINES: u8 = 4;
 
 /// One admitted evaluation tuple.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,11 +74,19 @@ struct AdmitKey {
 pub(crate) struct AdmitCache {
     keys: [Option<AdmitKey>; ADMIT_CACHE_ENTRIES],
     next: usize,
+    /// Senders admitted to `net.survey` (0 = an empty place; id 0 is never admitted).
+    surveyors: [u64; SURVEYORS],
+    next_surveyor: usize,
 }
 
 impl AdmitCache {
     pub(crate) const fn new() -> Self {
-        Self { keys: [None; ADMIT_CACHE_ENTRIES], next: 0 }
+        Self {
+            keys: [None; ADMIT_CACHE_ENTRIES],
+            next: 0,
+            surveyors: [0; SURVEYORS],
+            next_surveyor: 0,
+        }
     }
 
     fn contains(&self, key: &AdmitKey) -> bool {
@@ -168,6 +190,32 @@ pub(crate) fn admit_bind<K: Sys>(
         addr: [0; 4],
     };
     evaluate(sys, cache, counters, key)
+}
+
+/// `net.survey` gate of `RADIO`: may `sender` be introduced to the radio's driver (which
+/// networks are in reach is a location). policyd decides the named capability for the kernel's
+/// sender id; id 0 is refused without asking, and no answer is a refusal.
+pub(crate) fn admit_survey<K: Sys>(
+    sys: &mut K,
+    cache: &mut AdmitCache,
+    counters: &mut Counters,
+    marks: &mut Marks,
+    sender: u64,
+) -> bool {
+    if sender != 0 && cache.surveyors.contains(&sender) {
+        return true;
+    }
+    if sender != 0 && sys.may(sender, SURVEY) {
+        cache.surveyors[cache.next_surveyor % SURVEYORS] = sender;
+        cache.next_surveyor = cache.next_surveyor.wrapping_add(1);
+        return true;
+    }
+    counters.denied = counters.denied.wrapping_add(1);
+    if marks.survey_deny_lines < SURVEY_DENY_LINES {
+        marks.survey_deny_lines += 1;
+        sys.witness(&observability::cap_deny_named(SURVEY, sender));
+    }
+    false
 }
 
 /// The engine's admit hook: one UDP record of socket `id` to `to`, asked only when `to` is

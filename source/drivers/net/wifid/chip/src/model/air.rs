@@ -61,6 +61,11 @@ impl Chip {
         }
     }
 
+    /// A scan has the radio.
+    pub fn scans(&self) -> bool {
+        self.playing.on
+    }
+
     /// The next stop of a scan, once the queue is empty.
     pub(super) fn play(&mut self) {
         if !self.playing.on || !self.waiting.is_empty() {
@@ -85,26 +90,32 @@ impl Chip {
         self.receive(10, &[0x05, 0x09, 0, 0, 12, 0, 0, 0, channel, 0, reason | status << 4, 0]);
     }
 
-    /// Puts a frame and the report about it into the queue.
+    /// Puts a beacon and the report about it into the queue.
     pub fn hear(&mut self, heard: &Heard) {
+        self.hear_as(&heard.frame, heard.signal, 0, 0);
+    }
+
+    /// Puts a frame and the report about it into the queue. `state` = what the chip did with it,
+    /// `kind` = 0 management, 1 control, 2 data.
+    pub(super) fn hear_as(&mut self, frame: &[u8], signal: i8, state: u32, kind: u32) {
         self.playing.group = (self.playing.group + 1) & 7;
         let second = u32::from(self.playing.group) << 4;
-        let mut frame = heard.frame.clone();
+        let mut frame = frame.to_vec();
         frame.extend_from_slice(&[0; 4]);
-        self.receive_long(0, second, &frame);
+        self.receive_long(0, [second, state, kind], &frame);
         // The oldest rates' report: both antennas, and in its one part the power that arrived.
-        let raw = ((i16::from(heard.signal) + 110) * 2) as u8;
+        let raw = ((i16::from(signal) + 110) * 2) as u8;
         let mut report = [0; 24];
         report[..8].copy_from_slice(&[11 | 1 << 7, 3, 0, raw, raw, raw - 6, 0, 0]);
         report[9] = raw;
-        self.receive_long(1, second, &report);
+        self.receive_long(1, [second, 0, 0], &report);
     }
 
     /// A packet with the long form of its head.
-    fn receive_long(&mut self, kind: u32, second: u32, packet: &[u8]) {
+    fn receive_long(&mut self, kind: u32, [second, state, of]: [u32; 3], packet: &[u8]) {
         self.waiting.resize(self.waiting.len().next_multiple_of(8), 0);
         let first = packet.len() as u32 | kind << 24 | 1 << 31;
-        for word in [first, second, 0, 0, 0, 0, 0, 0] {
+        for word in [first, second, 0, state, of, 0, 0, 0] {
             self.waiting.extend_from_slice(&word.to_le_bytes());
         }
         self.waiting.extend_from_slice(packet);

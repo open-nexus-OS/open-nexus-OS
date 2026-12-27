@@ -1,0 +1,35 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "wlan-driver"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A WiFi driver without its chip (RFC-0136): it follows the user's settings, fetches a network's key from the vault, decides and joins, and tells the surfaces. A chip's driver links it and carries out what it says"
+
+[features]
+default = []
+os-lite = ["nexus-ipc/os-lite", "nexus-ipc/kernel-ipc"]
+
+[dependencies]
+nexus-wlan = { path = "../../../../userspace/nexus-wlan" }
+nexus-wire = { path = "../../../libs/nexus-wire" }
+# `SharedMem` and, on the OS, the syscalls.
+nexus-abi = { path = "../../../libs/nexus-abi" }
+# The device ring and every net driver's pass.
+nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
+nexus-ipc = { path = "../../../../userspace/nexus-ipc", default-features = false }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+
+[dev-dependencies]
+# The air, the access points, and the two services on the other side of its requests.
+nexus-wlan-model = { path = "../../../../userspace/nexus-wlan/model" }
+settingsd = { path = "../../../services/settingsd" }
+
+# The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
+# warning-free under the hard warning gate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

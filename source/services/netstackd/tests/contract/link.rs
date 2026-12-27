@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use netstackd::{IfaceState, Moved, Stack};
+use netstackd::{IfaceState, Moved, Stack, CABLE};
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::netring::{object_bytes, DriverSide, NetGeometry, LINK_UP};
 use nexus_net::layout::{addr_cause, event, Event};
@@ -68,7 +68,7 @@ struct Peer {
 
 impl Peer {
     fn new(ip: [u8; 4]) -> Self {
-        let mut engine = Engine::new(u64::from(ip[2]) + 40);
+        let mut engine = Engine::new(u64::from(ip[2]) + 40, &[CABLE]);
         let mac = [2, 0, 0, 0, ip[2], ip[3]];
         let geo = NetGeometry { buf_count: 64, head_room: 12, tail_room: 0, mtu: 1500, mac };
         let object = SharedObject::new(object_bytes(64).expect("layout")).expect("object");
@@ -76,11 +76,12 @@ impl Peer {
         let side = DriverSide::create(mem.clone(), geo).expect("create");
         side.set_link(LINK_UP);
         let profile = AddrProfile::Static { addr: ip, prefix: 24, gateway: None };
-        engine.attach(DeviceObject::new(object), profile, 0).expect("attach");
+        engine.attach(CABLE, DeviceObject::new(object), profile, 0).expect("attach");
         let at = WireAddr { ip: [0; 4], port: 7 };
         let object = TcpObject::new(16, 16).expect("object");
-        let sock: TcpRef =
-            engine.tcp_listen(object, at, Which::Nic, TcpOptions::default()).expect("listen");
+        let sock: TcpRef = engine
+            .tcp_listen(object, at, Which::Nic(CABLE), TcpOptions::default())
+            .expect("listen");
         let object = engine.tcp_object(sock).expect("object");
         let win = ClientWindow::new(object.rx_log2(), object.tx_log2()).expect("sizes");
         Self { view: object.client_view(), engine, side, mem, win, got: 0 }
@@ -186,7 +187,7 @@ impl Lan {
     /// Leased by the script's server.
     fn leased(script: DhcpScript) -> Self {
         let mut lan = Self::new(script);
-        lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+        lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
         assert_eq!(lan.causes(), [addr_cause::BOUND]);
         lan
     }
@@ -332,18 +333,18 @@ fn link_flap_same_network_keeps_address_and_stream() {
     lan.peer = Some(Peer::new([10, 0, 0, 2]));
     let mut stream = lan.connect([10, 0, 0, 2]);
     lan.carry(&mut stream, 3_000);
-    let runs = lan.stack.engine().dhcp_runs();
+    let runs = lan.stack.engine().dhcp_runs(CABLE);
     assert_eq!((runs.resumes, runs.parks), (1, 0), "the boot's one up");
 
     // The cable is pulled: the unit is parked once, the address stays, nobody loses it.
     lan.set_link(false, 0);
     lan.push(&mut stream, 2_000);
     assert_eq!(lan.lines("net: link down"), 1);
-    assert_eq!(lan.stack.iface_state(), IfaceState::Down);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Down);
     assert_eq!(lan.causes(), [addr_cause::UNVERIFIED], "held, not lost: `up` stays 1");
-    assert_eq!(lan.stack.engine().addr().map(|s| s.addr), Some(LEASED), "still applied");
-    assert_eq!(lan.stack.engine().dhcp_runs().parks, 1);
-    assert!(!lan.stack.engine().dhcp_running());
+    assert_eq!(lan.stack.engine().addr(CABLE).map(|s| s.addr), Some(LEASED), "still applied");
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).parks, 1);
+    assert!(!lan.stack.engine().dhcp_running(CABLE));
     assert_eq!(lan.lines("net: address lost"), 0);
 
     // Plugged in again, the driver counts a new generation: ONE resume, the DISCOVER leaves
@@ -352,9 +353,9 @@ fn link_flap_same_network_keeps_address_and_stream() {
     lan.set_link(true, 1);
     lan.step();
     assert_eq!(lan.asked, [DISCOVER], "asked in the turn that saw the link");
-    assert_eq!(lan.stack.iface_state(), IfaceState::Unverified);
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
-    assert_eq!(lan.stack.engine().dhcp_runs().resumes, 2);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Unverified);
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).resumes, 2);
     assert_eq!(lan.lines("net: link up"), 1);
     assert_eq!(lan.lines("net: lease revalidated 10.0.0.9/24"), 1);
     assert_eq!(lan.lines("net: dhcp bound"), 1, "the first-lease line is said once");
@@ -380,8 +381,8 @@ fn link_flap_other_network_changes_address_and_resets_streams() {
     lan.script = DhcpScript::other();
     lan.peer = Some(Peer::new([10, 0, 1, 2]));
     lan.set_link(true, 1);
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
-    assert_eq!(lan.stack.engine().addr().map(|s| s.addr), Some(OTHER_LEASED));
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
+    assert_eq!(lan.stack.engine().addr(CABLE).map(|s| s.addr), Some(OTHER_LEASED));
     assert_eq!(lan.lines("net: lease ended (changed)"), 1);
     assert_eq!(lan.lines("net: dhcp bound 10.0.1.9/24 gw=10.0.1.254"), 1);
     assert_eq!(lan.lines("net: address lost"), 0, "replaced, never without an address");
@@ -409,16 +410,16 @@ fn test_reject_missed_flap() {
     lan.asked.clear();
     lan.step();
     assert_eq!(lan.asked, [DISCOVER]);
-    assert_eq!(lan.stack.iface_state(), IfaceState::Unverified);
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
-    let runs = lan.stack.engine().dhcp_runs();
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Unverified);
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
+    let runs = lan.stack.engine().dhcp_runs(CABLE);
     assert_eq!((runs.resumes, runs.parks), (2, 0), "one resume for the generation, no park");
     assert_eq!(lan.lines("net: link down"), 0, "no down was seen");
     assert_eq!(lan.lines("net: lease revalidated 10.0.0.9/24"), 1);
     assert_eq!(lan.causes(), [addr_cause::UNVERIFIED, addr_cause::REFRESHED]);
     // The same word again is no edge.
     lan.step();
-    assert_eq!(lan.stack.engine().dhcp_runs().resumes, 2);
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).resumes, 2);
 }
 
 #[test]
@@ -428,10 +429,10 @@ fn no_cable_no_wakes() {
     for _ in 0..3 {
         lan.step();
     }
-    assert_eq!(lan.stack.iface_state(), IfaceState::Down);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Down);
     assert_eq!(lan.stack.next_deadline(), None, "nothing to wait for without a cable");
-    assert!(lan.asked.is_empty() && !lan.stack.engine().dhcp_running());
-    assert_eq!(lan.stack.engine().dhcp_runs().resumes, 0);
+    assert!(lan.asked.is_empty() && !lan.stack.engine().dhcp_running(CABLE));
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).resumes, 0);
     // One line, the level's: down, no address.
     assert_eq!(lan.lines("net: "), 1);
     assert_eq!(lan.lines("net: state if=0 medium=eth admin=on link=down"), 1);
@@ -442,17 +443,17 @@ fn the_leases_time_server_reaches_if_info() {
     // RFC-0131: the client asks for option 42, the lease's server names itself, the stack
     // holds it with the address; a lease without it names none.
     let lan = Lan::leased(DhcpScript { time_server: true, ..DhcpScript::home(false) });
-    let state = lan.stack.engine().addr().expect("leased");
+    let state = lan.stack.engine().addr(CABLE).expect("leased");
     assert_eq!(state.ntp, [SERVER, [0; 4]]);
     let lan = Lan::leased(DhcpScript::home(false));
-    assert_eq!(lan.stack.engine().addr().map(|s| s.ntp), Some([[0; 4]; 2]));
+    assert_eq!(lan.stack.engine().addr(CABLE).map(|s| s.ntp), Some([[0; 4]; 2]));
 }
 
 #[test]
 fn lease_expires_while_link_down() {
     let script = DhcpScript { lease_s: Some(600), ..DhcpScript::home(false) };
     let mut lan = Lan::leased(script);
-    let lease = lan.stack.engine().lease().expect("the unit possesses its lease");
+    let lease = lan.stack.engine().lease(CABLE).expect("the unit possesses its lease");
     assert_eq!((lease.lease_s, lease.server), (Some(600), SERVER));
     let expiry = lease.expires_ns;
     assert!(expiry >= 600 * SEC && expiry <= lan.now + 600 * SEC);
@@ -460,27 +461,27 @@ fn lease_expires_while_link_down() {
     lan.set_link(false, 0);
     lan.step();
     assert_eq!(lan.causes(), [addr_cause::UNVERIFIED]);
-    assert_eq!(lan.stack.engine().lease(), None, "parked: the expiry is the role's now");
+    assert_eq!(lan.stack.engine().lease(CABLE), None, "parked: the expiry is the role's now");
     assert_eq!(lan.stack.next_deadline(), Some(expiry), "exactly the expiry, nothing else");
 
     // A turn just before it changes nothing; the ONE wake at it removes the address.
     lan.stack.deadline_taken();
     lan.now = expiry - 1;
     lan.step();
-    assert_eq!(lan.stack.engine().addr().map(|s| s.addr), Some(LEASED));
+    assert_eq!(lan.stack.engine().addr(CABLE).map(|s| s.addr), Some(LEASED));
     assert_eq!(lan.stack.next_deadline(), Some(expiry));
     lan.stack.deadline_taken();
     lan.now = expiry;
     lan.step();
-    assert_eq!(lan.stack.engine().addr(), None);
+    assert_eq!(lan.stack.engine().addr(CABLE), None);
     assert_eq!(lan.causes(), [addr_cause::LOST]);
     assert_eq!((lan.lines("net: address lost"), lan.lines("net: lease ended (expired)")), (1, 1));
-    assert_eq!(lan.stack.iface_state(), IfaceState::Down);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Down);
     assert_eq!(lan.stack.next_deadline(), None, "no second wake for the one expiry");
 
     // A later up acquires afresh.
     lan.set_link(true, 1);
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
     assert_eq!(lan.causes(), [addr_cause::BOUND]);
     assert_eq!(lan.lines("net: dhcp bound 10.0.0.9/24"), 2);
     assert_eq!(lan.lines("net: lease revalidated"), 0);
@@ -490,14 +491,14 @@ fn lease_expires_while_link_down() {
 fn renewal_unanswered_until_expiry() {
     let script = DhcpScript { lease_s: Some(240), ..DhcpScript::home(false) };
     let mut lan = Lan::leased(script);
-    let expiry = lan.stack.engine().lease().expect("lease").expires_ns;
+    let expiry = lan.stack.engine().lease(CABLE).expect("lease").expires_ns;
     // The server is gone (it answers neither DHCP nor ARP); the link stays up.
     lan.script.mode = DhcpMode::Silent;
     lan.asked.clear();
     let mut steps = 0u32;
     lan.run(|l| {
         steps += 1;
-        l.stack.engine().addr().is_none()
+        l.stack.engine().addr(CABLE).is_none()
     });
     assert!(lan.now >= expiry && lan.now < expiry + SEC, "removed at the expiry: {}", lan.now);
     let renewals = lan.asked.iter().filter(|t| **t == REQUEST).count();
@@ -505,27 +506,27 @@ fn renewal_unanswered_until_expiry() {
     assert!(steps < 600, "the wait is deadlines, not a spin: {steps} steps");
     assert_eq!(lan.causes(), [addr_cause::LOST], "one ADDR, at the expiry");
     assert_eq!((lan.lines("net: address lost"), lan.lines("net: lease ended (expired)")), (1, 1));
-    assert_eq!(lan.stack.iface_state(), IfaceState::Acquiring);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Acquiring);
 }
 
 #[test]
 fn nak_on_renew_returns_to_discover() {
     let script = DhcpScript { lease_s: Some(240), ..DhcpScript::home(false) };
     let mut lan = Lan::leased(script);
-    let expiry = lan.stack.engine().lease().expect("lease").expires_ns;
+    let expiry = lan.stack.engine().lease(CABLE).expect("lease").expires_ns;
     lan.script.mode = DhcpMode::Nak;
     lan.asked.clear();
-    lan.run(|l| l.stack.engine().addr().is_none());
+    lan.run(|l| l.stack.engine().addr(CABLE).is_none());
     assert!(lan.now < expiry, "the NAK ended it, not the clock");
     assert_eq!(lan.asked.first(), Some(&REQUEST));
     assert_eq!(lan.asked.iter().filter(|t| **t == REQUEST).count(), 1, "one renewal, one NAK");
     assert_eq!(lan.causes(), [addr_cause::LOST]);
     assert_eq!((lan.lines("net: address lost"), lan.lines("net: lease ended (nak)")), (1, 1));
-    assert_eq!(lan.stack.iface_state(), IfaceState::Acquiring);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Acquiring);
     // Back at DISCOVER: a server that serves again leases afresh.
     lan.run(|l| l.asked.contains(&DISCOVER));
     lan.script.mode = DhcpMode::Serve;
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
     assert_eq!(lan.causes(), [addr_cause::BOUND]);
 }
 
@@ -547,12 +548,12 @@ fn driver_restart_keeps_sockets_and_lease() {
     settle(&mut lan.stack, lan.now);
     lan.drain();
     assert_eq!(lan.lines("net: link down (driver gone)"), 1);
-    assert_eq!(lan.stack.iface_state(), IfaceState::Absent);
-    assert!(lan.stack.engine().device().is_none());
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Absent);
+    assert!(lan.stack.engine().device(CABLE).is_none());
     assert!(lan.stack.sys().closed.contains(&(BASE + 2)), "the dead doorbell is closed");
-    assert_eq!(lan.stack.engine().addr().map(|s| s.addr), Some(LEASED), "the lease is kept");
+    assert_eq!(lan.stack.engine().addr(CABLE).map(|s| s.addr), Some(LEASED), "the lease is kept");
     assert_eq!(lan.causes(), [addr_cause::UNVERIFIED]);
-    assert_eq!(lan.stack.engine().dhcp_runs().parks, 1);
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).parks, 1);
 
     // The old object is never touched again: no frame queued, no buffer lent, whatever the
     // stack does from here (the stream retransmits by its own timers).
@@ -572,12 +573,12 @@ fn driver_restart_keeps_sockets_and_lease() {
     let old = std::mem::replace(&mut lan.wire, attach(&mut lan.stack, 600, OTHER_MAC));
     lan.cable = true;
     lan.asked.clear();
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
     assert_eq!(lan.asked.first(), Some(&DISCOVER));
     assert_eq!(lan.lines("net: link down (driver gone)"), 1, "said once");
     assert_eq!(lan.lines("net: lease revalidated 10.0.0.9/24"), 1);
     assert_eq!(lan.causes(), [addr_cause::REFRESHED]);
-    let runs = lan.stack.engine().dhcp_runs();
+    let runs = lan.stack.engine().dhcp_runs(CABLE);
     assert_eq!((runs.resumes, runs.parks), (2, 1), "one park for the death, one resume after");
 
     // The same stream continues on the new object.

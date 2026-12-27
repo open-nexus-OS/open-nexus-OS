@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [source/services/ingressd, source/services/netstackd/src/os/authz.rs, userspace/nexus-net-os/src/udp.rs, userspace/policy/src/expose.rs, userspace/policy/src/learn_gen.rs, tests/security_v2_host, tests/ingress_host]
 contracts: [RFC-0091, RFC-0092, RFC-0105, ADR-0061, ADR-0106]
-verified: 2026-12-25
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -38,9 +38,25 @@ verified: 2026-12-25
 - **Exposure is an intent**: `[[expose."<subject>"]] {port, proto, cidr_allow, rate_per_s, burst, tls, backend}`. The declared subject registers it with ingressd at runtime. The kernel sender must be that subject, and policyd must confirm it holds `net.expose`; an unreachable policyd means refused.
 - **Bounds** (`userspace/policy/src/expose.rs`): ≤ 8 exposures per subject, ≤ 8 CIDRs per exposure, ≤ 64 in total; `rate_per_s` ≤ 10000; `burst` ≤ 1000; `(port, proto)` unique across subjects.
 - **TLS / mTLS** is a named slot that the grammar refuses (`tls != "none"`) until termination exists. No stub reports `ok`.
+- **Per medium** (RFC-0137): inbound is admitted on the cable only. Over the radio no listener gets a place, a bound UDP socket hears only whom it spoke to, and no multicast group is joined.
 - **Stack support** the gateway relies on: the `lo` interface (`127/8` never touches the NIC), hairpin connects to the interface's own address, `CLOSED` events on peer close, and the peer address in the `TCP_ACCEPT` reply for accept-side identity (RFC-0105 §2).
 - **Data plane**: per exposure ≤ 16 stream links, 4 KiB windows and a per-turn byte budget; UDP has a peer table.
 - **Grants**: ingressd holds `ipc.core` + `policy.delegate`. Its RFC-0091 profile is the one `any` bind plus `net.connect` to `127.0.0.0/8`.
+
+## The user's networks: who may change them, who may look
+
+Three capabilities, each asked by the service that owns the thing, for the kernel's sender
+(RFC-0136). None of them carries a passphrase: that is the vault's ([vault.md](vault.md)).
+
+| Capability | What it allows | Asked by | Holders |
+|---|---|---|---|
+| `net.configure` | the switches `net.ethernet` and `net.wlan`; save, join, change and forget a WiFi network | settingsd | Settings, the shell |
+| `net.survey` | to be introduced to the radio's driver: the networks in reach say where a machine is | netstackd | Settings, the shell |
+| `net.station` | to read the list of known networks, to join them | settingsd | the WiFi drivers |
+
+An app gets the first two only with the manifest's `NETWORK` permission on top, which the pack step
+gives to the bundle types `settings` and `shell` alone. The proof harness holds none of the three
+and is refused each (`SELFTEST: net config denied ok`, `SELFTEST: radio deny ok`).
 
 ## Outbound HTTPS for a caller: fetchd
 

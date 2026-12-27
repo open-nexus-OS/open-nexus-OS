@@ -212,6 +212,7 @@ impl Profile {
                 RuntimeProfile::Lowmem => Profile::Full,
                 // TASK-0377 P2: the kill is the net phase's last step; the scope is full.
                 RuntimeProfile::NetKill => Profile::Full,
+                RuntimeProfile::WlanSim => Profile::Full,
             };
         }
         // …otherwise the interactive mode is the single source of truth for the phase scope:

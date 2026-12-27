@@ -36,11 +36,25 @@ pub(crate) const KEYSTORED: ServiceSpec = ServiceSpec {
             slots: slots::keystored::POLICYD,
         },
         Route { to: ServiceId::Rngd, kind: RouteKind::ReplyInbox, slots: slots::keystored::RNGD },
+        Route {
+            to: ServiceId::Sessiond,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::keystored::SESSIOND,
+        },
     ],
     announce: true,
     server_slots: slots::keystored::SERVER,
     reply_slots: slots::keystored::REPLY,
-    extra_slots: &[],
+    extra_slots: &[
+        NamedSlotBinding {
+            name: NamedSlot::SessionWatchRecv,
+            slot: slots::keystored::SESSION_WATCH.recv,
+        },
+        NamedSlotBinding {
+            name: NamedSlot::SessionWatchSend,
+            slot: slots::keystored::SESSION_WATCH.send,
+        },
+    ],
 };
 
 /// The declaration of `vfsd`.

@@ -8,7 +8,7 @@
 // The rows arrive through a SLOT rather than as props, because a group's rows
 // are heterogeneous (toggle / value / select / chevron) and a slot body is
 // lexically the CALLER's — that is what lets a section write
-// `Toggle { checked: $state.tgWifi }` inside a row and still get the DSL's
+// `Toggle { checked: $state.tgBt }` inside a row and still get the DSL's
 // automatic two-way binding, which only fires on a `$state` ref at the widget
 // itself.
 //

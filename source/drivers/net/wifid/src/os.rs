@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: The service (OS target): the function opened at the SD host service, the chip started,
-//! then one loop over the request endpoint, the host's doorbell and one deadline (`Device`: the time
-//! a command of the firmware may take). It sleeps on all of them at once and polls nothing. While
-//! the chip starts it sleeps on the doorbell alone: requests wait the second that takes.
+//! its ring handed to the stack, then every WiFi driver's one loop (`wlan_driver::os::serve`). What
+//! wakes it for the chip is the host's doorbell. While the chip starts it sleeps on that alone:
+//! requests wait the half second that takes.
 //!
 //! The doorbell's SEND half goes to the host service with the open. Its end is the end of that
 //! service, and of this process.
 //! OWNERS: @runtime @drivers
-//! STATUS: Experimental (TASK-0248 P2)
+//! STATUS: Experimental (TASK-0249 P3)
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: the halves it binds are host-tested (tests/host.rs); board `wifid: ready (`
 
@@ -17,20 +17,20 @@ use alloc::format;
 use alloc::sync::Arc;
 
 use nexus_abi::{CapQuery, MappedMem};
-use nexus_driverkit::netring::control as net;
+use nexus_driverkit::netring::shell::{NetDriver, Passed, Wake};
+use nexus_driverkit::netring::{self, Drained};
 use nexus_driverkit::sdio::client::{BusError, ClientSide, Host};
 use nexus_driverkit::sdio::control::{parse_answer, Frame, Status, ANSWER_LEN, OP_OPEN, OP_WAKE};
 use nexus_driverkit::sdio::{object_bytes, MAX_DATA};
-use nexus_driverkit::CRASH_EXIT;
 use nexus_ipc::exchange;
-use nexus_ipc::service_loop::{
-    AfterDrain, DeadlineKind, DeadlineSource, NotifySource, Request, Responder, ServiceLoop,
-};
-use nexus_ipc::ReplyCap;
+use nexus_ipc::netdev::attach;
 use nexus_service_topology::slots;
 use nexus_service_topology::ServiceId;
+use wlan_driver::desk::Desk;
+use wlan_driver::os::{serve, Endpoints, Radio};
+use wlan_driver::port::BUFFERS;
 
-use crate::control::{asked, Asked};
+use crate::control::host_returned;
 use crate::driver::{Driver, Process, Stop};
 
 pub type Result<T> = core::result::Result<T, &'static str>;
@@ -95,34 +95,62 @@ impl Process for Os {
     }
 }
 
-type Chip = Driver<Arc<MappedMem>, Os>;
-
-/// The driver, and who asked for its counters before the chip answered.
-struct Service {
-    chip: Chip,
-    asker: Option<ReplyCap>,
+/// The chip, and the stack it is handed to.
+struct Nic {
+    chip: Driver<Arc<MappedMem>, Os>,
+    /// The SEND half of the stack's `DEVICE_NOTIFY`.
+    stack: Option<u32>,
 }
 
-impl Service {
-    /// The pass behind every wake.
-    fn pass(&mut self) -> AfterDrain {
-        let idle = self.chip.pass().unwrap_or_else(|why| stop(why));
-        if self.chip.is_ready() {
-            if let Some(asker) = self.asker.take() {
-                let _ = asker.reply_and_close(&net::answer(net::OP_STATS, net::STATUS_OK));
-            }
-        }
-        if idle {
-            AfterDrain::Park
-        } else {
-            AfterDrain::Again
-        }
+/// Every error ends the process: nothing here is a fault the loop could go on behind.
+impl NetDriver for Nic {
+    type Fault = core::convert::Infallible;
+    const NAME: &'static str = "wifid";
+    const UP: &'static str = "net: wifid up";
+
+    fn pass(
+        &mut self,
+        _now: u64,
+        _wake: Wake,
+        _complete: &mut dyn FnMut(Drained),
+    ) -> Option<core::result::Result<Passed, Self::Fault>> {
+        Some(Ok(self.chip.pass().unwrap_or_else(|why| stop(why))))
     }
 
-    fn say_stats(&self) {
+    fn sleep_arm(&mut self) -> core::result::Result<bool, Self::Fault> {
+        Ok(self.chip.sleep_arm().unwrap_or_else(|why| stop(why)))
+    }
+
+    fn next_deadline(&self) -> Option<u64> {
+        self.chip.next_deadline()
+    }
+
+    /// The chip has no line of its own: its interrupt comes with the host's doorbell.
+    fn irq(&self) -> u32 {
+        0
+    }
+
+    fn stack(&self) -> Option<u32> {
+        self.stack
+    }
+
+    fn stack_state(&self) -> Option<u32> {
+        Some(self.chip.stack_state())
+    }
+
+    fn counts(&self) -> (u64, u64) {
+        let port = self.chip.stats().port;
+        (port.tx, port.rx)
+    }
+
+    fn running(&self) -> bool {
+        self.chip.is_ready()
+    }
+
+    fn say_stats(&self, bad: u64) {
         let s = self.chip.stats();
         emit(&format!(
-            "wifid: stats (ready={} irqs={} reads={} bytes={} events={} unknown={} others={} bad={} frames={} unreported={})",
+            "wifid: stats (ready={} irqs={} reads={} bytes={} events={} unknown={} others={} bad={} frames={} unreported={} foreign={bad})",
             u8::from(self.chip.is_ready()),
             s.irqs,
             s.reads,
@@ -134,6 +162,48 @@ impl Service {
             s.frames,
             s.unreported
         ));
+        emit(&format!(
+            "wifid: packets (tx={} rx={} batches={} looks={} unsent={} drop_nobuf={} closed={} repeats={} late={} dropped={} refused={} lost={})",
+            s.port.tx,
+            s.port.rx,
+            s.batches,
+            s.looks,
+            s.port.unsent,
+            s.port.drop_nobuf,
+            s.lost.closed,
+            s.lost.repeats,
+            s.lost.late,
+            s.lost.dropped,
+            s.lost.refused,
+            s.lost.unsent
+        ));
+    }
+
+    fn say_fault(&self, fault: Self::Fault) {
+        match fault {}
+    }
+}
+
+impl Radio for Nic {
+    fn desk(&mut self) -> &mut Desk {
+        self.chip.desk()
+    }
+
+    fn chip_gone(&mut self) {
+        stop(Stop::BusGone);
+    }
+
+    fn chip_frame(&mut self, frame: &[u8], sender: u64) -> bool {
+        let host = nexus_abi::service_id_from_name(ServiceId::Sdhostd.name().as_bytes());
+        match host_returned(frame, sender, host, self.chip.epoch()) {
+            Some(true) => stop(Stop::BusGone),
+            Some(false) => true,
+            None => false,
+        }
+    }
+
+    fn answered(&self) -> bool {
+        self.chip.is_ready()
     }
 }
 
@@ -194,47 +264,38 @@ fn stop(why: Stop) -> ! {
     nexus_abi::exit(STOPPED_EXIT)
 }
 
-fn on_request(service: &mut Service, request: &Request<'_>, responder: &mut Responder<'_>) {
-    let host = nexus_abi::service_id_from_name(ServiceId::Sdhostd.name().as_bytes());
-    match asked(request.frame, request.sender_service_id, host, service.chip.epoch()) {
-        Asked::Nothing => {}
-        Asked::Stats => {
-            service.say_stats();
-            if let Some(earlier) = core::mem::replace(&mut service.asker, responder.take_cap()) {
-                earlier.close();
-            }
-        }
-        Asked::HostReturned => stop(Stop::BusGone),
-        Asked::Crash => {
-            let (running, rx) = (u8::from(service.chip.is_ready()), service.chip.stats().events);
-            emit(&format!("wifid: selftest crash requested (running={running} rx={rx})"));
-            nexus_abi::exit(CRASH_EXIT);
-        }
-    }
+/// The stack's ring in memory of its own: no device reads it, so it is no DMA object.
+fn ring() -> Result<Arc<MappedMem>> {
+    let bytes = netring::object_bytes(BUFFERS).ok_or_else(|| failed("ring"))?;
+    let object = nexus_abi::vmo_create(bytes).map_err(|_| failed("ring-memory"))?;
+    MappedMem::map(object, bytes).map(Arc::new).map_err(|_| failed("ring-map"))
 }
 
 pub fn service_main_loop() -> Result<()> {
     let began = now_ns();
     let (client, process) = open()?;
-    let chip = Chip::start(client, process, began).unwrap_or_else(|why| stop(why));
-    let mut service = Service { chip, asker: None };
-    ServiceLoop::new("wifid", slots::wifid::SERVER, on_request)
-        .with_notifies([NotifySource {
-            recv_slot: slots::wifid::BUS_NOTIFY.recv,
-            // The pass that follows every wake takes what came.
-            on_frame: |_: &mut Service, _, _| {},
-        }])
-        .with_deadlines(
-            slots::wifid::TIMER,
-            [DeadlineSource {
-                kind: DeadlineKind::Device,
-                slack_ns: 0,
-                next: |service: &Service| service.chip.next_deadline(),
-                // Judged by that pass too, behind the answer that may have come.
-                run: |_, _| {},
-            }],
-        )
-        .on_notify_closed(|_, _| stop(Stop::BusGone))
-        .on_drained(|service: &mut Service, _| service.pass())
-        .run(&mut service)
+    let ring = ring()?;
+    let chip = Driver::start(client, process, ring.clone(), began);
+    let chip = chip.unwrap_or_else(|why| stop(why));
+    let slots = Endpoints {
+        server: slots::wifid::SERVER,
+        own_request: slots::wifid::OWN_REQUEST,
+        stack: slots::wifid::NETSTACKD.send,
+        chip: slots::wifid::BUS_NOTIFY.recv,
+        ring: slots::wifid::RING_NOTIFY.recv,
+        watch: slots::wifid::WATCH,
+        reply: slots::wifid::REPLY,
+        timer: slots::wifid::TIMER,
+        settingsd: slots::wifid::SETTINGSD.send,
+        keystored: slots::wifid::KEYSTORED.send,
+        rngd: slots::wifid::RNGD.send,
+    };
+    let stack = match attach(slots.stack, slots.reply, slots::wifid::RING_NOTIFY.send, &ring) {
+        Ok(stack) => Some(stack),
+        Err(step) => {
+            emit(&format!("wifid: FAIL (step=attach at={step})"));
+            None
+        }
+    };
+    serve(slots, Nic { chip, stack })
 }

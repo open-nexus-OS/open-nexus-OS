@@ -285,7 +285,11 @@ pub(super) fn frame_reports<H: Bus>(io: &mut Io<H>, on: bool) -> Result<(), Erro
     if !on {
         return io.clr32(PPDU_STAT, PPDU_STAT_RPT_EN);
     }
-    let parts = PPDU_STAT_RPT_EN | APP_MAC_INFO_RPT | APP_PLCP_HDR_RPT | PPDU_STAT_RPT_CRC32;
+    let parts = PPDU_STAT_RPT_EN
+        | APP_MAC_INFO_RPT
+        | APP_PLCP_HDR_RPT
+        | PPDU_STAT_RPT_A1M
+        | PPDU_STAT_RPT_CRC32;
     io.wr32(PPDU_STAT, parts)?;
     io.mask32(HW_RPT_FWD, FWD_PPDU_STAT_MASK, FWD_TO_HOST)
 }

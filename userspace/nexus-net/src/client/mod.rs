@@ -31,7 +31,7 @@ pub mod udp;
 mod session;
 
 #[cfg(nexus_env = "os")]
-pub use session::{Listener, Session, SessionIo, Tcp, TcpOptions, Udp, Waiter};
+pub use session::{Listener, RadioDriver, Session, SessionIo, Tcp, TcpOptions, Udp, Waiter};
 
 use crate::layout::Event;
 

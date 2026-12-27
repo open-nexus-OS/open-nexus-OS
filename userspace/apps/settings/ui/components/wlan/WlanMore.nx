@@ -1,0 +1,124 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// "Mehr" of a network's page: a row that opens the rest. First what the stack holds for the radio
+// while this network is the joined one — address, router, name servers, how the address was given,
+// the hardware address and its kind, the band — then what can be set one day, drawn and disabled.
+
+Component WlanMore {
+    props: {
+        joined: Bool,
+        band: Str,
+    }
+    Stack {
+        SetGroup { label: "", note: "" } {
+            rows {
+                Stack {
+                    SetRow { title: @t("wlan.more"), subtitle: @t("wlan.moreSub"), icon: "slider.vertical.3", showChevron: false } {
+                        trailing {
+                            if $state.wlanMore {
+                                Icon { symbol: "chevron.down", size: 16 }
+                                    .fg(labelTertiary)
+                            } else {
+                                Icon { symbol: "chevron.right", size: 16 }
+                                    .fg(labelTertiary)
+                            }
+                        }
+                    }
+                }
+                on Tap -> dispatch(WlanMoreToggle)
+            }
+        }
+        if $state.wlanMore {
+            Stack {
+                SetGroup { label: @t("con.ethGDetails"), note: "" } {
+                    rows {
+                        SetRow { title: @t("wlan.band"), subtitle: "", icon: "", showChevron: false } {
+                            trailing { SetValue { value: $props.band } }
+                        }
+                        if $props.joined {
+                            WlanAddress { }
+                        } else {
+                            Stack { }
+                        }
+                    }
+                }
+                SetGroup { label: @t("wlan.gSettings"), note: "" } {
+                    rows {
+                        WlanLater { title: @t("wlan.ipSettings") }
+                        SetHairline { plain: true }
+                        WlanLater { title: @t("wlan.proxy") }
+                        SetHairline { plain: true }
+                        WlanLater { title: @t("wlan.metered") }
+                        SetHairline { plain: true }
+                        WlanLater { title: @t("wlan.macChange") }
+                        SetHairline { plain: true }
+                        WlanLater { title: @t("wlan.sendName") }
+                    }
+                }
+            }
+            .gap(24)
+        } else {
+            Stack { }
+        }
+    }
+    .gap(24)
+}
+
+// A setting that nothing acts on yet: its name and the chevron it will have, no value.
+Component WlanLater {
+    props: {
+        title: Str,
+    }
+    Stack {
+        SetRow { title: $props.title, subtitle: "", icon: "", showChevron: true } {
+            trailing { }
+        }
+    }
+    .disabled(true)
+}
+
+// The radio's interface as the stack holds it (`NetEvent`), a row per text it has.
+Component WlanAddress {
+    List($state.netIfaces) { e in
+        Stack {
+            if e.medium == "wlan" {
+                Stack {
+                    WlanFact { title: @t("con.ethAddress"), value: e.address }
+                    WlanFact { title: @t("con.ethGateway"), value: e.gateway }
+                    WlanFact { title: @t("con.ethDns"), value: e.dns }
+                    if e.source == "dhcp" && e.leaseUntil != "" {
+                        WlanFact { title: @t("con.ethAddressing"), value: @t("con.ethDhcpUntil") + " " + e.leaseUntil }
+                    } else if e.source == "dhcp" {
+                        WlanFact { title: @t("con.ethAddressing"), value: @t("con.ethDhcp") }
+                    } else {
+                        Stack { }
+                    }
+                    WlanFact { title: @t("con.ethMac"), value: e.mac }
+                    WlanFact { title: @t("wlan.macKind"), value: @t("wlan.macRandom") }
+                }
+                .gap(0)
+            }
+        }
+        .key(e.index)
+        .gap(0)
+    }
+}
+
+Component WlanFact {
+    props: {
+        title: Str,
+        value: Str,
+    }
+    if $props.value != "" {
+        Stack {
+            SetHairline { plain: true }
+            SetRow { title: $props.title, subtitle: "", icon: "", showChevron: false } {
+                trailing { SetValue { value: $props.value } }
+            }
+        }
+        .gap(0)
+    } else {
+        Stack { }
+    }
+}

@@ -25,7 +25,9 @@ use alloc::vec;
 use core::cell::{Cell, RefCell};
 
 use nexus_driverkit::netring::inplace::{InPlace, RxFrame};
-use nexus_driverkit::netring::{StackSide, BUF_BYTES, LINK_UP, MIN_FRAME};
+use nexus_driverkit::netring::{
+    StackSide, BUF_BYTES, LINK_UP, MIN_FRAME, STATE_ATTACHED, STATE_DOWN,
+};
 use nexus_driverkit::shared_ring::RingError;
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
@@ -79,6 +81,9 @@ pub struct PhyRing {
     /// The interface is switched off (RFC-0105 amendment 2026-12-17): nothing is handed to
     /// the library and nothing it builds reaches the ring.
     closed: Cell<bool>,
+    /// The switch as the driver reads it: off until the caller said it once ([`Self::set_closed`]).
+    said_on: Cell<bool>,
+    mac: Cell<[u8; 6]>,
     mtu: usize,
     rx_target: u32,
 }
@@ -106,14 +111,24 @@ impl PhyRing {
             notify: Cell::new(false),
             broken: Cell::new(false),
             closed: Cell::new(false),
+            said_on: Cell::new(false),
+            mac: Cell::new(geo.mac),
             mtu,
             rx_target: u32::from(geo.buf_count / 2),
         })
     }
 
-    /// The device's MAC address, as declared at attach.
+    /// The device's MAC address: declared at attach, read again at a link ([`Self::reread_mac`]).
     pub fn mac(&self) -> [u8; 6] {
-        self.ring.try_borrow().map_or([0; 6], |r| r.side().geometry().mac)
+        self.mac.get()
+    }
+
+    /// The header's address as it is now, if it is a station's; the one held stays otherwise.
+    pub(crate) fn reread_mac(&self) -> [u8; 6] {
+        if let Some(mac) = self.ring.try_borrow().ok().and_then(|r| r.side().mac_now()) {
+            self.mac.set(mac);
+        }
+        self.mac.get()
     }
 
     /// Whether the driver says the link is up (one load).
@@ -127,10 +142,11 @@ impl PhyRing {
         self.ring.try_borrow().map_or(0, |r| r.side().link())
     }
 
-    /// Publishes the stack's state word (`STATE_ATTACHED` or refused); then notify the driver.
-    pub fn set_state(&self, state: u32) {
+    /// Publishes that the stack took the device, and its switch; then notify the driver.
+    pub(crate) fn say_state(&self) {
+        let down = if self.said_on.get() { 0 } else { STATE_DOWN };
         if let Ok(r) = self.ring.try_borrow() {
-            r.side().set_state(state);
+            r.side().set_state(STATE_ATTACHED | down);
         }
     }
 
@@ -138,9 +154,14 @@ impl PhyRing {
     /// per turn, before the library's). Closed: a received frame goes back to the pool unread
     /// and counted, and a frame the library builds is written into scratch memory and counted
     /// — to the library the same as a pulled cable, so its timers back off as they do there.
-    /// The rings stay served (sent buffers come back, receive buffers stay lent).
+    /// The rings stay served (sent buffers come back, receive buffers stay lent). The driver
+    /// reads it in the state word (RFC-0105 §1, bit1): a radio is off with it.
     pub fn set_closed(&self, closed: bool) {
         self.closed.set(closed);
+        if self.said_on.replace(!closed) == closed {
+            self.say_state();
+            self.or_notify(true);
+        }
     }
 
     /// Whether the device is closed for traffic.

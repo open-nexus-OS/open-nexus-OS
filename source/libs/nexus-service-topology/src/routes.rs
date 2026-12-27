@@ -80,6 +80,8 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Statefsd, ServiceId::Metricsd), // refused writes, counted (cap-less)
     (ServiceId::Settingsd, ServiceId::Statefsd), // persist prefs (TASK-0072 Phase 8)
     (ServiceId::Settingsd, ServiceId::Policyd), // a key's write capability (RFC-0078, TASK-0139)
+    (ServiceId::Settingsd, ServiceId::Keystored), // a known network's secret (RFC-0136, RFC-0138)
+    (ServiceId::Settingsd, ServiceId::Rngd),  // the station's address in it (RFC-0136)
     (ServiceId::Logd, ServiceId::Statefsd),   // evidence spill (TASK-0049C, RFC-0087 §5)
     // TASK-0324 P4f-1b: bootctld's legs are DECLARED routes on fixed slots. bootctld never
     // resolves them (init's boot-attempt handshake runs before the responder serves) — a
@@ -91,6 +93,7 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Keystored, ServiceId::Logd),     // structured logs
     (ServiceId::Keystored, ServiceId::Policyd),  // delegated capability checks
     (ServiceId::Keystored, ServiceId::Rngd),     // key-generation entropy
+    (ServiceId::Keystored, ServiceId::Sessiond), // the active user, watched (RFC-0138)
     (ServiceId::Policyd, ServiceId::Logd),       // audit records
     (ServiceId::Policyd, ServiceId::Metricsd),   // denied network calls, counted (cap-less)
     // imed (RFC-0075 / TASK-0204): pushes to windowd, persists the keymap and its ranking blob.
@@ -206,6 +209,17 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Wifid, ServiceId::Netstackd),
     (ServiceId::SelftestClient, ServiceId::Sdhostd),
     (ServiceId::SelftestClient, ServiceId::Wifid),
+    // RFC-0136, RFC-0138 (TASK-0249 P3): a WiFi driver follows the user's settings, takes a known
+    // network's key from the vault and its seed from the entropy authority; on a proof machine the
+    // simulated radio does the same, and the harness ends it too.
+    (ServiceId::Wifid, ServiceId::Settingsd),
+    (ServiceId::Wifid, ServiceId::Keystored),
+    (ServiceId::Wifid, ServiceId::Rngd),
+    (ServiceId::Wlansimd, ServiceId::Netstackd),
+    (ServiceId::Wlansimd, ServiceId::Settingsd),
+    (ServiceId::Wlansimd, ServiceId::Keystored),
+    (ServiceId::Wlansimd, ServiceId::Rngd),
+    (ServiceId::SelftestClient, ServiceId::Wlansimd),
 ];
 
 /// How a service receives the target's replies on a declared route (RFC-0069).

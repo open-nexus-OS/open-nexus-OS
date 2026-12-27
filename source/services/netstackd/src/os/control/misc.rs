@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: the ops that name no socket (RFC-0105 §2): `PING` (the result is a `PING` event on
-//! `SESSION_SOCK`), `IF_INFO` (the interface's levels) and `RESOLVE` (one A record; the result
-//! is a `RESOLVED` event on `SESSION_SOCK`). `RESOLVE`'s order: the name's bounds and syntax,
+//! `SESSION_SOCK`), `IF_INFO` (the interface's levels), `RESOLVE` (one A record; the result
+//! is a `RESOLVED` event on `SESSION_SOCK`) and `RADIO` (the radio driver's desk; the table is
+//! `nexus_net::wire`'s radio module). `RADIO`'s order: the body, `net.survey` of the sender,
+//! then whether a desk is held. `RESOLVE`'s order: the name's bounds and syntax,
 //! a name server known, `net.connect` of the sender to every known server on port 53 (a subject
 //! that may not connect out may not send names out), the query table — all before the library
 //! sees the name.
@@ -11,15 +13,18 @@
 //! STATUS: Experimental
 //! API_STABILITY: Unstable (RFC-0105 draft)
 //! TEST_COVERAGE: `tests/contract/sockets.rs` (ping over `lo`), `tests/contract/attach.rs`
-//!   (`IF_INFO`), `tests/contract/policy.rs`, `tests/contract/resolve.rs`
+//!   (`IF_INFO`), `tests/contract/policy.rs`, `tests/contract/resolve.rs`,
+//!   `tests/contract/radio.rs` (`RADIO`: the gate, `EMPTY`, the held generation)
 
 use nexus_net::wire::{self, status, PingBody, ResolveBody, WireAddr};
 use nexus_net_os::dns::{ResolveError, MAX_QUERIES};
+use nexus_net_os::engine::NicId;
 use nexus_net_os::icmp::MAX_PINGS;
 
-use super::Reply;
+use super::{Moved, Reply};
 use crate::os::authz;
-use crate::os::state::{Outstanding, Stack, Sys, MAX_IFACES};
+use crate::os::ifaces::RADIO;
+use crate::os::state::{Outstanding, Stack, Sys};
 
 impl<K: Sys> Stack<K> {
     /// `PING`: `net.connect` to the address (echo = port 0, which only a rule naming `echo`
@@ -48,21 +53,23 @@ impl<K: Sys> Stack<K> {
         Reply::status(OP, status::OK)
     }
 
-    /// `IF_INFO`: one interface's level (`level::if_info_now`), body empty or `{ifindex}`.
+    /// `IF_INFO`: one interface's level (`level::if_info_now`), body `{ifindex}`, or empty
+    /// for the one that leads (RFC-0137).
     pub(super) fn if_info(&mut self, now: u64, _si: usize, body: &[u8]) -> Reply {
         const OP: u8 = wire::OP_IF_INFO;
         let index = match body {
-            [] => 0,
-            [index] => *index,
+            [] => Some(self.default_iface()),
+            [index] => NicId::new(*index),
             _ => return self.malformed(OP, status::MALFORMED),
         };
-        if usize::from(index) >= MAX_IFACES {
-            return Reply::status(OP, status::NOT_FOUND);
+        match index {
+            Some(nic) => Reply::with_body(OP, status::OK, &self.if_info_now(nic, now).encode()),
+            None => Reply::status(OP, status::NOT_FOUND),
         }
-        Reply::with_body(OP, status::OK, &self.if_info_now(now).encode())
     }
 
-    /// `RESOLVE`: one A record of a checked name from the lease's name servers.
+    /// `RESOLVE`: one A record of a checked name from the leading interface's name
+    /// servers.
     pub(super) fn resolve(&mut self, now: u64, si: usize, body: &[u8]) -> Reply {
         const OP: u8 = wire::OP_RESOLVE;
         let Ok(q) = ResolveBody::decode(body) else {
@@ -71,7 +78,7 @@ impl<K: Sys> Stack<K> {
         let Ok(name) = core::str::from_utf8(q.name) else {
             return self.malformed(OP, status::MALFORMED);
         };
-        let servers = self.engine.addr().map_or([[0; 4]; 2], |a| a.dns);
+        let servers = self.engine.addr(self.default_iface()).map_or([[0; 4]; 2], |a| a.dns);
         if servers.iter().all(|s| *s == [0; 4]) {
             return Reply::status(OP, status::NOT_FOUND);
         }
@@ -97,5 +104,28 @@ impl<K: Sys> Stack<K> {
             Err(ResolveError::NoServer) => Reply::status(OP, status::NOT_FOUND),
             Err(ResolveError::Name) => self.malformed(OP, status::MALFORMED),
         }
+    }
+
+    /// `RADIO`: introduces the radio's driver. The gate comes before anything that says
+    /// whether a radio exists; a client that holds the generation that is gets no capability.
+    pub(super) fn radio(&mut self, _now: u64, si: usize, body: &[u8]) -> Reply {
+        const OP: u8 = wire::OP_RADIO;
+        let have = match wire::decode_radio(body) {
+            Ok(have) => have,
+            Err(status) => return self.malformed(OP, status),
+        };
+        let sender = self.sessions[si].sender;
+        let Self { sys, admitted, counters, marks, .. } = self;
+        if !authz::admit_survey(sys, admitted, counters, marks, sender) {
+            return Reply::status(OP, status::DENY);
+        }
+        let Some((generation, _held)) = self.desk(RADIO) else {
+            return Reply::status(OP, status::EMPTY);
+        };
+        let mut reply = Reply::with_body(OP, status::OK, &wire::encode_radio(generation));
+        if have != generation {
+            reply.moved = Moved::Desk(RADIO);
+        }
+        reply
     }
 }

@@ -25,7 +25,7 @@ const GAP_FIRST: u64 = 5 * SECOND;
 const GAP_LONGEST: u64 = 80 * SECOND;
 /// The least time between two scans the user asks for.
 const USER_GAP: u64 = 5 * SECOND;
-/// How long settingsd may take to hand out a key.
+/// How long the vault may take to hand out a key.
 const SECRET_WAIT: u64 = 3 * SECOND;
 /// Decibels the signal moves before the record says so.
 const SIGNAL_STEP: u8 = 4;
@@ -40,6 +40,9 @@ pub struct Profile {
     pub auto: bool,
     /// The station's address in this network.
     pub address: Addr,
+    /// Where its key is: the vault's item (RFC-0138), 0 = it has none. Another item is another key,
+    /// so a network whose key was wrong is tried again once this changes.
+    pub item: u32,
 }
 
 /// Which network the user wants.
@@ -58,7 +61,7 @@ pub enum Command {
     /// Leave, wipe every key, stop the radio.
     RadioOff,
     Scan,
-    /// Ask settingsd for this network's key, then say [`Control::secret`].
+    /// Ask the vault for this network's key, then say [`Control::secret`].
     AskSecret(u8),
     /// Join it, with the key just received.
     Join(Profile),
@@ -181,6 +184,21 @@ impl Control {
         }
     }
 
+    /// The user asks for the same once more: a network that was refused is worth another try, and one
+    /// that stands in for the wished one gives way to it.
+    pub fn again(&mut self, now: u64, out: &mut Vec<Command>) {
+        self.refused.clear();
+        self.failed.clear();
+        match (self.current(), self.want) {
+            (Some(id), Want::Network(wish)) if wish != id => {
+                out.push(Command::Leave);
+                self.look_again(now, out);
+            }
+            (None, _) if matches!(self.phase, Phase::Idle { .. }) => self.look_again(now, out),
+            _ => {}
+        }
+    }
+
     /// The user asks what is in reach.
     pub fn user_scan(&mut self, now: u64, out: &mut Vec<Command>) -> Result<(), Busy> {
         if self.user_scan.is_some_and(|last| now < last.saturating_add(USER_GAP)) {
@@ -201,6 +219,10 @@ impl Control {
 
     /// A scan is over.
     pub fn scanned(&mut self, networks: Vec<Network>, now: u64, out: &mut Vec<Command>) {
+        if self.phase == Phase::Off {
+            // The end of a scan that was stopped with the radio.
+            return;
+        }
         self.networks = networks;
         match &mut self.phase {
             Phase::Joined { scanning, .. } => *scanning = false,
@@ -216,7 +238,7 @@ impl Control {
         }
     }
 
-    /// settingsd answered for network `id`: the driver holds its key, or there is none.
+    /// The vault answered for network `id`: the driver holds its key, or there is none.
     pub fn secret(&mut self, id: u8, given: bool, now: u64, out: &mut Vec<Command>) {
         let Phase::Secret { id: asked, .. } = self.phase else { return };
         if asked != id {
@@ -252,10 +274,28 @@ impl Control {
         }
     }
 
-    pub fn signal(&mut self, signal: i8) {
-        if self.signal.abs_diff(signal) >= SIGNAL_STEP {
+    /// The signal of the network in use; `true` = it moved by enough to say so.
+    pub fn signal(&mut self, signal: i8) -> bool {
+        let moved = self.signal.abs_diff(signal) >= SIGNAL_STEP;
+        if moved {
             self.signal = signal;
         }
+        moved
+    }
+
+    /// The network whose key is awaited; for any other a driver keeps none.
+    #[must_use]
+    pub fn awaits(&self) -> Option<u8> {
+        match self.phase {
+            Phase::Secret { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The networks the user saved, as last told.
+    #[must_use]
+    pub fn profiles(&self) -> &[Profile] {
+        &self.profiles
     }
 
     #[must_use]

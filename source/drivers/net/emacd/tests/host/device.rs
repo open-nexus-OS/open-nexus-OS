@@ -11,8 +11,7 @@
 use std::rc::Rc;
 
 use emacd::device::{
-    link_word, Device, Found, Pass, ResetDone, RxFilter, Stats, Wake, MAX_ROUNDS, RESET_HOLD_NS,
-    STUCK_PASSES,
+    Device, Found, Pass, ResetDone, RxFilter, Stats, Wake, MAX_ROUNDS, RESET_HOLD_NS, STUCK_PASSES,
 };
 use emacd::phy::SILENCE_NS;
 use emacd::regs::{
@@ -21,7 +20,7 @@ use emacd::regs::{
     MAC_ADDRESS_CONTROL, MAC_ADDRESS_FILTER1, MAC_TX_CONTROL, MAC_TX_ENABLE, MDIO_CONTROL,
     MULTICAST_HASH, RX_POLL_DEMAND, RX_RING_BASE, TX_POLL_DEMAND, TX_RING_BASE,
 };
-use nexus_driverkit::netring::{StackSide, BUF_BYTES};
+use nexus_driverkit::netring::{link_word, StackSide, BUF_BYTES};
 
 use super::model::cache::{BufCache, BufMem, RingCache, RingMem};
 use super::model::mac::{Access, Line, Mac, MacBus};
@@ -107,7 +106,7 @@ impl World {
         let (done, now) = reset::run(&mac).expect("the reset completes");
         let mut w = World::start(mac, done, now, &[]);
         w.run_while(|w| !w.dev.link_up(), 10 * SEC);
-        assert_eq!(w.stack.link(), link_word(1, Speed::Mbit1000));
+        assert_eq!(w.stack.link(), link_word(1, Speed::Mbit1000.mbit()));
         w
     }
 
@@ -465,12 +464,12 @@ fn the_generation_counts_every_link_up() {
         w.cable(true);
         w.run_while(|w| !w.dev.link_up(), 5 * SEC);
         generation = (generation + 1) % 128;
-        assert_eq!(w.stack.link(), link_word(generation, Speed::Mbit1000));
+        assert_eq!(w.stack.link(), link_word(generation, Speed::Mbit1000.mbit()));
     }
     assert_eq!(generation, 3, "wrapped through 127 -> 0");
     // A silence read of an up link changes nothing.
     w.run_until(w.now + SILENCE_NS + MS);
-    assert_eq!(w.stack.link(), link_word(3, Speed::Mbit1000));
+    assert_eq!(w.stack.link(), link_word(3, Speed::Mbit1000.mbit()));
 }
 
 #[test]

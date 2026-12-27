@@ -31,9 +31,8 @@ use statefs::client::StatefsClient;
 use statefs::StatefsError;
 
 use crate::os_stub::emit_line;
+use crate::protocol::MAX_KEY_LEN;
 use crate::state_record;
-
-pub(crate) const MAX_KEY_LEN: usize = 64;
 
 const STATEFS_KEY_PREFIX: &str = "/state/keystore/";
 
@@ -187,7 +186,7 @@ pub(crate) struct StatefsStore {
 }
 
 impl StatefsStore {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         // keystored -> statefsd over the declared slots init pins (TASK-0324 P4f-2).
         use nexus_service_topology::slots::keystored as topo;
         const STATEFS_SEND_SLOT: u32 = topo::STATEFSD.send;
@@ -201,7 +200,12 @@ impl StatefsStore {
 
     fn get(&mut self, sender_service_id: u64, key: &[u8]) -> Result<Option<Vec<u8>>, StatefsError> {
         let path = self.key_path(sender_service_id, key)?;
-        match self.client.get(&path) {
+        self.record(&path)
+    }
+
+    /// What an Integrity-class record holds; `None` if there is none.
+    pub(crate) fn record(&mut self, path: &str) -> Result<Option<Vec<u8>>, StatefsError> {
+        match self.client.get(path) {
             Ok(value) => {
                 // Envelope v1 or legacy raw bytes — both stay readable.
                 let (payload, _seq) = state_record::open_scoped(&value)?;
@@ -224,11 +228,22 @@ impl StatefsStore {
 
     fn delete(&mut self, sender_service_id: u64, key: &[u8]) -> Result<bool, StatefsError> {
         let path = self.key_path(sender_service_id, key)?;
-        match self.client.delete(&path) {
+        self.remove(&path)
+    }
+
+    /// Deletes a record; `false` if there was none.
+    pub(crate) fn remove(&mut self, path: &str) -> Result<bool, StatefsError> {
+        match self.client.delete(path) {
             Ok(()) => Ok(true),
             Err(StatefsError::NotFound) => Ok(false),
             Err(err) => Err(err),
         }
+    }
+
+    /// At most `limit` paths that start with `prefix`. The store's answer has a fixed size and
+    /// does not say when it was cut.
+    pub(crate) fn paths(&mut self, prefix: &str, limit: u16) -> Result<Vec<String>, StatefsError> {
+        self.client.list(prefix, limit)
     }
 
     fn load_device_key(&mut self) -> Result<Option<[u8; 32]>, StatefsError> {
@@ -254,7 +269,7 @@ impl StatefsStore {
     /// seq = max(stored envelope seq, last seq we wrote) + 1. The cache leg
     /// is what keeps delete -> re-put monotonic (a DELETE removes the stored
     /// value but never statefsd's high-water mark).
-    fn put_integrity(
+    pub(crate) fn put_integrity(
         &mut self,
         path: &str,
         purpose: &str,

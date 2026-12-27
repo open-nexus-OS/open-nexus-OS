@@ -16,21 +16,32 @@
 
 extern crate alloc;
 
+/// Who may change a key (RFC-0078 amendment 2026-12-17).
+pub mod gate;
+/// The WiFi networks the user keeps (RFC-0136).
+pub mod nets;
+/// RFC-0083 async persistence decision core (pure, host-tested).
+pub mod persist;
 /// Typed settings registry (TASK-0072 Phase 8): registered keys + defaults +
 /// validation + prefs-blob (de)serialization — the core the service loop and
 /// the statefsd persistence wrap.
-/// RFC-0083 async persistence decision core (pure, host-tested).
-pub mod gate;
-pub mod persist;
 pub mod registry;
 pub mod watch;
 
+#[cfg(all(nexus_env = "os", feature = "os-lite"))]
+mod desk_os;
+#[cfg(all(nexus_env = "os", feature = "os-lite"))]
+mod nets_os;
 /// OS-lite service runtime: binds the settingsd server, loads persisted prefs,
 /// serves GET/SET (validate → persist → apply). Boot service (RFC-0069).
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 pub mod os_lite;
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 mod policy_os;
+#[cfg(all(nexus_env = "os", feature = "os-lite"))]
+mod store_os;
+#[cfg(all(nexus_env = "os", feature = "os-lite"))]
+mod world_os;
 
 #[cfg(all(nexus_env = "os", feature = "os-lite"))]
 pub use os_lite::{service_main_loop, SettingsdError, SettingsdResult};

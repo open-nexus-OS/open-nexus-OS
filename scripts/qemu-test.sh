@@ -626,7 +626,7 @@ USB_CLASS_MARKERS=(
   "hidrawd: usb hid subscribed"
 )
 case "${PROFILE:-full}" in
-  usb|usb-visible|lowmem|many-windows|many-apps)
+  usb|usb-visible|lowmem|many-windows|many-apps|wlan-sim)
     USB_MARKERS=(
       "init: usb host from pci (00:01.0 bar=0x400000000 irq=33)"
       "xhcid: controller ok (version=1.00 ports=8 slots=64 csz=32 scratch=0 irq=33)"
@@ -867,6 +867,21 @@ MANY_WINDOWS_MARKERS=(
   "windowd: ghost taken over (slot="
   "execd: apps alive told (n="
   "windowd: ghosts swept (closed="
+)
+# TASK-0249 P3, TASK-0378 (RFC-0136, RFC-0137): the simulated radio's lanes. Presence here; the
+# order, the apps that follow and the canaries are `scripts/check-wlan-sim.sh`'s, after the run.
+WLAN_SIM_MARKERS=(
+  "net: simulated radio up"
+  "wlansimd: ready"
+  "netstackd: radio desk (gen="
+  "wlansimd: scan done (n="
+  "wlansimd: join (sec="
+  "wlansimd: joined (ms="
+  "SELFTEST: wlan sim join ok"
+  "net: default route if="
+  "SELFTEST: wlan sim default ok"
+  "wlansimd: selftest crash requested ("
+  "SELFTEST: wlan sim restart ok"
 )
 
 expected_sequence=(
@@ -1248,6 +1263,8 @@ expected_sequence=(
   "SELFTEST: egress deny ok"
   "SELFTEST: egress allow ok"
   "SELFTEST: egress learn collected ok"
+  # RFC-0136: the stack names the radio's driver to a holder of net.survey alone.
+  "SELFTEST: radio deny ok"
   # TASK-0052 P1 (RFC-0092 Layer A): a non-gateway bind to the NIC-facing
   # address is refused at the seam — inbound is default-deny.
   "!cap-deny: enforcer=netstackd class=net.bind port=40000 addr=any subject=0x52c6c4a34ffb3f69"
@@ -1604,7 +1621,7 @@ case "${PROFILE:-full}" in
   # gpud build provenance) on top of this ladder; the `full` display ladder
   # (input-startup incl. touchd) has had no lane since 2026-07 and its touchd
   # marker is a scheduler-determinism defect tracked in TASK-0324 P5.
-  headless|smp1|sdhci|usb|reset|display-gpu|dhcp|dhcp-strict|net-kill|quic-required|os2vm|supply-chain|ota-tamper|ota-downgrade|visible|visible-fhd|visible-2d|usb-visible|lowmem|many-windows|many-apps)
+  headless|smp1|sdhci|usb|reset|display-gpu|dhcp|dhcp-strict|net-kill|quic-required|os2vm|supply-chain|ota-tamper|ota-downgrade|visible|visible-fhd|visible-2d|usb-visible|lowmem|many-windows|many-apps|wlan-sim|wlan-sim-again)
     # Use a reduced expected sequence for headless — omits display-gated
     # metrics, VFS, sandbox, and windowd markers. (The exec child-lifecycle/
     # minidump chain is NOT display-gated: it is appended for headless/smp1
@@ -1906,6 +1923,20 @@ case "${PROFILE:-full}" in
   # own expectation (the refusal by name in P0, forty launches in P1) is the profile's wait.
   many-apps)
     expected_sequence+=("${USB_MARKERS[@]}")
+    ;;
+  # TASK-0249 P3: a network joined on Settings' page over the same USB input, then the next boot
+  # without a user (no display, no USB).
+  wlan-sim)
+    expected_sequence+=(
+      "${USB_MARKERS[@]}" "${USB_INPUT_CHAIN_MARKERS[@]}" "${WLAN_SIM_MARKERS[@]}"
+      "abilitymgr: launch (app=settings"
+      "apphost: wlan watched (gen="
+      "apphost: wlan applied"
+      "settingsd: net save (known="
+    )
+    ;;
+  wlan-sim-again)
+    expected_sequence+=("${WLAN_SIM_MARKERS[@]}")
     ;;
 esac
 
@@ -3883,7 +3914,7 @@ if [[ "${MARKER_CONTRACT:-1}" == "1" ]]; then
       ;;
     # TASK-0333 6f-3: the same injected USB input, without the modal/tiling/clipboard/capture
     # phases (the lane's own choreography is the real pressure's).
-    lowmem|many-windows|many-apps)
+    lowmem|many-windows|many-apps|wlan-sim)
       bash "$ROOT/scripts/check-chain-markers.sh" --log "$UART_LOG" --groups input-route,input-live,gpu-core,display || exit 1
       ;;
   esac
@@ -3918,6 +3949,20 @@ if [[ "${PROFILE:-}" == "net-kill" ]]; then
   # are the emulator's: printed, never judged.
   "$ROOT/target/debug/nx" net perf "$UART_LOG" --check || {
     echo "[error] first_failed_phase=net missing_marker='SELFTEST: net perf sum (if='" >&2
+    exit 1
+  }
+fi
+
+# TASK-0249 P3, TASK-0378: the simulated radio's lanes — the join, the lease on the second interface,
+# the default way both ways, the driver's return, in order; no name and no passphrase in the log.
+case "${PROFILE:-}" in
+  wlan-sim) wlan_lane="join" ;;
+  wlan-sim-again) wlan_lane="again" ;;
+  *) wlan_lane="" ;;
+esac
+if [[ -n "$wlan_lane" ]]; then
+  bash "$ROOT/scripts/check-wlan-sim.sh" --lane "$wlan_lane" --log "$UART_LOG" || {
+    echo "[error] first_failed_phase=net missing_marker='SELFTEST: wlan sim restart ok' (or its order)" >&2
     exit 1
   }
 fi

@@ -6,6 +6,9 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental (TASK-0249 P1)
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use nexus_wlan::crypto::{message_check, pair_keys, wrap_key_data, Family, PairKeys};
 
 use super::{AccessPoint, Repeat, Step};

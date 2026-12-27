@@ -19,6 +19,7 @@
 extern crate alloc;
 
 pub mod addr;
+pub mod app;
 pub mod cipher;
 pub mod control;
 pub mod crypto;
@@ -33,3 +34,4 @@ pub mod rsn;
 pub mod scan;
 pub mod secret;
 pub mod station;
+pub mod traffic;

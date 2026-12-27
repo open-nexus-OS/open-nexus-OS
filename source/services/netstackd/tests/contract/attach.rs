@@ -11,7 +11,7 @@
 //! TEST_COVERAGE: 7 tests, 4 of them rejects
 
 use netstackd::os::address::profile_for;
-use netstackd::Moved;
+use netstackd::{Moved, CABLE};
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::netring::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
 use nexus_driverkit::netring::{object_bytes, MAX_BUFFERS, STATE_ATTACHED};
@@ -45,7 +45,7 @@ fn test_reject_attach_from_a_non_driver() {
             .lines_starting("netstackd: attach refused (the sender is not a net plane driver)"),
         3
     );
-    assert!(stack.engine().device().is_none());
+    assert!(stack.engine().device(CABLE).is_none());
     assert_ne!(wire.side.stack_state(), STATE_ATTACHED);
     settle(&mut stack, 0);
     assert!(!stack.sys().has_line(IFACE_OK));
@@ -56,8 +56,8 @@ fn test_reject_attach_from_a_non_driver() {
 
 #[test]
 fn test_reject_attach_beyond_iface_bound() {
-    // One interface (`MAX_IFACES`): the driver that attached first holds it. The Net plane's
-    // other declared driver is a driver, but its device would be a second interface.
+    // One interface per medium: the driver that attached first holds it. The Net plane's other
+    // driver of the cable is a driver, but its device would be a second cable.
     let mut stack = stack();
     let first = attach(&mut stack, 500, OTHER_MAC);
     settle(&mut stack, 0);
@@ -78,11 +78,11 @@ fn test_reject_attach_beyond_iface_bound() {
     );
     assert_ne!(second.side.stack_state(), STATE_ATTACHED);
     // The interface is untouched: its device, its doorbell, its DHCP unit (one resume).
-    assert!(stack.engine().device().is_some_and(|d| d.mac() == OTHER_MAC));
+    assert!(stack.engine().device(CABLE).is_some_and(|d| d.mac() == OTHER_MAC));
     assert_eq!(first.side.stack_state(), STATE_ATTACHED);
     assert!(!stack.sys().closed.contains(&502));
     assert_eq!(stack.sys().lines_starting("net: link down"), 0);
-    let runs = stack.engine().dhcp_runs();
+    let runs = stack.engine().dhcp_runs(CABLE);
     assert_eq!((runs.resumes, runs.parks), (1, 0));
 }
 
@@ -172,7 +172,7 @@ fn a_nic_nobody_declared_asks_for_a_lease_and_gets_no_fallback() {
     );
     assert!(stack.sys().lines.iter().all(|l| !l.contains("state=bound")));
     assert!(stack.sys().lines.iter().any(|l| l.contains("state=acquiring addr=none")));
-    assert!(stack.engine().addr().is_none());
+    assert!(stack.engine().addr(CABLE).is_none());
     assert_eq!(stack.sys().settled, 0);
 }
 
@@ -192,7 +192,7 @@ fn test_reject_a_device_object_of_no_contract_size() {
     // A capability that is no memory object at all.
     let outcome = device_frame(&mut stack, driver, OP_ATTACH, Some(600));
     assert!(outcome.cap_taken && stack.sys().closed.contains(&600));
-    assert!(stack.engine().device().is_none());
+    assert!(stack.engine().device(CABLE).is_none());
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn test_reject_a_device_object_without_a_device_header() {
     assert!(stack
         .sys()
         .has_line("netstackd: attach refused (the device header is not a device ring)"));
-    assert!(stack.engine().device().is_none());
+    assert!(stack.engine().device(CABLE).is_none());
     assert_eq!(view.load32(128), 0, "nothing was written into what is no device object");
     // The driver's next frame is told: no notify endpoint moves.
     let second = device_frame(&mut stack, driver, OP_NOTIFY, Some(501));
@@ -238,5 +238,5 @@ fn a_second_attach_replaces_the_device_and_sockets_live_on() {
     assert_eq!(new.side.stack_state(), STATE_ATTACHED);
     assert_eq!(stack.sys().lines_starting(IFACE_OK), 1, "said once per boot");
     assert_eq!(client.bind(&mut stack, local).status, status::ADDR_IN_USE, "the socket lived on");
-    assert!(stack.engine().device().is_some_and(|d| d.mac() == NODE_A));
+    assert!(stack.engine().device(CABLE).is_some_and(|d| d.mac() == NODE_A));
 }

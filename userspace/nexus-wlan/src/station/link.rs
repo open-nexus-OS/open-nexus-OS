@@ -141,7 +141,11 @@ impl Station {
                 };
                 self.failed(failure, now, out);
             }
-            _ => self.failed(Failure::Refused, now, out),
+            // It ends what stood before: an access point that still counted this station in says so
+            // to its new request, and then answers that. A refusal has a status of its own.
+            Phase::Authenticating { .. } => {}
+            Phase::Associating { .. } if kind == Subtype::Disassociation => {}
+            Phase::Associating { .. } => self.failed(Failure::Refused, now, out),
         }
     }
 

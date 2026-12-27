@@ -1,0 +1,57 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "wlansimd"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "The simulated radio (RFC-0136, TASK-0249): a WiFi driver's whole half and the 802.11 station against a modelled access point, as a second network device on a proof machine"
+
+[features]
+default = []
+os-lite = [
+    "dep:nexus-ipc",
+    "dep:nexus-service-entry",
+    "nexus-ipc/os-lite",
+    "nexus-ipc/kernel-ipc",
+    "wlan-driver/os-lite",
+]
+
+[package.metadata.nexus-service]
+kind = "service"
+stack_pages = 16
+features = ["os-lite"]
+
+[dependencies]
+# `SharedMem` and, on the OS, the syscalls and `MappedMem`.
+nexus-abi = { path = "../../../libs/nexus-abi" }
+# The device ring (`netring::DriverSide`).
+nexus-driverkit = { path = "../../../libs/nexus-driverkit" }
+# The station, and the air, the access points and the network it is proven against.
+nexus-wlan = { path = "../../../../userspace/nexus-wlan" }
+nexus-wlan-model = { path = "../../../../userspace/nexus-wlan/model" }
+# Every WiFi driver's half of its process: the desk and its loop.
+wlan-driver = { path = "../wlan-driver", default-features = false }
+nexus-ipc = { path = "../../../../userspace/nexus-ipc", optional = true, default-features = false }
+nexus-service-entry = { path = "../../../libs/nexus-service-entry", optional = true }
+
+[target.'cfg(nexus_env = "os")'.dependencies]
+nexus-service-topology = { path = "../../../libs/nexus-service-topology" }
+
+[dev-dependencies]
+# The records of the services the desk asks.
+nexus-wire = { path = "../../../libs/nexus-wire" }
+
+[[bin]]
+name = "wlansimd"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+# The `nexus_env` cfg is declared here so a HOST compile without the workspace RUSTFLAGS stays
+# warning-free under the hard warning gate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nexus_env, values("host", "os"))'] }

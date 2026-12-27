@@ -84,6 +84,7 @@ nx-dsl render -o x.png --dispatch SetPanel:control <shell>        # open a state
 | `--profile P`, `--route PATH` | as for `run` |
 | `--locale L` | as for `run`; **default `de` when the app ships a German catalog**, else the identity locale |
 | `--dispatch CASE[:arg,…]` | repeatable, applied in order after the load effects; arguments are `true`/`false`, integers, decimals or strings |
+| `--dispatch CASE=value,…` | the same with values in the transcripts' text ([services.md](services.md#transcript-testing-recordreplay)), a record's fields by name — what the host pushes: `'Changed=List[Record{medium:Str("wlan")}]'` |
 
 It compiles and mounts like `run`, runs the load effects against no services (a screen shows
 its empty or failure state), applies `--route` and each `--dispatch`, lays out at `--size`,

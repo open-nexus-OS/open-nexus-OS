@@ -72,8 +72,8 @@ impl<K: Sys> Stack<K> {
         let Ok(object) = TcpObject::new(c.rx_log2, c.tx_log2) else {
             return Reply::status(OP, status::NO_BUFS);
         };
-        let unaddressed =
-            self.engine.target(c.addr.ip) == Which::Nic && self.engine.addr().is_none();
+        let target = self.engine.target(c.addr.ip);
+        let unaddressed = matches!(target, Which::Nic(n) if self.engine.addr(n).is_none());
         let r = match self.engine.tcp_connect(object, c.addr, options(c.flags)) {
             Ok(r) => r,
             Err(EngineError::NoDevice) => return Reply::status(OP, status::NO_ADDRESS),
@@ -145,7 +145,7 @@ impl<K: Sys> Stack<K> {
         let mut places = alloc::vec::Vec::new();
         for which in self.engine.listen_ifaces(l.addr.ip) {
             for _ in 0..l.backlog {
-                match self.open_place(l.addr, opts, sizes, *which) {
+                match self.open_place(l.addr, opts, sizes, which) {
                     Some(place) => places.push(place),
                     None => {
                         for place in &places {

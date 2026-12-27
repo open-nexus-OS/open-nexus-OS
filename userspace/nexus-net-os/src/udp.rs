@@ -4,8 +4,8 @@
 //! CONTEXT: UDP sockets against their objects (RFC-0105 §2 "UDP socket object"): the object's
 //! two record rings (the stack produces RX, consumes TX; `nexus_net::records`) on one side, the
 //! library's small private packet buffers on the other. A socket bound to a loopback address
-//! lives in `lo`'s set only; any other bind has a library socket in both sets (a datagram to
-//! the own address takes `lo`, the hairpin).
+//! lives in `lo`'s set only; one bound to `0.0.0.0` has a library socket in every set, and each
+//! record takes the interface of its destination (the own addresses take `lo`, the hairpin).
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
@@ -22,7 +22,10 @@
 //!   socket's stream only.
 //! - A client socket (the stack picked its port, [`UdpKind::Client`]) hears only from its ring:
 //!   a datagram whose source is not in it at that moment is dequeued, dropped and counted
-//!   (`unsolicited`), never pushed. A bound socket ([`UdpKind::Bound`]) hears from anyone.
+//!   (`unsolicited`), never pushed. A bound socket ([`UdpKind::Bound`]) hears from anyone on
+//!   `lo` and on a NIC that takes inbound traffic; on any other NIC the client's rule holds.
+//! - A record waits only for room behind ITS interface, never for another one's; a socket bound
+//!   to an address sends nothing by an interface that does not own it (`RouteMap::may_send`).
 //! - An RX datagram leaves the library only when its record fits (`peek`, `push`, then the
 //!   dequeue): nothing is lost to a full ring, the library holds it until the client reads.
 //! - Every payload copy of ours goes through `copies::Copies`. Bounded: at most
@@ -51,7 +54,7 @@ use smoltcp::socket::udp;
 use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint, Ipv4Address};
 
 use crate::copies::Copies;
-use crate::engine::Which;
+use crate::engine::{RouteMap, Which, MAX_NICS, SETS};
 use crate::store::{SharedObject, StoreError};
 use crate::tcp::Sockets;
 
@@ -196,7 +199,9 @@ struct Sock {
     obj: Rc<SharedObject>,
     rx: Producer<Rc<SharedObject>>,
     tx: Consumer<Rc<SharedObject>>,
-    handles: [Option<SocketHandle>; 2],
+    /// The address it was bound to (`0.0.0.0` = any).
+    local: [u8; 4],
+    handles: [Option<SocketHandle>; SETS],
     dropped: u32,
     kind: UdpKind,
     remotes: Remotes,
@@ -214,7 +219,7 @@ impl Sock {
 /// The engine's UDP sockets.
 pub struct UdpTable {
     socks: Vec<Option<Sock>>,
-    /// Datagrams a client socket dropped: their source was not an admitted remote.
+    /// Datagrams dropped where only answers may come in: not from an admitted remote.
     unsolicited: u64,
     /// The multicast groups bound sockets joined.
     groups: [Option<Group>; MAX_GROUPS],
@@ -237,7 +242,7 @@ impl UdpTable {
         Self { socks: Vec::new(), unsolicited: 0, groups: [None; MAX_GROUPS] }
     }
 
-    /// Datagrams client sockets dropped because their source was not an admitted remote.
+    /// Datagrams dropped because their source was not an admitted remote.
     pub fn unsolicited(&self) -> u64 {
         self.unsolicited
     }
@@ -246,7 +251,7 @@ impl UdpTable {
     /// sets `ifaces` names. `kind` says who named the port (the caller picked it for a client).
     pub(crate) fn bind(
         &mut self,
-        sets: &mut [Sockets; 2],
+        sets: &mut [Sockets; SETS],
         ifaces: &[Which],
         local: WireAddr,
         rx_log2: u8,
@@ -276,7 +281,7 @@ impl UdpTable {
         let tx = ring(tx_at, tx_log2).map_err(|_| UdpError::Range)?.into_consumer();
         obj.write(word::LOCAL, &local.encode());
         let addr = (local.ip != [0; 4]).then(|| IpAddress::Ipv4(Ipv4Address::from(local.ip)));
-        let mut handles = [None, None];
+        let mut handles = [None; SETS];
         for which in ifaces {
             let mut s = udp::Socket::new(lib_buffer(), lib_buffer());
             if s.bind(IpListenEndpoint { addr, port: local.port }).is_err() {
@@ -289,6 +294,7 @@ impl UdpTable {
             obj,
             rx,
             tx,
+            local: local.ip,
             handles,
             dropped: 0,
             kind,
@@ -298,7 +304,7 @@ impl UdpTable {
         Ok(UdpId(idx as u16))
     }
 
-    fn unbind(sets: &mut [Sockets; 2], handles: &mut [Option<SocketHandle>; 2]) {
+    fn unbind(sets: &mut [Sockets; SETS], handles: &mut [Option<SocketHandle>; SETS]) {
         for (set, h) in sets.iter_mut().zip(handles.iter_mut()) {
             if let Some(h) = h.take() {
                 let _ = set.remove(h);
@@ -310,7 +316,7 @@ impl UdpTable {
     /// was), the library sockets leave their sets, then the object goes.
     pub(crate) fn close(
         &mut self,
-        sets: &mut [Sockets; 2],
+        sets: &mut [Sockets; SETS],
         id: UdpId,
         left: &mut dyn FnMut([u8; 4]),
     ) -> bool {
@@ -373,13 +379,13 @@ impl UdpTable {
     }
 
     /// Before the poll: every socket's TX records into the library, through `admit`.
-    /// `route` picks the interface for a destination. Returns the records moved.
+    /// `map` picks the interface for a destination. Returns the records moved.
     pub(crate) fn before_poll(
         &mut self,
-        sets: &mut [Sockets; 2],
+        sets: &mut [Sockets; SETS],
         copies: &mut Copies,
         admit: &mut dyn FnMut(UdpId, WireAddr) -> bool,
-        route: &dyn Fn([u8; 4]) -> Which,
+        map: &RouteMap,
         on: &mut dyn FnMut(UdpId, UdpEdges),
     ) -> u32 {
         let Self { socks, .. } = self;
@@ -389,18 +395,9 @@ impl UdpTable {
             let id = UdpId(i as u16);
             let mut writable = false;
             for _ in 0..RECORDS_PER_TURN {
-                // Room in every set first: a popped record is never lost to a full library.
-                let room = sock.handles.iter().zip(sets.iter_mut()).all(|(h, set)| {
-                    h.and_then(|h| set.get_mut::<udp::Socket>(h)).is_none_or(|s| {
-                        let free = s.payload_send_capacity().saturating_sub(s.send_queue());
-                        s.can_send() && free >= UDP_PAYLOAD_MAX
-                    })
-                });
-                if !room {
-                    break;
-                }
                 // The destination first (the library hands out its slot only for one), then the
                 // payload copied ONCE, straight from the ring into the library's slot (ours: 1).
+                // A record its interface has no room for stays in the ring.
                 let (addr, len) = match records::peek(&mut sock.tx) {
                     Ok(Peeked::Record { addr, len }) => (addr, len),
                     Ok(Peeked::Dropped { notify }) => {
@@ -410,9 +407,17 @@ impl UdpTable {
                     }
                     Ok(Peeked::Empty) | Err(_) => break,
                 };
+                let which = map.target(addr.ip);
+                let lib = sock.handles[which.idx()]
+                    .filter(|_| map.may_send(which, sock.local))
+                    .and_then(|h| sets[which.idx()].get_mut::<udp::Socket>(h));
+                if lib.as_ref().is_some_and(|s| {
+                    let free = s.payload_send_capacity().saturating_sub(s.send_queue());
+                    !s.can_send() || free < UDP_PAYLOAD_MAX
+                }) {
+                    break;
+                }
                 moved += 1;
-                let handle = sock.handles[route(addr.ip).idx()];
-                let lib = handle.and_then(|h| sets[route(addr.ip).idx()].get_mut::<udp::Socket>(h));
                 let to = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::from(addr.ip)), addr.port);
                 let ring = &mut sock.tx;
                 let remotes = &mut sock.remotes;
@@ -454,10 +459,12 @@ impl UdpTable {
         moved
     }
 
-    /// After the poll: received datagrams into every socket's RX ring. Returns records moved.
+    /// After the poll: received datagrams into every socket's RX ring. `inbound` names the NICs
+    /// a bound socket hears anyone on. Returns records moved.
     pub(crate) fn after_poll(
         &mut self,
-        sets: &mut [Sockets; 2],
+        sets: &mut [Sockets; SETS],
+        inbound: [bool; MAX_NICS],
         copies: &mut Copies,
         on: &mut dyn FnMut(UdpId, UdpEdges),
     ) -> u32 {
@@ -470,14 +477,17 @@ impl UdpTable {
             let empty_before = sock.rx.free().is_ok_and(|free| free == sock.rx.slots());
             let mut readable = false;
             let handles = sock.handles;
-            for (h, set) in handles.iter().zip(sets.iter_mut()) {
+            for (i, (h, set)) in handles.iter().zip(sets.iter_mut()).enumerate() {
                 let Some(lib) = h.and_then(|h| set.get_mut::<udp::Socket>(h)) else { continue };
+                // `lo` is behind the NICs in every table: no entry = open.
+                let open = inbound.get(i).copied().unwrap_or(true) && sock.kind == UdpKind::Bound;
                 for _ in 0..RECORDS_PER_TURN {
                     let Ok((payload, meta)) = lib.peek() else { break };
                     let from = WireAddr { ip: v4(meta.endpoint.addr), port: meta.endpoint.port };
-                    // A client socket is no exposure: only a remote it was admitted to reach
-                    // may answer it; anything else is taken out of the library, never pushed.
-                    if sock.kind == UdpKind::Client && !sock.remotes.contains(from) {
+                    // A client socket, or any socket on a NIC closed for inbound, is no
+                    // exposure: only a remote it was admitted to reach may answer it; anything
+                    // else is taken out of the library, never pushed.
+                    if !open && !sock.remotes.contains(from) {
                         *unsolicited = unsolicited.wrapping_add(1);
                         let _ = lib.recv();
                         continue;

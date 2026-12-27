@@ -87,7 +87,7 @@ fn a_frame_waits_for_its_report() {
     let rx = received(&damaged).next().unwrap().unwrap();
     assert_eq!(rx.kind, RxKind::Frame);
     let frame = Frame::of(&rx).unwrap();
-    assert_eq!(frame, Frame { group: 3, management: true, damaged: true });
+    assert_eq!(frame, Frame { group: 3, management: true, damaged: true, opened: false });
 
     let mut waiting = Waiting::default();
     let about = |group| Report { group, signal: -50, channel: None };

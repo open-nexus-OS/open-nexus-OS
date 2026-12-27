@@ -190,3 +190,17 @@ phase = "policy"
 
 [marker."SELFTEST: policy malformed FAIL"]
 phase = "policy"
+
+[marker."SELFTEST: vault item use FAIL"]
+phase = "policy"
+
+[marker."SELFTEST: vault item use ok"]
+phase = "policy"
+proves = "an item stored in keystored's vault is on the disk, gives its use part to the service it names as it went in, and is gone once its owner deletes it (RFC-0138)"
+
+[marker."SELFTEST: vault use denied FAIL"]
+phase = "policy"
+
+[marker."SELFTEST: vault use denied ok"]
+phase = "policy"
+proves = "the vault refuses an item's use part to a service the item does not name, its owner included, and has no op that reveals (RFC-0138)"

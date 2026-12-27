@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/wifid, source/drivers/sdio/sdhostd, source/libs/nexus-driverkit/src/sdio, source/drivers/storage/sdhci/src/sdio, resources/firmware/wlan]
 contracts: [RFC-0135, RFC-0106, ADR-0114, ADR-0116]
-verified: 2026-12-26
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -15,7 +15,8 @@ verified: 2026-12-26
 
 > **Use this when** you work on the WiFi chip's host side, on the SDIO transport under it, or add a
 > firmware version.
-> **Read next** — [wifi.md](wifi.md) (the layers), [wifi-radio.md](wifi-radio.md) (radio, scan), [authority.md](authority.md),
+> **Read next** — [wifi.md](wifi.md) (the layers), [wifi-radio.md](wifi-radio.md) (radio, scan),
+> [wifi-packets.md](wifi-packets.md) (a network, its packets), [authority.md](authority.md),
 > [../testing/layers.md](../testing/layers.md), the measurements under
 > `docs/board/measurements/2026-12-22-wifi-sdio/`, `2026-12-23-wifi-public-firmware/` and
 > `2026-12-26-wifi-driver-from-the-desk/`
@@ -23,9 +24,9 @@ verified: 2026-12-26
 ## The driver's process
 
 `wifid` opens the function, starts the chip and then has one pass, run behind every wake: take the
-completions that came, read what the chip has waiting, arm its interrupt again. It wakes for the
-doorbell, for a request, and for one deadline: the answer to a command (100 ms), the end of a scan,
-or the station's next step. No deadline is judged while a read is out.
+completions that came, read what the chip has waiting, send what the stack has, arm the interrupt
+again. It wakes for the doorbell, the stack's ring, a request and one deadline. No deadline is judged
+while a read is out.
 
 - **It recovers nothing.** Whatever goes wrong ends the process with the reason in one line. init
   starts it again, its open resets the chip: one way to a running chip instead of two.
@@ -40,8 +41,7 @@ is used), brings them up through socd — which takes the chip's supply away and
 one reset its bus interface has (RFC-0106) — and claims the page after both resets read back. Only
 then does it name memory. For the change to 1.8 V the clock really stops for 10 ms; a host that
 keeps it on leaves the chip deaf until its supply was off. Then the clock runs for 1 ms before the
-next command. Now and then (2 starts of 21) the chip took the change of the lines for a command:
-`missed=1`, which ends nothing.
+next command. `missed=1` now and then ends nothing.
 
 | Line | Says |
 |---|---|
@@ -55,7 +55,8 @@ next command. Now and then (2 starts of 21) the chip took the change of the line
 | `wifid: scan done (n= bands= ms= points= radar= stops=)` | networks, bands, time, access points, those on a radar channel, channels visited |
 | `wifid: scan heard (band= ch= dbm=)` | the strongest access point of a band |
 | `wifid: scan failed (stops= ms=)` | the firmware gave the scan up |
-| `wifid: stats (ready= irqs= reads= bytes= events= unknown= others= bad= frames= unreported=)` | what came from the chip |
+| `wifid: stats (…)`, `wifid: packets (…)` | what came from the chip; the network's packets |
+| `wifid: join (sec= band= dfs=)`, `joined (ms=)`, `join failed (reason=)` | an attempt and its end |
 
 No line holds a network's name or an address.
 
@@ -72,8 +73,8 @@ about 1,000 accesses in 52 pairs of notifies, against the model chip.
   through a window of the bus interface: address, data, command, ready bit.
 - **After it** a 32-bit access goes to the register's own address. A write of 8 or 16 bits still
   takes the window.
-- **A transfer above one block goes out in whole blocks**, longer than its address says. With bit
-  `0x20` at `0x1001` set, as the stock driver has it, the firmware stops there: ours leaves it off.
+- **A transfer above one block goes out in whole blocks.** Its address says what was filled up, not
+  its length: bit `0x20` at `0x1001` asks for that. The other form there stops the firmware.
 
 ## From reset to running firmware
 
@@ -117,7 +118,7 @@ cargo test -p wlan-chip            # recorded bring-up, download, codec, the rad
 cargo test -p nexus-driverkit sdio # the transport, both sides
 cargo test -p storage-sdhci        # the recorded card start, the controller
 cargo test -p sdhostd              # the page's hosts, sessions, resets, what a death leaves
-cargo test -p wifid                # the driver's pass, a scan, its deadlines, how it ends
+cargo test -p wifid                # the driver's pass, a scan, a network joined, how it ends
 scripts/check-wlan.sh              # a board log: the start, the scans, both services killed and back
 ```
 

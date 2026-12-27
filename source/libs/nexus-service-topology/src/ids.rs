@@ -116,15 +116,19 @@ pub enum ServiceId {
     /// The WiFi chip's driver process (ADR-0115 / TASK-0248 P2): a Net plane driver that reaches
     /// its chip through sdhostd and holds no window.
     Wifid = 42,
+    /// The simulated radio (ADR-0115 / RFC-0136 / TASK-0249 P3): the 802.11 station and a WiFi
+    /// driver's half against a modelled access point. It runs on a proof machine that asks for it
+    /// (`/chosen/nexus,boot-profile`), and on no other.
+    Wlansimd = 43,
 }
 
 impl ServiceId {
     /// Number of entries needed to index a per-service array by `id as usize`
-    /// (discriminants are `1..=42`, so the array spans `0..=42`; index 0 is unused).
-    pub const COUNT: usize = 43;
+    /// (discriminants are `1..=43`, so the array spans `0..=43`; index 0 is unused).
+    pub const COUNT: usize = 44;
 
     /// Every service identifier, for iterating a per-service routing array.
-    pub const ALL: [ServiceId; 42] = [
+    pub const ALL: [ServiceId; 43] = [
         Self::Vfsd,
         Self::Packagefsd,
         Self::Policyd,
@@ -167,6 +171,7 @@ impl ServiceId {
         Self::Fetchd,
         Self::Sdhostd,
         Self::Wifid,
+        Self::Wlansimd,
     ];
 
     /// Look up a service by its canonical name. Returns None for unknown names.
@@ -214,6 +219,7 @@ impl ServiceId {
             b"fetchd" => Self::Fetchd,
             b"sdhostd" => Self::Sdhostd,
             b"wifid" => Self::Wifid,
+            b"wlansimd" => Self::Wlansimd,
             _ => return None,
         })
     }
@@ -263,6 +269,7 @@ impl ServiceId {
             Self::Fetchd => "fetchd",
             Self::Sdhostd => "sdhostd",
             Self::Wifid => "wifid",
+            Self::Wlansimd => "wlansimd",
         }
     }
 }

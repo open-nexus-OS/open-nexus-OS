@@ -7,12 +7,12 @@
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: used by `sessions.rs`, `sockets.rs`, `policy.rs`, `attach.rs`
+//! TEST_COVERAGE: used by `sessions.rs`, `sockets.rs`, `policy.rs`, `attach.rs`, `radio.rs`
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use netstackd::{Cap, Incoming, Moved, Stack, Sys};
+use netstackd::{Cap, Incoming, Moved, Stack, Sys, CABLE};
 use nexus_abi::policyd::{STATUS_ALLOW, STATUS_DENY, STATUS_UNSUPPORTED};
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::netring::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
@@ -60,6 +60,10 @@ pub struct FakeSys {
     /// Subjects without an authored profile: policyd answers `STATUS_UNSUPPORTED`.
     pub ungoverned: Vec<u64>,
     pub policyd_down: bool,
+    /// Named capabilities policyd grants (subject, name); everything else is denied.
+    pub caps: Vec<(u64, String)>,
+    /// Every named-capability question as the stack asked it.
+    pub cap_asked: Vec<(u64, String)>,
     pub settled: u32,
 }
 
@@ -112,6 +116,11 @@ impl Sys for FakeSys {
             return Some(STATUS_UNSUPPORTED);
         }
         Some(if self.deny.contains(&asked) { STATUS_DENY } else { STATUS_ALLOW })
+    }
+
+    fn may(&mut self, subject: u64, cap: &str) -> bool {
+        self.cap_asked.push((subject, cap.to_string()));
+        !self.policyd_down && self.caps.contains(&(subject, cap.to_string()))
     }
 
     fn settled(&mut self) {
@@ -372,7 +381,7 @@ pub fn run_peers(
 /// The stack attached to a DHCP-profile device and leased by the scripted server.
 pub fn leased(stack: &mut Stack<FakeSys>) -> (Wire, u64) {
     let mut wire = attach(stack, 100, OTHER_MAC);
-    let now = run_peers(stack, &mut wire, 0, false, |s| s.engine().addr().is_some());
+    let now = run_peers(stack, &mut wire, 0, false, |s| s.engine().addr(CABLE).is_some());
     (wire, now)
 }
 
@@ -402,8 +411,12 @@ pub fn device_frame(
 /// The three frames of `ATTACH` as the driver sends them; `base` names its capabilities
 /// (object, reply inbox, doorbell = `base`, `base + 1`, `base + 2`).
 pub fn attach(stack: &mut Stack<FakeSys>, base: Cap, mac: [u8; 6]) -> Wire {
+    attach_as(stack, driver_id(), base, mac)
+}
+
+/// [`attach`] by another of the plane's drivers.
+pub fn attach_as(stack: &mut Stack<FakeSys>, driver: u64, base: Cap, mac: [u8; 6]) -> Wire {
     let wire = device(stack, base, mac);
-    let driver = driver_id();
     let first = device_frame(stack, driver, OP_ATTACH, Some(base));
     assert!(first.cap_taken && first.reply.is_none(), "frame 1 has no answer");
     assert_eq!(wire.side.stack_state(), STATE_ATTACHED);

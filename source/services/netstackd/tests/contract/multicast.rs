@@ -16,7 +16,7 @@
 use std::net::Ipv4Addr;
 use std::rc::Rc;
 
-use netstackd::Stack;
+use netstackd::{Stack, CABLE};
 use nexus_abi::policyd::ABI_CLASS_NET_CONNECT;
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::netring::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
@@ -54,7 +54,7 @@ fn connect_to(subject: u64, ip: [u8; 4], port: u16) -> Asked {
 }
 
 fn nic_member(stack: &Stack<FakeSys>, group: [u8; 4]) -> bool {
-    let nic = stack.engine().interface(Which::Nic).expect("the NIC interface");
+    let nic = stack.engine().interface(Which::Nic(CABLE)).expect("the NIC interface");
     nic.has_multicast_group(Ipv4Addr::from(group))
 }
 

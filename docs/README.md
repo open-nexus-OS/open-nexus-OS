@@ -101,6 +101,7 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 | [dsoftbus.md](network/dsoftbus.md) | guide | DSoftBus (dsoftbusd) |
 | [tls.md](network/tls.md) | guide | TLS and fetch (nexus-tls, fetch) |
 | [wifi-chip.md](network/wifi-chip.md) | guide | The WiFi chip: its driver, its bus, its firmware |
+| [wifi-packets.md](network/wifi-packets.md) | guide | The WiFi chip in a network: joining, keys, packets |
 | [wifi-radio.md](network/wifi-radio.md) | guide | The WiFi radio: channels, calibration, limits, a scan |
 | [wifi.md](network/wifi.md) | guide | WiFi: the layers and the station |
 
@@ -132,6 +133,7 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 | [policyd.md](security/policyd.md) | guide | policyd and the policy tree |
 | [sandboxing.md](security/sandboxing.md) | reference | Sandboxing v1 |
 | [signing.md](security/signing.md) | guide | Signing and trust anchors |
+| [vault.md](security/vault.md) | guide | The vault: one place for passwords and keys |
 
 **services/**
 

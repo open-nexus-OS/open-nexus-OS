@@ -20,7 +20,8 @@ fn name(id: u8) -> Name {
 
 fn profile(id: u8) -> Profile {
     let address = Addr([2, 0, 0, 0, 0, id]);
-    Profile { id, name: name(id), security: Security::Passphrase, auto: true, address }
+    let security = Security::Passphrase;
+    Profile { id, name: name(id), security, auto: true, address, item: 100 + u32::from(id) }
 }
 
 fn network(id: u8, signal: i8) -> Network {
@@ -318,4 +319,36 @@ proptest! {
             prop_assert!(scanning || joining || waits || state == State::Joined, "stuck in {:?}", state);
         }
     }
+}
+
+#[test]
+fn asked_for_again_a_refused_network_gets_another_try() {
+    let known = [profile(1), profile(2)];
+    let mut desk = Desk::new(&known, Want::Network(1));
+    assert_eq!(desk.scanned(&[network(1, -50), network(2, -60)]), [Command::AskSecret(1)]);
+    assert_eq!(desk.secret(1, true), [Command::Join(known[0])]);
+    // Its key is wrong: the other one stands in.
+    assert_eq!(desk.outcome(Outcome::Failed(Failure::WrongKey)), [Command::AskSecret(2)]);
+    desk.secret(2, true);
+    desk.outcome(Outcome::Joined { band: Band::Two, signal: -60 });
+    // The same settings are no new word of the user's; the wish said again is one.
+    desk.wish(true, &known, Want::Network(1));
+    assert_eq!(desk.take(), []);
+    desk.control.again(desk.now, &mut desk.out);
+    assert_eq!(desk.take(), [Command::Leave, Command::AskSecret(1)]);
+    // Said while it is being joined, or once it is: nothing to do.
+    desk.control.again(desk.now, &mut desk.out);
+    desk.secret(1, true);
+    desk.outcome(Outcome::Joined { band: Band::Five, signal: -50 });
+    desk.control.again(desk.now, &mut desk.out);
+    assert_eq!(desk.take(), []);
+}
+
+#[test]
+fn a_scan_that_ends_after_the_radio_went_off_shows_nothing() {
+    let mut desk = Desk::new(&[], Want::Auto);
+    desk.wish(false, &[], Want::Auto);
+    assert_eq!(desk.take(), [Command::RadioOff]);
+    assert_eq!(desk.scanned(&[network(1, -50)]), []);
+    assert!(desk.control.record().networks.is_empty());
 }

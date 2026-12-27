@@ -226,7 +226,7 @@ fn without_a_device_the_process_answers_and_sleeps() {
     let mut shell = Shell::new(Mock { absent: true, ..Mock::default() });
     shell.on_ring();
     assert!(shell.drained(0, &mut sys));
-    let asked = shell.request(&control::request(control::OP_STATS), 1, &mut sys);
+    let asked = shell.request(&control::request(control::OP_STATS), harness(), &mut sys);
     assert_eq!(asked, Asked::Answer(control::answer(control::OP_STATS, control::STATUS_OK)));
     assert!(sys.0.is_empty());
 }
@@ -249,8 +249,18 @@ fn test_reject_crash_from_a_foreign_sender() {
     assert_eq!(sys.0, [line("mockd: crash denied (foreign sender)")]);
     // It and a frame that is none of the wire's are counted, not answered.
     assert_eq!(shell.request(b"??", harness(), &mut sys), Asked::Nothing);
-    let _ = shell.request(&control::request(control::OP_STATS), 1, &mut sys);
+    let _ = shell.request(&control::request(control::OP_STATS), harness(), &mut sys);
     assert_eq!(*shell.dev.said.borrow(), ["stats bad=2"]);
+}
+
+/// A surface holds a radio's request endpoint: it makes the process that faces the air say nothing.
+#[test]
+fn test_reject_stats_from_a_foreign_sender() {
+    let mut sys = Sys::default();
+    let mut shell = Shell::new(Mock::default());
+    let frame = control::request(control::OP_STATS);
+    assert_eq!(shell.request(&frame, harness() ^ 1, &mut sys), Asked::Nothing);
+    assert!(shell.dev.said.borrow().is_empty() && sys.0.is_empty());
 }
 
 #[test]

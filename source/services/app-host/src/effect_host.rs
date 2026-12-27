@@ -625,6 +625,7 @@ impl EffectHost for AppEffectHost {
                 let value = args.get(1).and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
                 self.settings_set(key, value)
             }
+            ("wlan", method) => self.wlan(method, args),
             ("session", "users") => self.session_users(),
             ("session", "active") => self.session_active(),
             ("session", "login") => {

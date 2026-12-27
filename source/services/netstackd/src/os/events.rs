@@ -144,7 +144,7 @@ impl<K: Sys> Stack<K> {
             EngineEvent::Tcp { sock, published } => self.on_tcp_edges(sock, published),
             EngineEvent::TcpState { sock, state } => self.on_tcp_state(sock, state),
             EngineEvent::Udp { sock, edges } => self.on_udp_edges(sock, edges),
-            EngineEvent::Addr(change) => self.on_addr(change),
+            EngineEvent::Addr { nic, change } => self.on_addr(nic, change),
             EngineEvent::Ping(done) => self.on_ping(done),
             EngineEvent::Resolved(done) => self.on_resolved(done),
         }

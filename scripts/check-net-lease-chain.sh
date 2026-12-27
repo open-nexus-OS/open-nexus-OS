@@ -32,7 +32,40 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The lines of one interface. The stack says `if=` where it is not the cable (RFC-0137); a driver's
+# lines, and init's about it, belong to the interface it serves.
+lines_of() {
+  awk -v want="$1" '
+    /^netstackd: chain N[1256] / {
+      own = 0
+      if (match($0, / if=[0-9]+/)) { own = substr($0, RSTART + 4, RLENGTH - 4) + 0 }
+      if (own == want) { print }
+      next
+    }
+    /^[a-z0-9]+: chain N[34] / { if (($0 ~ /^(wifid|wlansimd): /) == (want == 1)) { print }; next }
+    /^init: service restarted name=(emacd|virtionetd) / { if (want == 0) { print }; next }
+    /^init: service restarted name=(wifid|wlansimd) / { if (want == 1) { print } }
+  ' "$2"
+}
+
+# Every interface's chain on its own: their frames count from 1 each.
 check() {
+  local index rc seen=0 failed=0 part
+  part="$(mktemp)"
+  for index in 0 1; do
+    lines_of "$index" "$1" >"$part"
+    [[ -s "$part" ]] || continue
+    echo "[net-lease] if=$index"
+    rc=0; walk "$part" || rc=$?
+    [[ $rc -eq 2 ]] || seen=1
+    [[ $rc -ne 1 ]] || failed=1
+  done
+  rm -f "$part"
+  if [[ $seen -eq 0 ]]; then echo "[SKIP] net-lease: no chain in the log (no N1 link up)"; return 2; fi
+  return "$failed"
+}
+
+walk() {
   local log="$1"
   # Pass 1 reads the budgets, pass 2 the drivers' hops (they may print after the stack's line
   # of the same frame), pass 3 walks the stack's hops in order.
@@ -54,7 +87,7 @@ check() {
     FNR == 1 { pass++; life = 0 }
     # A restarted driver and the ring the stack makes for it count their frames from 1 again
     # (RFC-0134): a frame is named by the life of the driver and its number.
-    pass > 1 && /^init: service restarted name=(emacd|virtionetd) / { life++ }
+    pass > 1 && /^init: service restarted name=/ { life++ }
     pass == 1 {
       if ($0 ~ /^[a-z_]+=[0-9]+$/) { split($0, kv, "="); budget[kv[1]] = kv[2] * 1000 }
       next
@@ -152,7 +185,7 @@ check() {
     }
     END {
       close_segment()
-      if (seg == 0) { print "[SKIP] net-lease: no chain in the log (no N1 link up)"; exit 2 }
+      if (seg == 0) { exit 2 }
       verdict = fails ? "FAIL" : "PASS"
       printf "[%s] net-lease: %d segment(s), %d bound, %d FAIL, %d WARN\n", verdict, seg, bound_segments + 0, fails + 0, warns + 0
       exit fails ? 1 : 0
@@ -183,7 +216,19 @@ EOF
   { cat "$dir/bound.log"; echo "init: service restarted name=emacd pid=0x0000000000000002"
     sed -e 's/sum=0x\(.\)/sum=0x9/' -e 's/t_us=1/t_us=9/' "$dir/bound.log"; } >"$dir/restart.log"
   grep -v '^init: ' "$dir/restart.log" >"$dir/one-life.log"
+  # The radio beside the cable: its driver's numbers begin at 1 as well, with other bytes.
+  sed -e 's/^emacd:/wlansimd:/' -e 's/sum=0x\(.\)/sum=0x9/' -e 's/t_us=1/t_us=5/' \
+      -e '/^netstackd:/s/$/ if=1/' "$dir/bound.log" >"$dir/radio.log"
+  cat "$dir/bound.log" "$dir/radio.log" >"$dir/two.log"
+  sed -e '/^netstackd:/s/ if=1$//' "$dir/two.log" >"$dir/mixed.log"
+  grep -v '^wlansimd: chain N3 tx n=2 ' "$dir/two.log" >"$dir/radio-lost.log"
   local rc
+  rc=0; check "$dir/two.log" >/dev/null || rc=$?
+  [[ $rc -eq 0 ]] || { echo "[self-test] two interfaces: exit $rc, want 0" >&2; return 1; }
+  rc=0; check "$dir/mixed.log" >/dev/null || rc=$?
+  [[ $rc -eq 1 ]] || { echo "[self-test] two interfaces, not told apart: exit $rc, want 1" >&2; return 1; }
+  rc=0; check "$dir/radio-lost.log" >/dev/null || rc=$?
+  [[ $rc -eq 1 ]] || { echo "[self-test] a frame the radio never sent: exit $rc, want 1" >&2; return 1; }
   check "$dir/bound.log" >/dev/null; rc=$?
   [[ $rc -eq 0 ]] || { echo "[self-test] a bound chain: exit $rc, want 0" >&2; return 1; }
   rc=0; check "$dir/stale.log" >/dev/null || rc=$?

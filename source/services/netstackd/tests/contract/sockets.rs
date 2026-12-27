@@ -19,7 +19,7 @@ use nexus_net_os::store::ObjectMem;
 use nexus_net_os::TcpState;
 
 use crate::common::{attach, settle, stack, Answer, Client, FakeSys, UdpClient, NODE_A};
-use netstackd::{Moved, Stack};
+use netstackd::{Moved, Stack, CABLE};
 
 const A: u64 = 0xA11CE;
 const B: u64 = 0xB0B;
@@ -164,7 +164,7 @@ fn a_handshake_nobody_answers_ends_at_its_give_up_by_the_deadline_alone() {
     let mut alice = open_pair(&mut stack, A);
     let _wire = attach(&mut stack, 500, NODE_A);
     settle(&mut stack, 0);
-    assert!(stack.engine().addr().is_some(), "node A's declared address");
+    assert!(stack.engine().addr(CABLE).is_some(), "node A's declared address");
     // A host on the wire that never answers (nothing drains the device ring).
     let dialed = connect(&mut stack, &alice, WireAddr { ip: [10, 42, 0, 99], port: 80 }, 250);
     assert_eq!(dialed.status, status::OK);

@@ -5,10 +5,10 @@ edition = "2021"
 license = "Apache-2.0"
 authors = ["Open Nexus OS Contributors"]
 publish = false
-description = "Access points, a radio and a lossy air the 802.11 station is proven against on the host (TASK-0249); host only"
+description = "Access points, a radio and a lossy air the 802.11 station is proven against (TASK-0249): on the host, and as the simulated radio on QEMU"
 
-# Host only: an access point, the air and a radio under virtual time, to run the station of
-# `nexus-wlan` against. Nothing of it is in the OS graph.
+# An access point, the network behind it, the air and a radio, to run the station of `nexus-wlan`
+# against. In the OS graph only through the simulated radio (`wlansimd`), which no board starts.
 [dependencies]
 nexus-wlan = { path = ".." }
 

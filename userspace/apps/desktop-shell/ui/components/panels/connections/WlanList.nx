@@ -3,83 +3,54 @@
 //
 // The WLAN list (design artifacts: TopbarPanels `ConnList`), below the WLAN switch in the
 // network panel and in the Control Center's connection list: "Verbunden" over the network in
-// use, "Verfügbare Netzwerke" (with "Suche …") over the others — each with its strength as the
-// glyph's arcs, "Gesichert" or "Offen", a lock when secured; a tap picks it. With the radio off
-// the card says so instead (`ConnEmpty`) and there is nothing to tap, so a list behind a
-// switch that is off cannot change the selection.
+// use with the address it gave, "Verfügbare Netzwerke" over the others — each with its strength as
+// the glyph's arcs, a word about it and a lock when secured. With the radio off the card says so
+// instead (`ConnEmpty`) and there is nothing to tap.
 //
-// The networks are DEMO DATA (no radio service): a pick moves the network between the groups
-// and nothing else. Names are deliberately generic.
-
-Component WlanCurrent {
-    if $state.selectedNet == "guest" {
-        ConnRow { label: @t("wifi.net.guest"), sub: "", activeSub: @t("wifi.connectedSecured"), icon: "wifi", locked: true, active: true }
-    } else if $state.selectedNet == "neighbour" {
-        ConnRow { label: @t("wifi.net.neighbour"), sub: "", activeSub: @t("wifi.connectedSecured"), icon: "wifi", locked: true, active: true }
-    } else if $state.selectedNet == "cafe" {
-        ConnRow { label: @t("wifi.net.cafe"), sub: "", activeSub: @t("wifi.connected"), icon: "wifi", locked: false, active: true }
-    } else {
-        ConnRow { label: @t("wifi.net.home"), sub: "", activeSub: @t("wifi.connectedSecured"), icon: "wifi", locked: true, active: true }
-    }
-}
+// The networks are the radio's (`connectivity.store.nx`), known ones first, then by strength. The
+// card is as tall as its rows; more than six (276 px) scroll in it.
 
 Component WlanList {
-    if $state.wifiOn {
+    if $state.wlanRadio == "on" {
         Stack {
-            Stack {
-                ConnGroupLabel { label: @t("wifi.connected"), trailing: "" }
+            if $state.wlanStatus == "joined" {
                 Stack {
-                    WlanCurrent { }
+                    ConnGroupLabel { label: @t("wifi.connected"), trailing: "" }
+                    Stack {
+                        WlanCurrent { }
+                    }
+                    .padding(4)
+                    .rounded(16)
+                    .material(card)
                 }
-                .padding(4)
-                .rounded(16)
-                .material(card)
+                .gap(6)
+                .paddingTop(4)
+            } else {
+                Stack { }
             }
-            .gap(6)
-            .paddingTop(4)
             Stack {
-                ConnGroupLabel { label: @t("wifi.available"), trailing: @t("wifi.searching") }
+                WlanFoundLabel { }
                 Stack {
-                    if $state.selectedNet != "home" {
+                    if len($state.wlanNets) == 0 || (len($state.wlanNets) == 1 && $state.wlanStatus == "joined") {
                         Stack {
-                            ConnRow { label: @t("wifi.net.home"), sub: @t("wifi.secured"), activeSub: "", icon: "wifi", locked: true, active: false }
+                            Text(@t("wifi.none")).textStyle(caption2).fg(labelSecondary)
                         }
-                        .direction(row)
-                        on Tap -> dispatch(PickNet("home"))
-                    } else {
-                        Stack { }
-                    }
-                    if $state.selectedNet != "guest" {
+                        .paddingX(12)
+                        .paddingY(8)
+                    } else if len($state.wlanNets) > 6 {
                         Stack {
-                            ConnRow { label: @t("wifi.net.guest"), sub: @t("wifi.secured"), activeSub: "", icon: "wifi", locked: true, active: false }
+                            WlanRows { }
                         }
-                        .direction(row)
-                        on Tap -> dispatch(PickNet("guest"))
+                        .scroll(vertical)
+                        .height(276)
                     } else {
-                        Stack { }
-                    }
-                    if $state.selectedNet != "neighbour" {
-                        Stack {
-                            ConnRow { label: @t("wifi.net.neighbour"), sub: @t("wifi.secured"), activeSub: "", icon: "wifi.2", locked: true, active: false }
-                        }
-                        .direction(row)
-                        on Tap -> dispatch(PickNet("neighbour"))
-                    } else {
-                        Stack { }
-                    }
-                    if $state.selectedNet != "cafe" {
-                        Stack {
-                            ConnRow { label: @t("wifi.net.cafe"), sub: @t("wifi.open"), activeSub: "", icon: "wifi.1", locked: false, active: false }
-                        }
-                        .direction(row)
-                        on Tap -> dispatch(PickNet("cafe"))
-                    } else {
-                        Stack { }
+                        WlanRows { }
                     }
                 }
                 .padding(4)
                 .rounded(16)
                 .material(card)
+                WlanSaid { }
             }
             .gap(6)
             .paddingTop(4)
@@ -88,4 +59,79 @@ Component WlanList {
     } else {
         ConnEmpty { icon: "wifi", title: @t("wifi.offTitle"), line1: @t("wifi.offBody1"), line2: @t("wifi.offBody2") }
     }
+}
+
+Component WlanRows {
+    List($state.wlanNets) { n in
+        Stack {
+            if !n.joined {
+                WlanRow { id: n.id, name: n.name, icon: n.icon, security: n.security, known: n.known }
+            }
+        }
+        .key(n.id)
+        .gap(0)
+    }
+    .gap(0)
+}
+
+// The network in use and what the stack holds for it: joined is not yet online, so a radio without
+// an address says that it is waiting for one.
+Component WlanCurrent {
+    List($state.netIfaces) { e in
+        Stack {
+            if e.medium == "wlan" && e.status == "bound" {
+                ConnRow { label: $state.wlanName, sub: "", activeSub: @t("wifi.connected") + " · " + e.address, icon: $state.wlanIcon, locked: false, active: true }
+            } else if e.medium == "wlan" {
+                ConnRow { label: $state.wlanName, sub: "", activeSub: @t("wifi.addressing"), icon: $state.wlanIcon, locked: false, active: true }
+            }
+        }
+        .key(e.index)
+        .gap(0)
+    }
+}
+
+// "Verfügbare Netzwerke", at its end "Suche …" while the radio looks around, else the tap that
+// makes it look.
+Component WlanFoundLabel {
+    if $state.wlanStatus == "scanning" {
+        ConnGroupLabel { label: @t("wifi.available"), trailing: @t("wifi.searching") }
+    } else {
+        Stack {
+            ConnGroupLabel { label: @t("wifi.available"), trailing: "" }
+            Spacer
+            Stack {
+                Text(@t("wifi.search")).textStyle(caption2).fg(accent)
+            }
+            .paddingX(4)
+            .hitSlop(8)
+            on Tap -> dispatch(WlanScan)
+        }
+        .direction(row)
+        .align(center)
+    }
+}
+
+// What came of the last wish when it did not work out; the details are on Settings' page.
+Component WlanSaid {
+    if $state.wlanError == 5 {
+        WlanBad { text: @t("wifi.errForm") }
+    } else if $state.wlanError != 0 {
+        WlanBad { text: @t("wifi.errFailed") }
+    } else if $state.wlanStatus == "failed" && $state.wlanFault == "wrong-key" {
+        WlanBad { text: @t("wifi.errKey") }
+    } else if $state.wlanStatus == "failed" {
+        WlanBad { text: @t("wifi.errFailed") }
+    } else {
+        Stack { }
+    }
+}
+
+Component WlanBad {
+    props: {
+        text: Str,
+    }
+    Stack {
+        Text($props.text).textStyle(caption2).fg(danger)
+    }
+    .paddingX(4)
 }

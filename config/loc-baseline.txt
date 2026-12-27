@@ -25,8 +25,7 @@
 1221	source/services/execd/src/os_lite.rs
 648	source/services/inputd/src/os_lite.rs
 1021	source/services/inputd/tests/contract.rs
-649	source/services/keystored/src/full_impl.rs
-931	source/services/keystored/src/os_stub.rs
+647	source/services/keystored/src/full_impl.rs
 739	source/services/logd/src/os_lite.rs
 688	source/services/logd/tests/journal_protocol.rs
 731	source/services/metricsd/src/lib.rs

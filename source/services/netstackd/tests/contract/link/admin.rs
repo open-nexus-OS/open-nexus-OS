@@ -29,18 +29,18 @@ fn links(lan: &mut Lan) -> usize {
 fn admin_down_is_one_park_and_admin_up_one_resume() {
     let mut lan = Lan::leased(DhcpScript::home(false));
     let _ = links(&mut lan);
-    let before = lan.stack.engine().dhcp_runs();
+    let before = lan.stack.engine().dhcp_runs(CABLE);
 
-    lan.stack.admin_set("off");
+    lan.stack.admin_set(CABLE, "off");
     lan.step();
-    assert_eq!(lan.stack.admin(), Admin::Off);
-    assert_eq!(lan.stack.iface_state(), IfaceState::Down);
-    assert_eq!(lan.stack.engine().dhcp_runs().parks, before.parks + 1, "ONE park");
+    assert_eq!(lan.stack.admin(CABLE), Admin::Off);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Down);
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).parks, before.parks + 1, "ONE park");
     assert_eq!(lan.lines("net: admin down"), 1);
     assert_eq!(lan.lines("net: link down"), 0, "the switch says its own line");
     assert_eq!(lan.causes(), [addr_cause::UNVERIFIED], "held, not lost");
     assert_eq!(
-        lan.stack.engine().addr().map(|s| s.addr),
+        lan.stack.engine().addr(CABLE).map(|s| s.addr),
         Some(LEASED),
         "never removed by the switch"
     );
@@ -49,9 +49,9 @@ fn admin_down_is_one_park_and_admin_up_one_resume() {
 
     // The cable leaves too, and the same value again: no second park, no second line.
     lan.set_link(false, 0);
-    lan.stack.admin_set("off");
+    lan.stack.admin_set(CABLE, "off");
     lan.step();
-    assert_eq!(lan.stack.engine().dhcp_runs().parks, before.parks + 1);
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).parks, before.parks + 1);
     assert_eq!(lan.lines("net: admin down"), 1);
     assert_eq!(lan.lines("net: link down"), 0);
 
@@ -61,19 +61,19 @@ fn admin_down_is_one_park_and_admin_up_one_resume() {
     for _ in 0..3 {
         lan.step();
     }
-    assert_eq!(lan.stack.engine().dhcp_runs().resumes, before.resumes, "no resume while off");
-    assert!(lan.asked.is_empty() && !lan.stack.engine().dhcp_running());
-    assert_eq!(lan.stack.next_deadline().is_some(), lan.stack.engine().addr().is_some());
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).resumes, before.resumes, "no resume while off");
+    assert!(lan.asked.is_empty() && !lan.stack.engine().dhcp_running(CABLE));
+    assert_eq!(lan.stack.next_deadline().is_some(), lan.stack.engine().addr(CABLE).is_some());
 
     // On: ONE resume, the network is asked in that turn, the lease is revalidated.
     let _ = links(&mut lan);
-    lan.stack.admin_set("on");
+    lan.stack.admin_set(CABLE, "on");
     lan.step();
     assert_eq!(lan.asked, [DISCOVER], "asked in the turn after the switch");
-    assert_eq!(lan.stack.engine().dhcp_runs().resumes, before.resumes + 1, "ONE resume");
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).resumes, before.resumes + 1, "ONE resume");
     assert_eq!(lan.lines("net: admin up"), 1);
     assert_eq!(links(&mut lan), 1);
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
     assert_eq!(lan.lines("net: lease revalidated 10.0.0.9/24"), 1);
     assert_eq!(lan.lines("net: address lost"), 0);
 }
@@ -86,10 +86,10 @@ fn test_reject_frames_while_admin_down() {
     lan.carry(&mut stream, 2_000);
     lan.quiesce();
 
-    lan.stack.admin_set("off");
+    lan.stack.admin_set(CABLE, "off");
     settle(&mut lan.stack, lan.now);
     let _ = lan.wire.sent();
-    let counters = |l: &Lan| l.stack.engine().device().map(|d| d.counters()).expect("device");
+    let counters = |l: &Lan| l.stack.engine().device(CABLE).map(|d| d.counters()).expect("device");
     let before = counters(&lan);
 
     // The library has a stream to send and the wire has frames for it: none leaves, and what
@@ -110,8 +110,8 @@ fn test_reject_frames_while_admin_down() {
     assert_eq!((after.rx_frames, after.tx_frames), (before.rx_frames, before.tx_frames));
 
     // On again: the stream goes on where it stopped.
-    lan.stack.admin_set("on");
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    lan.stack.admin_set(CABLE, "on");
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
     // The ack that bound it is the last frame read, and its number in the net-lease chain is
     // the driver's: the four frames given back unread are counted, not renumbered away.
     let bound = counters(&lan);
@@ -130,42 +130,42 @@ fn test_reject_frames_while_admin_down() {
 #[test]
 fn test_reject_admin_value_that_is_not_on_or_off() {
     let mut lan = Lan::leased(DhcpScript::home(false));
-    let runs = lan.stack.engine().dhcp_runs();
+    let runs = lan.stack.engine().dhcp_runs(CABLE);
     for value in ["", "ON", "maybe", "0"] {
-        lan.stack.admin_set(value);
+        lan.stack.admin_set(CABLE, value);
     }
     lan.step();
-    assert_eq!(lan.stack.admin(), Admin::On, "the last state stays");
-    assert_eq!(lan.stack.admin_refused(), 4);
-    assert_eq!(lan.stack.iface_state(), IfaceState::Bound);
-    assert_eq!(lan.stack.engine().dhcp_runs().parks, runs.parks);
+    assert_eq!(lan.stack.admin(CABLE), Admin::On, "the last state stays");
+    assert_eq!(lan.stack.admin_refused(CABLE), 4);
+    assert_eq!(lan.stack.iface_state(CABLE), IfaceState::Bound);
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).parks, runs.parks);
     assert_eq!(lan.lines("net: admin down"), 0);
 }
 
 #[test]
 fn a_held_interface_asks_nothing_until_the_settings_say_on() {
     let mut lan = Lan::new(DhcpScript::home(false));
-    lan.stack.admin_start(true);
+    lan.stack.admin_start(CABLE, true);
     for _ in 0..3 {
         lan.step();
     }
-    assert_eq!(lan.stack.admin(), Admin::Held);
+    assert_eq!(lan.stack.admin(CABLE), Admin::Held);
     assert!(lan.asked.is_empty(), "no DISCOVER before the preference is known");
-    assert_eq!(lan.stack.engine().dhcp_runs().resumes, 0);
+    assert_eq!(lan.stack.engine().dhcp_runs(CABLE).resumes, 0);
     assert_eq!(lan.stack.next_deadline(), None, "held waits for the value, not for a clock");
     assert_eq!(lan.lines("net: admin held (settings)"), 1);
     assert_eq!(lan.lines("net: state if=0 medium=eth admin=held link=up"), 1);
     assert_eq!(lan.lines("netstackd: chain N1 link up"), 0);
 
     // The user had switched it off: the boot stays silent, the line says off.
-    lan.stack.admin_set("off");
+    lan.stack.admin_set(CABLE, "off");
     lan.step();
     assert!(lan.asked.is_empty());
     assert_eq!(lan.lines("net: admin down"), 1);
     assert_eq!(lan.lines("net: state if=0 medium=eth admin=off link=up"), 1);
 
-    lan.stack.admin_set("on");
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    lan.stack.admin_set(CABLE, "on");
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
     assert_eq!(lan.lines("net: admin up"), 1);
     assert_eq!(lan.lines("netstackd: chain N1 link up"), 1);
     assert_eq!(lan.lines("net: link up"), 0, "the boot's first up is not a flap");
@@ -174,7 +174,7 @@ fn a_held_interface_asks_nothing_until_the_settings_say_on() {
 #[test]
 fn a_stack_without_settings_is_on() {
     let mut lan = Lan::new(DhcpScript::home(false));
-    lan.stack.admin_start(false);
-    lan.run(|l| l.stack.iface_state() == IfaceState::Bound);
+    lan.stack.admin_start(CABLE, false);
+    lan.run(|l| l.stack.iface_state(CABLE) == IfaceState::Bound);
     assert_eq!(lan.lines("net: admin up (no settings)"), 1);
 }

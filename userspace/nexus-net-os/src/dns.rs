@@ -53,6 +53,8 @@ pub struct Resolver {
     handle: Option<SocketHandle>,
     servers: [[u8; 4]; 2],
     out: Vec<(u32, QueryHandle)>,
+    /// Queries given up before an answer ([`Self::abandon`]): said with the next turn.
+    abandoned: Vec<u32>,
 }
 
 fn known(servers: &[[u8; 4]; 2]) -> Vec<IpAddress> {
@@ -108,6 +110,10 @@ impl Resolver {
 
     /// Cancels the query carrying `tag` (its owner went away); `false` if none is outstanding.
     pub(crate) fn cancel(&mut self, set: &mut Sockets, tag: u32) -> bool {
+        if let Some(at) = self.abandoned.iter().position(|t| *t == tag) {
+            self.abandoned.swap_remove(at);
+            return true;
+        }
         let Some(at) = self.out.iter().position(|(t, _)| *t == tag) else { return false };
         let (_, q) = self.out.swap_remove(at);
         if let Some(s) = self.handle.and_then(|h| set.get_mut::<dns::Socket<'static>>(h)) {
@@ -116,8 +122,24 @@ impl Resolver {
         true
     }
 
+    /// The way to the servers is gone: every outstanding query ends without an answer, so its
+    /// owner asks again over the interface that has one. `true` = there were any.
+    pub(crate) fn abandon(&mut self, set: &mut Sockets) -> bool {
+        let mut lib = self.handle.and_then(|h| set.get_mut::<dns::Socket<'static>>(h));
+        for (tag, q) in self.out.drain(..) {
+            if let Some(s) = &mut lib {
+                s.cancel_query(q);
+            }
+            self.abandoned.push(tag);
+        }
+        !self.abandoned.is_empty()
+    }
+
     /// After the poll: every finished query, once.
     pub(crate) fn after_poll(&mut self, set: &mut Sockets, on: &mut dyn FnMut(ResolveDone)) {
+        for tag in self.abandoned.drain(..) {
+            on(ResolveDone { tag, addr: None });
+        }
         let Some(s) = self.handle.and_then(|h| set.get_mut::<dns::Socket<'static>>(h)) else {
             return;
         };

@@ -196,6 +196,9 @@ pub(super) struct DslApp {
     /// The app's stack session (`probe/net.rs`): only an app that declares `NetEvent::Changed`
     /// and holds the network pair has one.
     pub(super) net: Option<super::net::Net>,
+    /// The driver of the machine's radio (`probe/net/wlan.rs`): beside the session, and only for an app
+    /// that declares `WlanEvent::RadioChanged`.
+    pub(super) wlan: Option<super::net::Wlan>,
     /// The held press began on the focused text field: a drag selects (TASK-0346 P2).
     pub(super) text_press: bool,
     /// The caret windowd was last told of (RFC-0113 §5; hidden = none).

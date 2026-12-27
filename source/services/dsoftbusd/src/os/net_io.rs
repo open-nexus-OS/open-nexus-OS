@@ -37,6 +37,10 @@ const SESSION_RING_LOG2: u8 = 17;
 /// The netstackd session number dsoftbusd chooses (one session per process).
 const SESSION_NUMBER: u32 = 0;
 
+/// The bus lives on the cable: over the radio no group is joined and nobody unasked is heard
+/// (RFC-0137), whichever interface leads.
+const CABLE: u8 = 0;
+
 /// What the queued events asked for.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Wakes {
@@ -81,7 +85,7 @@ impl Net {
                 None
             }
         };
-        let mac = session.as_mut().and_then(|s| s.if_info().ok()).map(|info| info.mac);
+        let mac = session.as_mut().and_then(|s| s.if_info_of(CABLE).ok()).map(|info| info.mac);
         Self { session, discovery: None, sessions: None, mac, addr: None }
     }
 
@@ -99,7 +103,7 @@ impl Net {
     pub(crate) fn refresh_address(&mut self) -> AddrChange {
         let Some(s) = self.session.as_mut() else { return AddrChange::Unchanged };
         s.discard(|e| e.sock == SESSION_SOCK && e.kind == event::ADDR);
-        let Ok(info) = s.if_info() else { return AddrChange::Unchanged };
+        let Ok(info) = s.if_info_of(CABLE) else { return AddrChange::Unchanged };
         if self.mac.is_none() {
             self.mac = Some(info.mac);
         }

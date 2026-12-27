@@ -9,6 +9,7 @@
 //! STATUS: Experimental (TASK-0138 P2)
 //! API_STABILITY: Unstable
 
+use netstackd::CABLE;
 use nexus_abi::policyd::ABI_CLASS_NET_CONNECT;
 use nexus_net::layout::{event, SESSION_SOCK};
 use nexus_net::wire::{self, status, ResolveBody};
@@ -125,7 +126,7 @@ fn test_reject_resolve_without_name_server() {
     assert_eq!(resolve(&alice, &mut stack, 0, 1, b"example.org"), status::NOT_FOUND);
     let _wire = attach(&mut stack, 100, NODE_A);
     settle(&mut stack, 0);
-    assert!(stack.engine().addr().is_some(), "the static address is applied");
+    assert!(stack.engine().addr(CABLE).is_some(), "the static address is applied");
     assert_eq!(resolve(&alice, &mut stack, 0, 1, b"example.org"), status::NOT_FOUND);
 }
 

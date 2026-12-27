@@ -34,7 +34,7 @@ Component CcDetail {
                     SectionTitle { label: @t("control.wifi") }
                     Spacer
                     Stack {
-                        Toggle { checked: $state.wifiOn, label: @t("control.wifi"), size: "sm" }
+                        Toggle { checked: $state.wlanRadio == "on", label: @t("control.wifi"), size: "sm" }
                     }
                     .direction(row)
                     on Tap -> dispatch(ToggleWifi)

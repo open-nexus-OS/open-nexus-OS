@@ -22,6 +22,7 @@ pub(crate) mod ingress_gateway;
 pub(crate) mod lab_stream;
 pub(crate) mod local_addr;
 pub(crate) mod perf;
+pub(crate) mod radio_join;
 pub(crate) mod resolve;
 pub(crate) mod session;
 pub(crate) mod tcp_listen;

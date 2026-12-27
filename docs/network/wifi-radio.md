@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/wifid/chip/src/radio, source/drivers/net/wifid/chip/src/scan.rs, source/drivers/net/wifid/chip/src/reception.rs, source/drivers/net/wifid/src/air.rs, tools/gen-wlan-tables.py]
 contracts: [RFC-0136, ADR-0115, ADR-0116]
-verified: 2026-12-26
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -15,7 +15,7 @@ verified: 2026-12-26
 
 > **Use this when** you change how the chip's radio is set, or how networks are found.
 > **Read next** — [wifi-chip.md](wifi-chip.md) (the driver, the bus, the firmware),
-> [wifi.md](wifi.md) (the station and its rules)
+> [wifi-packets.md](wifi-packets.md) (in a network), [wifi.md](wifi.md) (the station and its rules)
 
 ## The radio
 
@@ -42,9 +42,10 @@ in 12 cases (countries, front ends, bands, widths). `chip/oracle/` makes the ref
 
 The firmware goes over the channels by itself; the host gives it the list, takes the beacons and is
 told of each channel and of the end. It listens on each for 120 ms and sends nothing, on no channel:
-asking comes with the transmit path (TASK-0249 P3). `wifid` cuts the list to what the rules let it
-listen on. The station's `control` says when: at once, then after 5 s, 10 s, up to 80 s while no
-network is joined.
+it asks nobody. `wifid` cuts the list to what the rules let it listen on. The station's `control`
+says when: at once, then after 5 s, 10 s, up to 80 s while no network is joined. While one is, only
+the user's wish starts a scan: the radio leaves the network's channel for it, about 4.5 s, and
+returns to it.
 
 A beacon waits for its report, which carries the same small number: how strong it was, and at the
 newer rates the channel. For the oldest rates it is the channel the scan is on. A frame without a

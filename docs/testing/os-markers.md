@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest/markers, source/apps/selftest-client/proof-manifest/phases.toml, tools/nx/chains/markers.txt, tools/nx/chains/net-lease.txt, scripts/qemu-test.sh, scripts/check-chain-markers.sh, scripts/check-net-lease-chain.sh, config/fail-marker-allow.txt, config/fail-marker-allow-mttcg.txt]
 contracts: [RFC-0013, RFC-0014, RFC-0038, RFC-0108]
-verified: 2026-12-23
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -40,15 +40,15 @@ verified: 2026-12-23
 | 3 | `mmio` | 14 | mmio.toml |
 | 4 | `routing` | 56 | routing.toml |
 | 5 | `ota` | 73 | ota.toml |
-| 6 | `policy` | 54 | policy.toml |
+| 6 | `policy` | 58 | policy.toml |
 | 7 | `exec` | 79 | exec.toml |
 | 8 | `logd` | 56 | logd.toml |
 | 9 | `vfs` | 29 | vfs.toml |
-| 10 | `net` | 86 | board.toml, net.toml |
+| 10 | `net` | 105 | board.toml, net.toml, wlan.toml |
 | 11 | `remote` | 52 | remote.toml |
 | 12 | `end` | 221 | board.toml, end.toml, ui.toml, usb.toml |
 
-1463 markers in 15 files.
+1486 markers in 16 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker
@@ -88,7 +88,8 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 | Chain contract | `scripts/check-chain-markers.sh` | a chain group of `tools/nx/chains/markers.txt` the lane covers is missing | `MARKER_CONTRACT=0` |
 | Net-lease chain | `scripts/check-net-lease-chain.sh` (QEMU lanes and `scripts/board-test.sh`) | a link up's segment reaches no address, a server answer reads `xid=other`, `bad≠none` or `repeat=yes`, a DHCP frame the driver never resolved, or stack and driver sums of one frame differ (order and budgets: `tools/nx/chains/net-lease.txt`; an exceeded budget is a WARN); a restarted driver counts its frames from 1 again, so frames are matched within one life of the driver | `MARKER_CONTRACT=0` |
 | Network driver's return | `scripts/check-net-restart.sh --driver virtionetd\|emacd` (lane `net-kill`; `scripts/board-test.sh` when the log holds a kill) | of seven steps one is missing or out of order: the driver asked to end with its device running, the device orphaned, the death seen by init, the device found running, the claim that freed bytes, the device up again, the transfer whole; or init did not say `service restarted` exactly once | — |
-| WiFi chip behind the SD host service | `scripts/check-wlan.sh` (`scripts/board-test.sh` section 3a') | the transport's counters at the chip's first answer: more than one notify in four operations, the controller's line never fired, a wait in place beyond 20 µs, an operation refused; or one of the harness's three kills (`wifid` twice, `sdhostd` once): a step missing or out of order (asked to end with the chip running, the exit or the device orphaned, the claim that freed bytes, `sdhostd: ready`, the firmware up, its first event), `wifid` not ended by the host service's death, or init saying other restarts than three and one; the radio never up, no scan ended, a scan given up, no network heard, an address in a line of `wifid`. A first event after 1,493 ms or a scan over 5,222 ms (120 % of the stock system's) is said and stays green | — |
+| WiFi chip behind the SD host service | `scripts/check-wlan.sh` (`scripts/board-test.sh` section 3a') | the transport's counters at the chip's first answer: more than one notify in four operations, the line never fired, waits over 20 µs in the mean, refusals; or one of the harness's three kills (`wifid` twice, `sdhostd` once): a step missing or out of order (from the wish to end up to the next first event), `wifid` not ended by the host service's death, or init saying other restarts than three and one; radio never up, no scan ended, one given up, no network heard, an address in a line; with `--joined` (board test: `WLAN_EXPECT=joined`), no network joined or no address over it. A first event after 1,493 ms or a scan over 5,222 ms (120 % of the stock system's), an address later than 1,227 ms after the wish (150 %) is said and stays green | — |
+| Simulated radio | `scripts/check-wlan-sim.sh --lane join\|again` (lanes `wlan-sim`, `wlan-sim-again`) | a step of the join, of the default way's two moves or of the driver's return is missing or before its cause; an app does not follow the new driver; the second boot saved the network again; a network name or a passphrase of `wlansimd` is in the log, as text or in hex | — |
 | Network speed | `nx net perf <uart.log> --check` (lane `net-kill`; `scripts/board-test.sh` section 3a when the image carries the desk's address) | the reading is not whole: a direction without a run, no kernel window behind its sum (its cost is unknown), or a `SELFTEST: net perf FAIL` line. A rate under 80 % of the stock system's on the same path (`docs/board/measurements/net-reference.toml`) is said and stays green | — |
 | Network state | `nx net status <uart.log> --check` (QEMU lanes whose log has a `net: state` line; `scripts/board-test.sh` adds `--expect bound`, `NET_EXPECT=<state>` for a cycle that ends otherwise) | a `net: state` line the stack's own codec cannot parse, or (board) no interface ends in the expected state | `MARKER_CONTRACT=0` |
 | TLS fetch | `scripts/qemu-test.sh` under `REQUIRE_QEMU_DHCP=1` (the lane starts `nx lab tls` and writes `lab-tls.json`); `scripts/board-test.sh` section 3d | a `SELFTEST: tls fetch`/`tls reject` marker or `fetchd: trust loaded (roots=1 pins=7)` is missing, the lab server counted other than 3 requests and 3 completed handshakes (QEMU), or a `fetchd:` line names a host, an address or a URL. A board image without a lab endpoint says `SELFTEST: tls fetch skipped (no lab endpoint)`: reported, not a proof | — |

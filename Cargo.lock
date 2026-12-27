@@ -219,6 +219,7 @@ dependencies = [
  "nexus-ux-budgets",
  "nexus-vfs-types",
  "nexus-wire",
+ "nexus-wlan",
  "nexus-workpool",
  "picture-store",
  "pinched",
@@ -1019,6 +1020,7 @@ dependencies = [
  "nexus-text-baked",
  "nexus-theme-tokens",
  "nexus-widget-icon",
+ "nexus-wire",
  "picture-store",
  "shortcuts",
 ]
@@ -2068,17 +2070,22 @@ name = "keystored"
 version = "0.1.0"
 dependencies = [
  "capnp",
+ "chacha20poly1305",
  "ed25519-dalek",
  "hex",
+ "hkdf",
  "keystore",
  "nexus-abi",
  "nexus-idl-runtime",
  "nexus-ipc",
  "nexus-service-entry",
  "nexus-service-topology",
+ "nexus-wire",
+ "sha2",
  "statefs",
  "thiserror",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -2577,6 +2584,7 @@ dependencies = [
  "nexus-service-topology",
  "nexus-sync",
  "nexus-wire",
+ "zeroize",
 ]
 
 [[package]]
@@ -4810,10 +4818,12 @@ dependencies = [
  "nexus-service-topology",
  "nexus-theme-tokens",
  "nexus-wire",
+ "nexus-wlan",
  "settings",
  "statefs",
  "time-sync",
  "tz-lite",
+ "zeroize",
 ]
 
 [[package]]
@@ -5797,8 +5807,11 @@ dependencies = [
  "nexus-ipc",
  "nexus-service-entry",
  "nexus-service-topology",
+ "nexus-wire",
  "nexus-wlan",
+ "nexus-wlan-model",
  "wlan-chip",
+ "wlan-driver",
 ]
 
 [[package]]
@@ -5946,6 +5959,35 @@ dependencies = [
  "nexus-abi",
  "nexus-driverkit",
  "sha2",
+]
+
+[[package]]
+name = "wlan-driver"
+version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+ "nexus-driverkit",
+ "nexus-ipc",
+ "nexus-service-topology",
+ "nexus-wire",
+ "nexus-wlan",
+ "nexus-wlan-model",
+ "settingsd",
+]
+
+[[package]]
+name = "wlansimd"
+version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+ "nexus-driverkit",
+ "nexus-ipc",
+ "nexus-service-entry",
+ "nexus-service-topology",
+ "nexus-wire",
+ "nexus-wlan",
+ "nexus-wlan-model",
+ "wlan-driver",
 ]
 
 [[package]]

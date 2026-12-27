@@ -251,7 +251,7 @@ mod tests {
     /// runs, on whatever bus. The other planes' drivers stay (the I2C owner reads the clock).
     #[test]
     fn test_reject_a_network_driver_in_the_safe_graph() {
-        for name in ["virtionetd", "emacd", "wifid", "sdhostd"] {
+        for name in ["virtionetd", "emacd", "wifid", "sdhostd", "wlansimd"] {
             assert!(!includes(BootGraph::Safe, name), "{name} runs in safe");
             assert!(includes(BootGraph::Normal, name));
         }

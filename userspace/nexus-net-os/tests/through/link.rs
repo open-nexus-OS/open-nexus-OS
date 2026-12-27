@@ -8,6 +8,7 @@
 
 use nexus_net_os::dhcp::lease::{self, Acked, OptionError};
 use nexus_net_os::dhcp::AddrProfile;
+use nexus_net_os::engine::NicId;
 use nexus_net_os::scripted::DhcpScript;
 
 use super::net::*;
@@ -89,7 +90,7 @@ fn leased(script: DhcpScript) -> Net {
     let mut net = Net::new(AddrProfile::Dhcp, stat(B_IP));
     net.dhcp = true;
     net.script = Some(script);
-    net.run(5_000, |n| n.a.addr().is_some());
+    net.run(5_000, |n| n.a.addr(NicId::FIRST).is_some());
     net
 }
 
@@ -102,13 +103,13 @@ fn the_acknowledged_lease_times_reach_the_caller() {
         ..DhcpScript::home(false)
     };
     let net = leased(script);
-    let lease = net.a.lease().expect("the unit possesses the lease it obtained");
+    let lease = net.a.lease(NicId::FIRST).expect("the unit possesses the lease it obtained");
     assert_eq!((lease.lease_s, lease.t1_s, lease.t2_s), (Some(600), Some(100), Some(500)));
     assert_eq!((lease.state.addr, lease.server), (LEASED, SERVER));
     assert!(lease.expires_ns >= 600 * SEC && lease.expires_ns <= net.now + 600 * SEC);
     // A server that names no lease time: the library's default, mirrored.
     let net = leased(DhcpScript { lease_s: None, ..DhcpScript::home(false) });
-    let lease = net.a.lease().expect("lease");
+    let lease = net.a.lease(NicId::FIRST).expect("lease");
     assert_eq!(lease.lease_s, None);
     assert!(lease.expires_ns >= 120 * SEC && lease.expires_ns <= net.now + 120 * SEC);
 }
@@ -118,9 +119,9 @@ fn a_parked_unit_sends_nothing_and_waits_for_nothing() {
     // Nobody answers on this wire: the running unit retries DISCOVER by its deadline.
     let mut net = Net::new(AddrProfile::Dhcp, stat(B_IP));
     net.step();
-    assert!(net.a.dhcp_running() && net.a.next_deadline_ns().is_some());
-    assert!(net.a.dhcp_park());
-    assert!(!net.a.dhcp_park(), "parked once");
+    assert!(net.a.dhcp_running(NicId::FIRST) && net.a.next_deadline_ns().is_some());
+    assert!(net.a.dhcp_park(NicId::FIRST));
+    assert!(!net.a.dhcp_park(NicId::FIRST), "parked once");
     for _ in 0..3 {
         net.step();
     }
@@ -128,11 +129,11 @@ fn a_parked_unit_sends_nothing_and_waits_for_nothing() {
     assert!(net.da.sent().is_empty(), "and no frame");
     // Resumed, it asks at once.
     let now = net.now;
-    assert!(net.a.dhcp_resume(now));
+    assert!(net.a.dhcp_resume(NicId::FIRST, now));
     let [ea, _] = &mut net.events;
     let _ = net.a.turn(now, &mut |_, _| true, &mut |e| ea.push(e));
     assert_eq!(net.da.sent().len(), 1, "the DISCOVER leaves with the next turn");
-    let runs = net.a.dhcp_runs();
+    let runs = net.a.dhcp_runs(NicId::FIRST);
     assert_eq!((runs.resumes, runs.parks), (2, 1));
 }
 
@@ -140,16 +141,20 @@ fn a_parked_unit_sends_nothing_and_waits_for_nothing() {
 fn test_reject_expiry_by_the_caller_while_the_unit_possesses_the_lease() {
     let mut net = leased(DhcpScript::home(false));
     // The library holds the timers: the caller's expiry does nothing.
-    assert_eq!(net.a.addr_expire(), None);
-    assert_eq!(net.a.addr().map(|s| s.addr), Some(LEASED));
+    assert_eq!(net.a.addr_expire(NicId::FIRST), None);
+    assert_eq!(net.a.addr(NicId::FIRST).map(|s| s.addr), Some(LEASED));
     // Parked: the address stays applied, the lease is the caller's to end.
-    assert!(net.a.dhcp_park());
-    assert_eq!(net.a.lease(), None);
-    assert_eq!(net.a.addr().map(|s| s.addr), Some(LEASED), "a park never removes the address");
-    assert_eq!(net.a.addr_expire().map(|s| s.addr), Some(LEASED));
-    assert_eq!(net.a.addr(), None);
-    assert_eq!(net.a.addr_expire(), None, "once");
+    assert!(net.a.dhcp_park(NicId::FIRST));
+    assert_eq!(net.a.lease(NicId::FIRST), None);
+    assert_eq!(
+        net.a.addr(NicId::FIRST).map(|s| s.addr),
+        Some(LEASED),
+        "a park never removes the address"
+    );
+    assert_eq!(net.a.addr_expire(NicId::FIRST).map(|s| s.addr), Some(LEASED));
+    assert_eq!(net.a.addr(NicId::FIRST), None);
+    assert_eq!(net.a.addr_expire(NicId::FIRST), None, "once");
     // The declared address of the other side is nobody's lease.
-    assert_eq!(net.b.addr_expire(), None);
-    assert!(net.b.addr().is_some());
+    assert_eq!(net.b.addr_expire(NicId::FIRST), None);
+    assert!(net.b.addr(NicId::FIRST).is_some());
 }

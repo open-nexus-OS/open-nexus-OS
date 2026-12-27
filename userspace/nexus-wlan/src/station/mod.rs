@@ -25,7 +25,7 @@ use crate::regulatory::{Band, Channel, Country, Gate, Span};
 use crate::rsn::{Handshake, Setup};
 use crate::scan::{plan, Row, Security, Table};
 
-pub use event::{Action, Direction, Event, Join, Loss, Outcome, Partner, Radio, Slot};
+pub use event::{Action, Direction, Event, Join, Loss, Mind, Outcome, Partner, Radio, Slot};
 use link::Link;
 
 const MILLISECOND: u64 = 1_000_000;
@@ -67,12 +67,27 @@ struct Attempt {
     link: Link,
 }
 
+/// The scan of the chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scanning {
+    No,
+    Runs,
+    /// It was told to end.
+    Stopping {
+        /// Another one is wanted behind it.
+        again: bool,
+    },
+}
+
 pub struct Station {
     radio: Radio,
     gate: Gate,
     region: Option<Country>,
     table: Table,
-    scanning: bool,
+    scan: Scanning,
+    /// The network to join once the scan that was stopped for it is over: a chip is on one
+    /// channel at a time.
+    held: Option<Join>,
     attempt: Option<Attempt>,
     /// Nonces made from the join's seed.
     nonces: u64,
@@ -87,7 +102,8 @@ impl Station {
             gate,
             region: None,
             table: Table::new(),
-            scanning: false,
+            scan: Scanning::No,
+            held: None,
             attempt: None,
             nonces: 0,
         }
@@ -118,14 +134,14 @@ impl Station {
             }
             Event::Key { frame, protected } => self.key(frame, protected, now, out),
             Event::Scan => self.scan(now, out),
-            Event::ScanDone => {
-                if core::mem::take(&mut self.scanning) {
-                    out.push(Action::Outcome(Outcome::Scanned));
-                }
-            }
+            Event::ScanDone => self.scanned(now, out),
             Event::BeaconsLost => self.beacons_lost(now, out),
             Event::Join(join) => self.join(join, now, out),
-            Event::Leave => self.leave(out),
+            Event::Leave => {
+                self.held = None;
+                self.leave(out);
+                self.stop_scan(out);
+            }
             Event::Region(region) => {
                 self.region = region;
                 if self.attempt.is_none() {
@@ -138,14 +154,51 @@ impl Station {
     }
 
     fn scan(&mut self, now: u64, out: &mut Vec<Action>) {
+        match self.scan {
+            Scanning::No => {}
+            // The one that runs is the answer.
+            Scanning::Runs => return,
+            Scanning::Stopping { .. } => {
+                self.scan = Scanning::Stopping { again: true };
+                return;
+            }
+        }
         let joined = self.attempt.as_ref();
         self.gate.begin_scan(joined.map(|attempt| attempt.span));
         let keep = joined.map(|attempt| attempt.row.addr);
         // What the last two scans did not hear is gone.
         self.table.expire(now.saturating_sub(SCAN_MEMORY), keep);
-        self.scanning = true;
+        self.scan = Scanning::Runs;
         out.push(Action::Rules(self.gate));
         out.push(Action::Scan(plan(&self.gate, self.radio.asks)));
+    }
+
+    fn stop_scan(&mut self, out: &mut Vec<Action>) {
+        if self.scan != Scanning::No {
+            if self.scan == Scanning::Runs {
+                out.push(Action::StopScan);
+            }
+            self.scan = Scanning::Stopping { again: false };
+        }
+    }
+
+    fn scanned(&mut self, now: u64, out: &mut Vec<Action>) {
+        let was = core::mem::replace(&mut self.scan, Scanning::No);
+        match was {
+            Scanning::No => {}
+            Scanning::Stopping { again: true } => self.scan(now, out),
+            _ => out.push(Action::Outcome(Outcome::Scanned)),
+        }
+        if let Some(join) = self.held.take() {
+            self.begin(join, now, out);
+        }
+    }
+
+    /// The signal of the access point in use, as its beacons bring it.
+    #[must_use]
+    pub fn signal(&self) -> Option<i8> {
+        let attempt = self.attempt.as_ref().filter(|attempt| attempt.phase == Phase::Joined)?;
+        self.table.row(attempt.row.addr).map(|row| row.signal)
     }
 
     /// The probe request of a scan's stop on `band`, asking for every network. The driver sends it
@@ -158,6 +211,14 @@ impl Station {
 
     fn join(&mut self, join: Join, now: u64, out: &mut Vec<Action>) {
         self.leave(out);
+        self.stop_scan(out);
+        match self.scan {
+            Scanning::No => self.begin(join, now, out),
+            _ => self.held = Some(join),
+        }
+    }
+
+    fn begin(&mut self, join: Join, now: u64, out: &mut Vec<Action>) {
         let keyed = join.security == Security::Passphrase && join.key.is_some();
         if !keyed && join.security != Security::Open {
             out.push(Action::Outcome(Outcome::Failed(Failure::Unsupported)));
@@ -508,6 +569,20 @@ impl Station {
         }
         out.push(Action::RemoveKeys);
         out.push(Action::Partner(None));
+    }
+}
+
+impl Mind for Station {
+    fn handle(&mut self, event: Event<'_>, now: u64, out: &mut Vec<Action>) {
+        Station::handle(self, event, now, out);
+    }
+
+    fn next_deadline(&self) -> Option<u64> {
+        Station::next_deadline(self)
+    }
+
+    fn probe(&self, address: Addr, band: Band) -> Vec<u8> {
+        Station::probe(self, address, band)
     }
 }
 

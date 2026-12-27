@@ -91,6 +91,22 @@ Deliver:
 - Deterministic snapshots for fixture pages.
 - No `unwrap/expect`; no blanket `allow(dead_code)`.
 
+## Needed before it starts (operator 2026-12-26)
+
+An app may use as much of the machine's memory as it needs; no constant stops it. Two constants
+still do, and both go before the first engine code (ADR-0093, "Still bounded by a constant"):
+
+- **The heap of a process**: one region of 64 MiB (`nexus-service-entry`, `HEAP_SIZE`), committed
+  as it is touched but never larger. It has to grow with its use. What bounds it is the app's
+  limit, held by `memd`: a default taken from the machine's RAM, and more when the app declares the
+  need in its manifest and `policyd` grants it. A refusal names the app, its figure and its limit.
+- **The elements of one window**: 4096 (`userspace/ui/layout`, `DEFAULT_MAX_NODES`); past it the
+  window keeps its old layout without a word. It has to grow with the scene, and a refusal has to
+  be said.
+
+Both count for every app, not for the engine alone. `TASK-0332` gives `std` its heap: it must not
+build a second fixed one.
+
 ## Stop conditions (Definition of Done)
 
 ### Proof (Host) — required

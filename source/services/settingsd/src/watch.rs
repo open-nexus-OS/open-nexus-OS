@@ -39,6 +39,16 @@ pub enum Delivery {
 /// (a closed/full-forever channel must not occupy the bounded table).
 const RECLAIM_AFTER_FAILURES: u8 = 8;
 
+/// Whether a watch of `prefix` delivers `key` (RFC-0078 amendment 2026-12-26): a prefix that ends in
+/// `.` names a namespace, any other exactly one key. Who follows a switch is not told what lies
+/// below it.
+fn names(prefix: &[u8], key: &str) -> bool {
+    match prefix.last() {
+        Some(b'.') => key.as_bytes().starts_with(prefix),
+        _ => key.as_bytes() == prefix,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Watcher {
     /// The subscriber's push-channel SEND cap slot (cap-moved in OP_WATCH).
@@ -125,7 +135,7 @@ impl WatchTable {
         for slot in self.slots.iter_mut() {
             let Some(w) = slot else { continue };
             let prefix = &w.prefix[..usize::from(w.prefix_len)];
-            if !key.as_bytes().starts_with(prefix) {
+            if !names(prefix, key) {
                 continue;
             }
             let delivery = if w.resync {
@@ -233,7 +243,7 @@ impl WatchTable {
     ) -> (usize, usize, bool) {
         let (mut matching, mut delivered) = (0usize, 0usize);
         for (k, v) in current {
-            if !k.as_bytes().starts_with(prefix) {
+            if !names(prefix, k) {
                 continue;
             }
             matching += 1;
@@ -394,6 +404,21 @@ mod tests {
         for chan in 100..103 {
             assert!(t.register(chan, "ui."), "the dead ones' slots serve the new watches");
         }
+    }
+
+    #[test]
+    fn test_reject_a_key_below_a_watched_key() {
+        const NET: &[(&str, &str)] =
+            &[("net.wlan", "on"), ("net.wlan.join", "3"), ("net.wlan.networks", "7")];
+        let mut t = WatchTable::new();
+        assert!(t.register(1, "net.wlan"));
+        assert!(t.register(2, "net.wlan."));
+        let mut events = Vec::new();
+        t.sync(1, NET, sent(&mut events));
+        t.notify("net.wlan.join", "4", NET, sent(&mut events));
+        t.notify("net.wlan", "off", NET, sent(&mut events));
+        let got: Vec<(u32, &str)> = events.iter().map(|(c, _, k)| (*c, k.as_str())).collect();
+        assert_eq!(got, [(1, "net.wlan"), (2, "net.wlan.join"), (1, "net.wlan")]);
     }
 
     #[test]

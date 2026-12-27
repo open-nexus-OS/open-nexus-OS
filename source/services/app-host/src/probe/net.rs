@@ -6,9 +6,10 @@
 //! `NetEvent::Changed` AND holds the network pair (execd mints it beside a granted `net`
 //! route, `nexus-sdk-routes`) gets one stack session on that pair; its endpoint is a member of
 //! the event loop's waitset. After a pass in which the session's ring held an address or link
-//! edge the level is read once (`IF_INFO`) and, when what the screen shows changed
-//! (`crate::net_record`), `NetEvent::Changed(List<NetIface>)` is dispatched. Any other app
-//! runs none of this: no session, no member, no call.
+//! edge every interface's level is read once (`IF_INFO`) and, when what the screen shows changed
+//! (`crate::net_record`), `NetEvent::Changed(List<NetIface>)` is dispatched. The same pass asks
+//! who drives the machine's radio (`net/wlan.rs`). Any other app runs none of this: no session,
+//! no member, no call.
 //!
 //! The loop's rules (the member is its own endpoint, never the event channel):
 //!   - `OPEN` is sent and never waited for: a stack that does not run leaves the app without
@@ -19,14 +20,19 @@
 //!     member nobody reads spins the loop. The stack's death (EOF) or a `CLOSED` on the
 //!     session ends the session in that pass; the app then hears ONE absent record and
 //!     nothing is reopened.
-//!   - The level is read at most once per pass, as a timed exchange.
+//!   - The levels are read at most once per pass, as timed exchanges.
 //! OWNERS: @runtime @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: `net_record.rs` (host: the record); QEMU `apphost: net applied`; board: the
 //!   page follows the cable
 
+mod wlan;
+
+pub(super) use wlan::Wlan;
+
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use nexus_dsl_runtime::Value;
 use nexus_net::client::{CallError, Session};
@@ -35,10 +41,12 @@ use nexus_net::wire::IfInfo;
 
 use super::slots::NET;
 use super::{device_for, raw_marker, tokens_for};
-use crate::net_record::{ends_today, lease_left_s, Record};
+use crate::net_record::{ends_today, lease_left_s, shown, Record};
 
 /// Events taken per pass; the loop does not wait while more are queued.
 const DRAIN_PER_PASS: usize = 16;
+/// Interfaces a machine has at most: the cable and the radio (RFC-0137).
+const IFACES_MAX: usize = 2;
 
 enum Link {
     /// `OPEN` is sent; its answer arrives on the pair.
@@ -57,11 +65,21 @@ pub(super) struct Net {
     number: u32,
     /// `NetEvent::Changed` in the program.
     case: (u32, u32),
-    /// The record the app last heard.
-    shown: Option<Record>,
-    /// The lease's end as last formatted, and the level it was formatted for
+    /// The records the app last heard; none before the first.
+    shown: Vec<Record>,
+    /// Each interface's lease's end as last formatted, and the level it was formatted for
     /// (`IfInfo::config`): one level keeps one text, whatever second it is read in.
-    until: (u32, String),
+    until: [(u32, String); IFACES_MAX],
+}
+
+/// What one pass over the session's ring came to.
+enum Pass {
+    /// Nothing the screen could show.
+    Quiet,
+    /// An edge: the levels are read.
+    Read,
+    /// The session ended in this pass.
+    Ended,
 }
 
 impl super::DslApp {
@@ -91,9 +109,10 @@ impl super::DslApp {
             route: route.child_slot,
             number,
             case,
-            shown: None,
-            until: (0, String::new()),
+            shown: Vec::new(),
+            until: [(0, String::new()), (0, String::new())],
         });
+        self.wlan_start(ws);
     }
 
     /// Before the wait: `true` = the session's ring holds an event (or broke) — this pass does
@@ -106,96 +125,70 @@ impl super::DslApp {
     }
 
     /// After a wake that was not a window event: the session's answer or events, then the
-    /// level if they named one. Whether the app changed.
+    /// levels if they named one. Whether the app changed.
     pub(super) fn net_woke(&mut self) -> bool {
         let Some(net) = self.net.as_mut() else { return false };
-        let mut read = false;
-        match core::mem::replace(&mut net.link, Link::Gone) {
-            Link::Gone => {
-                drain_pair();
-                return false;
-            }
-            Link::Opening => match Session::open_answer(net.route, NET, NET.recv, net.number) {
-                Ok(Some(session)) => {
-                    net.link = Link::Open(session);
-                    read = true;
-                }
-                Ok(None) => {
-                    net.link = Link::Opening;
-                    return false;
-                }
-                Err(_) => {
-                    drain_pair();
-                    raw_marker("apphost: net session refused (no network events)");
-                }
-            },
-            Link::Open(mut session) => {
-                session.disarm();
-                let mut alive = session.drain_wakes().is_ok();
-                let mut taken = 0;
-                while alive && taken < DRAIN_PER_PASS {
-                    match session.next_event() {
-                        Ok(Some(e)) if e.sock == SESSION_SOCK => match e.kind {
-                            event::ADDR | event::LINK => read = true,
-                            event::CLOSED => alive = false,
-                            _ => {}
-                        },
-                        Ok(Some(_)) => {}
-                        Ok(None) => break,
-                        Err(_) => alive = false,
-                    }
-                    taken += 1;
-                }
-                if alive {
-                    read |= session.take_rescan();
-                    net.link = Link::Open(session);
-                } else {
-                    drain_pair();
-                    raw_marker("apphost: net session ended");
-                }
-            }
-        }
-        let level = match &mut net.link {
-            Link::Open(_) if !read => return false,
-            Link::Open(session) => {
+        let mut infos = Vec::new();
+        let mut radio = None;
+        match net.pass() {
+            Pass::Quiet => return false,
+            Pass::Ended => {}
+            Pass::Read => {
+                let Link::Open(session) = &mut net.link else { return false };
                 // The edges this read answers are dropped first: one raised after it is kept.
                 session.discard(|e| {
                     e.sock == SESSION_SOCK && matches!(e.kind, event::ADDR | event::LINK)
                 });
-                Some(crate::ui_wait::timed(crate::ui_wait::Site::Blocking, || session.if_info()))
+                let levels = crate::ui_wait::timed(crate::ui_wait::Site::Blocking, || {
+                    levels(session, &mut infos)
+                });
+                match levels {
+                    Ok(()) => {
+                        let have = self.wlan.as_ref().and_then(Wlan::wants);
+                        radio = have.map(|have| {
+                            crate::ui_wait::timed(crate::ui_wait::Site::Blocking, || {
+                                session.radio(have)
+                            })
+                        });
+                    }
+                    // The interface asked for is not there: nothing to say, the session stays.
+                    Err(CallError::Status(_)) => return false,
+                    Err(_) => net.end("apphost: net session ended"),
+                }
             }
-            _ => None,
-        };
-        let info = match level {
-            Some(Ok(info)) => Some(info),
-            // The interface asked for is not there: nothing to say, the session stays.
-            Some(Err(CallError::Status(_))) => return false,
-            Some(Err(_)) => {
-                net.link = Link::Gone;
-                drain_pair();
-                raw_marker("apphost: net session ended");
-                None
-            }
-            None => None,
-        };
-        let record = match info {
-            Some(info) => {
-                let until = self.lease_until(&info);
-                Record::of(&info, until)
-            }
-            None => Record::absent(),
-        };
+        }
+        let records = infos.iter().map(|info| {
+            let until = self.lease_until(info);
+            Record::of(info, until)
+        });
+        let records = shown(records.collect());
+        let changed = self.net_show(records);
+        radio.is_some_and(|answer| self.wlan_introduced(answer)) | changed
+    }
+
+    /// Dispatches `records` when the screen would show another thing.
+    fn net_show(&mut self, records: Vec<Record>) -> bool {
         let Some(net) = self.net.as_mut() else { return false };
         // An app that never heard of an interface is not told that there is none.
-        let same = match net.shown.as_ref() {
-            Some(shown) => *shown == record,
-            None => record == Record::absent(),
-        };
+        let same =
+            if net.shown.is_empty() { records == [Record::absent()] } else { net.shown == records };
         if same {
             return false;
         }
-        net.shown = Some(record.clone());
-        self.dispatched(|app| app.net_apply(&record))
+        let (event, case) = net.case;
+        net.shown = records;
+        let rows = self.net.iter().flat_map(|net| &net.shown);
+        let rows = rows.map(|record| self.net_value(record)).collect();
+        let changed =
+            self.dispatched(|app| app.host_event(event, case, alloc::vec![Value::List(rows)]));
+        if changed {
+            // One-shot end-to-end proof: the stack's level changed what an app shows.
+            static APPLIED: crate::proof_line::OnceLine = crate::proof_line::OnceLine::new();
+            if APPLIED.claim() {
+                raw_marker("apphost: net applied");
+            }
+        }
+        changed
     }
 
     /// The lease's end in the user's zone: its time of day within a day, else its date as the
@@ -204,9 +197,10 @@ impl super::DslApp {
     /// then (`svc_call::exchange`), the next net event derives it again.
     fn lease_until(&mut self, info: &IfInfo) -> String {
         let Some(left_s) = lease_left_s(info) else { return String::new() };
-        if let Some(net) = self.net.as_ref() {
-            if net.until.0 == info.config && !net.until.1.is_empty() {
-                return net.until.1.clone();
+        let index = usize::from(info.ifindex);
+        if let Some((config, text)) = self.net.as_ref().and_then(|net| net.until.get(index)) {
+            if *config == info.config && !text.is_empty() {
+                return text.clone();
             }
         }
         let Some(zone) = tz_lite::zone(&self.clock_tz) else { return String::new() };
@@ -222,45 +216,26 @@ impl super::DslApp {
         } else {
             super::clock::date_text(&self.locale_tag, &civil)
         };
-        if let Some(net) = self.net.as_mut() {
-            net.until = (info.config, text.clone());
+        if let Some(until) = self.net.as_mut().and_then(|net| net.until.get_mut(index)) {
+            *until = (info.config, text.clone());
         }
         text
     }
 
-    /// Dispatches `NetEvent::Changed([record])`. Whether the app changed.
-    fn net_apply(&mut self, record: &Record) -> bool {
-        let Some((event, case)) = self.net.as_ref().map(|n| n.case) else { return false };
-        let value = Value::List(alloc::vec![self.net_value(record)]);
+    /// Raises a host event into the program. Whether the app changed.
+    pub(super) fn host_event(&mut self, event: u32, case: u32, payload: Vec<Value>) -> bool {
         let tokens = tokens_for(self.theme_mode);
         let device =
             device_for(self.shell_profile, self.w, &self.locale_tag, &self.keymap, self.theme_mode);
         let locale = super::app_locale!(self);
-        let damage = self.view.dispatch(
-            tokens,
-            &device,
-            &locale,
-            &mut self.host,
-            event,
-            case,
-            alloc::vec![value],
-        );
-        let changed = match damage {
+        match self.view.dispatch(tokens, &device, &locale, &mut self.host, event, case, payload) {
             Ok(nexus_dsl_runtime::Damage::Layout) => {
                 self.relayout_bounded();
                 true
             }
             Ok(nexus_dsl_runtime::Damage::Paint) => true,
             _ => false,
-        };
-        if changed {
-            // One-shot end-to-end proof: the stack's level changed what an app shows.
-            static APPLIED: crate::proof_line::OnceLine = crate::proof_line::OnceLine::new();
-            if APPLIED.claim() {
-                raw_marker("apphost: net applied");
-            }
         }
-        changed
     }
 
     /// `record` as a `NetIface` (`record_of`: the fields the program names).
@@ -280,6 +255,80 @@ impl super::DslApp {
             ("leaseUntil", text(&record.lease_until)),
             ("mac", text(&record.mac)),
         ])
+    }
+}
+
+/// Every interface's level, in the order of their numbers.
+fn levels(session: &mut Session, out: &mut Vec<IfInfo>) -> Result<(), CallError> {
+    let first = session.if_info_of(0)?;
+    let count = usize::from(first.ifaces).min(IFACES_MAX);
+    out.push(first);
+    for index in 1..count {
+        out.push(session.if_info_of(index as u8)?);
+    }
+    Ok(())
+}
+
+impl Net {
+    /// The session is over: what its endpoint still holds goes, and it is said.
+    fn end(&mut self, line: &str) {
+        self.link = Link::Gone;
+        drain_pair();
+        raw_marker(line);
+    }
+
+    /// The session's answer or its events.
+    fn pass(&mut self) -> Pass {
+        match core::mem::replace(&mut self.link, Link::Gone) {
+            Link::Gone => {
+                drain_pair();
+                Pass::Quiet
+            }
+            Link::Opening => match Session::open_answer(self.route, NET, NET.recv, self.number) {
+                Ok(Some(session)) => {
+                    self.link = Link::Open(session);
+                    Pass::Read
+                }
+                Ok(None) => {
+                    self.link = Link::Opening;
+                    Pass::Quiet
+                }
+                Err(_) => {
+                    self.end("apphost: net session refused (no network events)");
+                    Pass::Ended
+                }
+            },
+            Link::Open(mut session) => {
+                session.disarm();
+                let mut read = false;
+                let mut alive = session.drain_wakes().is_ok();
+                let mut taken = 0;
+                while alive && taken < DRAIN_PER_PASS {
+                    match session.next_event() {
+                        Ok(Some(e)) if e.sock == SESSION_SOCK => match e.kind {
+                            event::ADDR | event::LINK => read = true,
+                            event::CLOSED => alive = false,
+                            _ => {}
+                        },
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(_) => alive = false,
+                    }
+                    taken += 1;
+                }
+                if !alive {
+                    self.end("apphost: net session ended");
+                    return Pass::Ended;
+                }
+                read |= session.take_rescan();
+                self.link = Link::Open(session);
+                if read {
+                    Pass::Read
+                } else {
+                    Pass::Quiet
+                }
+            }
+        }
     }
 }
 

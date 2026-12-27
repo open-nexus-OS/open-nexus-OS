@@ -1,11 +1,11 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: data frames to and from the stack: what goes out comes back whole, and what somebody
-//! else could slip in does not reach the stack.
+//! CONTEXT: data frames to the stack: what came whole arrives whole, and what somebody else could
+//! slip in does not reach the stack.
 
 use nexus_wlan::addr::Addr;
-use nexus_wlan::data::{Link, Reassembly, Refusal, HEAD_ROOM, KEY_FRAME};
+use nexus_wlan::data::{Link, Reassembly, Refusal, KEY_FRAME};
 use nexus_wlan::frame::Header;
 use proptest::prelude::*;
 
@@ -140,30 +140,6 @@ fn test_reject_frame_of_another_or_our_own_echo() {
     assert_eq!(unwrap(&LINK, empty), Err(Refusal::Empty));
 }
 
-#[test]
-fn a_packet_gets_its_head() {
-    let mut voice = vec![0x45, 46 << 2];
-    voice.resize(20, 0);
-    let packet = ethernet(FAR, STATION, 0x0800, &voice);
-    let head = LINK.wrap(&packet, true).unwrap();
-    assert!(head.as_bytes().len() <= HEAD_ROOM + 12);
-    let frame = [head.as_bytes(), &packet[12..]].concat();
-    let header = Header::parse(&frame).unwrap();
-    assert_eq!((header.receiver, header.transmitter, header.third), (NETWORK, STATION, FAR));
-    assert_eq!((header.tid, head.tid, header.protected), (Some(6), 6, true));
-    assert!(header.to_ds && !header.from_ds);
-    assert_eq!(frame[header.len..header.len + 8], [0; 8]);
-    assert_eq!(frame[header.len + 8..header.len + 16], [0xaa, 0xaa, 3, 0, 0, 0, 8, 0]);
-    // Without room, on an open network, and a key frame before there is a key.
-    assert_eq!(LINK.wrap(&packet, false).unwrap().as_bytes().len(), 26 + 6);
-    let open = Link { protected: false, ..LINK };
-    let head = open.wrap(&ethernet(NETWORK, STATION, KEY_FRAME, b"key"), true).unwrap();
-    assert_eq!((head.as_bytes().len(), head.as_bytes()[1], head.tid), (26 + 6, 0x01, 7));
-    // An old length field instead of a type is no packet of ours.
-    assert!(LINK.wrap(&ethernet(FAR, STATION, 100, b"x"), true).is_none());
-    assert!(LINK.wrap(&packet[..13], true).is_none());
-}
-
 /// Parts of `body`, each with its packet number.
 fn parts(body: &[u8], cut: usize, first: u64) -> Vec<(Vec<u8>, u64)> {
     let pieces: Vec<&[u8]> = body.chunks(cut).collect();
@@ -223,16 +199,6 @@ fn test_reject_fragment_of_another_packet() {
 }
 
 proptest! {
-    #[test]
-    fn what_goes_out_reads_back(payload in prop::collection::vec(any::<u8>(), 0..200), kind in 0x600u16.., room: bool) {
-        let packet = ethernet(FAR, STATION, kind, &payload);
-        let head = LINK.wrap(&packet, room).unwrap();
-        let frame = [head.as_bytes(), &packet[12..]].concat();
-        let header = Header::parse(&frame).unwrap();
-        let start = header.len + if room && header.protected { 8 } else { 0 };
-        prop_assert_eq!(&frame[start + 6..], &packet[12..]);
-    }
-
     #[test]
     fn any_bytes_are_survived(bytes in prop::collection::vec(any::<u8>(), 24..300), cut in 0usize..320, sealed: bool) {
         let mut frame = bytes;

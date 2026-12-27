@@ -146,4 +146,14 @@ const dslSurface :List(DslMethod) = [
   (service = "updates", method = "status", args = [], result = "List<UpdateStat>"),
   (service = "updates", method = "switch", args = [], result = "Bool"),
   (service = "users", method = "list", args = [], result = "List<User>"),
+  # -- the machine's WiFi (RFC-0136, TASK-0378). A network is named by the `id` of its `WlanNet`
+  #    row (`WlanEvent::RadioChanged`). `save` keeps a network with its passphrase ("" = an open one)
+  #    and wants it, `join` wants a known one, `auto` = join it by itself, `forget` drops it with
+  #    its passphrase; each answers whether the change outlives a restart and needs
+  #    `net.configure`. `scan` looks around. What came of any of it is the next event.
+  (service = "wlan", method = "auto", args = ["Str", "Bool"], result = "Bool"),
+  (service = "wlan", method = "forget", args = ["Str"], result = "Bool"),
+  (service = "wlan", method = "join", args = ["Str"], result = "Bool"),
+  (service = "wlan", method = "save", args = ["Str", "Str"], result = "Bool"),
+  (service = "wlan", method = "scan", args = [], result = "Bool"),
 ];

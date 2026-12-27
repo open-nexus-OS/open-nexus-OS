@@ -46,7 +46,10 @@ fn before_a_driver_attached_the_interface_is_absent() {
     settle(&mut stack, 0);
     let level = info(&client, &mut stack, 0, &[]);
     assert_eq!((level.state, level.medium, level.link), (if_state::ABSENT, medium::NOT_SAID, 0));
-    assert_eq!((level.ifindex, level.ifaces), (0, 1));
+    assert_eq!((level.ifindex, level.ifaces), (0, 2));
+    let radio = info(&client, &mut stack, 0, &[1]);
+    assert_eq!((radio.ifindex, radio.state, radio.medium), (1, if_state::ABSENT, medium::NOT_SAID));
+    assert!(state_lines(&stack).iter().all(|l| l.ifindex == 0), "no radio, no line about one");
     assert_eq!((level.flags, level.t1_s, level.expiry_s), (0, NO_TIME, NO_TIME));
 }
 
@@ -158,7 +161,7 @@ fn the_state_line_is_said_once_per_level_and_names_no_address() {
 fn test_reject_if_info_for_an_interface_that_is_not_there() {
     let mut stack = stack();
     let client = open(&mut stack, 0xC11E, 1, 50);
-    for index in [1u8, 7, 255] {
+    for index in [2u8, 7, 255] {
         let answer = client.call(&mut stack, 0, wire::OP_IF_INFO, &[index]);
         assert_eq!(answer.status, status::NOT_FOUND);
         assert!(answer.body.is_empty());

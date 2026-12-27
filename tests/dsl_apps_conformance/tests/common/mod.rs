@@ -7,7 +7,10 @@
 
 #![allow(dead_code)]
 
+pub mod wlan;
+
 use nexus_dsl_runtime::{IdentityLocale, Value, View};
+use nexus_layout_types::LayoutNode;
 
 pub fn app_root(app: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/apps").join(app)
@@ -139,4 +142,25 @@ fn inject_targets() -> &'static nexus_proof_manifest::scenario::Targets {
             .join("../../source/apps/selftest-client/proof-manifest/scenarios/targets.toml");
         nexus_proof_manifest::scenario::read_targets(&path).unwrap_or_else(|e| panic!("{e}"))
     })
+}
+
+/// Every node in the layout engine's order — a stack's in-flow children before its layers — so
+/// node `i` has the id `i + 1`.
+pub fn numbered(scene: &LayoutNode) -> Vec<&LayoutNode> {
+    let mut nodes = Vec::new();
+    number(scene, &mut nodes);
+    nodes
+}
+
+fn number<'n>(node: &'n LayoutNode, out: &mut Vec<&'n LayoutNode>) {
+    out.push(node);
+    match node {
+        LayoutNode::Stack(_, _, children) => {
+            let layer = |c: &&LayoutNode| c.item().position.is_out_of_flow();
+            children.iter().filter(|c| !layer(c)).for_each(|c| number(c, out));
+            children.iter().filter(layer).for_each(|c| number(c, out));
+        }
+        LayoutNode::Grid(_, _, children) => children.iter().for_each(|c| number(c, out)),
+        LayoutNode::Spacer(_) | LayoutNode::Text(..) | LayoutNode::TextInput(..) => {}
+    }
 }

@@ -137,7 +137,9 @@ pub(crate) fn cmd_render(args: &[String]) -> ExitCode {
         }
     }
     for spec in &dispatches {
-        if let Err(msg) = dispatch_spec(&mut view, tokens, &prepared.device, &locale, spec) {
+        if let Err(msg) =
+            crate::dispatch::dispatch_spec(&mut view, tokens, &prepared.device, &locale, spec)
+        {
             eprintln!("nx-dsl render: --dispatch `{spec}`: {msg}");
             return ExitCode::from(1);
         }
@@ -360,44 +362,6 @@ fn region_shadow(wall: &mut [u8], (w, h): (u32, u32), b: &LayoutBox) {
             }
         }
     }
-}
-
-/// Dispatches `Case[:arg,…]`: the case is looked up across the program's event types (it must
-/// name exactly one); an argument is `true`/`false`, an integer, a decimal (a fixed-point `Fx`),
-/// a quoted string (`'1'`), or else a string.
-fn dispatch_spec(
-    view: &mut nexus_dsl_runtime::View<'_>,
-    tokens: &dyn Tokens,
-    device: &dyn nexus_dsl_runtime::DeviceEnv,
-    locale: &dyn nexus_dsl_runtime::LocaleSource,
-    spec: &str,
-) -> Result<(), String> {
-    use nexus_dsl_runtime::Value;
-    let (case, args) = spec.split_once(':').unwrap_or((spec, ""));
-    let found = view.runtime().event_cases_named(case);
-    let &[(event, index)] = found.as_slice() else {
-        return Err(format!("names {} event cases (needs exactly one)", found.len()));
-    };
-    let payload = args
-        .split(',')
-        .filter(|a| !a.is_empty())
-        .map(|a| match a {
-            "true" => Value::Bool(true),
-            "false" => Value::Bool(false),
-            // A quoted argument is a string whatever it looks like (`Digit:1.0,'1'`).
-            _ if a.len() >= 2 && (a.starts_with('\'') && a.ends_with('\'')) => {
-                Value::Str(a[1..a.len() - 1].into())
-            }
-            _ => match (a.parse::<i64>(), a.parse::<f64>()) {
-                (Ok(i), _) => Value::Int(i),
-                (_, Ok(f)) if a.contains('.') => Value::Fx((f * 4_294_967_296.0) as i64),
-                _ => Value::Str(a.into()),
-            },
-        })
-        .collect();
-    view.dispatch(tokens, device, locale, &mut nexus_dsl_runtime::NoIo, event, index, payload)
-        .map(|_| ())
-        .map_err(|e| format!("{e:?}"))
 }
 
 /// The boxes of a scroll layer clipped to their container's viewport, as the compositor shows

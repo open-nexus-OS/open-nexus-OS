@@ -12,6 +12,8 @@ i2cd
 # WiFi chip's driver behind it (source/drivers/net/wifid; its chip crate links sha2).
 sdhostd
 wifid
+# RFC-0136 (TASK-0249 P3): the simulated radio of a proof machine (source/drivers/net/wlansimd).
+wlansimd
 # ADR-0108 (TASK-0194 P1): the entropy authority — its pipeline links sha2/chacha20, so the
 # forbidden-crate scan must see its graph.
 rngd

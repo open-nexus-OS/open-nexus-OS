@@ -17,10 +17,12 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: unit tests below (round trips, every reject); reply bodies in `wire/reply.rs`
 
+mod radio;
 mod reply;
 mod resolve;
 mod state_line;
 
+pub use radio::{decode_radio, decode_radio_reply, encode_radio, RADIO_BODY_LEN};
 pub use reply::{
     decode_sock_reply, if_state, medium, AcceptReply, IfInfo, ACCEPT_REPLY_LEN, IF_ADMIN_DOWN,
     IF_CONFIGURED, IF_GATEWAY, IF_INFO_REPLY_LEN, IF_LEASED, NO_TIME, SOCK_REPLY_LEN,
@@ -58,12 +60,15 @@ pub const OP_SHUTDOWN: u8 = 7;
 pub const OP_CLOSE: u8 = 8;
 /// ICMP echo; the result is a `PING` event.
 pub const OP_PING: u8 = 9;
-/// The interface's level ([`IfInfo`]): body empty (interface 0) or `{ifindex:u8}`.
+/// The interface's level ([`IfInfo`]): body empty (the interface that leads) or `{ifindex:u8}`.
 pub const OP_IF_INFO: u8 = 10;
 /// Name resolution of one A record (`ResolveBody`); the result is a `RESOLVED` event.
 pub const OP_RESOLVE: u8 = 11;
 /// Multicast membership of a fixed-port UDP socket (amendment 2026-12-10, RFC-0128 discovery).
 pub const OP_UDP_JOIN: u8 = 12;
+/// The driver of the machine's radio (amendment 2026-12-26, `wire/radio.rs`): body the generation
+/// the client holds; the reply moves the driver's request endpoint when there is another one.
+pub const OP_RADIO: u8 = 13;
 /// "Look at my session's sockets": fire-and-forget, no capability, no reply.
 pub const OP_KICK: u8 = 15;
 

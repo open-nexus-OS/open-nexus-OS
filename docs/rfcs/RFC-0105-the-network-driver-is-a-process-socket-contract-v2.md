@@ -360,7 +360,9 @@ route is ceiling-gated at pack time (ADR-0111).
 
 **§2 — `ADDR`'s `b`** = `prefix | up << 8 | ifindex << 16`; the index bits are zero while
 `MAX_IFACES` is 1. The index is on the wire now because one interface is not the end state; the
-multi-interface RFC still comes before a second interface on one machine.
+multi-interface RFC still comes before a second interface on one machine. (2026-12-26: that RFC
+is RFC-0137. `MAX_IFACES` is 2, 0 = cable, 1 = radio; an `IF_INFO` without an index answers for the
+interface that leads. Every "one interface" line of this document reads "per interface".)
 
 **§2 — a client that only watches (app-host for an app).** A session may be opened on an endpoint
 pair that carries both its replies and its wakes: a wake frame that precedes a reply is a stray the
@@ -388,7 +390,9 @@ still removed only by expiry, NAK or another lease, never by the switch. Lines: 
 
 **§1 — `stack_state` bit1 stays reserved and moves to TASK-0249.** "No traffic while off" must not
 depend on a driver, so the stack enforces it; what a driver adds on bit1 is power (PHY or radio),
-and its first consumer is the radio. No driver changes with this amendment.
+and its first consumer is the radio. No driver changes with this amendment. *Built 2026-12-26
+(TASK-0249 P3): bit1 = switched off, written by the stack with the switch, read by the radio's driver
+alone; the generation of the link word is counted in one place, driverkit's `link_word`.*
 
 ## Amendment 2026-12-18 (TASK-0331 P1: group frames)
 
@@ -399,6 +403,24 @@ virtio-net already behaves so. The board's MAC driver programs its group filter 
 group frame, never promiscuous mode. A driver whose device filters by exact group needs the
 joined groups from the stack — a new control on this contract, not part of this amendment; its
 first consumer is the radio's driver.
+
+## Amendment 2026-12-26 (TASK-0249 P3: the stack introduces the radio's driver, RFC-0136)
+
+**§1 — control op 6, `DESK`.** A driver that has more to say than frames moves the SEND half of its
+own request endpoint to the stack, once per start, after `RING`. The stack keeps it only from the
+driver of the interface whose medium is the radio, whose ring it holds; anything else is closed. It
+goes when the device goes and when another ring is attached, and each time the generation moves on
+and every session hears `LINK`. The stack never speaks on it. Line: `netstackd: radio desk (gen=)`.
+`STATS` is answered to the proof harness alone, as `SELFTEST_CRASH` is: with the desk in other hands
+a driver's request endpoint is no longer known to services only.
+
+**§2 — op 13, `RADIO{have:u32}`.** Which driver runs the radio, if it is another one than `have` (the
+generation the caller holds, 0 = none). Four answers: `OK` with the generation and a clone of the desk;
+`OK` with `have` itself and no capability; `EMPTY`, no driver stands; `DENY`. The stack asks the policy
+service for the sender's `net.survey` (delegated, by the kernel's sender id), keeps a yes and never a
+no. Rejects: `test_reject_radio_without_net_survey`,
+`test_reject_radio_when_policyd_is_unreachable`, `test_reject_desk_from_a_cable_driver`,
+`test_reject_desk_from_a_non_driver`.
 
 
 ## Proof

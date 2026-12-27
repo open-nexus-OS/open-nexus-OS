@@ -5,7 +5,9 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental (TASK-0249 P1)
 
-use nexus_wlan::station::{Event, Outcome, Station};
+use alloc::vec::Vec;
+
+use nexus_wlan::station::{Action, Event, Mind, Outcome, Station};
 
 use crate::access_point::AccessPoint;
 use crate::radio::Radio;
@@ -33,9 +35,9 @@ struct Flight {
     frame: Vec<u8>,
 }
 
-pub struct World {
+pub struct World<S = Station> {
     pub now: u64,
-    pub radio: Radio,
+    pub radio: Radio<S>,
     pub points: Vec<AccessPoint>,
     pub weather: Weather,
     flights: Vec<Flight>,
@@ -44,9 +46,9 @@ pub struct World {
     pub sent: Vec<(u64, u8, Vec<u8>)>,
 }
 
-impl World {
+impl<S: Mind> World<S> {
     #[must_use]
-    pub fn new(station: Station, points: Vec<AccessPoint>, seed: u64) -> World {
+    pub fn new(station: S, points: Vec<AccessPoint>, seed: u64) -> World<S> {
         World {
             now: 1_000 * MILLISECOND,
             radio: Radio::new(station),
@@ -75,6 +77,65 @@ impl World {
     pub fn say(&mut self, event: Event<'_>) {
         self.radio.handle(event, self.now);
         self.collect();
+    }
+
+    /// Carries out what the station's driver decided outside of an event.
+    pub fn carry_out(&mut self, actions: Vec<Action>) {
+        self.radio.carry_out(actions, self.now);
+        self.collect();
+    }
+
+    /// Hands the radio a packet of the stack.
+    pub fn send(&mut self, kind: u16, payload: &[u8]) {
+        self.radio.send(kind, payload);
+        self.collect();
+    }
+
+    /// Nobody hears what the access points say: the radio listens to no channel, nothing is on its
+    /// way.
+    fn quiet(&self) -> bool {
+        self.radio.channel().is_none() && self.flights.is_empty()
+    }
+
+    /// What a clock that is not the model's own waits for, before it calls
+    /// [`World::catch_up`]: the next thing that happens and is heard.
+    #[must_use]
+    pub fn due(&self) -> u64 {
+        if self.quiet() {
+            self.radio.next()
+        } else {
+            self.next()
+        }
+    }
+
+    /// When the next thing happens.
+    #[must_use]
+    pub fn next(&self) -> u64 {
+        let flights = self.flights.iter().map(|flight| flight.at);
+        let points = self.points.iter().map(AccessPoint::next);
+        flights.chain(points).min().unwrap_or(u64::MAX).min(self.radio.next())
+    }
+
+    /// Lets everything happen that is due by `now`. What nobody would have heard is passed over.
+    pub fn catch_up(&mut self, now: u64) {
+        if self.quiet() {
+            let due = self.radio.next();
+            self.now = self.now.max(now.min(due));
+            if due > now {
+                return;
+            }
+        }
+        self.run_to(now, |_| false);
+    }
+
+    /// Drops what is kept for a test to look at. A model that runs for a day keeps nothing.
+    pub fn forget(&mut self) {
+        self.sent.clear();
+        self.radio.forget();
+        for point in &mut self.points {
+            point.recorded.clear();
+            point.delivered.clear();
+        }
     }
 
     /// Puts a frame on the air that nobody in the model sent.
@@ -116,16 +177,17 @@ impl World {
     }
 
     /// Runs until `done` says so, at most `limit` milliseconds. Returns whether it did.
-    pub fn run_until(&mut self, limit: u64, mut done: impl FnMut(&World) -> bool) -> bool {
-        let end = self.now + limit * MILLISECOND;
+    pub fn run_until(&mut self, limit: u64, done: impl FnMut(&World<S>) -> bool) -> bool {
+        self.run_to(self.now + limit * MILLISECOND, done)
+    }
+
+    fn run_to(&mut self, end: u64, mut done: impl FnMut(&World<S>) -> bool) -> bool {
         self.collect();
         let mut still = 0;
         while !done(self) {
-            let flights = self.flights.iter().map(|flight| flight.at);
-            let points = self.points.iter().map(AccessPoint::next);
-            let next = flights.chain(points).min().unwrap_or(u64::MAX).min(self.radio.next());
+            let next = self.next();
             if next > end {
-                self.now = end;
+                self.now = self.now.max(end);
                 return false;
             }
             // Somebody whose deadline is past and who does nothing about it: a hang on a device.

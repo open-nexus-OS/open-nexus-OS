@@ -25,12 +25,23 @@ pub mod protocol;
 #[cfg(any(feature = "std", feature = "os-lite"))]
 pub mod state_record;
 
+/// The vault's core (RFC-0138 part 1): seal, record and the three operations — pure, the OS
+/// half fills its `Host` and `Shelf`.
+#[cfg(any(feature = "std", feature = "os-lite"))]
+pub mod vault;
+
+#[cfg(all(feature = "os-lite", nexus_env = "os"))]
+mod device_key_os;
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 mod os_stub;
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 mod policy_os;
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
+mod shim_os;
+#[cfg(all(feature = "os-lite", nexus_env = "os"))]
 mod store_os;
+#[cfg(all(feature = "os-lite", nexus_env = "os"))]
+mod vault_os;
 
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 pub use os_stub::*;

@@ -65,6 +65,9 @@ reduce NavEvent {
     Back => {
         if state.mode == "search" {
             state.mode = "browse";
+        } else if state.subPage == "wlan-net" {
+            // The one page below a sub-page: a network, below the WLAN list.
+            state.subPage = "wlan";
         } else if state.subPage != "" {
             state.subPage = "";
         } else {

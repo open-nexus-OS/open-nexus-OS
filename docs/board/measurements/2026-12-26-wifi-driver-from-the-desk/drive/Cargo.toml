@@ -15,5 +15,8 @@ path = "main.rs"
 [dependencies]
 wlan-chip = { path = "../../../../../source/drivers/net/wifid/chip" }
 wifid = { path = "../../../../../source/drivers/net/wifid" }
+wlan-driver = { path = "../../../../../source/drivers/net/wlan-driver", default-features = false }
+nexus-wlan = { path = "../../../../../userspace/nexus-wlan" }
+nexus-wire = { path = "../../../../../source/libs/nexus-wire" }
 nexus-driverkit = { path = "../../../../../source/libs/nexus-driverkit" }
 nexus-abi = { path = "../../../../../source/libs/nexus-abi" }

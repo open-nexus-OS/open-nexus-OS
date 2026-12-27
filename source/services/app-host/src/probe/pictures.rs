@@ -188,8 +188,9 @@ impl DslApp {
     /// a wake for nothing.
     pub(super) fn woke(&mut self, fired: bool) -> bool {
         // A service's reply resumes the effect plan that asked (`probe/calls.rs`).
-        // The stack's link and lease events (`probe/net.rs`); nothing for an app without them.
-        let answered = self.calls_woke() | self.net_woke();
+        // The stack's link and lease events (`probe/net.rs`) and the radio's record
+        // (`probe/net/wlan.rs`); nothing for an app without them.
+        let answered = self.calls_woke() | self.net_woke() | self.wlan_woke();
         let (mut arrived, mut known) = (Vec::new(), false);
         let heard = self.pictures.io.drain(&mut arrived, &mut known);
         if !fired && !heard {

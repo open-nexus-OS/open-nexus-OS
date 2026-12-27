@@ -16,6 +16,10 @@ std = [
     "dep:hex",
     "dep:statefs",
     "statefs/std",
+    "dep:chacha20poly1305",
+    "dep:hkdf",
+    "dep:sha2",
+    "dep:zeroize",
 ]
 idl-capnp = ["nexus-idl-runtime/capnp", "dep:capnp"]
 os-lite = [
@@ -32,6 +36,10 @@ os-lite = [
     # err=Corrupted`, `persist put status=0xfd`, the keygen status=2 flake).
     # statefs now refuses to build for the OS without it.
     "statefs/os-lite",
+    "dep:chacha20poly1305",
+    "dep:hkdf",
+    "dep:sha2",
+    "dep:zeroize",
 ]
 
 [package.metadata.nexus-service]
@@ -50,6 +58,13 @@ hex = { version = "0.4", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"], optional = true }
 statefs = { path = "../../../userspace/statefs", optional = true, default-features = false }
+# The vault (RFC-0138): its wire, and the seal of a part. RustCrypto, no_std, no getrandom
+# (RFC-0009) — the nonce comes from rngd through the vault's `Host`.
+nexus-wire = { path = "../../libs/nexus-wire" }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"], optional = true }
+hkdf = { version = "0.13", default-features = false, optional = true }
+sha2 = { version = "0.11", default-features = false, optional = true }
+zeroize = { version = "1", default-features = false, features = ["alloc"], optional = true }
 
 [[bin]]
 name = "keystored"

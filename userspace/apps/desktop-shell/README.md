@@ -29,7 +29,8 @@ paint over earlier ones, and the bar must lie over the full launcher's sheet.
 | `SearchStore` (`search.store.nx`) | the search field, its mode (apps · files · clipboard), the results | `SearchEvent`: `SearchOpen` … `SearchLaunchFailed` (16 cases) |
 | `NotifStore` (`notifications.store.nx`) | which demo cards are dismissed, whether the silent tier is open | `NotifEvent`: `ClearAll`, `Dismiss`, `ToggleSilent`, `ToggleSheetSilent` |
 | `CalStore` (`calendar.store.nx`) | the month the calendar shows | `CalEvent`: `CalPrev`, `CalNext`, `CalSelect` |
-| `ConnStore` (`connectivity.store.nx`) | the radios, the WLAN list and the Bluetooth devices | `ConnEvent`: `ToggleWifi`, `ToggleBluetooth`, `ToggleAirplane`, `PickNet`, `ToggleBtDevice` |
+| `ConnStore` (`connectivity.store.nx`) | the WiFi radio and the networks in reach (pushed), the passphrase while it is typed, airplane mode, the Bluetooth devices (demo) | `WlanEvent` (host) · `ConnEvent`: `ToggleWifi`, `ToggleAirplane`, `WlanScan`, `WlanJoin`, `WlanAsk`, `WlanSave`, …, `ToggleBluetooth`, `ToggleBtDevice` |
+| `NetStore` (`network.store.nx`) | the interfaces as the stack reports them | `NetEvent` (host) |
 | `SoundStore` (`sound.store.nx`) | the picked output and input device | `SoundEvent`: `PickOutput`, `PickInput` |
 | `MediaStore` (`media.store.nx`) | what plays, mirrored by the island, the mini player and the touch dock | — |
 
@@ -43,7 +44,8 @@ lives in `SystemStore`, and the screenshot's events are split by domain across t
 | `svc.bundlemgr.enumerate(query)` | the launcher's and the search's app list (the registry filters) |
 | `svc.ability.launch(id)` | a tile or a search result launches its app (abilitymgr decides, fail-closed) |
 | `svc.shell.activate(id)`, `svc.shell.scrollToPage(k)` | a running app's tile, and a panel's settings link (`"settings"`: Settings on its start page); a page dot's glide |
-| `svc.settings.set(key, value)` | theme, shell mode and window controls — windowd is the presentation authority |
+| `svc.settings.set(key, value)` | theme, shell mode and window controls — windowd is the presentation authority; `net.wlan`, the radio's switch |
+| `svc.wlan.scan()`, `join(id)`, `save(id, passphrase)` | the WLAN list: look around, join a known network, keep and join a new one |
 | `svc.screencap.begin()`, `shoot(…)`, `shot(…)`, `cancel()` | the screenshot tool: freeze, save the selection, save at once, thaw |
 | `svc.clipboard.list(query)`, `restore(seq)` | the search's clipboard mode |
 
@@ -81,7 +83,8 @@ i18n/                      de, en, ja, ko, zh
 In `tests/dsl_apps_conformance/tests/`: `shell_capture.rs` (the screenshot tool: freeze,
 draw, pick a window, save, refuse), `shell_search_clipboard.rs` (the search and its clipboard
 mode), `shell_panels.rs`, `shell_control_center.rs` and `shell_power_alert.rs` (the panels,
-taps they absorb, the shutdown alert), `shell_hit_targets.rs` (the top bar's controls are
+taps they absorb, the shutdown alert), `network_events.rs` and `wlan_events.rs` (the network panel,
+the glyph, the WLAN tile and list), `shell_hit_targets.rs` (the top bar's controls are
 hittable), `shell_presentation.rs` (a theme change re-emits, never remounts),
 `shell_launcher_fit.rs` (the measured paged grid, its dots, the page sheet under the bar and the dock, the touch sheet to the bottom, the compact panel), `shell_tiling_lane.rs` (the QEMU lane's tap targets), `hover_sweep.rs`, and the budgets
 `frame_arena_budget.rs`, `arena_invariant.rs`. In `userspace/dsl/runtime/tests/`:
@@ -92,8 +95,7 @@ icon field). Run them with `cargo test -p dsl_apps_conformance --test 'shell_*'`
 ## Known limits
 
 Demo content where no service exists yet: the notifications (no notification service), the
-calendar's month (the DSL has no date arithmetic), the connectivity tiles and the Wi-Fi list
-(no radio services) and the sound devices (no audio service) — each store says so, and none
+calendar's month (the DSL has no date arithmetic), the Bluetooth tile and list (no such service) and the sound devices (no audio service) — each store says so, and none
 claims a service was touched. The files mode of the search is inert. The background-jobs zone
 (`dock/JobTile`) is built but not mounted: the shell has no jobs feed. The full launcher shows at
 most six page dots (`PagerRow`'s slots).

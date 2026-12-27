@@ -45,6 +45,10 @@ pub struct Capabilities {
     pub eighty: bool,
     /// The short guard interval at 20, 40 and 80 MHz.
     pub short_guard: [bool; 3],
+    /// The better error correction (LDPC).
+    pub ldpc: bool,
+    /// The least gap it needs between two frames of an aggregate, in the standard's code.
+    pub spacing: u8,
 }
 
 impl Capabilities {
@@ -64,6 +68,8 @@ impl Capabilities {
             own.forty = info & 1 << 1 != 0;
             own.short_guard[0] = info & 1 << 5 != 0;
             own.short_guard[1] = info & 1 << 6 != 0;
+            own.ldpc = info & 1 != 0;
+            own.spacing = element.data[2] >> 2 & 7;
             for (streams, mask) in own.ht.iter_mut().zip(&element.data[3..]) {
                 *streams = (*mask != 0).then(|| 7 - mask.leading_zeros() as u8);
             }
@@ -102,6 +108,8 @@ impl Capabilities {
             forty: self.forty && other.forty,
             eighty: self.eighty && other.eighty,
             short_guard,
+            ldpc: self.ldpc && other.ldpc,
+            spacing: self.spacing.max(other.spacing),
         }
     }
 

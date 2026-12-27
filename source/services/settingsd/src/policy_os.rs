@@ -19,9 +19,9 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use nexus_service_topology::slots::settingsd as slots;
-use statefs::protocol as sf_proto;
 
 use crate::gate::PolicyAnswer;
+use crate::store_os::put_outcome;
 
 /// policyd's delegated capability check and its allow status (`nexus_ipc::policyd`).
 const OP_CHECK_CAP_DELEGATED: u8 = 5;
@@ -55,13 +55,4 @@ pub(crate) fn ask(sender: u64, cap: &str, put_reply: &mut Option<bool>) -> Polic
         Ok(_) => PolicyAnswer::Deny,
         Err(_) => PolicyAnswer::Unreachable,
     }
-}
-
-/// A statefsd PUT answer's outcome (the status byte sits at offset 4 in v1 and v2).
-pub(crate) fn put_outcome(frame: &[u8]) -> Option<bool> {
-    (frame.len() >= 5
-        && frame[0] == sf_proto::MAGIC0
-        && frame[1] == sf_proto::MAGIC1
-        && frame[3] == (sf_proto::OP_PUT | 0x80))
-        .then(|| frame[4] == sf_proto::STATUS_OK)
 }

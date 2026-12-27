@@ -52,6 +52,9 @@ pub(crate) enum RuntimeProfile {
     /// TASK-0377 P2 kill lane: the full ladder; the net phase's last step ends the network
     /// driver under its own transfer (`os_lite::net::driver_restart`).
     NetKill,
+    /// TASK-0249 P3 lanes: the full ladder beside a simulated radio (init starts `wlansimd` on this
+    /// word alone); the end phase waits for its network (`os_lite::net::radio_join`).
+    WlanSim,
 }
 
 #[must_use]
@@ -81,6 +84,7 @@ pub(crate) fn parse_runtime_profile(bytes: &[u8]) -> Option<RuntimeProfile> {
         b"reset" => Some(RuntimeProfile::Reset),
         b"lowmem" => Some(RuntimeProfile::Lowmem),
         b"net-kill" => Some(RuntimeProfile::NetKill),
+        b"wlan-sim" => Some(RuntimeProfile::WlanSim),
         _ => None,
     }
 }
@@ -130,6 +134,7 @@ mod tests {
         assert_eq!(parse_runtime_profile(b"none"), Some(RuntimeProfile::None));
         assert_eq!(parse_runtime_profile(b"lowmem\n"), Some(RuntimeProfile::Lowmem));
         assert_eq!(parse_runtime_profile(b"net-kill\0"), Some(RuntimeProfile::NetKill));
+        assert_eq!(parse_runtime_profile(b"wlan-sim\0"), Some(RuntimeProfile::WlanSim));
         assert_eq!(parse_runtime_profile(b"bogus"), None);
     }
 }

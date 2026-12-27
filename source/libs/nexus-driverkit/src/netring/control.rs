@@ -13,10 +13,12 @@
 //! | 3 `RING`   | `4E 44 01 03` | the SEND half of the driver's `RING_NOTIFY` | none: the stack sends one notify on it |
 //! | 4 `STATS`  | `4E 44 01 04` | a reply inbox, or none | `4E 44 01 84 00 00 00 00` when one moved; the driver prints its stats line |
 //! | 5 `SELFTEST_CRASH` | `4E 44 01 05` | none | none: the driver ends at once, its device left as it runs (RFC-0134) |
+//! | 6 `DESK`   | `4E 44 01 06` | the SEND half of the driver's own request endpoint | none: the stack keeps it and introduces the driver to the surfaces (RFC-0136) |
 //!
-//! Ops 1..=3 go driver → stack, in this order; ops 4 and 5 go to the DRIVER's request endpoint.
-//! Op 5 is the proof harness's alone ([`from_harness`]): a driver ends itself and touches no
-//! register before it does, so the device goes on as it does when a driver faults.
+//! Ops 1..=3 go driver → stack, in this order, and a radio's driver sends op 6 after them; ops 4 and
+//! 5 go to the DRIVER's request endpoint and are the proof harness's alone ([`from_harness`]): a
+//! surface holds that endpoint too. At op 5 a driver ends itself and touches no register before it
+//! does, so the device goes on as it does when a driver faults.
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional
 //! API_STABILITY: Unstable (RFC-0105 draft)
@@ -33,10 +35,12 @@ pub const OP_ATTACH: u8 = 1;
 pub const OP_NOTIFY: u8 = 2;
 /// The driver's ring doorbell moves to the stack.
 pub const OP_RING: u8 = 3;
-/// Asks the driver to print its stats line.
+/// Asks the driver to print its stats line; honoured only [`from_harness`].
 pub const OP_STATS: u8 = 4;
 /// Ends the driver with its device running; honoured only [`from_harness`].
 pub const OP_SELFTEST_CRASH: u8 = 5;
+/// A radio's driver moves the SEND half of its own request endpoint to the stack.
+pub const OP_DESK: u8 = 6;
 /// The answer's status: done.
 pub const STATUS_OK: u8 = 0;
 /// The answer's status: no device of this driver is attached (its `ATTACH` was refused or

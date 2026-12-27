@@ -15,7 +15,7 @@ use nexus_net::window::ClientWindow;
 use nexus_net::wire::WireAddr;
 use nexus_net_os::copies::Copies;
 use nexus_net_os::dhcp::{AddrChange, AddrProfile};
-use nexus_net_os::engine::{Engine, EngineEvent, TcpRef, Which};
+use nexus_net_os::engine::{Engine, EngineEvent, NicId, TcpRef, Which};
 use nexus_net_os::store::{ObjectMem, TcpObject};
 use nexus_net_os::tcp::TcpOptions;
 use nexus_net_os::udp::UdpId;
@@ -87,7 +87,7 @@ impl Client {
     }
 }
 
-fn tcp_object() -> TcpObject {
+pub(super) fn tcp_object() -> TcpObject {
     TcpObject::new(16, 16).expect("object")
 }
 
@@ -126,10 +126,10 @@ fn tcp_mib_echo_over_the_nic_copies_nothing_of_ours() {
     let opts = TcpOptions { nodelay: true, ..TcpOptions::default() };
     let s = net
         .b
-        .tcp_listen(tcp_object(), WireAddr { ip: [0; 4], port: 7 }, Which::Nic, opts)
+        .tcp_listen(tcp_object(), WireAddr { ip: [0; 4], port: 7 }, Which::Nic(NicId::FIRST), opts)
         .expect("listen");
     let c = net.a.tcp_connect(tcp_object(), WireAddr { ip: B_IP, port: 7 }, opts).expect("connect");
-    assert_eq!(c.which, Which::Nic);
+    assert_eq!(c.which, Which::Nic(NicId::FIRST));
     echo_mib(&mut net, (true, c), (false, s));
     let (ta, tb) = (net.a.tcp_counters(), net.b.tcp_counters());
     assert_eq!((ta.tx_bytes, ta.rx_bytes, tb.tx_bytes, tb.rx_bytes), (MIB, MIB, MIB, MIB));
@@ -138,10 +138,10 @@ fn tcp_mib_echo_over_the_nic_copies_nothing_of_ours() {
         (Copies::default(), Copies::default()),
         "TCP ours 0/0"
     );
-    let phy = net.a.device().expect("device").counters();
+    let phy = net.a.device(NicId::FIRST).expect("device").counters();
     assert!(phy.rx_frames > 700 && phy.tx_frames > 700, "{phy:?}");
-    assert_eq!(net.a.device().expect("device").faults(), (0, 0, 0, 0));
-    assert_eq!(net.b.device().expect("device").faults(), (0, 0, 0, 0));
+    assert_eq!(net.a.device(NicId::FIRST).expect("device").faults(), (0, 0, 0, 0));
+    assert_eq!(net.b.device(NicId::FIRST).expect("device").faults(), (0, 0, 0, 0));
     println!(
         "through nic: tx_moved a={} b={} frames a rx={} tx={} dropped rx={} tx={} conflicts={}",
         ta.tx_moved,
@@ -159,13 +159,17 @@ fn tcp_mib_echo_over_lo_copies_nothing_of_ours() {
     let mut net = Net::new(stat(A_IP), stat(B_IP));
     let opts = TcpOptions { nodelay: true, ..TcpOptions::default() };
     let at = WireAddr { ip: [127, 0, 0, 1], port: 8 };
-    assert_eq!(net.a.listen_ifaces(at.ip), &[Which::Lo]);
+    assert_eq!(net.a.listen_ifaces(at.ip), [Which::Lo]);
     let s = net.a.tcp_listen(tcp_object(), at, Which::Lo, opts).expect("listen");
     let c = net.a.tcp_connect(tcp_object(), at, opts).expect("connect");
     assert_eq!(c.which, Which::Lo);
     echo_mib(&mut net, (true, c), (true, s));
     assert_eq!(net.a.copies(), Copies::default(), "TCP ours 0/0 over lo");
-    assert_eq!(net.a.device().expect("device").counters().tx_frames, 0, "lo never touches the NIC");
+    assert_eq!(
+        net.a.device(NicId::FIRST).expect("device").counters().tx_frames,
+        0,
+        "lo never touches the NIC"
+    );
     let (frames, dropped) = net.a.loop_counters();
     println!(
         "through lo: tx_moved={} lo frames={frames} dropped={dropped}",
@@ -175,22 +179,27 @@ fn tcp_mib_echo_over_lo_copies_nothing_of_ours() {
 }
 
 /// A client's two record rings over a UDP object's client view.
-struct UdpClient {
-    rx: Consumer<Rc<ObjectMem>>,
-    tx: Producer<Rc<ObjectMem>>,
-    view: Rc<ObjectMem>,
+pub(super) struct UdpClient {
+    pub(super) rx: Consumer<Rc<ObjectMem>>,
+    pub(super) tx: Producer<Rc<ObjectMem>>,
+    pub(super) view: Rc<ObjectMem>,
 }
 
 impl UdpClient {
-    fn of(engine: &Engine, sock: UdpId) -> Self {
+    pub(super) fn of(engine: &Engine, sock: UdpId) -> Self {
+        Self::with_rings(engine, sock, 12)
+    }
+
+    /// Over rings of `2^log2` bytes each.
+    pub(super) fn with_rings(engine: &Engine, sock: UdpId, log2: u8) -> Self {
         let view = Rc::new(engine.udp_object(sock).expect("object").peer_view());
-        let (rx_at, tx_at, _) = udp_object(12, 12, HEADER_BYTES).expect("layout");
-        let ring =
-            |at| Ring::attach(view.clone(), at, UDP_SLOT_BYTES, udp_ring_slots(12)).expect("ring");
+        let (rx_at, tx_at, _) = udp_object(log2, log2, HEADER_BYTES).expect("layout");
+        let slots = udp_ring_slots(log2);
+        let ring = |at| Ring::attach(view.clone(), at, UDP_SLOT_BYTES, slots).expect("ring");
         Self { rx: ring(rx_at).into_consumer(), tx: ring(tx_at).into_producer(), view }
     }
 
-    fn recv(&mut self) -> Option<(WireAddr, Vec<u8>)> {
+    pub(super) fn recv(&mut self) -> Option<(WireAddr, Vec<u8>)> {
         let mut out = vec![0u8; UDP_PAYLOAD_MAX];
         match records::pop(&mut self.rx, &mut out).expect("ring") {
             Popped::Record { addr, len, .. } => Some((addr, out[..len].to_vec())),
@@ -374,14 +383,14 @@ fn ping_is_answered_and_a_silent_host_is_lost_at_its_give_up() {
 fn dhcp_lease_from_a_scripted_server_sets_both_interfaces() {
     let mut net = Net::new(AddrProfile::Dhcp, stat(B_IP));
     net.dhcp = true;
-    net.run(5_000, |n| n.a.addr().is_some());
-    let state = net.a.addr().expect("leased");
+    net.run(5_000, |n| n.a.addr(NicId::FIRST).is_some());
+    let state = net.a.addr(NicId::FIRST).expect("leased");
     assert_eq!(
         (state.addr, state.prefix, state.gateway, state.leased),
         (LEASED, 24, Some(SERVER), true)
     );
     let addr = net.events[0].iter().find_map(|e| match e {
-        EngineEvent::Addr(AddrChange::Lease(lease)) => Some(lease.state),
+        EngineEvent::Addr { change: AddrChange::Lease(lease), .. } => Some(lease.state),
         _ => None,
     });
     assert_eq!(addr.map(|s| s.addr), Some(LEASED));
@@ -389,7 +398,8 @@ fn dhcp_lease_from_a_scripted_server_sets_both_interfaces() {
     assert_eq!(lo.ip_addrs().len(), 2, "lo carries the leased address for the hairpin");
     assert_eq!(net.a.target(LEASED), Which::Lo);
     // The static side raised its ADDR at its first turn.
-    let b_addr =
-        net.events[1].iter().any(|e| matches!(e, EngineEvent::Addr(AddrChange::Static(_))));
-    assert!(b_addr && net.b.addr().is_some_and(|s| !s.leased));
+    let b_addr = net.events[1]
+        .iter()
+        .any(|e| matches!(e, EngineEvent::Addr { change: AddrChange::Static(_), .. }));
+    assert!(b_addr && net.b.addr(NicId::FIRST).is_some_and(|s| !s.leased));
 }

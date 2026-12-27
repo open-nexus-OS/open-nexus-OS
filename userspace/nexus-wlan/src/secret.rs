@@ -10,6 +10,7 @@
 
 use hmac::Hmac;
 use sha1::Sha1;
+use zeroize::Zeroizing;
 
 use crate::crypto::Secret;
 
@@ -31,14 +32,15 @@ pub enum BadPassphrase {
 /// The key of the network `name` for `passphrase`: 8..=63 printable ASCII characters, or the key
 /// itself as 64 hexadecimal digits. The caller wipes the passphrase, on refusal too.
 pub fn derive(passphrase: &[u8], name: &[u8]) -> Result<NetworkKey, BadPassphrase> {
-    let mut key = [0u8; 32];
+    // Wiped on the ways out that refuse, too: 64 digits may turn bad at the last one.
+    let mut key = Zeroizing::new([0u8; 32]);
     match passphrase.len() {
         8..=63 => {
             if passphrase.iter().any(|byte| !(0x20..=0x7e).contains(byte)) {
                 return Err(BadPassphrase::Character);
             }
             // The only error is an output length out of range, which 32 is not.
-            if pbkdf2::pbkdf2::<Hmac<Sha1>>(passphrase, name, ROUNDS, &mut key).is_err() {
+            if pbkdf2::pbkdf2::<Hmac<Sha1>>(passphrase, name, ROUNDS, &mut *key).is_err() {
                 return Err(BadPassphrase::Length);
             }
         }

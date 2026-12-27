@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/services/policyd, source/services/keystored, source/apps/selftest-client/proof-manifest/markers/policy.toml, source/kernel/neuron/src/cap]
 contracts: [RFC-0005, RFC-0008, RFC-0075, RFC-0091]
-verified: 2026-12-25
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -33,7 +33,8 @@ verified: 2026-12-25
 ### Secrets
 
 - Secrets live in `keystored` (persisted under `/state/keystore/` through statefsd). Signing APIs
-  return signatures, never keys.
+  return signatures, never keys. What a user entrusts to the system (a network's passphrase) goes
+  into its vault, never into settings: `docs/security/vault.md`.
 - Never log plaintext secrets, private keys, credentials or session keys — not in error messages,
   not on the UART.
 - Deterministic keys only in bring-up and test code, labelled

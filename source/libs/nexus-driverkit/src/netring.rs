@@ -15,10 +15,11 @@
 //! LAYOUT: page 0 = device header; four rings (S = 8, N = `buf_count`: a ring holds every
 //! buffer, so an honest peer never fills one); `buf_count` x 2048 bytes at a page boundary.
 //! Header, little-endian u32 words, written once by the driver (magic last), read once by the
-//! stack: 0 magic "NXND" · 4 version · 8 buf_bytes · 12 buf_count · 16 head_room ·
-//! 20 tail_room · 24 mtu · 28 mac[0..4] · 32 mac[4..6] · 36/40/44/48 offsets of rx_free,
-//! rx_done, tx, tx_done · 52 offset of the buffers. Live words, a line each: 64 `link` (the
-//! driver writes: bit0 up, bits 8.. speed in Mbit/s), 128 `stack_state` (the stack writes).
+//! stack (the mac again at every link generation, RFC-0137: a station's is per network):
+//! 0 magic "NXND" · 4 version · 8 buf_bytes · 12 buf_count · 16 head_room · 20 tail_room ·
+//! 24 mtu · 28 mac[0..4] · 32 mac[4..6] · 36/40/44/48 offsets of rx_free, rx_done, tx,
+//! tx_done · 52 offset of the buffers. Live words, a line each: 64 `link` (the driver writes:
+//! bit0 up, bits 8.. speed in Mbit/s), 128 `stack_state` (the stack writes).
 //! Rings: `rx_free` stack→driver (empty buffers; offset and len unused), `rx_done`
 //! driver→stack (frames; flag bit0 = receive error, no frame), `tx` stack→driver (frames at
 //! `offset >= head_room`), `tx_done` driver→stack (bit0 = not sent; offset and len unused).
@@ -67,16 +68,29 @@ pub const MAX_MTU: u16 = 1500;
 pub const MIN_FRAME: u16 = 14;
 /// Descriptor flag bit0 on a done ring: the frame was not received / not sent.
 pub const FLAG_ERROR: u16 = 1;
-/// `link` bit0: the link is up (bits 8.. carry the speed in Mbit/s).
+/// `link` bit0: the link is up. The whole word of an up link is [`link_word`]'s.
 pub const LINK_UP: u32 = 1;
+/// The link generation's bits (1..=7 of the link word), counted mod 128.
+pub const GENERATION_MASK: u8 = 0x7f;
+
+/// The link word of an up link: [`LINK_UP`], the generation (another one for every up, so that a
+/// down and up between two looks of the stack is seen), Mbit/s from bit 8 (0 = not known).
+pub const fn link_word(generation: u8, mbit: u32) -> u32 {
+    LINK_UP | ((generation & GENERATION_MASK) as u32) << 1 | mbit << 8
+}
 /// `stack_state`: the stack attached; `STATE_REFUSED | code`: it refused the device.
 pub const STATE_ATTACHED: u32 = 1;
+/// `stack_state`, beside [`STATE_ATTACHED`]: the interface is switched off, or its switch is not
+/// known yet. No frame of the stack's comes and none is taken; what a driver adds is its power: a
+/// radio is off and silent.
+pub const STATE_DOWN: u32 = 2;
 /// See [`STATE_ATTACHED`].
 pub const STATE_REFUSED: u32 = 0x100;
 
 const PAGE: usize = 4096;
 const SLOT: usize = 8;
 const STATIC_WORDS: usize = 14;
+const OFF_MAC: usize = 28;
 const OFF_LINK: usize = 64;
 const OFF_STATE: usize = 128;
 /// The rings in header order.
@@ -213,6 +227,14 @@ impl<M: SharedMem + Clone> DriverSide<M> {
         self.mem.store32(OFF_LINK, link);
     }
 
+    /// Another hardware address for the next link (RFC-0137: a station's address is per
+    /// network). Call it while the link is down: the stack reads it with the next up.
+    pub fn set_mac(&self, mac: [u8; 6]) {
+        let [m0, m1, m2, m3, m4, m5] = mac;
+        self.mem.store32(OFF_MAC, u32::from_le_bytes([m0, m1, m2, m3]));
+        self.mem.store32(OFF_MAC + 4, u32::from_le_bytes([m4, m5, 0, 0]));
+    }
+
     /// What the stack says about the device: 0, [`STATE_ATTACHED`] or [`STATE_REFUSED`]` | code`.
     pub fn stack_state(&self) -> u32 {
         self.mem.load32(OFF_STATE)
@@ -303,15 +325,21 @@ impl<M: SharedMem + Clone> DriverSide<M> {
     /// stack lends must wake it (the driver is starved for one). Without `rx` only `tx` is armed
     /// and `rx_free` may hold buffers. `true` = park. Call [`Self::sleep_disarm`] on every wake.
     pub fn sleep_arm_for(&mut self, rx: bool) -> Result<bool, RingError> {
-        if rx {
-            return self.sleep_arm();
+        self.sleep_arm_on(true, rx)
+    }
+
+    /// [`Self::sleep_arm_for`], for a driver whose device may have no room for a frame either:
+    /// without `tx` the stack's frames stay where they are and wake nobody; the device's own event
+    /// brings the next pass.
+    pub fn sleep_arm_on(&mut self, tx: bool, rx: bool) -> Result<bool, RingError> {
+        let clear = (!tx || self.tx.sleep_arm()?) && (!rx || self.rx_free.sleep_arm()?);
+        if !tx || !clear {
+            self.tx.sleep_disarm();
         }
-        self.rx_free.sleep_disarm();
-        if self.tx.sleep_arm()? {
-            return Ok(true);
+        if !rx || !clear {
+            self.rx_free.sleep_disarm();
         }
-        self.tx.sleep_disarm();
-        Ok(false)
+        Ok(clear)
     }
 
     /// Awake again: the stack need not notify.
@@ -411,7 +439,17 @@ impl<M: SharedMem + Clone> StackSide<M> {
         self.mem.load32(OFF_LINK)
     }
 
-    /// Publishes [`STATE_ATTACHED`] or [`STATE_REFUSED`]` | code` (then notify the driver).
+    /// The hardware address now: read again at every link generation, after the link word.
+    /// `None` = no station's address (a group address, or none at all).
+    pub fn mac_now(&self) -> Option<[u8; 6]> {
+        let [m0, m1, m2, m3] = self.mem.load32(OFF_MAC).to_le_bytes();
+        let [m4, m5, ..] = self.mem.load32(OFF_MAC + 4).to_le_bytes();
+        let mac = [m0, m1, m2, m3, m4, m5];
+        (m0 & 1 == 0 && mac != [0; 6]).then_some(mac)
+    }
+
+    /// Publishes [`STATE_ATTACHED`], with [`STATE_DOWN`] while the interface is switched off, or
+    /// [`STATE_REFUSED`]` | code` (then notify the driver).
     pub fn set_state(&self, state: u32) {
         self.mem.store32(OFF_STATE, state);
     }
@@ -538,10 +576,10 @@ pub mod control;
 /// numbers them.
 pub mod hops;
 
-/// The pass rule's proof and a DMA object's runs: the driver-side helpers every net driver shares.
 /// The driver's process around its device: one pass per wake, the control requests, the lines.
 pub mod shell;
 
+// The pass rule's proof and a DMA object's runs: the driver-side helpers every net driver shares.
 mod pass;
 mod runs;
 pub use pass::Drained;

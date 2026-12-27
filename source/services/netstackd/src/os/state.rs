@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: netstackd's state (RFC-0105 §2): the engine, the session table, each session's
-//! socket table, the device's doorbell, the policy cache, the counters — all owned by the one
+//! socket table, the interfaces, the policy cache, the counters — all owned by the one
 //! service thread — and [`Sys`], the kernel as the stack uses it (capabilities, policyd, the
 //! UART), so the whole control plane and the turn run on the host against a recorder.
 //! OWNERS: @runtime
@@ -24,17 +24,16 @@ use nexus_net::layout::{
     tcp as word, EPHEMERAL_PORTS, MAX_SOCKETS, SESSIONS_MAX, SESSIONS_PER_IDENTITY,
 };
 use nexus_net::wire::WireAddr;
-use nexus_net_os::dhcp::AddrState;
-use nexus_net_os::engine::{Engine, EngineEvent, TcpRef};
+use nexus_net_os::engine::{Engine, EngineEvent, NicId, TcpRef, Which};
 use nexus_net_os::store::SharedObject;
 use nexus_net_os::tcp::TcpOptions;
 use nexus_net_os::udp::{UdpId, UdpKind, MAX_GROUPS};
 use nexus_net_os::TcpState;
-use nexus_service_topology::{drivers_of, DevicePlane, PLANE_DRIVERS};
+use nexus_service_topology::{drivers_of, DevicePlane, ServiceId};
 
-use super::address::Role;
 use super::authz::AdmitCache;
 use super::events::Events;
+use super::ifaces::{iface_of, Port, INBOUND, MAX_IFACES};
 
 /// A capability slot of this process.
 pub type Cap = u32;
@@ -82,6 +81,9 @@ pub trait Sys {
         port: u16,
         addr: [u8; 4],
     ) -> Option<u8>;
+    /// Asks policyd whether `subject` holds the named capability `cap`. `false` = denied, or
+    /// policyd could not be reached.
+    fn may(&mut self, subject: u64, cap: &str) -> bool;
     /// The network is up for the first time: the boot's bring-up lines are complete.
     fn settled(&mut self) {}
 }
@@ -284,7 +286,7 @@ pub(crate) struct Owner {
 /// The reverse index from the engine's ids to their owners.
 #[derive(Default)]
 pub(crate) struct Owners {
-    tcp: [Vec<Option<Owner>>; 2],
+    tcp: [Vec<Option<Owner>>; Which::ALL.len()],
     udp: Vec<Option<Owner>>,
 }
 
@@ -350,34 +352,6 @@ pub struct Counters {
     pub groups_full: u32,
 }
 
-/// The device as the stack knows it: who may attach one, whether one is, how to wake it.
-/// The interfaces the stack serves (RFC-0105 §1 amendment: one until the multi-interface RFC).
-pub(crate) const MAX_IFACES: usize = 1;
-/// Room for every declared driver of the Net plane.
-pub(crate) const MAX_NET_DRIVERS: usize = 4;
-const _: () = assert!(net_drivers() <= MAX_NET_DRIVERS && MAX_IFACES == 1);
-
-/// The drivers the topology declares on the Net plane.
-const fn net_drivers() -> usize {
-    let (mut n, mut i) = (0, 0);
-    while i < PLANE_DRIVERS.len() {
-        n += matches!(PLANE_DRIVERS[i].1, DevicePlane::Net) as usize;
-        i += 1;
-    }
-    n
-}
-
-pub(crate) struct Device {
-    /// The service ids of the Net plane's declared drivers (RFC-0105 §1 amendment 2026-12-14).
-    pub drivers: [u64; MAX_NET_DRIVERS],
-    /// The driver whose `ATTACH` was taken first (0 = none yet): from then on the only sender
-    /// accepted for this interface — its restart re-attaches, another driver is refused.
-    pub bound: u64,
-    pub attached: bool,
-    /// The SEND half of the driver's `RING_NOTIFY`.
-    pub doorbell: Option<Cap>,
-}
-
 /// An outstanding ping or name query: the engine's tag → the session and the value the client
 /// gave (a ping's sequence, a query's tag), echoed in the event.
 pub(crate) struct Outstanding {
@@ -398,12 +372,11 @@ pub(crate) struct Linger {
 /// Lines printed once per boot.
 #[derive(Default)]
 pub(crate) struct Marks {
-    pub iface_ok: bool,
     pub facade_up: bool,
     pub settled: bool,
     pub attach_lines: u8,
-    /// An address applied before the link marker was written: its lines follow that marker.
-    pub address_due: Option<AddrState>,
+    /// `RADIO` refusal lines written (bounded in `authz`).
+    pub survey_deny_lines: u8,
 }
 
 /// The stack service: the engine and everything the control plane keeps about its clients.
@@ -412,11 +385,14 @@ pub struct Stack<K: Sys> {
     pub(crate) sys: K,
     pub(crate) sessions: Vec<Session>,
     pub(crate) owners: Owners,
-    pub(crate) device: Device,
-    /// The interface's configuration role (`address`): its state, the held address.
-    pub(crate) iface: Role,
-    /// What the stack last reported of the interface (`level`): the counter, the line said.
-    pub(crate) level: super::level::Level,
+    /// The Net plane's declared drivers by service id, and the interface each one's device is
+    /// (RFC-0105 §1 amendment 2026-12-14, RFC-0137).
+    pub(crate) drivers: Vec<(u64, NicId)>,
+    pub(crate) ports: [Port; MAX_IFACES],
+    /// The interface last said to lead.
+    pub(crate) led_by: Option<NicId>,
+    /// Sockets were reset or queries ended outside the engine's turn: one more turn sends it.
+    pub(crate) again: bool,
     pub(crate) admitted: AdmitCache,
     /// Where the next client socket's port search starts (`EPHEMERAL_FIRST + cursor`).
     pub(crate) udp_cursor: u16,
@@ -440,18 +416,19 @@ pub struct Stack<K: Sys> {
 impl<K: Sys> Stack<K> {
     /// The stack with `lo` up, no device, no session. `seed` feeds the library's ISNs and ports.
     pub fn new(sys: K, seed: u64) -> Self {
-        let mut drivers = [0u64; MAX_NET_DRIVERS];
-        for (slot, id) in drivers.iter_mut().zip(drivers_of(DevicePlane::Net)) {
-            *slot = nexus_abi::service_id_from_name(id.name().as_bytes());
-        }
+        let named = |id: ServiceId| nexus_abi::service_id_from_name(id.name().as_bytes());
+        let drivers = drivers_of(DevicePlane::Net)
+            .filter_map(|id| Some((named(id), iface_of(id)?)))
+            .collect();
         Self {
-            engine: Engine::new(seed),
+            engine: Engine::new(seed, INBOUND),
             sys,
             sessions: Vec::new(),
             owners: Owners::default(),
-            device: Device { drivers, bound: 0, attached: false, doorbell: None },
-            iface: Role::default(),
-            level: super::level::Level::default(),
+            drivers,
+            ports: Default::default(),
+            led_by: None,
+            again: false,
             admitted: AdmitCache::new(),
             udp_cursor: (seed % u64::from(EPHEMERAL_PORTS)) as u16,
             pings: Vec::new(),

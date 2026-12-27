@@ -128,6 +128,8 @@ pub trait Server {
 /// (a message moves one cap, so a VMO op is ARM + op).
 pub mod armed_vmo;
 pub mod audit;
+/// The ONE rngd client: random bytes over a declared route.
+pub mod entropy;
 /// The ONE request/reply exchange: no timeout — the reply or the peer's death ends the wait.
 pub mod exchange;
 /// Which reply inbox a thread's exchange is answered on (the decision; `exchange` applies it).

@@ -9,7 +9,7 @@
 
 use nexus_net_os::dhcp::AddrProfile;
 use nexus_net_os::dns::{ResolveDone, ResolveError, MAX_QUERIES};
-use nexus_net_os::engine::EngineEvent;
+use nexus_net_os::engine::{EngineEvent, NicId};
 use nexus_net_os::scripted::ANSWER;
 
 use super::net::*;
@@ -19,8 +19,12 @@ fn leased() -> Net {
     let mut net = Net::new(AddrProfile::Dhcp, stat(B_IP));
     net.dhcp = true;
     net.name_server = true;
-    net.run(5_000, |n| n.a.addr().is_some());
-    assert_eq!(net.a.addr().map(|s| s.dns[0]), Some(SERVER), "the lease names the server");
+    net.run(5_000, |n| n.a.addr(NicId::FIRST).is_some());
+    assert_eq!(
+        net.a.addr(NicId::FIRST).map(|s| s.dns[0]),
+        Some(SERVER),
+        "the lease names the server"
+    );
     net
 }
 

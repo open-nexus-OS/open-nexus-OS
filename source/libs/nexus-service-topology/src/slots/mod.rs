@@ -88,6 +88,10 @@ pub mod app_child {
     /// `nexus-sdk-routes`): the app-host's stack session answers and wakes here — SEND is what
     /// it moves to the stack, RECV a waitset member. Slot 29 is the route itself.
     pub const NET: SlotPair = SlotPair::new(31, 30);
+    /// The radio pair (ADR-0111, RFC-0136; minted by execd beside [`NET`]): what the driver of the
+    /// machine's radio tells and answers. Its own, never the network pair: the driver faces the
+    /// air and may not speak where the stack does.
+    pub const RADIO: SlotPair = SlotPair::new(33, 32);
     /// statefs route of the `demo.minidump` payload. Numerically the same slots as
     /// `PAYLOAD_VMO`/`EVENTS_RECV`, which is safe because those are only granted to
     /// app-host children and this pair only to the exit42 test image. `.recv` is the payload's
@@ -308,25 +312,8 @@ pub mod inputd {
     pub const REPLY: SlotPair = SlotPair::new(0x26, 0x25);
 }
 
-/// keystored (TASK-0324 P4f-2). Its policyd leg used to land on 9 only because the optional
-/// logd leg was transferred first; without logd it would have been 8 while keystored's policy
-/// check asked slot 9 — the slot rngd's leg would then occupy. Declared, every leg is fixed.
-pub mod keystored {
-    use super::SlotPair;
-
-    /// keystored's own server endpoint.
-    pub const SERVER: SlotPair = crate::SERVER_SLOTS;
-    /// The shared CAP_MOVE reply inbox.
-    pub const REPLY: SlotPair = SlotPair::new(6, 5);
-    /// The sealed key store.
-    pub const STATEFSD: SlotPair = SlotPair::new(7, REPLY.recv);
-    /// Structured logs (optional target).
-    pub const LOGD: SlotPair = SlotPair::new(8, REPLY.recv);
-    /// Delegated capability checks.
-    pub const POLICYD: SlotPair = SlotPair::new(9, REPLY.recv);
-    /// Entropy for key generation.
-    pub const RNGD: SlotPair = SlotPair::new(0x0A, REPLY.recv);
-}
+/// keystored (TASK-0324 P4f-2; its table is `slots/keystored.rs`).
+pub mod keystored;
 
 /// logd (TASK-0324 P4f-1a).
 pub mod logd {
@@ -492,11 +479,13 @@ pub mod emacd;
 pub mod fetchd;
 pub mod i2cd;
 pub mod netdriver;
+pub mod radiodriver;
 pub mod sdhostd;
 /// Every time source (RFC-0131).
 pub mod time_syncd;
 pub mod virtionetd;
 pub mod wifid;
+pub mod wlansimd;
 
 /// sessiond (TASK-0324 P4f-1a). A pure server.
 pub mod sessiond {

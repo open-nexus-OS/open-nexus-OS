@@ -18,6 +18,7 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use nexus_net::wire::{
     if_state, medium, IfInfo, IF_ADMIN_DOWN, IF_CONFIGURED, IF_GATEWAY, IF_LEASED, NO_TIME,
@@ -135,6 +136,16 @@ impl Record {
             mac: if info.mac == [0; 6] { String::new() } else { colon_hex(info.mac) },
         }
     }
+}
+
+/// The records a screen shows: those of the interfaces that are there (a machine without a radio
+/// has no row for one), or the one absent record when none is.
+pub(crate) fn shown(mut records: Vec<Record>) -> Vec<Record> {
+    records.retain(|record| record.state != "absent");
+    if records.is_empty() {
+        records.push(Record::absent());
+    }
+    records
 }
 
 /// Seconds until the lease ends, when the address is a lease whose end the stack knows.
@@ -279,6 +290,20 @@ mod tests {
         // A real change is one.
         later.link = 0;
         assert_ne!(a, Record::of(&later, String::from("14:05")));
+    }
+
+    /// An interface nobody drives has no row; two that are there have two; none at all says so.
+    #[test]
+    fn only_interfaces_that_are_there_are_shown() {
+        let mut radio = leased();
+        (radio.ifindex, radio.medium) = (1, medium::WLAN);
+        let of = |info: &IfInfo| Record::of(info, String::new());
+        let both = shown(alloc::vec![of(&leased()), of(&radio)]);
+        let media: Vec<_> = both.iter().map(|r| (r.index, r.medium)).collect();
+        assert_eq!(media, [(0, "ethernet"), (1, "wlan")]);
+        assert_eq!(shown(alloc::vec![of(&leased()), of(&IfInfo::default())]).len(), 1);
+        assert_eq!(shown(alloc::vec![of(&IfInfo::default())]), [Record::absent()]);
+        assert_eq!(shown(Vec::new()), [Record::absent()]);
     }
 
     #[test]

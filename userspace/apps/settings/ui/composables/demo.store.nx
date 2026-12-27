@@ -19,14 +19,12 @@
 
 Store DemoStore {
     // Verbindungen
-    tgWifi: Bool = true,
     tgBt: Bool = false,
     tgOffline: Bool = false,
     tgDataSaver: Bool = false,
     tgDataWarn: Bool = true,
     tgHotspot: Bool = false,
     tgVpnAuto: Bool = false,
-    tgWifiAsk: Bool = true,
     // Verbundene Geräte
     tgPairing: Bool = true,
     tgPrinterShare: Bool = false,

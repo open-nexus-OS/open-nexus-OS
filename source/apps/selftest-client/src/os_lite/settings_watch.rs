@@ -15,6 +15,7 @@ use nexus_abi::settingsd as wire;
 use nexus_ipc::route::{self, NonceMismatchBudget, RouteRetryOutcome};
 use nexus_ipc::timer::{NotifyTimer, Waitset};
 use nexus_ipc::{Client, Wait as IpcWait};
+use nexus_wire::settingsd::networks;
 
 use super::ipc::routing::route_with_retry;
 
@@ -39,18 +40,38 @@ pub(crate) fn set_key(client: &nexus_ipc::KernelClient, key: &str, value: &str) 
 }
 
 /// A write of the interface's switch from a process without `net.configure` is refused by name
-/// (RFC-0078 amendment 2026-12-17: settingsd asks policyd about the kernel's sender id). The
-/// value sent is the key's default, so a gate that failed open would still switch nothing off.
+/// (RFC-0078 amendment 2026-12-17: settingsd asks policyd about the kernel's sender id), and so is
+/// every op on the known WiFi networks, reading them included (RFC-0136). The value sent is the
+/// key's default and the network is made up, so a gate that failed open would switch nothing off.
 pub(crate) fn net_config_denied_probe() -> Result<(), ()> {
     let client = route_with_retry("settingsd").map_err(|_| ())?;
     let mut req = [0u8; 300];
     let n = wire::encode_set_req("net.ethernet", "on", &mut req).ok_or(())?;
     client.send(&req[..n], IpcWait::Blocking).map_err(|_| ())?;
     let rsp = client.recv(IpcWait::Blocking).map_err(|_| ())?;
-    match wire::decode_response(wire::OP_SET, &rsp) {
-        Some((wire::STATUS_DENIED, _)) => Ok(()),
-        _ => Err(()),
+    let Some((wire::STATUS_DENIED, _)) = wire::decode_response(wire::OP_SET, &rsp) else {
+        return Err(());
+    };
+    let which = networks::Which { security: 2, name: b"made-up" };
+    for request in [
+        networks::Request::Save(which, b"made-up phrase"),
+        networks::Request::Join(which),
+        networks::Request::Auto(which, false),
+        networks::Request::Forget(which),
+        networks::Request::List,
+    ] {
+        let n = request.encode(&mut req).ok_or(())?;
+        client.send(&req[..n], IpcWait::Blocking).map_err(|_| ())?;
+        let rsp = client.recv(IpcWait::Blocking).map_err(|_| ())?;
+        let status = match request {
+            networks::Request::List => networks::decode_list(&rsp, |_| {}),
+            _ => networks::decode_rsp(request.op(), &rsp).map(|(status, _)| status),
+        };
+        if status != Some(wire::STATUS_DENIED) {
+            return Err(());
+        }
     }
+    Ok(())
 }
 
 /// The harness's timer on its declared notify pair (TASK-0054C P2-b): the FAIL witness for

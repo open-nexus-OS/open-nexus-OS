@@ -14,6 +14,8 @@
 
 mod common;
 
+use common::wlan;
+
 use nexus_dsl_runtime::{FixtureEnv, IdentityLocale, Value, View};
 
 /// Records `settings.set` and `shell.activate` and counts everything else, so
@@ -87,6 +89,11 @@ impl Shell {
             case,
             payload,
         );
+    }
+
+    fn radio(&mut self, radio: wlan::Radio, nets: &[wlan::Net]) {
+        let payload = wlan::payload(&self.symbols, radio, nets);
+        self.send("WlanEvent", "RadioChanged", payload);
     }
 
     fn open(&mut self, panel: &str) {
@@ -295,10 +302,7 @@ fn every_demo_control_reaches_no_service() {
     let mut shell = Shell::desktop();
     shell.open("control");
     for (event, case, payload) in [
-        ("ConnEvent", "ToggleWifi", vec![]),
         ("ConnEvent", "ToggleBluetooth", vec![]),
-        ("ConnEvent", "ToggleAirplane", vec![]),
-        ("ConnEvent", "PickNet", vec![Value::Str("guest".into())]),
         ("ConnEvent", "ToggleBtDevice", vec![Value::Str("watch".into())]),
         ("PanelEvent", "CcOpen", vec![Value::Str("bluetooth".into())]),
         ("PanelEvent", "CcBack", vec![]),
@@ -428,11 +432,12 @@ fn the_calendar_pages_and_clamps() {
 #[test]
 fn the_network_list_takes_no_taps_while_wifi_is_off() {
     let mut shell = Shell::desktop();
+    shell.radio(wlan::JOINED, &wlan::STREET);
     shell.open("wifi");
     let handlers = |v: &View| v.handlers().len();
     let live = handlers(&shell.view);
 
-    shell.send("ConnEvent", "ToggleWifi", vec![]); // radio off ⇒ the empty card
+    shell.radio(wlan::OFF, &[]); // radio off ⇒ the empty card
     let off = handlers(&shell.view);
     assert!(off < live, "switching WLAN off must remove the list's tap handlers ({live} → {off})");
     assert!(
@@ -440,7 +445,7 @@ fn the_network_list_takes_no_taps_while_wifi_is_off() {
         "the off card says the radio is off"
     );
 
-    shell.send("ConnEvent", "ToggleWifi", vec![]);
+    shell.radio(wlan::JOINED, &wlan::STREET);
     assert_eq!(handlers(&shell.view), live, "and restore them when the master comes back");
 }
 
@@ -460,6 +465,7 @@ fn the_network_list_takes_no_taps_while_wifi_is_off() {
 #[test]
 fn the_control_center_tiles_are_tappable_across_their_whole_width() {
     let mut shell = Shell::desktop();
+    shell.radio(wlan::JOINED, &wlan::STREET);
     shell.open("control");
     // The tile grid's tap targets: 43px tall (RFC-0116 type: caption 14 +
     // caption2 13 + padding 8×2) — per row the circle, the body, the whole tile.
@@ -495,9 +501,14 @@ fn the_control_center_tiles_are_tappable_across_their_whole_width() {
     // The WLAN circle switches the radio and opens nothing; the body's far
     // edge opens the WLAN list in the same panel.
     let (circle, body) = (tiles[0], tiles[1]);
-    assert!(shell.shows("Home network"), "the WLAN tile names the network in use");
+    assert!(shell.shows("Harbour"), "the WLAN tile names the network in use");
+    shell.host.sets.clear();
     shell.tap(circle.0 + circle.2 / 2, circle.1 + circle.3 / 2);
-    assert!(!shell.shows("Home network"), "a tap on the circle switches WLAN off");
+    assert_eq!(
+        shell.host.sets,
+        vec![("net.wlan".to_string(), "off".to_string())],
+        "a tap on the circle switches WLAN off"
+    );
     assert!(!shell.shows("WLAN Settings …"), "and opens no list");
     shell.tap(body.0 + body.2 - 2, body.1 + body.3 / 2);
     assert!(shell.shows("WLAN Settings …"), "a tap on the body opens the WLAN list");

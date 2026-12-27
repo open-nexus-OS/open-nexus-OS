@@ -57,8 +57,36 @@ pub const PLANE_DRIVERS: &[(ServiceId, DevicePlane)] = &[
     (ServiceId::I2cd, DevicePlane::I2c),       // the SoC's I2C controller (RFC-0130)
     (ServiceId::Sdhostd, DevicePlane::Sdio),   // the SDIO host's page (ADR-0114)
     (ServiceId::Wifid, DevicePlane::Net),      // the WiFi chip behind it (ADR-0115)
+    (ServiceId::Wlansimd, DevicePlane::Net),   // the simulated radio of a proof machine
 ];
 const _: () = assert!(PLANE_DRIVERS.len() <= 8, "the bound-driver set is one byte");
+
+/// What a network driver's device is connected by (RFC-0137). It decides the interface the device
+/// becomes, which one leads when both have a network, and whether strangers may connect in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetMedium {
+    /// A wire someone plugged in.
+    Cable,
+    /// A network joined over the air.
+    Radio,
+}
+
+/// The medium of `driver`'s device. `None` for a service that drives no network device: a driver
+/// without a row here gets no interface.
+#[must_use]
+pub const fn net_medium(driver: ServiceId) -> Option<NetMedium> {
+    match driver {
+        ServiceId::Virtionetd | ServiceId::Emacd => Some(NetMedium::Cable),
+        ServiceId::Wifid | ServiceId::Wlansimd => Some(NetMedium::Radio),
+        _ => None,
+    }
+}
+
+/// The network drivers whose device is connected by `medium`, in table order: the readers a WiFi
+/// network's key names (RFC-0136) are the radio's.
+pub fn net_drivers(medium: NetMedium) -> impl Iterator<Item = ServiceId> {
+    drivers_of(DevicePlane::Net).filter(move |svc| net_medium(*svc) == Some(medium))
+}
 
 /// The drivers whose device is behind another plane's bus: they hold no window and reach it through
 /// that plane's driver, which serves nobody else (RFC-0135 "Control": the kernel's sender id is a
@@ -204,6 +232,16 @@ mod tests {
                 assert_eq!(set.missing_for(*svc), (p != plane).then_some(*p));
             }
         }
+    }
+
+    /// Exactly the network drivers have a medium: without one the stack gives no interface.
+    #[test]
+    fn every_network_driver_says_what_its_device_is_connected_by() {
+        for svc in ServiceId::ALL {
+            let drives = driver_plane(svc) == Some(DevicePlane::Net);
+            assert_eq!(net_medium(svc).is_some(), drives, "{}", svc.name());
+        }
+        assert_eq!(net_medium(ServiceId::Wifid), Some(NetMedium::Radio));
     }
 
     #[test]

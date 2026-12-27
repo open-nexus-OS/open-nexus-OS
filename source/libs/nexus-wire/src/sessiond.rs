@@ -93,6 +93,29 @@ pub fn decode_get_state_header(frame: &[u8]) -> Option<(u8, u8, u8, u8)> {
     Some((status, state, active_idx, count))
 }
 
+/// The active user's id in a GET_STATE-shaped frame (an answer or a push), borrowed from it:
+/// empty while nobody is active. `None` = no such frame, or its entries do not hold what its
+/// header says.
+pub fn decode_active_user(frame: &[u8]) -> Option<&[u8]> {
+    let (status, _, active, count) = decode_get_state_header(frame)?;
+    if status != STATUS_OK {
+        return None;
+    }
+    if active == NO_ACTIVE_USER {
+        return Some(&[]);
+    }
+    let mut r = crate::codec::Reader::new(frame.get(GET_STATE_BODY_OFFSET..)?);
+    for index in 0..count {
+        let id = r.take_len8_bytes(1, 255)?;
+        if index == active {
+            return Some(id);
+        }
+        r.take_len8_bytes(0, 255)?;
+        r.take_len8_bytes(0, 255)?;
+    }
+    None
+}
+
 crate::frames! {
     protocol(magic0 = MAGIC0, magic1 = MAGIC1, version = VERSION);
 
@@ -142,6 +165,28 @@ mod tests {
         // Wrong opcode rejected.
         let bad = [b'S', b'N', 1, OP_LOGIN | 0x80, STATUS_OK, 0, 0, 0];
         assert_eq!(decode_get_state_header(&bad), None);
+    }
+
+    #[test]
+    fn the_active_user_is_read_from_a_push() {
+        let push = |active: u8, entries: &[u8]| {
+            let mut frame = std::vec::Vec::new();
+            frame.extend_from_slice(&[b'S', b'N', 1, OP_GET_STATE | 0x80, STATUS_OK]);
+            frame.extend_from_slice(&[STATE_ACTIVE, active, 2]);
+            frame.extend_from_slice(entries);
+            frame
+        };
+        let users = b"\x02ab\x03Abe\x00\x03cde\x00\x07default";
+        assert_eq!(decode_active_user(&push(0, users)), Some(&b"ab"[..]));
+        assert_eq!(decode_active_user(&push(1, users)), Some(&b"cde"[..]));
+        assert_eq!(decode_active_user(&push(NO_ACTIVE_USER, users)), Some(&b""[..]));
+        // An index behind the entries, an entry cut short, the acknowledgement, a refusal.
+        assert_eq!(decode_active_user(&push(2, users)), None);
+        assert_eq!(decode_active_user(&push(1, &users[..9])), None);
+        assert_eq!(decode_active_user(&[b'S', b'N', 1, OP_WATCH | 0x80, STATUS_OK]), None);
+        let mut refused = push(0, users);
+        refused[4] = STATUS_MALFORMED;
+        assert_eq!(decode_active_user(&refused), None);
     }
 
     #[test]

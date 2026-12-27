@@ -219,11 +219,7 @@ impl Harness {
 #[test]
 fn settings_opens_on_the_connections_section() {
     let h = Harness::new();
-    assert!(
-        h.shows("MyHomeIsWhereMyWifiIs"),
-        "landing must show the Connections rows: {:?}",
-        h.texts()
-    );
+    assert!(h.shows("All radios off"), "landing must show the Connections rows: {:?}", h.texts());
     // The sidebar shows each section's description once; the overview card grid would show it a
     // second time — it must NOT be the landing mode.
     let desc = "Wi-Fi, internet, Bluetooth, VPN";
@@ -270,7 +266,7 @@ fn go_overview_shows_all_twelve_cards() {
 #[test]
 fn every_section_id_renders_its_own_section() {
     let cases = [
-        ("connections", "MyHomeIsWhereMyWifiIs"),
+        ("connections", "Data usage"),
         ("devices", "Pairing mode"),
         ("sound", "Tone mode & schedule"),
         ("display", "Refresh rate"),
@@ -436,11 +432,11 @@ fn region_picks_reach_their_settings_keys() {
 #[test]
 fn view_options_shape_the_tree_and_write_nothing() {
     let mut h = Harness::new();
-    assert!(h.shows("MyHomeIsWhereMyWifiIs"), "the row subtitle is on by default");
+    assert!(h.shows("All radios off"), "the row subtitle is on by default");
     h.send("ViewEvent", "ToggleSubtitles", vec![]);
-    assert!(!h.shows("MyHomeIsWhereMyWifiIs"), "descriptions off must hide the row subtitle");
+    assert!(!h.shows("All radios off"), "descriptions off must hide the row subtitle");
     h.send("ViewEvent", "ToggleSubtitles", vec![]);
-    assert!(h.shows("MyHomeIsWhereMyWifiIs"), "the option toggles back");
+    assert!(h.shows("All radios off"), "the option toggles back");
 
     assert!(h.shows("Output, input, tone mode"), "the sidebar shows the full description");
     h.send("ViewEvent", "ToggleSidebarDesc", vec![]);

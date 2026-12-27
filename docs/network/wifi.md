@@ -3,9 +3,9 @@ schema: 1
 title: "WiFi: the layers and the station"
 role: guide
 subsystem: networking
-sources: [userspace/nexus-wlan]
+sources: [userspace/nexus-wlan, source/drivers/net/wlan-driver, source/drivers/net/wlansimd, source/services/app-host/src/wlan_feed.rs, source/services/settingsd/src/nets.rs]
 contracts: [RFC-0135, RFC-0136, RFC-0137, ADR-0114, ADR-0115]
-verified: 2026-12-24
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -28,9 +28,13 @@ is ours. Its SD host shares one page of registers with the microSD host, so one 
 | the SD controller and the card behind it | `storage-sdhci` (`sdio`) | commands, timing, voltage; no function's registers |
 | the transport between the two processes | `nexus-driverkit` (`sdio`) | sequences of register work in a shared ring (RFC-0135); no chip |
 | the page of both SD hosts | `sdhostd` (`source/drivers/sdio/sdhostd`) | the machine's hosts out of the tree, their power and reset, one session per function; no chip |
-| the 802.11 station | `nexus-wlan` (`userspace/nexus-wlan`) | networks, keys, the country's rules; no chip, no bus, no board |
+| the 802.11 station | `nexus-wlan` (`userspace/nexus-wlan`) | networks, keys, the country's rules, the data path of the network joined (`traffic`); no chip, no bus, no board |
+| the driver's half that knows no chip | `wlan-driver` (`source/drivers/net/wlan-driver`) | the settings, the vault, the surfaces, the stack's device ring (`port`), the process's loop; no register, no bus |
 | the chip's host side | `wlan-chip` (`source/drivers/net/wifid/chip`) | this chip's registers, firmware, commands and events; no endpoint, no service |
 | the chip's driver | `wifid` (`source/drivers/net/wifid`) | the process around the chip code: one pass, one deadline, its death |
+
+`wlansimd` (`source/drivers/net/wlansimd`) is a radio without a chip for the QEMU lanes: the model's
+access points behind the same driver half. What a surface shows there comes the way it comes on a board.
 
 Another chip replaces the last two rows, another board's controller the first. The station stays.
 
@@ -56,6 +60,11 @@ and every key frame to `Station::handle`, and calls it again at `next_deadline`.
 copy of the rules (`Action::Rules`) and asks it before a frame or a channel reaches the chip: the
 second of the two gates. `model/src/radio.rs` is such a driver in 400 lines.
 
+**A goodbye before the answer is no refusal.** An access point that still counts this station in, as
+after a driver that ended without a word, ends the old connection first and then answers the new
+request (measured 2026-12-27, every time). While the station waits for that answer it lets the goodbye
+pass; a refusal comes with a status of its own.
+
 **What the station refuses.** A key a second time, a forged goodbye on a network with protected
 management frames, a frame in the clear on an encrypted one, a repeated packet number, an
 aggregate that is a plain packet relabelled, a frame on a channel the country does not allow. Each
@@ -71,9 +80,30 @@ delays, under a clock that is a number. The access point's side of the handshake
 own; that both agree with the rest of the world is proven by a handshake recorded from an
 independent implementation (`userspace/nexus-wlan/tests/vectors/`) and the standard's published vectors.
 
+## From the page to the radio and back
+
+| Step | Who | Where |
+|---|---|---|
+| a tap, a passphrase | the page | `svc.wlan` ([services.md](../dev/dsl/services.md)) |
+| may this app? derive the key, keep both secrets, know the network | settingsd | the vault ([vault.md](../security/vault.md)); the watched keys say "something changed", never a name |
+| choose, fetch the one key, join | the driver | `wlan-driver`: `asks` (what it may ask others), `desk` (what it decides), `os` (the loop) |
+| a lease, a second interface | netstackd | RFC-0137: the cable leads while it is bound |
+| what the page shows | app-host | the driver's record as the event `WlanEvent` ([runtime.md](../dev/dsl/runtime.md)) |
+
+An app does not know which driver a machine has. It asks the stack, which was given the driver's
+endpoint by the driver and asks policyd for `net.survey` before it hands out a copy. When the driver
+ends, the record is `absent`; when the next one stands, the app follows it without being restarted.
+
+**Where to look when nothing is joined**: `netstackd: radio desk (gen=)` missing = no driver; `settingsd:
+net save` missing = the wish was refused (`net denied`, `net save refused`); `join (…)` missing = nothing
+known is in reach; `join failed (reason=)` = the radio's answer; `joined` without `net: dhcp bound … if=1` = the
+network gave no address.
+
 ## Tests
 
 ```bash
 cargo test -p nexus-wlan           # vectors, elements, rules, order, control, the handshake
 cargo test -p nexus-wlan-model     # joins, losses, forged frames, against the access point
+cargo test -p wlan-driver -p wlansimd    # settings, vault and radio against the driver's half
+just ci-os-wlan-sim                # joined from Settings on QEMU, and at the next boot
 ```

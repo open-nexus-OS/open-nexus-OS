@@ -19,6 +19,10 @@ pub const TX_HEAD: usize = 24;
 pub const CHANNEL_HEAD: usize = 8;
 /// Commands and the firmware.
 pub const CHANNEL_COMMAND: u32 = 12;
+/// Management frames.
+pub const CHANNEL_MANAGEMENT: u32 = 8;
+/// Data, of every priority.
+pub const CHANNEL_PACKETS: u32 = 0;
 
 const TX_WINDOW: u32 = 0x1_0000;
 
@@ -37,6 +41,14 @@ pub const fn read_len(len: usize) -> usize {
 /// Where `len` bytes for `channel` are written: the chip takes their length from the address.
 pub const fn tx_addr(channel: u32, len: usize) -> u32 {
     TX_WINDOW | channel << 12 | len.div_ceil(8) as u32
+}
+
+/// The same for more than a block, once the chip was told ([`crate::channel::open`]): what lies
+/// between the packet's end and the block's, in units of 2 bytes. `odd` changes with every such
+/// write; the packet's end is a multiple of 8, so its bit is free.
+pub const fn tx_addr_filled(channel: u32, len: usize, odd: bool) -> u32 {
+    let filled = bus_len(len) - len.next_multiple_of(8);
+    TX_WINDOW | channel << 12 | (filled as u32 / 2) | odd as u32
 }
 
 /// What goes out on the command channel.
@@ -218,14 +230,23 @@ pub struct Rx<'a> {
 }
 
 /// The packets of one read. A packet that does not fit ends it: where the next one would begin is
-/// not known any more.
+/// not known any more. In a read that took less than what waited it is one the end cut
+/// ([`Received::cut`]).
 pub fn received(read: &[u8]) -> Received<'_> {
-    Received { rest: read }
+    Received { rest: read, cut: &[] }
 }
 
 /// See [`received`].
 pub struct Received<'a> {
     rest: &'a [u8],
+    cut: &'a [u8],
+}
+
+impl<'a> Received<'a> {
+    /// The bytes from the packet on that did not fit.
+    pub fn cut(&self) -> &'a [u8] {
+        self.cut
+    }
 }
 
 impl<'a> Iterator for Received<'a> {
@@ -236,10 +257,11 @@ impl<'a> Iterator for Received<'a> {
             return None;
         }
         let read = core::mem::take(&mut self.rest);
-        let first = match read.first_chunk::<4>() {
-            Some(raw) => u32::from_le_bytes(*raw),
-            None => return Some(Err(Bad::Truncated)),
+        let Some(raw) = read.first_chunk::<4>() else {
+            self.cut = read;
+            return Some(Err(Bad::Truncated));
         };
+        let first = u32::from_le_bytes(*raw);
         let len = (first & 0x3FFF) as usize;
         if len == 0 {
             // The read is as long as whole blocks; behind the last packet lies nothing.
@@ -251,6 +273,7 @@ impl<'a> Iterator for Received<'a> {
         let (Some(head_bytes), Some(info_bytes), Some(packet)) =
             (read.get(..head), read.get(head..head + info), read.get(head + info..end))
         else {
+            self.cut = read;
             return Some(Err(Bad::Length));
         };
         self.rest = read.get(end.next_multiple_of(8)..).unwrap_or_default();

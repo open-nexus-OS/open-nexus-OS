@@ -233,10 +233,14 @@ fn ours(case: &Case, may_send: bool) -> String {
 /// The writes that count, without what we do otherwise on purpose: a read of the analogue part or
 /// of the crystal's side, which is a write too, is not repeated for a value nobody uses; the queues
 /// are held once around a calibration; a register whose fields the reference sets one by one is
-/// written once, and not again with the value it has; the limit of a protected send and the scan's filter belong to other modules.
+/// written once, and not again with the value it has; the limit of a protected send and the scan's
+/// filter belong to other modules; and the chip reports only on frames this station takes, as the
+/// stock driver asks for (measured 2026-12-26), where the reference takes a report on every frame.
 fn compared(trace: &str) -> Vec<String> {
     const ONE_BY_ONE: [u32; 2] = [0xC400, 0xC404];
     const AGAIN: [u32; 2] = [0x1_0D18, 0x1_0D80];
+    const REPORTS: u32 = 0xCE40;
+    const TAKEN_ONLY: u32 = 1 << 4;
     let mut out: Vec<String> = Vec::new();
     let mut values = BTreeMap::new();
     let mut last = 0;
@@ -254,6 +258,7 @@ fn compared(trace: &str) -> Vec<String> {
         }
         let hex = |word: &str| u32::from_str_radix(word, 16).unwrap();
         let (reg, value) = rest.split_once(' ').map(|(reg, value)| (hex(reg), hex(value))).unwrap();
+        let value = if reg == REPORTS { value & !TAKEN_ONLY } else { value };
         let same = values.insert(reg, value) == Some(value);
         let skipped = match reg {
             0x1_0378 | 0xC614 | 0xCE20 | 0x01F4 | 0x8140..=0x814C | 0x8160 | 0x8164 => true,

@@ -41,6 +41,10 @@ clip_card = [419, 238]
 capture_from = [120, 140]
 capture_to = [520, 420]
 capture_shutter = [640, 728]
+# TASK-0249 P3: the first Settings window (960x620 at 128,52): the WLAN row of the Connections
+# section and, on its page, the first network of the list (settings_wlan_lane.rs).
+settings_wlan_row = [600, 196]
+settings_wlan_first = [600, 312]
 # The bare desktop (no widget asserted): where a first pointer move lands.
 desktop_center = [640, 400]
 
@@ -51,3 +55,6 @@ copy_word = "kiwi"
 # RFC-0113 (TASK-0346): typed fast into the search's field — 28 letters, none of them on a key the
 # lane layouts swap (no y, no z); the field's session must count every one.
 fast_word = "fastlettersarrivewithoutloss"
+# TASK-0249 P3: the passphrase of the simulated radio's first network (`wlansimd`'s
+# `networks::PASSPHRASE`, made up); the lane finds it nowhere in the log.
+wlan_passphrase = "seagulls"

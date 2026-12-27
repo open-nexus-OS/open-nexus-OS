@@ -19,8 +19,8 @@ const fn shared(to: ServiceId, slots: SlotPair) -> Route {
     Route { to, kind: RouteKind::SharedResponse, slots }
 }
 
-/// A route that answers on the harness's CAP_MOVE reply inbox.
-const fn inbox(to: ServiceId, slots: SlotPair) -> Route {
+/// A route that answers on the caller's CAP_MOVE reply inbox.
+pub(crate) const fn inbox(to: ServiceId, slots: SlotPair) -> Route {
     Route { to, kind: RouteKind::ReplyInbox, slots }
 }
 
@@ -61,6 +61,7 @@ pub(crate) const SELFTEST_CLIENT: ServiceSpec = ServiceSpec {
         inbox(ServiceId::Emacd, slots::selftest_client::EMACD),
         inbox(ServiceId::Sdhostd, slots::selftest_client::SDHOSTD),
         inbox(ServiceId::Wifid, slots::selftest_client::WIFID),
+        inbox(ServiceId::Wlansimd, slots::selftest_client::WLANSIMD),
         shared(ServiceId::Imed, slots::selftest_client::IMED),
         inbox(ServiceId::ImedOsk, slots::selftest_client::IMED_OSK),
         inbox(ServiceId::Bootctld, slots::selftest_client::BOOTCTLD),

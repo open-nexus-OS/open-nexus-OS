@@ -19,8 +19,9 @@ nexus-abi = { path = "../../source/libs/nexus-abi" }
 # The stack library: TCP sockets over the socket objects' storage (`tcp`), both builds.
 # `medium-ip`: the loopback interface `lo` (RFC-0105 §2); `socket-dhcpv4`: the NIC's address;
 # `auto-icmp-echo-reply`: the stack answers a ping (also over `lo`); `multicast`: `UDP_JOIN`
-# (RFC-0105 §2) with the default group table of 4 (`udp::MAX_GROUPS` asserts it).
-smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-icmp", "socket-dhcpv4", "socket-dns", "dns-max-server-count-2", "medium-ethernet", "medium-ip", "auto-icmp-echo-reply", "multicast"] }
+# (RFC-0105 §2) with the default group table of 4 (`udp::MAX_GROUPS` asserts it); three
+# addresses per interface: `lo` carries 127.0.0.1 and both NICs' own (`engine::MAX_NICS`).
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-icmp", "socket-dhcpv4", "socket-dns", "dns-max-server-count-2", "medium-ethernet", "medium-ip", "auto-icmp-echo-reply", "multicast", "iface-max-addr-count-3"] }
 # The device ring's stack side, in place (`phy_ring`), and the UDP objects' rings (both builds).
 nexus-driverkit = { path = "../../source/libs/nexus-driverkit" }
 

@@ -17,20 +17,24 @@
 //! - A reply that hands out a socket and cannot be delivered closes that socket.
 //! - The moved capability of a request is answered on, kept by the stack, or closed — exactly
 //!   one of the three.
+//! - A reply's capability is a CLONE (a socket object, `DEVICE_NOTIFY`, the radio's desk),
+//!   closed here if it cannot be sent; the stack's own is never moved out.
 
 use alloc::boxed::Box;
 
 use nexus_abi::settingsd as swire;
 use nexus_ipc::exchange;
-use nexus_ipc::policyd::{abi_eval_on, PolicySlots};
+use nexus_ipc::policyd::{abi_eval_on, check_cap_on, CapDecision, PolicySlots};
 use nexus_ipc::service_loop::{
     DeadlineKind, DeadlineSource, NotifySource, Request, Responder, ServiceLoop,
 };
 use nexus_ipc::{IpcError, ReplyCap};
+use nexus_net_os::engine::NicId;
 use nexus_net_os::store::SharedObject;
 use nexus_service_topology::slots;
 
 use super::control::{Incoming, Moved, Reply};
+use super::ifaces::SWITCH_KEYS;
 use super::state::{Cap, Stack, Sys};
 use super::turn;
 
@@ -118,6 +122,15 @@ impl Sys for Os {
         )
     }
 
+    fn may(&mut self, subject: u64, cap: &str) -> bool {
+        let slots = POLICY_SLOTS;
+        // Blocks for policyd's answer, as `policy` does; anything but a yes is a no.
+        matches!(
+            check_cap_on(slots.send, slots.reply_send, slots.reply_recv, subject, cap.as_bytes()),
+            CapDecision::Allow
+        )
+    }
+
     fn settled(&mut self) {
         nexus_abi::service_verdict_flush("netstackd");
     }
@@ -139,6 +152,8 @@ fn deliver(state: &Stack<Os>, inbox: &ReplyCap, reply: &Reply) -> bool {
         Moved::Tcp(r) => state.engine().tcp_object(r).map(|o| o.handle()),
         Moved::Udp(id) => state.engine().udp_object(id).map(|o| o.handle()),
         Moved::DeviceNotify => Some(slots::netstackd::DEVICE_NOTIFY.send),
+        // The held desk is cloned like the others; the stack's own stays in its slot.
+        Moved::Desk(nic) => state.desk(nic).map(|(_, held)| held),
     };
     let Some(Ok(clone)) = object.map(nexus_abi::cap_clone) else { return false };
     let sent = exchange::send_with_cap_nonblocking(inbox.slot(), reply.bytes(), clone).is_ok();
@@ -177,15 +192,13 @@ fn on_request(state: &mut Stack<Os>, request: &Request<'_>, responder: &mut Resp
 /// The device's notify carries no data: the hook reads the rings.
 fn on_device(_state: &mut Stack<Os>, _hdr: &nexus_abi::MsgHeader, _frame: &[u8]) {}
 
-/// The settings key of the wired interface's switch (RFC-0105 amendment 2026-12-17).
-const SWITCH_KEY: &str = "net.ethernet";
-
-/// Subscribes the switch's key: the SEND half of the declared watch channel moves to
-/// settingsd, whose registration burst is the start value. `false` = this system has no
-/// settings to follow.
-fn watch_switch() -> bool {
+/// Subscribes one interface's switch (RFC-0105 amendment 2026-12-17): a SEND half of the
+/// declared watch channel moves to settingsd, whose registration burst is the start value. One
+/// watch per key — the records below `net.wlan.` are the driver's. `false` = this system has
+/// no settings to follow.
+fn watch_switch(key: &str) -> bool {
     let mut req = [0u8; 72];
-    let Some(n) = swire::encode_watch_req(SWITCH_KEY, &mut req) else { return false };
+    let Some(n) = swire::encode_watch_req(key, &mut req) else { return false };
     let Ok(cap) = nexus_abi::cap_clone(slots::netstackd::WATCH.send) else { return false };
     let sent = exchange::send_with_cap(slots::netstackd::SETTINGSD.send, &req[..n], cap).is_ok();
     if !sent {
@@ -194,13 +207,11 @@ fn watch_switch() -> bool {
     sent
 }
 
-/// A settingsd event on the watch channel (only settingsd holds its SEND half): the switch.
+/// A settingsd event on the watch channel (only settingsd holds its SEND half): a switch.
 /// The turn that follows this wake acts on it.
 fn on_setting(state: &mut Stack<Os>, _hdr: &nexus_abi::MsgHeader, frame: &[u8]) {
     let Some((_flags, key, value)) = swire::decode_event(frame) else { return };
-    if key == SWITCH_KEY {
-        state.admin_set(value);
-    }
+    state.on_setting(key, value);
 }
 
 fn on_drained(state: &mut Stack<Os>, now: u64) -> nexus_ipc::service_loop::AfterDrain {
@@ -223,8 +234,10 @@ pub fn service_main() -> core::result::Result<(), ()> {
     // The boot-proof witness that `net.connect` / `net.bind` are enforced from here on: every
     // op below passes `authz` (RFC-0091).
     state.sys_mut().witness("net-egress: enforced (netstackd policy seam on)");
-    // The interface's switch: held until the settings say its value, on where there are none.
-    state.admin_start(watch_switch());
+    // Each interface's switch: held until the settings say its value, on where there are none.
+    for nic in NicId::ALL {
+        state.admin_start(nic, watch_switch(SWITCH_KEYS[nic.idx()]));
+    }
     ServiceLoop::new("netstackd", slots::netstackd::SERVER, on_request)
         .with_notifies([
             NotifySource { recv_slot: slots::netstackd::DEVICE_NOTIFY.recv, on_frame: on_device },

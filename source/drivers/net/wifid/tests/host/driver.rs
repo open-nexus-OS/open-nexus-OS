@@ -1,99 +1,21 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The driver over the real rings: the host service's side runs in place whenever it sleeps.
+//! The driver and its chip: the start, what the queue brings, a scan, and what ends it.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-use std::sync::Arc;
-
-use nexus_driverkit::sdio::client::{BusError, Host};
-use nexus_driverkit::sdio::model::{self, Model};
 use nexus_driverkit::sdio::Facts;
-use nexus_driverkit::shared_ring::HostMem;
-use wifid::driver::{Driver, Process, Stop};
+use wifid::driver::Stop;
 use wifid::firmware;
-use wlan_chip::channel::{DATA_BYTES, RX_BYTES};
+use wlan_chip::channel::{RX_BYTES, RX_NEVER};
 use wlan_chip::image::{self, KIND_NORMAL};
 use wlan_chip::model::{Chip, Heard, ScanEnds, HALT_DMA};
 use wlan_chip::radio::Unit;
 use wlan_chip::wire::Command;
-use wlan_chip::{Error, DEVICE, VENDOR};
+use wlan_chip::{Error, VENDOR};
 
-type Bus = Rc<RefCell<Model<Chip>>>;
-
-/// The process around the driver: the host's side, a clock, the lines.
-struct Around {
-    bus: Bus,
-    now: Rc<Cell<u64>>,
-    lines: Rc<RefCell<Vec<String>>>,
-}
-
-impl Host for Around {
-    fn notify(&mut self) {
-        self.bus.borrow_mut().notify();
-    }
-    fn sleep(&mut self) -> Result<(), BusError> {
-        self.now.set(self.now.get() + 1_000);
-        self.bus.borrow_mut().sleep()
-    }
-}
-
-impl Process for Around {
-    fn now_ns(&self) -> u64 {
-        self.now.get()
-    }
-    fn line(&mut self, line: &str) {
-        self.lines.borrow_mut().push(line.into());
-    }
-    fn ready(&mut self, line: &str) {
-        self.line(line);
-    }
-}
-
-struct Bench {
-    bus: Bus,
-    now: Rc<Cell<u64>>,
-    lines: Rc<RefCell<Vec<String>>>,
-    driver: Driver<Arc<HostMem>, Around>,
-}
-
-fn facts() -> Facts {
-    Facts {
-        func: 1,
-        block_bytes: 512,
-        max_xfer: 511 * 512,
-        vendor: VENDOR,
-        device: DEVICE,
-        epoch: 7,
-    }
-}
-
-fn begin(chip: Chip, facts: Facts) -> Result<Bench, Stop> {
-    let (client, host) = model::open(chip, facts, DATA_BYTES).unwrap();
-    let bus = Rc::new(RefCell::new(host));
-    let (now, lines) = (Rc::new(Cell::new(5_000_000)), Rc::default());
-    let around = Around { bus: bus.clone(), now: now.clone(), lines: Rc::clone(&lines) };
-    let driver = Driver::start(client, around, 0)?;
-    Ok(Bench { bus, now, lines, driver })
-}
-
-fn started(change: impl FnOnce(&mut Chip)) -> Bench {
-    let mut chip = Chip::default();
-    change(&mut chip);
-    begin(chip, facts()).unwrap()
-}
+use crate::bench::{begin, facts, started, Bench};
 
 impl Bench {
-    /// The process's loop until both sides have nothing to do.
-    fn settle(&mut self) -> Result<(), Stop> {
-        loop {
-            if self.driver.pass()? && !self.bus.borrow_mut().turn().unwrap() {
-                return Ok(());
-            }
-        }
-    }
-
     fn receive(&self, kind: u32, packet: &[u8]) {
         self.bus.borrow_mut().card.receive(kind, packet);
     }
@@ -107,11 +29,10 @@ fn from_an_opened_function_to_the_first_answer() {
     bench.settle().unwrap();
     assert!(bench.driver.is_ready());
     let lines = bench.lines.borrow();
-    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines.len(), 3, "the radio is off until it is wanted: {lines:?}");
     assert!(lines[0].starts_with("wifid: firmware up (version=0.29.29."), "{}", lines[0]);
     assert!(lines[1].starts_with("wifid: radio up (paths=2 no-"), "{}", lines[1]);
     assert!(lines[2].starts_with("wifid: ready (first event ms="), "{}", lines[2]);
-    assert!(lines[3].starts_with("wifid: scan done (n=0 bands=0 ms="), "{}", lines[3]);
 }
 
 /// Many packets in one read, reads one after the other, kinds nobody takes yet.
@@ -182,7 +103,7 @@ fn an_answer_that_waits_when_the_time_is_over_counts() {
     let mut bench = started(|_| {});
     bench.bus.borrow_mut().turn().unwrap();
     bench.now.set(bench.driver.next_deadline().unwrap());
-    assert_eq!(bench.driver.pass(), Ok(true));
+    assert!(!bench.driver.pass().unwrap().again);
     // The read is out: no timer runs against it.
     assert_eq!(bench.driver.next_deadline(), None);
     bench.settle().unwrap();
@@ -198,11 +119,35 @@ fn a_firmware_that_stops_ends_the_driver() {
 }
 
 #[test]
-fn test_reject_a_length_beyond_the_place_for_it() {
+fn test_reject_a_number_that_is_no_length() {
     let mut bench = started(|_| {});
     bench.settle().unwrap();
-    bench.bus.borrow_mut().card.claims = Some(RX_BYTES + 1);
-    assert_eq!(bench.settle(), Err(Stop::Chip(Error::Length(RX_BYTES + 1))));
+    bench.bus.borrow_mut().card.claims = Some(RX_NEVER);
+    assert_eq!(bench.settle(), Err(Stop::Chip(Error::Length(RX_NEVER))));
+}
+
+/// More waits than one read takes, as at full speed when the driver comes late: every packet
+/// arrives whole and once, the ones the reads' ends cut as well.
+#[test]
+fn a_packet_goes_on_in_the_next_read() {
+    let mut bench = started(|_| {});
+    bench.settle().unwrap();
+    let (events, reads) = (bench.driver.stats().events, bench.driver.stats().reads);
+    // Events of every length, the most of them odd: the chip fills each up to 8.
+    let mut packets = 0;
+    let mut bytes = 0;
+    while bytes < 3 * RX_BYTES as usize {
+        let len = 12 + (packets * 37) % 2_000;
+        let mut event = vec![0; len];
+        event[..8].copy_from_slice(&[0x05, 0x0D, 0, 0, len as u8, (len >> 8) as u8, 0, 0]);
+        bench.receive(10, &event);
+        packets += 1;
+        bytes += 16 + len.next_multiple_of(8);
+    }
+    bench.settle().unwrap();
+    let stats = bench.driver.stats();
+    assert_eq!((stats.events - events, stats.bad), (packets as u64, 0));
+    assert_eq!(stats.reads - reads, 4);
 }
 
 /// Packets that lie about their length cost their read, never the driver.
@@ -280,6 +225,7 @@ fn a_scan_lists_the_networks_in_reach_and_sends_nothing() {
         chip.air =
             vec![heard(1, NAME, 6, -60), heard(2, NAME, 100, -47), heard(3, b"next door", 1, -80)];
     });
+    bench.turn_on();
     bench.settle().unwrap();
     let lines = bench.lines.borrow();
     let from = lines.iter().position(|line| line.starts_with("wifid: scan done (")).unwrap();
@@ -299,6 +245,7 @@ fn a_scan_lists_the_networks_in_reach_and_sends_nothing() {
 #[test]
 fn a_scan_comes_again_after_a_longer_gap_each_time() {
     let mut bench = started(|chip| chip.air = vec![heard(1, NAME, 6, -60)]);
+    bench.turn_on();
     let scans = |bench: &Bench| {
         bench.lines.borrow().iter().filter(|line| line.starts_with("wifid: scan done (n=1")).count()
     };
@@ -319,11 +266,13 @@ fn a_scan_comes_again_after_a_longer_gap_each_time() {
 #[test]
 fn a_scan_that_fails_is_said_and_one_that_never_ends_ends_the_driver() {
     let mut bench = started(|chip| chip.scan_ends = ScanEnds::Badly);
+    bench.turn_on();
     bench.settle().unwrap();
     let last = bench.lines.borrow().last().unwrap().clone();
     assert!(last.starts_with("wifid: scan failed (stops=38 ms="), "{last}");
 
     let mut bench = started(|chip| chip.scan_ends = ScanEnds::Never);
+    bench.turn_on();
     bench.settle().unwrap();
     let due = bench.driver.next_deadline().unwrap();
     bench.now.set(due - 1);
@@ -340,8 +289,9 @@ fn test_reject_what_no_access_point_sends() {
         cut.frame.truncate(30);
         let mut lies = heard(2, NAME, 6, -60);
         lies.frame[37] = 200;
-        chip.air = vec![cut, lies, Heard { channel: 6, signal: -60, frame: vec![0x80] }];
+        chip.air = vec![cut, lies, Heard { channel: 6, signal: -60, frame: vec![0x80, 0] }];
     });
+    bench.turn_on();
     bench.settle().unwrap();
     let last = bench.lines.borrow().last().unwrap().clone();
     assert!(last.starts_with("wifid: scan done (n=0 bands=0 "), "{last}");

@@ -95,6 +95,8 @@ pub const EMACD: SlotPair = SlotPair::new(0x42, REPLY.recv);
 pub const SDHOSTD: SlotPair = SlotPair::new(0x43, REPLY.recv);
 /// The WiFi chip's driver, asked the same.
 pub const WIFID: SlotPair = SlotPair::new(0x44, REPLY.recv);
+/// The simulated radio, asked the same.
+pub const WLANSIMD: SlotPair = SlotPair::new(0x45, REPLY.recv);
 /// Timer-notify endpoint (TASK-0054C P2-b): the harness's FAIL witness for an event that
 /// must arrive, and its settle before a verdict — never a recv deadline.
 pub const TIMER: SlotPair = SlotPair::new(0x36, 0x35);

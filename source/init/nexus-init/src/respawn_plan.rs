@@ -51,7 +51,13 @@ pub struct PlaneWindows<W> {
     pub board_mac: Option<W>,
     /// The SDIO host's page, every host in it (`page_group`): sdhostd's.
     pub sdio: Option<W>,
+    /// The machine runs the simulated radio, which has no window: wlansimd's.
+    pub simulated_radio: bool,
 }
+
+/// The loader's profile (`/chosen/nexus,boot-profile`) of the proof machine with the simulated
+/// radio. No board's loader writes a profile.
+pub const SIMULATED_RADIO_PROFILE: &str = "wlan-sim";
 
 impl<W: Copy> PlaneWindows<W> {
     /// The window `owner` is granted, and the class policyd is asked for.
@@ -77,7 +83,8 @@ pub enum Holds<W> {
         class: &'static str,
     },
     /// No window, by its place: its device is behind a bus another driver owns
-    /// (`PLANE_CLIENTS`), and that bus is on this machine. It runs, and is never granted one.
+    /// (`PLANE_CLIENTS`), and that bus is on this machine; or its device is modelled in its own
+    /// process. It runs, and is never granted one.
     Windowless,
     /// Nothing: the tree names no device of it and no bus for it, or it is no plane driver.
     Nothing,
@@ -90,6 +97,9 @@ pub fn plane_holds<W: Copy>(driver: ServiceId, windows: &PlaneWindows<W>) -> Hol
     if let Some(bus) = client_of(driver) {
         let on_this_machine = drivers_of(bus).any(|owner| windows.of(owner).is_some());
         return if on_this_machine { Holds::Windowless } else { Holds::Nothing };
+    }
+    if driver == ServiceId::Wlansimd && windows.simulated_radio {
+        return Holds::Windowless;
     }
     match windows.of(driver) {
         Some((window, class)) => Holds::Window { window, class },
@@ -273,7 +283,10 @@ mod tests {
         for virtio_net in [None, Some("virtio-net")] {
             for board_mac in [None, Some("mac")] {
                 for sdio in [None, Some("sdio-page")] {
-                    trees.push(PlaneWindows { virtio_net, board_mac, sdio });
+                    for simulated_radio in [false, true] {
+                        let tree = PlaneWindows { virtio_net, board_mac, sdio, simulated_radio };
+                        trees.push(tree);
+                    }
                 }
             }
         }
@@ -326,7 +339,12 @@ mod tests {
             }
         }
         // A plane driver the rule does not know would come back without its device.
-        let all = PlaneWindows { virtio_net: Some(()), board_mac: Some(()), sdio: Some(()) };
+        let all = PlaneWindows {
+            virtio_net: Some(()),
+            board_mac: Some(()),
+            sdio: Some(()),
+            simulated_radio: true,
+        };
         for driver in plane_drivers() {
             assert_ne!(plane_holds(driver, &all), Holds::Nothing, "{}", driver.name());
         }
@@ -348,8 +366,19 @@ mod tests {
             }
         }
         // Not even a window of the plane it is a driver of: a net device in the tree is not its.
-        let net_only = PlaneWindows { virtio_net: Some("n"), board_mac: Some("m"), sdio: None };
+        let net_only =
+            PlaneWindows { virtio_net: Some("n"), board_mac: Some("m"), ..PlaneWindows::default() };
         assert_eq!(plane_holds(ServiceId::Wifid, &net_only), Holds::Nothing);
+    }
+
+    /// The simulated radio runs where the loader's profile asks for it and nowhere else, whatever
+    /// devices the machine has.
+    #[test]
+    fn test_reject_the_simulated_radio_on_a_machine_that_did_not_ask() {
+        for tree in every_tree() {
+            let want = if tree.simulated_radio { Holds::Windowless } else { Holds::Nothing };
+            assert_eq!(plane_holds(ServiceId::Wlansimd, &tree), want);
+        }
     }
 
     /// What bootstrap keeps for `driver`: a handle per declared leg, numbered from `base`.

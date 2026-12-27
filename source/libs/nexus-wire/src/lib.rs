@@ -40,3 +40,4 @@ pub mod soc;
 pub mod status;
 pub mod updated;
 pub mod usb;
+pub mod vault;

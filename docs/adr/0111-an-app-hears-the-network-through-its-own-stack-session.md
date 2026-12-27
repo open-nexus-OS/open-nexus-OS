@@ -26,6 +26,9 @@ switch without being replaced.
 - **A service pushes into an app through an endpoint pair the route's row names.** The routing
   table (`nexus-sdk-routes`) gains a column `events`; execd mints that pair only for an app that
   was granted the row's route. app-host owns the pair. The next pushing service adds a row.
+  *2026-12-26 (TASK-0249 P3): a peer the table cannot name, because the machine decides which one
+  runs, adds a second pair to the row of the service that introduces it: the radio's driver to the
+  network's row (RFC-0136).*
 - **The network reaches an app as a stack session held by app-host**, one per app process, on that
   pair. An app that declares `NetEvent::Changed` and holds `nexus.permission.NETWORK` gets one
   record per interface at mount and after every `ADDR` or `LINK` edge that changed it. There is

@@ -15,20 +15,12 @@
 //!   `an_up_link_with_traffic_arms_no_deadline`, `link_down_returns_frames_unsent`)
 
 use nexus_abi::SharedMem;
-use nexus_driverkit::netring::{DriverSide, LINK_UP};
+use nexus_driverkit::netring::{link_word, DriverSide, GENERATION_MASK};
 use nexus_hal::Bus;
 
 use crate::mdio::{Mdio, Poll, POLL_NS};
 use crate::phy::{Event, Next, Outcome, Phy, SILENCE_NS};
-use crate::regs::{global_control, Speed, MAC_GLOBAL_CONTROL};
-
-/// The generation's bits in the link word (bits 1..=7), counted mod 128.
-pub const GENERATION_MASK: u8 = 0x7f;
-
-/// The link word of an up link: [`LINK_UP`], the generation in bits 1..=7, Mbit/s from bit 8.
-pub const fn link_word(generation: u8, speed: Speed) -> u32 {
-    LINK_UP | ((generation & GENERATION_MASK) as u32) << 1 | speed.mbit() << 8
-}
+use crate::regs::{global_control, MAC_GLOBAL_CONTROL};
 
 /// What the machine waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,7 +163,7 @@ impl Link {
                     self.generation = self.generation.wrapping_add(1) & GENERATION_MASK;
                     self.up = true;
                 }
-                ring.set_link(link_word(self.generation, speed));
+                ring.set_link(link_word(self.generation, speed.mbit()));
             }
             Event::Down | Event::Gone { .. } => {
                 if self.up {

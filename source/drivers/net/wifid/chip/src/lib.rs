@@ -27,6 +27,8 @@
 
 extern crate alloc;
 
+/// The station as a member of a network.
+pub mod association;
 /// The chip's memory between its users.
 mod buffers;
 /// Registers over the bus, batched into sequences.
@@ -54,6 +56,8 @@ mod regs;
 pub mod scan;
 /// This chip as a station.
 pub mod station;
+/// Frames on their way out.
+pub mod transmit;
 /// What the bus carries: descriptors, commands, events.
 pub mod wire;
 

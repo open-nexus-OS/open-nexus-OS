@@ -5,7 +5,7 @@ role: guide
 subsystem: devx
 sources: [scripts/qemu-test.sh, source/apps/selftest-client/proof-manifest, tests, ".github/workflows/ci.yml"]
 contracts: [RFC-0013, RFC-0014, RFC-0038, ADR-0025, ADR-0063]
-verified: 2026-12-23
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -41,8 +41,7 @@ decoding a QEMU lane is `.claude/skills/boot-proof/SKILL.md`. In short:
 - OS services: add `just dep-gate` and `just diag-os` (warnings are failures).
 - Kernel: `just build-kernel`, `just lint-kernel`, `just test-kernel`, then a QEMU lane.
 - Boot or marker behavior: the QEMU lane that carries the marker.
-- End of a work package: `just test-all` (check, diag, host + e2e tests, Miri, kernel, then every
-  `ci-os-*` lane listed in the `test-all` recipe in `justfile`).
+- End of a work package: `just test-all` (its lanes: the recipe in `justfile`).
 
 ## QEMU lanes
 
@@ -57,7 +56,7 @@ Each `ci-os-*` recipe wraps one profile with its timeout. Profiles live in
 | `just ci-os-headless` | `headless` | full service chain, no display (the CI lane) |
 | `just ci-os-smp1` | `smp1` | one hart + icount: the deterministic gate |
 | `just ci-os-smp` | `smp` | two harts, MTTCG, secondary-hart proofs, bounded retry; its clock is the host's wall clock, so the timing verdicts named in `config/fail-marker-allow-mttcg.txt` are rungs there, judged on `smp1` and the board |
-| `just ci-os-smp8` | `smp8` | eight harts, MTTCG, the kernel built with the lock rank check (`lock_rank_check`): a lock taken against the order, or held past a syscall's end, is a panic line; the lock classes' budgets are a timing verdict this lane's clock cannot judge (`config/fail-marker-allow-mttcg.txt`) |
+| `just ci-os-smp8` | `smp8` | eight harts, MTTCG, the kernel built with the lock rank check (`lock_rank_check`): a lock taken against the order, or held past a syscall's end, is a panic line |
 | `just ci-os-visible` / `-fhd` / `-2d` | `visible*` | virgl (or 2D) compositor over VNC + host pixel proof |
 | `just ci-os-usb` / `ci-os-usb-visible` | `usb*` | xHCI + hub + HID; the desktop driven over USB alone (the visible lane ends with Images' thumbnails and a Stash delete undone) |
 | `just ci-os-lowmem`, `ci-os-many-windows`, `ci-os-many-apps` | `lowmem`, `many-windows`, `many-apps` | declared scenarios: real memory pressure, twelve windows and a compositor restart, forty launches |
@@ -65,6 +64,7 @@ Each `ci-os-*` recipe wraps one profile with its timeout. Profiles live in
 | `just ci-os-reset`, `ci-os-ota*` | `reset`, `ota-*` | reboot, A/B flip, bundles, tamper/downgrade/fallback |
 | `just ci-os-dhcp`, `ci-os-dhcp-strict`, `ci-os-os2vm` | `dhcp*`, `os2vm` | network proofs (`ci-network`, in `test-all`) |
 | `just ci-os-net-kill` | `net-kill` | the network driver killed under traffic, and back |
+| `just ci-os-wlan-sim` | `wlan-sim`, `wlan-sim-again` | a simulated WiFi joined from Settings, both network drivers ended and back; a second boot joins by itself |
 | `just input-flood` | `visible` | ~900 pointer moves/s for 45 s; asserts no `alloc-fail` |
 
 Triage helpers: `RUN_PHASE=<phase> just test-os` stops after a phase

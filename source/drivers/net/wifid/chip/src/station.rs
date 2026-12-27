@@ -10,6 +10,7 @@
 //! network, what it does around beacons), its rows in the chip's tables, and what the firmware is
 //! told of it. There is one station: the first port, the first row of every table.
 
+use crate::association::Member;
 use crate::bus::{Bus, Io};
 use crate::channel::Commands;
 use crate::regs::*;
@@ -23,7 +24,7 @@ const CMAC_TABLE: u32 = 0x1884_0000;
 const CMAC_ROW: [u32; 7] = [0x400A_0004, 0, 0, 0, 0x0E43_000B, 0, 0x000B_8109];
 
 /// In units of 1,024 us, until a network says its own.
-const BEACON_INTERVAL: u32 = 100;
+const BEACON_INTERVAL: u16 = 100;
 /// Around a beacon, in units of 32 us: how long nothing else is sent, and how early the chip is up.
 const BEACON_HOLD: u32 = 200;
 const BEACON_SETUP: u32 = 2;
@@ -34,9 +35,11 @@ const CLOCK_US: u32 = 20;
 
 /// The commands about it.
 const PAUSE: Command = Command { category: 1, class: 9, function: 8 };
-const JOIN: Command = Command { category: 1, class: 8, function: 0 };
-const ADDRESSES: Command = Command { category: 1, class: 6, function: 0 };
-const SENDING: Command = Command { category: 1, class: 5, function: 2 };
+pub(crate) const JOIN: Command = Command { category: 1, class: 8, function: 0 };
+pub(crate) const SENDING: Command = Command { category: 1, class: 5, function: 2 };
+
+/// The body of [`JOIN`]: joined to nobody, as a station.
+pub(crate) const NOBODY: u32 = 1 << 8 | 1 << 26;
 
 /// A command on its way, by which the firmware's answer is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +60,7 @@ impl Commands {
     }
 }
 
-fn bytes<const WORDS: usize>(words: [u32; WORDS]) -> [[u8; 4]; WORDS] {
+pub(crate) fn bytes<const WORDS: usize>(words: [u32; WORDS]) -> [[u8; 4]; WORDS] {
     words.map(u32::to_le_bytes)
 }
 
@@ -66,16 +69,22 @@ pub fn begin<B: Bus>(
     io: &mut Io<B>,
     commands: &mut Commands,
     address: [u8; 6],
-) -> Result<Sent, Error> {
-    port(io)?;
+) -> Result<(Member, Sent), Error> {
+    port(io, None)?;
     rows(io)?;
     // Not held: nobody of the 128 stations is, in four words, and in four more who is meant.
     commands.send(io, PAUSE, Acks::RECEIVED, bytes([0, 0, 0, 0, 1, 0, 0, 0]).as_flattened())?;
     commands.ask(io, Command::ROLE, &role())?;
-    // Joined to nobody, as a station.
-    commands.ask(io, JOIN, bytes([1 << 8 | 1 << 26]).as_flattened())?;
-    set_address(io, commands, address)?;
-    // Sent with both antennas; the words behind say which bits are meant.
+    commands.ask(io, JOIN, bytes([NOBODY]).as_flattened())?;
+    let mut member = Member::new(address);
+    member.set_address(io, commands, address)?;
+    let sent = commands.ask(io, SENDING, bytes(sending()).as_flattened())?;
+    Ok((member, sent))
+}
+
+/// How a station sends that belongs to nobody: with both antennas. The words from the ninth on say
+/// which bits are meant.
+pub(crate) fn sending() -> [u32; 17] {
     let mut words = [0; 17];
     words[0] = 1 << 7;
     words[6] = 0b11 << 16 | 1 << 22;
@@ -83,7 +92,7 @@ pub fn begin<B: Bus>(
     words[13] = 0b111 << 9;
     words[14] = 0xFFFF << 16;
     words[15] = 0b11 << 18 | 0xF << 24;
-    commands.ask(io, SENDING, bytes(words).as_flattened())
+    words
 }
 
 /// The body of [`Command::ROLE`]: made, a station.
@@ -92,12 +101,23 @@ fn role() -> [u8; 4] {
     STATION.to_le_bytes()
 }
 
-/// The first port: no network, so nothing it hears moves its clock.
-fn port<B: Bus>(io: &mut Io<B>) -> Result<(), Error> {
+/// The first port. In a network, whose beacons come every `interval` units, it takes the network's
+/// clock for its own and keeps quiet around its beacons; without one nothing it hears moves it.
+pub(crate) fn port<B: Bus>(io: &mut Io<B>, interval: Option<u16>) -> Result<(), Error> {
+    const INFRASTRUCTURE: u32 = 2 << 10;
     let of_a_network = NET_TYPE_MASK | RX_BSSID_FIT_EN | TSF_UDT_EN;
     let sends = TXBCN_RPT_EN | RXBCN_RPT_EN | TBTT_PROHIB_EN | BRK_SETUP | BCNTX_EN;
     io.clr32(PORT_CFG_P0, PORT_FUNC_EN | of_a_network | sends)?;
-    io.mask32(BCN_SPACE_CFG_P0, BCN_SPACE_MASK, BEACON_INTERVAL)?;
+    if interval.is_some() {
+        // Its clock begins anew.
+        io.set32(PORT_CFG_P0, TSFTR_RST)?;
+        io.wr32(BCN_CNT_TMR_P0, 0)?;
+        let quiet = TBTT_PROHIB_EN | BRK_SETUP;
+        let shared = INFRASTRUCTURE | RX_BSSID_FIT_EN | TSF_UDT_EN;
+        io.mask32(PORT_CFG_P0, TSFTR_RST, quiet | shared)?;
+    }
+    let interval = interval.unwrap_or(BEACON_INTERVAL);
+    io.mask32(BCN_SPACE_CFG_P0, BCN_SPACE_MASK, interval.into())?;
     io.wr8(P0MB_HGQ_WINDOW_CFG_0, 0)?;
     io.set32(MD_TSFT_STMP_CTL, UPD_HGQMD | UPD_TIMIE)?;
     io.mask32(BCN_ERR_FLAG_P0, DTIM_NUM_MASK, 1 << 24)?;
@@ -125,26 +145,4 @@ fn rows<B: Bus>(io: &mut Io<B>) -> Result<(), Error> {
         io.wr32(reg, value)?;
     }
     Ok(())
-}
-
-/// The address the chip answers to. It belongs to no network: the other side's stays empty.
-fn set_address<B: Bus>(
-    io: &mut Io<B>,
-    commands: &mut Commands,
-    address: [u8; 6],
-) -> Result<Sent, Error> {
-    let [a, b, c, d, e, f] = address;
-    let hash = address.iter().fold(0, |hash, byte| hash ^ byte);
-    let mut words = [0; 15];
-    // The entry's length, that it holds, a short form of the address, the address.
-    words[1] = 0x40 << 16;
-    words[2] = 1 | u32::from(hash) << 16;
-    words[4] = u32::from_le_bytes([a, b, c, d]);
-    words[5] = u32::from_le_bytes([e, f, 0, 0]);
-    // Keys: by the usual rule, none yet.
-    words[9] = 2 << 16;
-    // The network's entry: its length, that it holds, all six bytes compared.
-    words[12] = 8 << 16;
-    words[13] = 1 | 0x3F << 2;
-    commands.ask(io, ADDRESSES, bytes(words).as_flattened())
 }

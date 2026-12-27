@@ -118,6 +118,8 @@ pub struct ServiceLoop<S, const N: usize, const D: usize> {
     timer: Option<SlotPair>,
     drained: Option<DrainedHook<S>>,
     closed: Option<ClosedHook<S>>,
+    /// Frames are wiped from the receive buffer once they are handled.
+    wipes: bool,
     breaker: CircuitBreaker,
 }
 
@@ -133,6 +135,7 @@ impl<S> ServiceLoop<S, 0, 0> {
             timer: None,
             drained: None,
             closed: None,
+            wipes: false,
             breaker: CircuitBreaker::new(DEFECT_LIMIT, ERROR_LINES_MAX),
         }
     }
@@ -153,6 +156,7 @@ impl<S, const D: usize> ServiceLoop<S, 0, D> {
             timer: self.timer,
             drained: self.drained,
             closed: self.closed,
+            wipes: self.wipes,
             breaker: self.breaker,
         }
     }
@@ -175,6 +179,7 @@ impl<S, const N: usize> ServiceLoop<S, N, 0> {
             timer: Some(timer),
             drained: self.drained,
             closed: self.closed,
+            wipes: self.wipes,
             breaker: self.breaker,
         }
     }
@@ -200,6 +205,14 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
     /// reason to live ends in it.
     pub fn on_notify_closed(mut self, hook: ClosedHook<S>) -> Self {
         self.closed = Some(hook);
+        self
+    }
+
+    /// For a service whose requests, or the answers it gets on a notify endpoint, carry secrets:
+    /// once a frame is handled its bytes are cleared. The loop has one receive buffer for its
+    /// lifetime, so the last frame would otherwise lie there until a longer one comes.
+    pub fn wiping_frames(mut self) -> Self {
+        self.wipes = true;
         self
     }
 
@@ -229,6 +242,7 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
                     let frame = &recv_frame[..len.min(recv_frame.len())];
                     let request = Request { hdr, frame, sender_service_id };
                     dispatch(self.on_request, state, &request, cap, Some(&mut pending));
+                    self.wipe(&mut recv_frame, len);
                 }
                 Err(err) => self.on_error(err, "serve"),
             }
@@ -274,6 +288,13 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
         Some((waitset, Some(timer)))
     }
 
+    fn wipe(&self, recv_frame: &mut [u8], len: usize) {
+        if self.wipes {
+            let end = len.min(recv_frame.len());
+            recv_frame[..end].fill(0);
+        }
+    }
+
     /// The request endpoint is ready: serve what is queued, bounded per wake.
     fn serve_requests(&mut self, server: &KernelServer, state: &mut S, recv_frame: &mut [u8]) {
         for _ in 0..REQUEST_BURST {
@@ -283,6 +304,7 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
                     let frame = &recv_frame[..len.min(recv_frame.len())];
                     let request = Request { hdr, frame, sender_service_id };
                     dispatch(self.on_request, state, &request, cap, None);
+                    self.wipe(recv_frame, len);
                 }
                 // Drained: back to the wait.
                 Err(IpcError::WouldBlock) => return,
@@ -319,6 +341,7 @@ impl<S, const N: usize, const D: usize> ServiceLoop<S, N, D> {
             };
             self.breaker.on_success();
             (notify.on_frame)(state, &hdr, &recv_frame[..len.min(recv_frame.len())]);
+            self.wipe(recv_frame, len);
         }
     }
 

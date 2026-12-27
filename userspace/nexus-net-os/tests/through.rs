@@ -21,3 +21,5 @@ mod net;
 mod resolve;
 #[path = "through/stack.rs"]
 mod stack;
+#[path = "through/two_nics.rs"]
+mod two_nics;

@@ -45,7 +45,7 @@ proves = "RFC-0134: the device's status register as this driver found it, read b
 [marker."virtionetd: selftest crash requested ("]
 phase = "net"
 proves = "the harness alone (the kernel's sender id) asked the driver to end; `running` is read from the device at that moment, `rx` counts the frames it had received; the process exits with no register written and nobody told"
-emit_when = { profile = ["net-kill"] }
+emit_when = { profile = ["net-kill", "wlan-sim", "wlan-sim-again"] }
 
 [marker."SELFTEST: net driver restart ok (bytes="]
 phase = "net"
@@ -273,6 +273,14 @@ proves = "a connect inside the subject's net.connect profile was admitted by the
 [marker."SELFTEST: egress learn collected ok"]
 phase = "net"
 proves = "under Learn mode the refused connect was admitted by policyd's learn collector (+1) while the decision stayed DENY"
+
+# RFC-0136 (TASK-0249 P3): the stack introduces the radio's driver to a holder of `net.survey`.
+[marker."SELFTEST: radio deny ok"]
+phase = "net"
+proves = "the harness, which holds no `net.survey`, asked the stack who drives the radio and got STATUS_DENY: whoever may list the networks in reach is policyd's to say"
+
+[marker."SELFTEST: radio deny FAIL"]
+phase = "net"
 
 [marker."SELFTEST: egress deny FAIL"]
 phase = "net"

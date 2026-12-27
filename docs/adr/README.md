@@ -120,3 +120,4 @@ Note: **ADR-0019 was never filed; the number is retired to keep history stable.*
 - [ADR-0114: a page of registers is one device with one owner; the SD host service owns both hosts of the shared page](0114-a-page-of-registers-is-one-device-with-one-owner.md) — Proposed (TASK-0248)
 - [ADR-0115: the WiFi station is a library in the chip driver's process; the driver never sees a passphrase](0115-the-wifi-station-is-a-library-in-the-chip-driver-s-process.md) — Proposed (TASK-0249)
 - [ADR-0116: chip firmware, register tables and derived chip code each have one place, a digest and a notice](0116-vendor-firmware-and-derived-chip-code-have-a-place-a-digest-and-a-notice.md) — Proposed (TASK-0248)
+- [ADR-0117: secrets live in one process; a secret is used by a service or revealed to a person, never both by one right](0117-secrets-live-in-one-process-used-by-a-service-or-revealed-to-a-person.md) — Proposed (TASK-0249)

@@ -22,6 +22,10 @@ pub const STATEFSD: SlotPair = SlotPair::new(7, REPLY.recv);
 /// The write gate (RFC-0078 amendment 2026-12-17): whether the sender of a SET holds the
 /// key's write capability (`net.ethernet` → `net.configure`).
 pub const POLICYD: SlotPair = SlotPair::new(8, REPLY.recv);
+/// The vault (RFC-0138): a known network's key and passphrase, one item (RFC-0136).
+pub const KEYSTORED: SlotPair = SlotPair::new(9, REPLY.recv);
+/// Entropy for the station's address in a network that is saved.
+pub const RNGD: SlotPair = SlotPair::new(0x0A, REPLY.recv);
 /// Timer-notify endpoint (TASK-0324 P7-d): RECV half, a waitset member (the persist
 /// floor + backoff are paced by a kernel one-shot timer, not by a recv timeout).
 pub const TIMER_RECV: u32 = 0x20;

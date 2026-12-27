@@ -131,7 +131,8 @@ dispatch, no relayout).
 | `CalendarEvent` | `Month(index, title, today, days)` — `Int`, `Str`, `Int`, a `List<CalDay>` | once the time is known, and when the zone's date or the locale changed: three dispatches, the month before (0), today's (1), the month after (2) |
 | `ImeStripEvent` | `Preedit(text)`, `Cands(…)` — eight candidate `Str`s | the composition strip changed (RFC-0075) |
 | `MemoryPressure` | `Normal`, `Warn`, `Critical`, `Emergency` — no payload | the memory authority's level reached the window (RFC-0100 §3) |
-| `NetEvent` | `Changed(rows)` — a `List<NetIface>`, one record per interface | the network stack's link or lease changed what a screen shows, and once at start (ADR-0111) |
+| `NetEvent` | `Changed(rows)` — a `List<NetIface>`, one record per interface that is there | the network stack's link or lease changed what a screen shows, and once at start (ADR-0111) |
+| `WlanEvent` | `RadioChanged(radio, status, error, name, icon, nets)` — five `Str`s and a `List<WlanNet>` | the radio's state or the networks in reach changed what a screen shows (RFC-0136) |
 
 `MemoryPressure` comes from the kernel through memd and the compositor on the window's own
 event channel. At `Warn` a program drops what it can rebuild (a decoded image, a long
@@ -149,8 +150,20 @@ events — there is no `svc.net.*` and nothing to poll. A `NetIface` is formatte
 `leaseUntil` (needs `nexus.permission.TIME`) and `mac` — an empty text means nothing to show.
 Switched off or without its link the stack only HOLDS the address of the last lease (to confirm
 it at the next up): the record then carries no `address`, `gateway`, `dns`, `source`,
-`leaseUntil` or `speed` — only what does not change with the switch, the `mac`. A stack that is
-gone is one record with `status: "absent"`.
+`leaseUntil` or `speed` — only what does not change with the switch, the `mac`. An interface
+nobody drives has no record; a stack that is gone is one record with `status: "absent"`.
+
+`WlanEvent` comes from the driver of the machine's radio, which the stack introduces to the app: it
+needs `nexus.permission.NETWORK`, and the policy service must grant the app `net.survey` — which
+networks are in reach says where someone is. `radio` is `"absent"` (this machine has no WiFi, or its
+driver is gone: show nothing), `"off"` or `"on"`; `status` is `"idle"`, `"scanning"`, `"joining"`,
+`"joined"` or `"failed"`; `error` says why the last attempt failed (`"wrong-key"`,
+`"not-in-reach"`, `"refused"`, `"timeout"`, `"unsupported"`, `"rules"`, or `""`); `name` and
+`icon` (its strength as a symbol: `wifi`, `wifi.2`, `wifi.1`, or `""` = none) are the joined
+network's. A `WlanNet` is `id` (its stable key, and what [`svc.wlan`](services.md) takes), `name`,
+`security` (`"open"`, `"wpa2"`, `"wpa3"`, `""` = we cannot join it), `icon`, `band`, `known`,
+`joined` and `auto`. The joined network is first, then the known ones, then by strength. The
+address the radio got is the `NetIface` whose `medium` is `"wlan"`.
 
 `CalendarEvent` comes with the clock's tick and needs no permission: the months are computed
 by the host from the zone's civil date, so an app writes no date down and does no date
@@ -162,9 +175,20 @@ text), `out` (a neighbouring month's day) and `today`. Seven columns lay it out:
 `List(days) { d in … }.key(d.cell)` in `.columns(7)`.
 
 ```nx
-Store NetworkStore { netIfaces: List<NetIface> = [], }
+Store NetworkStore {
+    netIfaces: List<NetIface> = [],
+    wlanRadio: Str = "absent",
+    wlanNets: List<WlanNet> = [],
+}
 Event NetEvent { Changed(List<NetIface>), }
+Event WlanEvent { RadioChanged(Str, Str, Str, Str, Str, List<WlanNet>), }
 reduce NetEvent { Changed(rows) => state.netIfaces = rows, }
+reduce WlanEvent {
+    RadioChanged(radio, status, error, name, icon, nets) => {
+        state.wlanRadio = radio;
+        state.wlanNets = nets;
+    },
+}
 ```
 
 ## Memory over a session: the frame arena (ADR-0065)

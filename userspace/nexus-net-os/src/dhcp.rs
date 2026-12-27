@@ -6,9 +6,8 @@
 //! says so — never a fallback by deadline. The unit never looks at the link: the configuration
 //! role (netstackd) parks it when the link is down or the driver is gone and resumes it on
 //! every up, every link generation and every attach. What a poll made of the address is
-//! applied to both interfaces at once: the NIC gets the address and the default route, `lo`
-//! gets the same address as its second one (the hairpin: a stream to the own address runs
-//! over `lo`).
+//! applied to the NIC at once: the address and the default route. The engine gives `lo` the
+//! same address (the hairpin: a stream to the own address runs over `lo`). Each NIC has one unit.
 //!
 //! | call | the library's socket | the unit's lease | the applied address |
 //! |---|---|---|---|
@@ -39,7 +38,7 @@ use alloc::vec;
 
 use smoltcp::iface::{Interface, SocketHandle};
 use smoltcp::socket::{dhcpv4, Socket};
-use smoltcp::wire::{IpAddress, IpCidr, Ipv4Address, Ipv4Cidr};
+use smoltcp::wire::{IpCidr, Ipv4Address, Ipv4Cidr};
 
 use crate::tcp::Sockets;
 
@@ -176,14 +175,13 @@ impl Dhcp {
         profile: AddrProfile,
         set: &mut Sockets,
         nic: &mut Interface,
-        lo: &mut Interface,
     ) -> Option<AddrState> {
         match profile {
             AddrProfile::Dhcp => {
                 // A declared address does not outlive its profile.
                 if self.current.is_some_and(|s| !s.leased) {
                     self.current = None;
-                    clear(nic, lo);
+                    clear(nic);
                 }
                 self.dynamic = true;
                 if self.handle.is_none() && self.parked.is_none() {
@@ -200,7 +198,7 @@ impl Dhcp {
                 self.lease = None;
                 let state =
                     AddrState { addr, prefix: prefix.min(32), gateway, ..AddrState::default() };
-                apply(&state, nic, lo);
+                apply(&state, nic);
                 self.current = Some(state);
                 Some(state)
             }
@@ -247,13 +245,13 @@ impl Dhcp {
     /// The caller's expiry of a held lease the unit does not possess: the address is removed.
     /// `None` (nothing done) while the unit possesses a lease — that expiry is the library's —
     /// and for an address that is not a lease.
-    pub(crate) fn expire(&mut self, nic: &mut Interface, lo: &mut Interface) -> Option<AddrState> {
+    pub(crate) fn expire(&mut self, nic: &mut Interface) -> Option<AddrState> {
         if self.lease.is_some() {
             return None;
         }
         let old = self.current.filter(|s| s.leased)?;
         self.current = None;
-        clear(nic, lo);
+        clear(nic);
         Some(old)
     }
 
@@ -262,7 +260,6 @@ impl Dhcp {
         &mut self,
         set: &mut Sockets,
         nic: &mut Interface,
-        lo: &mut Interface,
         now_ns: u64,
     ) -> Option<AddrChange> {
         let socket = set.get_mut::<dhcpv4::Socket>(self.handle?)?;
@@ -316,7 +313,7 @@ impl Dhcp {
                 // The same lease again (a renewal, a revalidation) changes no interface: the
                 // neighbours and the routes stay as they are.
                 if self.current != Some(state) {
-                    apply(&state, nic, lo);
+                    apply(&state, nic);
                 }
                 self.current = Some(state);
                 self.lease = Some(lease);
@@ -326,7 +323,7 @@ impl Dhcp {
                 // Only a lease the unit possesses ends here (a restart's event is taken there).
                 let lease = self.lease.take()?;
                 self.current = None;
-                clear(nic, lo);
+                clear(nic);
                 Some(if now_ns >= lease.expires_ns {
                     AddrChange::Expired(lease.state)
                 } else {
@@ -337,7 +334,7 @@ impl Dhcp {
     }
 }
 
-fn apply(s: &AddrState, nic: &mut Interface, lo: &mut Interface) {
+fn apply(s: &AddrState, nic: &mut Interface) {
     let own = Ipv4Address::from(s.addr);
     nic.update_ip_addrs(|a| {
         a.clear();
@@ -351,18 +348,9 @@ fn apply(s: &AddrState, nic: &mut Interface, lo: &mut Interface) {
             let _ = nic.routes_mut().remove_default_ipv4_route();
         }
     }
-    lo.update_ip_addrs(|a| {
-        a.clear();
-        let _ = a.push(IpCidr::new(IpAddress::Ipv4(Ipv4Address::from(LOOPBACK)), 8));
-        let _ = a.push(IpCidr::new(IpAddress::Ipv4(own), 32));
-    });
 }
 
-fn clear(nic: &mut Interface, lo: &mut Interface) {
+fn clear(nic: &mut Interface) {
     nic.update_ip_addrs(|a| a.clear());
     let _ = nic.routes_mut().remove_default_ipv4_route();
-    lo.update_ip_addrs(|a| {
-        a.clear();
-        let _ = a.push(IpCidr::new(IpAddress::Ipv4(Ipv4Address::from(LOOPBACK)), 8));
-    });
 }

@@ -33,6 +33,19 @@ fn pop(stack: &mut StackSide<Mem>) -> Result<Option<usize>, RingError> {
 }
 
 #[test]
+fn the_address_of_the_next_link_is_read_and_no_group_address_is_taken() {
+    let (driver, stack) = pair();
+    assert_eq!(stack.mac_now(), Some(GEO.mac));
+    driver.set_mac([2, 1, 2, 3, 4, 5]);
+    assert_eq!(stack.mac_now(), Some([2, 1, 2, 3, 4, 5]));
+    assert_eq!(stack.geometry(), &GEO, "what was declared at attach stays");
+    for bad in [[3, 0, 0, 0, 0, 1], [0xFF; 6], [0; 6]] {
+        driver.set_mac(bad);
+        assert_eq!(stack.mac_now(), None);
+    }
+}
+
+#[test]
 fn frames_cross_both_ways_and_every_buffer_comes_home() {
     let (mut driver, mut stack) = pair();
     assert_eq!(stack.geometry(), &GEO);
@@ -100,6 +113,25 @@ fn a_driver_not_starved_for_buffers_parks_on_tx_alone() {
     assert_eq!(driver.sleep_arm_for(true), Ok(true));
     // The driver holds the six lent so far: lending up to eight lends two more.
     assert_eq!(stack.rx_fill(8), Ok(true), "starved and parked: a lent buffer wakes it");
+}
+
+/// A driver whose device is full leaves the stack's frames where they are: they neither keep it
+/// awake nor wake it, a lent buffer still does if it asked, and with room again they count.
+#[test]
+fn a_driver_without_room_parks_with_frames_waiting() {
+    let (mut driver, mut stack) = pair();
+    assert_eq!(stack.tx_send(&[0; 60]), Ok(Some(false)), "the driver is awake: no notify");
+    assert_eq!(driver.sleep_arm_on(true, true), Ok(false), "with room: do not park");
+    driver.sleep_disarm();
+    assert_eq!(driver.sleep_arm_on(false, true), Ok(true), "without: park");
+    assert_eq!(stack.tx_send(&[0; 60]), Ok(Some(false)), "another frame does not wake it");
+    assert_eq!(stack.rx_fill(2), Ok(true), "a lent buffer does");
+    driver.sleep_disarm();
+    assert_eq!(driver.sleep_arm_on(false, true), Ok(false), "and must be taken");
+    driver.sleep_disarm();
+    assert_eq!(driver.sleep_arm_on(false, false), Ok(true), "neither ring counts");
+    driver.sleep_disarm();
+    assert_eq!(driver.sleep_arm_on(true, false), Ok(false), "room again: the frames count");
 }
 
 /// The object offset → bus address translation every net driver uses: inside ONE run or none.

@@ -13,8 +13,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use nexus_driverkit::netring::control::{
-    answer, from_harness, parse_answer, parse_request, request, WireError, OP_ATTACH, OP_NOTIFY,
-    OP_RING, OP_SELFTEST_CRASH, OP_STATS, STATUS_OK, STATUS_REFUSED,
+    answer, from_harness, parse_answer, parse_request, request, WireError, OP_ATTACH, OP_DESK,
+    OP_NOTIFY, OP_RING, OP_SELFTEST_CRASH, OP_STATS, STATUS_OK, STATUS_REFUSED,
 };
 
 /// Only the harness ends a driver: not the stack, not another driver, not a sender the kernel
@@ -35,6 +35,7 @@ fn the_frames_are_the_bytes_the_rfc_names() {
     assert_eq!(request(OP_RING), [b'N', b'D', 1, 3]);
     assert_eq!(request(OP_STATS), [b'N', b'D', 1, 4]);
     assert_eq!(request(OP_SELFTEST_CRASH), [b'N', b'D', 1, 5]);
+    assert_eq!(request(OP_DESK), [b'N', b'D', 1, 6]);
     assert_eq!(answer(OP_NOTIFY, STATUS_OK), [b'N', b'D', 1, 0x82, 0, 0, 0, 0]);
     assert_eq!(answer(OP_NOTIFY, STATUS_REFUSED), [b'N', b'D', 1, 0x82, 1, 0, 0, 0]);
     assert_eq!(answer(OP_STATS, 3), [b'N', b'D', 1, 0x84, 3, 0, 0, 0]);
@@ -42,7 +43,7 @@ fn the_frames_are_the_bytes_the_rfc_names() {
 
 #[test]
 fn every_op_round_trips() {
-    for op in [OP_ATTACH, OP_NOTIFY, OP_RING, OP_STATS, OP_SELFTEST_CRASH] {
+    for op in [OP_ATTACH, OP_NOTIFY, OP_RING, OP_STATS, OP_SELFTEST_CRASH, OP_DESK] {
         assert_eq!(parse_request(&request(op)), Ok(op));
         for status in [0, 1, 0xFF] {
             assert_eq!(parse_answer(&answer(op, status), op), Ok(status));

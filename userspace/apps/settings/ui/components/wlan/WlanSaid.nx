@@ -1,0 +1,61 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// What came of the last wish when it was not taken — the ONE place the codes of `svc.wlan`
+// (docs/dev/dsl/services.md) and the words of a failed attempt (`WlanEvent`'s `error`) become
+// localized text. It stands right under the group it is about: 8 px above a line, nothing at all
+// (no gap either) when there is nothing to say.
+
+Component WlanSaid {
+    if $state.wlanError == 0 && $state.wlanUnkept {
+        Stack {
+            Text(@t("wlan.unkept")).textStyle(caption).fg(labelSecondary)
+        }
+        .paddingX(16)
+        .paddingTop(8)
+    } else if $state.wlanError == 0 {
+        Stack { }
+    } else if $state.wlanError == 1 {
+        WlanBad { text: @t("wlan.errGone") }
+    } else if $state.wlanError == 4 {
+        WlanBad { text: @t("con.ethDenied") }
+    } else if $state.wlanError == 5 {
+        WlanBad { text: @t("wlan.errForm") }
+    } else if $state.wlanError == 6 {
+        WlanBad { text: @t("wlan.errFull") }
+    } else if $state.wlanError == 8 {
+        WlanBad { text: @t("wlan.errKind") }
+    } else {
+        WlanBad { text: @t("set.applyFailed") }
+    }
+}
+
+// Why the last attempt to join failed; nothing when it did not.
+Component WlanFault {
+    if $state.wlanStatus != "failed" {
+        Stack { }
+    } else if $state.wlanFault == "wrong-key" {
+        WlanBad { text: @t("wlan.faultKey") }
+    } else if $state.wlanFault == "not-in-reach" {
+        WlanBad { text: @t("wlan.faultReach") }
+    } else if $state.wlanFault == "refused" {
+        WlanBad { text: @t("wlan.faultRefused") }
+    } else if $state.wlanFault == "timeout" {
+        WlanBad { text: @t("wlan.faultTimeout") }
+    } else if $state.wlanFault == "rules" {
+        WlanBad { text: @t("wlan.faultRules") }
+    } else {
+        WlanBad { text: @t("wlan.errKind") }
+    }
+}
+
+Component WlanBad {
+    props: {
+        text: Str,
+    }
+    Stack {
+        Text($props.text).textStyle(caption).fg(danger)
+    }
+    .paddingX(16)
+    .paddingTop(8)
+}

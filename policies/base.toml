@@ -6,7 +6,8 @@ samgrd = ["ipc.core", "time.read"]
 # (os_lite.rs `is_allowed_sender` → OP_CHECK_CAP_DELEGATED); without it every such check is
 # denied whatever the caller holds (seen 2026-12-11: dsoftbusd's remote bundle list, B3.9).
 bundlemgrd = ["fs.read", "fs.verify", "ipc.core", "app.grants.publish", "policy.delegate"]
-keystored = ["crypto.sign", "crypto.verify", "ipc.core", "rng.entropy", "device.keygen", "policy.delegate", "statefs.keystore"]
+# RFC-0138: `session.query` — keystored watches who is logged in and writes it into a vault item.
+keystored = ["crypto.sign", "crypto.verify", "ipc.core", "rng.entropy", "device.keygen", "policy.delegate", "statefs.keystore", "session.query"]
 statefsd = ["ipc.core", "policy.delegate"]
 # TASK-0051B: `crash.attach.stack` = conservative default attachment level
 # for at-rest crash artifacts (bounded stack/code previews). `crash.attach.full`
@@ -71,9 +72,13 @@ i2cd = ["device.mmio.i2c", "ipc.core", "policy.delegate", "soc.glue.i2c"]
 # TASK-0248 P2 (ADR-0114, RFC-0135): the SD host service, the one owner of the register page the
 # SDIO host lies in — `device.mmio.sdio` that page, `soc.glue.storage` the SD hosts' nodes (their
 # class, RFC-0106; a bring-up releases, it never resets a host in use). The WiFi chip's driver is
-# its client and holds no device: `ipc.core` for its legs and nothing else.
+# its client and holds no device. RFC-0136, RFC-0138: `net.station` to read the list of known
+# networks, `vault.use` to open the key of one it joins (the item names it too), `rng.entropy` for
+# the station's nonces.
 sdhostd = ["device.mmio.sdio", "ipc.core", "soc.glue.storage"]
-wifid = ["ipc.core"]
+wifid = ["ipc.core", "net.station", "vault.use", "rng.entropy"]
+# TASK-0249 P3: the simulated radio of a proof machine asks what the board's asks.
+wlansimd = ["ipc.core", "net.station", "vault.use", "rng.entropy"]
 # RFC-0092 / TASK-0052: the ONE inbound gateway. `policy.delegate` because it
 # asks policyd whether the DECLARED subject of an exposure holds `net.expose`
 # (the sender is already kernel-attributed). Its RFC-0091 profile below is the
@@ -131,10 +136,16 @@ memd = ["ipc.core", "statefs.read", "statefs.write"]
 # and store on change.
 # TASK-0139 (RFC-0078 amendment 2026-12-17): `policy.delegate` — a key with a write capability
 # (`net.ethernet` → `net.configure`) is set only by a sender policyd allows it for.
-settingsd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate"]
-# The Settings app (execd names an app process `app:<bundle>`): the one holder of
-# `net.configure` — the wired interface's switch. No other app, and not the shell.
-"app:settings" = ["net.configure"]
+# RFC-0136, RFC-0138: `vault.store` — a known network's key and passphrase become one item of the
+# vault, which settingsd can store and delete and never read back; `rng.entropy` — the station's
+# address in a network is random.
+settingsd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate", "vault.store", "rng.entropy"]
+# The network's two surfaces (execd names an app process `app:<bundle>`): Settings, and the shell
+# with its top bar and Control Center. `net.configure` — the switches, and which networks are known
+# (RFC-0136); `net.survey` — the stack introduces the radio's driver to it: which networks are in
+# reach says where the user is. No other app holds either.
+"app:settings" = ["net.configure", "net.survey"]
+"app:desktop-shell" = ["net.configure", "net.survey"]
 # pinched (system-internal compute broker): routes only to resolve its own
 # server endpoint at boot; it calls no other service.
 pinched = ["ipc.core"]
@@ -143,10 +154,12 @@ pinched = ["ipc.core"]
 # label "statefs.envelope.v1" (rule: statefs::derive::device_sign_allowed).
 # Deliberately NOT `crypto.sign`: generic device-signing power stays denied
 # (the `keystored sign denied` selftest guards exactly that).
+# `vault.store`, `vault.use` (RFC-0138): the harness's own two items; whoever holds them still gets
+# no item that does not name it.
 # `statefs.crash` (TASK-0051B): the demo.minidump child's PUT maps to this
 # subject (canonical_policy_subject_for_statefs) and the artifact probe GETs
 # `/state/crash/` — the prefix now has its own capability.
-"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read", "net.fetch"]
+"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read", "net.fetch", "vault.store", "vault.use"]
 "demo.testsvc" = []
 
 # RFC-0091 profile v2 (schema SSOT: userspace/policy/src/schema.rs; both

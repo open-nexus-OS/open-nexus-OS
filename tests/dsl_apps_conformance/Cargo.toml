@@ -30,6 +30,8 @@ nexus-theme-tokens = { path = "../../userspace/ui/theme-tokens" }
 nexus-text-baked = { path = "../../userspace/ui/text-baked", features = ["layout"] }
 nexus-widget-icon = { path = "../../userspace/ui/widgets/icon" }
 nexus-query = { path = "../../source/libs/nexus-query" }
+# The most a bundle's payload may be (RFC-0097), read by the budget probe.
+nexus-wire = { path = "../../source/libs/nexus-wire" }
 # The app's picture table: which file a picture box names (`tests/images.rs`, RFC-0123).
 picture-store = { path = "../../userspace/picture-store" }
 # The frame arena's half (ADR-0065): the recorded frame costs are held against the OS arena's

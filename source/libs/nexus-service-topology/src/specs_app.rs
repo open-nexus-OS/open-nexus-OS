@@ -298,6 +298,12 @@ pub(crate) const SETTINGSD: ServiceSpec = ServiceSpec {
             kind: RouteKind::ReplyInbox,
             slots: slots::settingsd::POLICYD,
         },
+        Route {
+            to: ServiceId::Keystored,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::settingsd::KEYSTORED,
+        },
+        Route { to: ServiceId::Rngd, kind: RouteKind::ReplyInbox, slots: slots::settingsd::RNGD },
     ],
     announce: false,
     server_slots: slots::settingsd::SERVER,

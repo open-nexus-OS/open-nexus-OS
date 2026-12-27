@@ -31,12 +31,20 @@ it yet, and the app says so by construction:
 | Zeitzone | `time.zone` | Allgemeine Verwaltung |
 | Stundenformat | `time.format` | Allgemeine Verwaltung |
 | Adaptive Vorschläge / Vergessen | `ime.personalization` | Allgemeine Verwaltung |
+| Ethernet | `net.ethernet` | Verbindungen › Ethernet |
+| WLAN | `net.wlan` | Verbindungen, Verbindungen › WLAN |
+| the networks the machine keeps | `svc.wlan.*` | Verbindungen › WLAN › a network |
 
 Read from a system, not written: **Allgemeine Verwaltung › Tastaturkurzbefehle** opens a
 window (app-modal, over the settings window) that lists the shortcut registry
 (`svc.shortcuts.list`, RFC-0113 §7 — the same table inputd and the keymap match keys against;
 `ShortcutsWindow`, `shortcuts.store.nx`). Its "Ändern" and "Standard wiederherstellen" are drawn
 disabled: rebinding is a later phase.
+
+Pushed by the system, never asked for: the interfaces (`NetEvent`) and the radio with the networks in
+reach (`WlanEvent`). A machine without the device shows no row. What a network's page draws but
+nothing acts on yet (router page, showing a kept passphrase, QR code, share, IP by hand, proxy,
+metered, another hardware address, device name) is disabled and names no value.
 
 Everything else is the design's demo data. The ~34 switches live in
 `demo.store.nx` and reach no service — moving one out of that store is the
@@ -59,6 +67,8 @@ sidebar pick reaches `NavStore` as `NavPick`).
 | `AppearanceStore` (`appearance.store.nx`) | mode, accent, icon style, folder colour, `ui.material`, apply error | `SetTheme`, `SetModeAuto`, `SetAccent`, `SetIconStyle`, `SetFolder`, `SetMaterial`, `ApLoad`, `Ap*` results |
 | `RegionStore` (`region.store.nx`) | locale, country, keymap, zone, hour format, IME personalisation, open `picker` | `OpenPicker`, `ClosePicker`, `SetLocale`, `SetCountry`, `SetKeymap`, `SetZone`, `SetHourFmt`, `SetPersonalization`, `Forget`, results |
 | `TilingStore` (`tiling.store.nx`) | the three tiling keys | `SetTileEdges`, `SetTileMargin`, `SetTileChords` |
+| `NetworkStore` (`network.store.nx`) | the interfaces as the stack reports them, a refused switch | `NetEvent` (host) · `EthEvent`: `SetEthernet`, results |
+| `WlanStore` (`wlan.store.nx`) | the radio, the networks in reach, the open network, the passphrase while it is typed | `WlanEvent` (host) · `WlanWishEvent`: `WlanOpen`, `WlanShow`, `WlanToggle`, `WlanScan`, `WlanJoin`, `WlanSave`, `WlanAuto`, `WlanForget`, … |
 | `ShortcutsStore` (`shortcuts.store.nx`) | the shortcuts window and its registry list | `ScOpen`, `ScClose`, `ScPick`, `ScListed`, `ScFailed` |
 | `UpdatesStore` (`updates.store.nx`) | slot, trial, feed, staged build | `UpdRefresh`, `UpdStage`, `UpdSwitch`, `UpdRollback` and their `Upd*` results |
 | `ViewStore` (`view.store.nx`) | `showSubtitles`, `sidebarDesc`, `advanced` — the ⋮ menu's "Ansicht" options (`@persist`) | `ToggleSubtitles`, `ToggleSidebarDesc`, `ToggleAdvanced` (each closes the open menu through an effect) |
@@ -69,7 +79,7 @@ sidebar pick reaches `NavStore` as `NavPick`).
 
 `svc.settings.get/set` (theme, accent, `ui.material`, locale, region, keymap, zone, hour format,
 tiling keys, IME personalisation, window controls), `svc.shortcuts.list` (the registry,
-RFC-0113 section 7), `svc.updates.status/check/feed/stage/switch/rollback` (the update engine's
+RFC-0113 section 7), `svc.wlan.scan/join/save/auto/forget` (RFC-0136), `svc.updates.status/check/feed/stage/switch/rollback` (the update engine's
 slot truth). Everything else is demo data.
 
 ## Window
@@ -99,6 +109,9 @@ ui/components/
                            ApModeTile · ApSwatch · ApIconTile · ApFolderTile
   sections/                SectionView + Sec* (one per section) · PerLook (the Erscheinungsbild
                            row's live subtitle) · UpdatesView
+  wlan/                    WlanView (the switch and the list) · WlanNetRow · WlanNetView (one network)
+                           with WlanSecretRows · WlanMore · WlanActions (the action bar) ·
+                           WlanSwitchRow · WlanSaid (every refusal in words)
   shortcuts/               ShortcutsWindow · ScCategory · ScRow · ScKeys · ScName
 ui/composables/            the stores above
 ```
@@ -107,7 +120,8 @@ ui/composables/            the stores above
 
 `tests/dsl_apps_conformance/tests/`: `settings.rs` (navigation, appearance writes, all nine
 accents, region and updates truth, the view options, the state-dependent subtitles, the tiling
-toggle and select rows), `settings_tiling_menu.rs`, plus the shared `app_structure`,
+toggle and select rows), `network_events.rs` (Ethernet), `wlan_events.rs` (WiFi, with the shell's
+surfaces), `settings_tiling_menu.rs`, plus the shared `app_structure`,
 `shell_panels`, `window_menu_global`, `long_session`, `budget_probe`, `arena_invariant` and
 `frame_arena_budget` (settings layout budget). `nexus-dsl-runtime`'s `layout_viewport.rs` mounts
 the app. Run `cargo test -p dsl_apps_conformance --test settings`.

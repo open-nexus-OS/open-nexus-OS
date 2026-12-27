@@ -1,0 +1,89 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// One network of the list: its strength as the glyph, its name, a word about it, a lock when it is
+// secured, a check when it is the joined one, and the gear that opens its page.
+//
+// What a tap on the row does follows from what is known of the network: a known one is joined, an
+// open one is saved and joined, and one that needs its passphrase opens its page, where it is
+// typed — as does the joined one, which has nothing left to join. One of a kind we cannot join only
+// has its page.
+
+Component WlanNetRow {
+    props: {
+        id: Str,
+        name: Str,
+        icon: Str,
+        security: Str,
+        known: Bool,
+        joined: Bool,
+    }
+    if $props.joined {
+        Stack {
+            WlanNetFace { id: $props.id, name: $props.name, note: @t("con.ethBound"), icon: $props.icon, locked: $props.security != "open", joined: true }
+        }
+        on Tap -> dispatch(WlanShow($props.id, $props.name))
+    } else if $props.known && $state.wlanTried == $props.id && $state.wlanStatus == "joining" {
+        WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.joining"), icon: $props.icon, locked: $props.security != "open", joined: false }
+    } else if $props.known {
+        Stack {
+            WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.known"), icon: $props.icon, locked: $props.security != "open", joined: false }
+        }
+        on Tap -> dispatch(WlanJoin($props.id))
+    } else if $props.security == "open" {
+        Stack {
+            WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.open"), icon: $props.icon, locked: false, joined: false }
+        }
+        on Tap -> dispatch(WlanSave($props.id))
+    } else if $props.security == "" {
+        Stack {
+            WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.cannot"), icon: $props.icon, locked: true, joined: false }
+        }
+        on Tap -> dispatch(WlanShow($props.id, $props.name))
+    } else {
+        Stack {
+            WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.secured"), icon: $props.icon, locked: true, joined: false }
+        }
+        on Tap -> dispatch(WlanShow($props.id, $props.name))
+    }
+}
+
+Component WlanNetFace {
+    props: {
+        id: Str,
+        name: Str,
+        note: Str,
+        icon: Str,
+        locked: Bool,
+        joined: Bool,
+    }
+    SetRow { title: $props.name, subtitle: $props.note, icon: $props.icon, showChevron: false } {
+        trailing {
+            Stack {
+                if $props.joined {
+                    Icon { symbol: "checkmark", size: 16 }
+                        .fg(accent)
+                } else {
+                    Stack { }
+                }
+                if $props.locked {
+                    Icon { symbol: "lock", size: 14 }
+                        .fg(labelSecondary)
+                } else {
+                    Stack { }
+                }
+                Circle { size: 28
+                    Icon { symbol: "gearshape", size: 16 }
+                        .fg(labelSecondary)
+                }
+                .bg(fill)
+                .hitSlop(8)
+                .label(@t("wlan.details"))
+                on Tap -> dispatch(WlanShow($props.id, $props.name))
+            }
+            .direction(row)
+            .align(center)
+            .gap(12)
+        }
+    }
+}

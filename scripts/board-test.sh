@@ -525,9 +525,13 @@ else
 fi
 
 # ---- 3a'. the WiFi chip behind the SD host service (TASK-0248 P2): the transport's counters at the
-# chip's first answer, and both services ended by the harness and back.
-bash "$ROOT/scripts/check-wlan.sh" --log "$LOG" \
-  || fail "the WiFi chip did not start or come back as RFC-0135 says (the steps above)"
+# chip's first answer, and both services ended by the harness and back. `WLAN_EXPECT=joined` for a
+# cycle in which a network is joined or known (TASK-0249 P3): a log without the join and an address
+# over it is red then.
+wlan_args=(--log "$LOG")
+[ "${WLAN_EXPECT:-}" = joined ] && wlan_args+=(--joined)
+bash "$ROOT/scripts/check-wlan.sh" "${wlan_args[@]}" \
+  || fail "the WiFi chip did not start or come back as RFC-0135 says, or no network was joined (the steps above)"
 
 # ---- 3b'. the network's state as the stack last said it (TASK-0139): `nx net status` over the
 # stack's `net: state` lines. The board ends bound, switched on; a line the tool cannot parse is

@@ -11,7 +11,8 @@
 //!   seam), `contract/attach.rs` (the driver's three frames, the address), `contract/sockets.rs`
 //!   (the data path over `lo`), `contract/multicast.rs` (`UDP_JOIN`: admission, refcount, bound),
 //!   `contract/resolve.rs` (`RESOLVE`: bounds, authority, the table, the event),
-//!   `contract/link.rs` (the configuration role: flaps, expiry, NAK, the driver's restart)
+//!   `contract/link.rs` (the configuration role: flaps, expiry, NAK, the driver's restart),
+//!   `contract/radio.rs` (the radio driver's desk: custody, `RADIO`, the `net.survey` gate)
 
 #[path = "contract/attach.rs"]
 mod attach;
@@ -25,9 +26,13 @@ mod link;
 mod multicast;
 #[path = "contract/policy.rs"]
 mod policy;
+#[path = "contract/radio.rs"]
+mod radio;
 #[path = "contract/resolve.rs"]
 mod resolve;
 #[path = "contract/sessions.rs"]
 mod sessions;
 #[path = "contract/sockets.rs"]
 mod sockets;
+#[path = "contract/two_ifaces.rs"]
+mod two_ifaces;

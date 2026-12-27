@@ -268,47 +268,6 @@ pub(crate) const EMACD: ServiceSpec = ServiceSpec {
     ],
 };
 
-/// The declaration of `wifid` (ADR-0115, RFC-0135, TASK-0248 P2): the WiFi chip's driver process, a
-/// Net plane driver without a device window: the chip is behind the SD host service, the one leg it
-/// has beyond another net driver's.
-pub(crate) const WIFID: ServiceSpec = ServiceSpec {
-    id: ServiceId::Wifid,
-    stage: Stage::Platform,
-    exposes_server: true,
-    reply_inbox: true,
-    routes_to: &[
-        Route {
-            to: ServiceId::Netstackd,
-            kind: RouteKind::ReplyInbox,
-            slots: slots::wifid::NETSTACKD,
-        },
-        Route { to: ServiceId::Sdhostd, kind: RouteKind::ReplyInbox, slots: slots::wifid::SDHOSTD },
-    ],
-    announce: false,
-    server_slots: slots::wifid::SERVER,
-    reply_slots: slots::wifid::REPLY,
-    extra_slots: &[
-        NamedSlotBinding {
-            name: NamedSlot::SdioBusNotifyRecv,
-            slot: slots::wifid::BUS_NOTIFY.recv,
-        },
-        NamedSlotBinding {
-            name: NamedSlot::SdioBusNotifySend,
-            slot: slots::wifid::BUS_NOTIFY.send,
-        },
-        NamedSlotBinding {
-            name: NamedSlot::NetRingNotifyRecv,
-            slot: slots::wifid::RING_NOTIFY.recv,
-        },
-        NamedSlotBinding {
-            name: NamedSlot::NetRingNotifySend,
-            slot: slots::wifid::RING_NOTIFY.send,
-        },
-        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::wifid::TIMER.recv },
-        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::wifid::TIMER.send },
-    ],
-};
-
 /// The declaration of `dsoftbusd`.
 // TASK-0324 P4f-4: off its bespoke arm.
 pub(crate) const DSOFTBUSD: ServiceSpec = ServiceSpec {

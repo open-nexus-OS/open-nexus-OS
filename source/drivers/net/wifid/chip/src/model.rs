@@ -9,10 +9,13 @@
 
 /// What it hears.
 mod air;
+/// What it does in a network.
+mod network;
 /// What the radio's registers answer.
 mod radio;
 
 pub use air::{Heard, ScanEnds};
+pub use network::Aired;
 pub use radio::Radio;
 
 use alloc::collections::BTreeMap;
@@ -27,8 +30,10 @@ use nexus_driverkit::sdio::ops::Status;
 use nexus_driverkit::shared_ring::HostMem;
 use sha2::{Digest, Sha256};
 
+use crate::channel::RX_BYTES;
 use crate::download::State;
 use crate::regs::*;
+use crate::transmit;
 use crate::wire;
 
 /// A register written: bits, address, value.
@@ -51,8 +56,8 @@ const RADIO: u32 = 0x1_0000;
 const CALIBRATION: u32 = 0x1_8000;
 const CALIBRATION_END: u32 = 0x1_9000;
 
-/// The bit of the interface's control that makes a transfer longer than its address an error.
-const EXACT: u8 = 0x20;
+/// The bit of the interface's control with which a long write says what was filled up.
+const SAYS_WHAT_IS_FILLED: u8 = 0x20;
 
 /// The firmware's number for an error of the chip's DMA part.
 pub const HALT_DMA: u32 = 0x1000;
@@ -93,6 +98,12 @@ pub struct Chip {
     /// Channel and stay of each stop of the last scan.
     pub stops: Vec<(u8, u8)>,
     pub radio: Radio,
+    /// The frames it was given to send.
+    pub aired: Vec<Aired>,
+    /// They leave as soon as they are there; if not, they keep their pages until
+    /// [`Chip::frames_left`].
+    pub frames_leave: bool,
+    network: network::Network,
     playing: air::Playing,
     waiting: Vec<u8>,
     /// What waited when the host last asked: a read takes that much, later packets stay.
@@ -127,6 +138,9 @@ impl Default for Chip {
             scan_ends: ScanEnds::Well,
             stops: Vec::new(),
             radio: Radio::new(1, 1),
+            aired: Vec::new(),
+            frames_leave: true,
+            network: network::Network::default(),
             playing: air::Playing::default(),
             waiting: Vec::new(),
             said: 0,
@@ -184,7 +198,7 @@ impl Chip {
 
     /// The reasons of the interrupt, whether they are let through or not.
     fn reasons(&self) -> u32 {
-        let waits = !self.waiting.is_empty() || self.claims.is_some();
+        let waits = (!self.waiting.is_empty() || self.claims.is_some()) && self.said == 0;
         u32::from(waits) | u32::from(self.halted.is_some()) << 16
     }
 
@@ -198,6 +212,7 @@ impl Chip {
         }
         self.commands.push(packet.to_vec());
         self.scan_command(packet);
+        self.network_command(packet);
         let Some(result) = self.result.filter(|_| packet[5] >> 7 != 0) else { return };
         let (id, function, sequence) = (packet[0], packet[1], packet[3]);
         // Category 1, class 0, function 1: carried out.
@@ -318,16 +333,22 @@ impl Chip {
         let (word0, word2) = (word(0), word(8));
         self.sent.push(Sent { addr, on_bus: bytes.len() as u32, word0, word2 });
         assert_eq!(addr >> 12 & 0xF, word0 >> 16 & 0xF, "address and descriptor name one channel");
-        let len = wire::TX_HEAD + (word2 & 0x3FFF) as usize;
-        assert_eq!(addr & 0xFFF, len.div_ceil(8) as u32, "the address carries the length");
+        // A frame has the long form of the words before it.
+        let is_frame = word0 >> 22 & 1 != 0;
+        let head = if is_frame { transmit::HEAD } else { wire::TX_HEAD };
+        let len = head + (word2 & 0x3FFF) as usize;
         assert_eq!(bytes.len(), wire::bus_len(len), "the bus's length for {len} bytes");
-        self.used += (len as u32).div_ceil(64);
-        assert!(self.used <= PAGES, "the chip's pages overran");
-        let exact = self.local.get(&0x1001).is_some_and(|control| control & EXACT != 0);
-        if exact && bytes.len() > 8 * (addr & 0xFFF) as usize {
-            self.halted = Some(HALT_DMA);
+        let control = self.local.get(&0x1001).copied().unwrap_or(0);
+        if control & SAYS_WHAT_IS_FILLED == 0 {
+            assert_eq!(addr & 0xFFF, len.div_ceil(8) as u32, "the address carries the length");
+        } else if !self.fills(addr & 0xFFF, len, bytes.len()) {
             return;
         }
+        if is_frame {
+            return self.frame(bytes, len);
+        }
+        self.used += (len as u32).div_ceil(64);
+        assert!(self.used <= PAGES, "the chip's pages overran");
         let packet = &bytes[wire::TX_HEAD..len];
         if self.taken.is_some() {
             return self.command(packet);
@@ -370,10 +391,12 @@ impl Card for Chip {
         Ok(match at.addr {
             0x1110 => {
                 self.used = self.used.saturating_sub(self.drains);
-                0x20 << 16 | (PAGES - self.used)
+                let running = self.taken.is_some();
+                0x20 << 16 | if running { self.frame_pages() } else { PAGES - self.used }
             }
             0x1104 => self.reasons(),
             0x1108 => {
+                assert_eq!(self.said, 0, "a length while the last one is not read");
                 self.said = self.waiting.len();
                 self.claims.unwrap_or(self.said as u32)
             }
@@ -395,11 +418,14 @@ impl Card for Chip {
     fn read_data(&mut self, at: At, offset: usize, len: u32) -> Result<(), Fail> {
         self.answers()?;
         assert!(at.addr == 0x1F00 && !at.fixed, "bulk beside the receive queue");
-        assert_eq!(len as usize, wire::read_len(self.said), "the read is as long as was said");
-        let later = self.waiting.len().min(self.said.next_multiple_of(8));
+        // All that was said, or a part of it: the queue goes on behind it.
+        let part = self.said.min(RX_BYTES as usize);
+        assert_eq!(len as usize, wire::read_len(part), "the read is as long as was said");
+        let later = self.waiting.len().min(part.next_multiple_of(8));
         let later = self.waiting.split_off(later);
         let mut bytes = core::mem::replace(&mut self.waiting, later);
-        self.said = 0;
+        // Until all it spoke of was taken the chip says nothing new: neither a length nor by its line.
+        self.said -= part;
         bytes.resize(len as usize, 0);
         match &self.mem {
             Some(mem) => mem.write(offset, &bytes),

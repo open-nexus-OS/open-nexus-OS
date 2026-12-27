@@ -29,7 +29,7 @@ use crate::os_lite::{
     display_bootstrap,
     display_observer::{proof_v2b_assets_ready, ProofVisibleInputWitness},
 };
-use crate::runtime_mode::RuntimeMode;
+use crate::runtime_mode::{RuntimeMode, RuntimeProfile};
 
 const INTERACTIVE_VISIBLE_STATE_POLL_INTERVAL_NS: u64 = 16_000_000;
 const INTERACTIVE_VISIBLE_STATE_POLL_FALLBACK_TICKS: u32 = 64;
@@ -171,6 +171,11 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> ! {
     // window plus the ladder's tail) and opens the first window of the desktop in use.
     nexus_abi::sched::baseline_window();
     let mut window_due = nsec().unwrap_or(0).saturating_add(BASELINE_WINDOW_NS);
+    // TASK-0249 P3: the lanes with the simulated radio alone — its network is joined by the user of
+    // the lane, or known from the boot before; no memory drill runs until this is over.
+    if crate::os_lite::boot_cfg::runtime_profile() == Some(RuntimeProfile::WlanSim) {
+        crate::os_lite::net::radio_join::radio_proofs();
+    }
 
     if proof_completed {
         if auto_exit_after_proof {

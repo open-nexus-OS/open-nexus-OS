@@ -5,7 +5,7 @@ role: reference
 subsystem: networking
 sources: [source/services/netstackd/src/os/address.rs, source/services/dsoftbusd/src/os/net_io.rs, tools/os2vm.sh]
 contracts: [ADR-0026, ADR-0025, RFC-0105]
-verified: 2026-12-18
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -27,8 +27,8 @@ verified: 2026-12-18
 | `board-lan-dhcp` | the board on a real LAN (TASK-0138 P2) | the LAN's DHCP server, via emacd | lease-provided (a private range) | lease-provided | the name servers the lease names — the selftest may reach port 53 in `192.168.0.0/16` and `172.16.0.0/12` only (`policies/base.toml`) | the selftest's board net step (lease + `RESOLVE`) |
 | `os2vm-static` | 2-VM socket/mcast harness | DECLARED table MAC → address in netstackd (`net: static address <ip>/<prefix> (profile os2vm)`) | `10.42.0.<lsb-or-1>/24` | none | n/a | `netstackd` (os2vm path) |
 
-The interface's switch (`net.ethernet`, default `on`) is above every profile: while the stack holds
-it off — or still waits for its first value — the role reads the link as down, the DHCP unit is
+An interface's switch (`net.ethernet` for the cable, `net.wlan` for the radio, default `on`) is above every profile. The table is the cable's; the radio's address is always a lease (RFC-0137): while the stack holds
+a switch off — or still waits for its first value — the role reads the link as down, the DHCP unit is
 parked once and a held address stays applied (`source/services/netstackd/tests/contract/link/admin.rs`).
 
 ## Validation Rules

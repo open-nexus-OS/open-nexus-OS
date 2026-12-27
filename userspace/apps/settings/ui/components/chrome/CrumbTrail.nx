@@ -11,6 +11,10 @@ Component CrumbTrail {
             CrumbBar { section: @t("search.crumb"), sub: "" }
         } else if $state.section == "connections" && $state.subPage == "ethernet" {
             CrumbBar { section: @t("sec.connections"), sub: @t("con.eth") }
+        } else if $state.section == "connections" && $state.subPage == "wlan" {
+            CrumbBar { section: @t("sec.connections"), sub: @t("con.wifi") }
+        } else if $state.section == "connections" && $state.subPage == "wlan-net" {
+            CrumbBar { section: @t("con.wifi"), sub: @t("wlan.network") }
         } else if $state.section == "connections" {
             CrumbBar { section: @t("sec.connections"), sub: "" }
         } else if $state.section == "devices" {

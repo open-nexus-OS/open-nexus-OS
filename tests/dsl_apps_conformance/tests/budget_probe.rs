@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Budget probes: the biggest DSL app must stay clear of the platform's
 //! hard ceilings — the 4096-node layout cap (overrun = SILENT stale-layout
-//! freeze via `relayout_retained`'s error swallow) and execd's 256KiB
-//! payload VMO (`PAYLOAD_MAX_LEN`; the NXLC container = nxir + locale
-//! packs). These assert with headroom so growth shows up as a red test,
-//! not as a boot mystery.
+//! freeze via `relayout_retained`'s error swallow) and the most payload
+//! bytes a bundle may bring (`payload_vmo::MAX_LEN`; the NXLC container =
+//! nxir + locale packs). These assert with headroom so growth shows up as a
+//! red test, not as a boot mystery.
 mod common;
 use nexus_dsl_runtime::{FixtureEnv, IdentityLocale, Value, View};
+use nexus_wire::payload_vmo;
 
 struct NoIo;
 impl nexus_dsl_runtime::EffectHost for NoIo {
@@ -27,13 +28,12 @@ fn probe_settings_budgets() {
     let root = common::app_root("settings");
     let payload = nexus_dsl_core::compile_project_bundle(&root).expect("bundle");
     println!("settings: payload container={} bytes", payload.len());
-    const PAYLOAD_MAX_LEN: usize = 512 * 1024; // execd/app-host contract
+    // The loader's own bound, not a copy of it (a copy went on saying 512 KiB for a month).
     assert!(
-        payload.len() <= PAYLOAD_MAX_LEN * 9 / 10,
-        "settings payload {} within 90% of the {}B ceiling — raise the \
-         contract BEFORE the next section lands, not after the boot fails",
+        payload.len() <= payload_vmo::MAX_LEN / 2,
+        "the settings payload ({} B) fills half of what a bundle may bring ({} B)",
         payload.len(),
-        PAYLOAD_MAX_LEN
+        payload_vmo::MAX_LEN
     );
     let nxir: &'static [u8] = Box::leak(common::compile("settings").into_boxed_slice());
     let device = FixtureEnv::tablet("landscape");

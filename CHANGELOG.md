@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-27 (WiFi: joining a network, and its page in Settings)
+
+- **The WiFi chip joins a WPA2 network**: `wifid` carries out what the station decides, in the order
+  recorded from the stock system: the network's address, the keys in the chip, frames both ways, new
+  keys while it runs, gathered frames. On the board: joined 0.1–0.2 s after the wish, by itself
+  after a reboot (`docs/network/wifi-packets.md`).
+- **Two network devices in one stack** (RFC-0137): cable and radio each have their own lease, a socket
+  lives on one of them, and the cable leads while it is plugged in.
+- **One place for secrets** (RFC-0138): the vault in `keystored` holds a network's passphrase and key,
+  sealed; settingsd holds the known networks without them. Using an item and showing it to a person
+  are two rights. The seal's root is software for now, and nothing shows a saved passphrase yet.
+- **WiFi in Settings, the top bar and the Control Center**: networks in reach with signal and
+  security, join with a passphrase, forget, one switch. All three read one state from the driver's
+  events; none asks repeatedly. What cannot be done yet is greyed out.
+- **A simulated radio on QEMU** (`wlansimd`, lanes `wlan-sim` and `wlan-sim-again`): the join from
+  Settings, the default way's move both ways, a killed driver's return and the join after a reboot,
+  with no name or passphrase in the log.
+
+### Fixed - 2026-12-27 (what the real chip showed)
+
+- **A burst no longer ends the WiFi driver**: more than 64 KiB waiting is read in parts, and a packet
+  cut by a read's end goes on in the next one.
+- **A goodbye that ends an old connection is not taken for a refusal**: the station stays with the
+  strongest access point instead of trying weaker ones.
+
 ### Added - 2026-12-26 (the WiFi radio runs and lists the networks in reach)
 
 - **The board looks for networks by itself**: after the chip's start `wifid` listens on every channel

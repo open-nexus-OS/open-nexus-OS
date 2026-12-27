@@ -72,6 +72,12 @@ pub(crate) fn cap_deny(subject: u64, connect: bool, addr: [u8; 4], port: u16, an
     }
 }
 
+/// `!cap-deny: enforcer=netstackd cap=<name> subject=0x<sid>` — the refusal of a named
+/// capability (the line `nexus_ipc::policyd::authorize` writes).
+pub(crate) fn cap_deny_named(cap: &str, subject: u64) -> String {
+    format!("!cap-deny: enforcer=netstackd cap={cap} subject=0x{subject:016x}")
+}
+
 /// The stack's DHCP hops of the `net-lease` chain (`tools/nx/chains/net-lease.txt`):
 /// `netstackd: chain N2 tx n=<n> dhcp=<step> t_us=<t>` — handed to the device ring;
 /// `netstackd: chain N5 rx n=<n> dhcp=<step> bad=<checks|none> eth=<own|bcast|other>

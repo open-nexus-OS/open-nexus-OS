@@ -291,9 +291,30 @@ words only — the host appends the local time. A refusal (the greeter, a captur
 running) is `ERR_SVC_DENIED`.
 
 `svc.settings.set(key, value)` of a key with a write capability (RFC-0078: `net.ethernet` needs
-`net.configure`, held by Settings) answers `Err(4)` (`ERR_SVC_DENIED`) to an app without it and
+`net.configure`, held by Settings and the shell) answers `Err(4)` (`ERR_SVC_DENIED`) to an app without it and
 changes nothing. The network itself has no `svc.*` namespace: its state arrives as the host
 event `NetEvent` ([runtime.md](runtime.md)).
+
+## WiFi (`svc.wlan`, RFC-0136)
+
+The radio's state and the networks in reach arrive as the host event `WlanEvent`
+([runtime.md](runtime.md)); `svc.wlan` carries what the user wants. A network is named by the `id`
+of its row, never by its text: two networks may look the same. The manifest permissions are
+`SETTINGS` and `NETWORK`; settingsd asks the policy service for `net.configure`.
+
+| Method | What it does |
+|---|---|
+| `save(id, passphrase)` | keeps the network and wants it; `""` = an open network. The passphrase goes to the vault and comes back to no page |
+| `join(id)` | wants a known network |
+| `auto(id, on)` | whether it is joined by itself |
+| `forget(id)` | drops it and its passphrase |
+| `scan()` | looks around; a second look within seconds is the first one |
+
+All answer `Bool`: for the wishes, whether the change outlives a restart (`false` = the vault
+could not keep it: it holds until the next start, and a page says so). `Err`: 1 no radio or no
+service, 4 the app may not, 5 no passphrase has this form, 6 as many networks are known as may be,
+7 the store did not answer and nothing changed, 8 a kind of security we do not join. That a join
+FAILED is no error of the call: it is the radio's next record (`status`, `error`).
 
 ## Files (`svc.files`, RFC-0073 / RFC-0123 / RFC-0133)
 

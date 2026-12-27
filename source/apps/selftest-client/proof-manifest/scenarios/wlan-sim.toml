@@ -1,0 +1,93 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CONTEXT: The simulated radio's lane (TASK-0249 P3, TASK-0378): a user logs in, opens Settings,
+# opens the WLAN page, presses the first network, types its passphrase and presses Enter. The rest is
+# the machine's: the key derived and kept, the join, the lease on the second interface; then the
+# harness ends the cable's driver and the radio's (`os_lite::net::radio_join`), and both apps show
+# the new driver's record without having been restarted.
+# OWNERS: @ui @runtime @drivers
+# STATUS: Functional
+# API_STABILITY: Unstable
+
+[scenario]
+profile = "wlan-sim"
+start_after = "SELFTEST: input window open"
+
+# The keyboard's first input after boot, acknowledged on its own (see usb-visible.toml).
+[[step]]
+name = "the keyboard reaches the greeter"
+do = { key = "a" }
+expect = ["inputd: live keyboard route on"]
+timeout_s = 10
+retry = 2
+
+[[step]]
+name = "log in"
+do = { login = true }
+expect = ["windowd: session shell visible", "apphost: wlan watched (gen=1"]
+timeout_s = 60
+
+[[step]]
+name = "open the launcher"
+do = { click = "launcher_button" }
+
+[[step]]
+name = "launch settings"
+settle_s = 1.0
+do = { click = "launch_settings" }
+expect = ["abilitymgr: launch (app=settings"]
+timeout_s = 20
+retry = 1
+retry_with = [{ click = "launcher_button" }, { click = "launch_settings" }]
+
+# The page's WLAN row is there once the radio's record came.
+[[step]]
+name = "settings knows the radio"
+do = { wait = true }
+expect = ["apphost: ux launch ", "apphost: wlan watched (gen=1", "apphost: wlan applied"]
+timeout_s = 120
+
+# The launcher stays open after a launch and takes a press before any window does.
+[[step]]
+name = "close the launcher"
+settle_s = 1.5
+do = { click = "launcher_button" }
+
+# Opening the page looks around once. (An app says `wlan applied` for its first record only.)
+[[step]]
+name = "open the WLAN page"
+settle_s = 1.0
+do = { click = "settings_wlan_row" }
+expect = ["wlansimd: scan done (n="]
+timeout_s = 60
+
+# The network is new and has a passphrase: its page opens with the field focused.
+[[step]]
+name = "open the first network"
+settle_s = 1.0
+do = { click = "settings_wlan_first" }
+
+[[step]]
+name = "type its passphrase"
+settle_s = 1.0
+do = { type = "wlan_passphrase" }
+acked_by = "join it"
+
+[[step]]
+name = "join it"
+settle_s = 1.0
+do = { key = "ret" }
+expect = [
+    "settingsd: net save (known=1 kept=1)",
+    "wlansimd: join (sec=",
+    "wlansimd: joined (ms=",
+    "SELFTEST: wlan sim join ok",
+]
+timeout_s = 60
+
+[[step]]
+name = "the drivers end and come back"
+do = { wait = true }
+expect = ["SELFTEST: wlan sim default ok", "SELFTEST: wlan sim restart ok"]
+timeout_s = 180

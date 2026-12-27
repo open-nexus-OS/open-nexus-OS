@@ -6,20 +6,21 @@
 // connected device of the user's own — a choice of strings, so a branch per string (the DSL has
 // no conditional expression). Both say "Aus" while the radio is off.
 
-// The WLAN tile's sub-label: the network in use, or "Aus".
+// The WLAN tile's sub-label: the joined network, what the radio is doing, "Aus", or that this
+// machine has none.
 Component WifiTileSub {
-    if $state.wifiOn {
-        if $state.selectedNet == "guest" {
-            TileSub { text: @t("wifi.net.guest") }
-        } else if $state.selectedNet == "neighbour" {
-            TileSub { text: @t("wifi.net.neighbour") }
-        } else if $state.selectedNet == "cafe" {
-            TileSub { text: @t("wifi.net.cafe") }
-        } else {
-            TileSub { text: @t("wifi.net.home") }
-        }
-    } else {
+    if $state.wlanRadio == "absent" {
+        TileSub { text: @t("control.wifiAbsent") }
+    } else if $state.wlanRadio == "off" {
         TileSub { text: @t("control.off") }
+    } else if $state.wlanStatus == "joined" && $state.wlanName != "" {
+        TileSub { text: $state.wlanName }
+    } else if $state.wlanStatus == "joined" {
+        TileSub { text: @t("wifi.connected") }
+    } else if $state.wlanStatus == "joining" {
+        TileSub { text: @t("wifi.joining") }
+    } else {
+        TileSub { text: @t("wifi.notJoined") }
     }
 }
 

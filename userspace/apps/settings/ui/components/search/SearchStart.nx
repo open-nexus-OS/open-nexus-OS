@@ -75,7 +75,7 @@ Component SearchStart {
                 }
                 .direction(row)
                 .grow(1)
-                on Tap -> dispatch(Frequent(@t("sg.wifi"), "connections"))
+                on Tap -> dispatch(FrequentSub(@t("sg.wifi"), "connections", "wlan"))
                 Stack {
                     FrequentCard { title: @t("sg.bt"), detail: @t("sec.connections"), icon: "bluetooth" }
                 }

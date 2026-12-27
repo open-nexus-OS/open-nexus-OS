@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-23
+verified: 2026-12-27
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -102,15 +102,17 @@ Generated from `policies/base.toml [allow]`.
 | `fs.verify` | bundlemgrd |
 | `i2c.eeprom` | emacd |
 | `i2c.rtc` | time-syncd |
-| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, fetchd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, sdhostd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, wifid, windowd, xhcid |
-| `net.configure` | app:settings |
+| `ipc.core` | abilitymgr, blkd, bootctld, bundlemgrd, clipboardd, dsoftbusd, emacd, execd, fetchd, gpud, hidrawd, i2cd, imed, ingressd, init-lite, inputd, keystored, logd, memd, metricsd, netstackd, nexus-init, packagefsd, pinched, rngd, samgrd, screencapd, sdhostd, selftest-client, sessiond, settingsd, socd, statefsd, time-syncd, timed, updated, vfsd, virtionetd, wifid, windowd, wlansimd, xhcid |
+| `net.configure` | app:desktop-shell, app:settings |
 | `net.expose` | selftest-client |
 | `net.fetch` | selftest-client |
+| `net.station` | wifid, wlansimd |
+| `net.survey` | app:desktop-shell, app:settings |
 | `policy.abi_mode` | selftest-client |
 | `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, fetchd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, settingsd, socd, statefsd, timed, updated, xhcid |
 | `proc.spawn` | abilitymgr, execd, init-lite, nexus-init, selftest-client |
-| `rng.entropy` | fetchd, keystored, selftest-client |
-| `session.query` | abilitymgr, windowd |
+| `rng.entropy` | fetchd, keystored, selftest-client, settingsd, wifid, wlansimd |
+| `session.query` | abilitymgr, keystored, windowd |
 | `settings.query` | windowd |
 | `soc.glue.display` | gpud, selftest-client |
 | `soc.glue.gpu` | gpud |
@@ -129,4 +131,6 @@ Generated from `policies/base.toml [allow]`.
 | `time.set` | time-syncd |
 | `updates.manage` | selftest-client |
 | `usb.hid` | hidrawd |
+| `vault.store` | selftest-client, settingsd |
+| `vault.use` | selftest-client, wifid, wlansimd |
 <!-- /gen:capabilities -->

@@ -1,0 +1,61 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Control Center's WLAN tile, split like the Bluetooth one (`CcConnectivity`): the circle is the
+// radio's switch, the rest opens the connection list. Both show the radio's own state. A machine
+// without a radio has the tile too, disabled: the grid keeps its shape and the tile says why there
+// is nothing to switch.
+
+Component WlanTile {
+    if $state.wlanRadio == "absent" {
+        Stack {
+            ToggleTile {
+                icon: "wifi",
+                label: @t("control.wifi"),
+                subOn: "",
+                subOff: @t("control.wifiAbsent"),
+                tint: "accent",
+                active: false,
+            }
+        }
+        .direction(row)
+        .disabled(true)
+    } else {
+        TileSurface { } {
+            content {
+                Stack {
+                    TileCircle { icon: "wifi", tint: "accent", active: $state.wlanRadio == "on" }
+                }
+                .direction(row)
+                .align(center)
+                .paddingLeading(12)
+                .paddingTrailing(2)
+                .paddingY(8)
+                .rounded(12)
+                .shrink(0)
+                .label(@t("control.wifi"))
+                on Tap -> dispatch(ToggleWifi)
+                Stack {
+                    Stack {
+                        Text(@t("control.wifi")).textStyle(caption).fontWeight(semibold).fg(label)
+                        WifiTileSub { }
+                    }
+                    .gap(0)
+                    .grow(1)
+                    .minWidth(0)
+                    .direction(column)
+                    Icon { symbol: "chevron.right", size: 12 }
+                        .fg(labelTertiary)
+                }
+                .direction(row)
+                .align(center)
+                .grow(1)
+                .paddingLeading(4)
+                .paddingTrailing(6)
+                .paddingY(8)
+                .rounded(12)
+                on Tap -> dispatch(CcOpen("wifi"))
+            }
+        }
+    }
+}

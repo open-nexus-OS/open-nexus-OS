@@ -48,6 +48,16 @@ pub struct Join {
     pub seed: Secret<32>,
 }
 
+/// Who runs a radio: the station alone, or a driver's desk around it. What the air brought goes
+/// in, what the chip is to do comes out.
+pub trait Mind {
+    fn handle(&mut self, event: Event<'_>, now: u64, out: &mut Vec<Action>);
+    /// When [`Event::Deadline`] is due.
+    fn next_deadline(&self) -> Option<u64>;
+    /// The probe request of a scan's stop on `band`, sent where the plan says so.
+    fn probe(&self, address: Addr, band: Band) -> Vec<u8>;
+}
+
 /// What happened.
 #[derive(Debug)]
 pub enum Event<'a> {
@@ -110,6 +120,8 @@ pub enum Action {
     /// The rules in force: the driver's own last check before the chip uses them (RFC-0136).
     Rules(Gate),
     Scan(Vec<Stop>),
+    /// End the scan that runs as soon as the chip can; [`Event::ScanDone`] follows as always.
+    StopScan,
     /// Work on this span, no stronger than `limit` (quarter decibels over a milliwatt).
     Tune {
         span: Span,

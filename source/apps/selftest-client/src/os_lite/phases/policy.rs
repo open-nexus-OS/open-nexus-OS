@@ -176,6 +176,17 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     } else {
         emit_line(crate::markers::M_SELFTEST_KEYSTORED_SIGN_DENIED_FAIL);
     }
+    // RFC-0138: who an item names gets its part, and nobody else.
+    emit_line(if services::vault::item_use(&keystored) {
+        crate::markers::M_SELFTEST_VAULT_ITEM_USE_OK
+    } else {
+        crate::markers::M_SELFTEST_VAULT_ITEM_USE_FAIL
+    });
+    emit_line(if services::vault::use_denied(&keystored) {
+        crate::markers::M_SELFTEST_VAULT_USE_DENIED_OK
+    } else {
+        crate::markers::M_SELFTEST_VAULT_USE_DENIED_FAIL
+    });
     if services::policyd::policyd_requester_spoof_denied(&policyd).is_ok() {
         emit_line(crate::markers::M_SELFTEST_POLICYD_REQUESTER_SPOOF_DENIED_OK);
     } else {

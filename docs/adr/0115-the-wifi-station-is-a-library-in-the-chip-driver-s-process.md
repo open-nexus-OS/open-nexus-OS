@@ -26,14 +26,18 @@ of its own, in the network stack, or with the chip's driver.
   process between station and chip would add two hops to every batch of data, and the measured
   limit of the stock system is exactly that kind of cost.
 - **What must be separated from it is the secret.** settingsd takes the passphrase, derives the
-  network's key and wipes it. The driver asks for the key of the one network it is joining.
+  network's key and wipes it. The driver asks for the key of the one network it is joining
+  (2026-12-26: from the vault, ADR-0117; settingsd keeps no secret).
 - **What the chip's firmware can do is a capability word.** The library's functions do the rest, so
   a chip with less firmware uses the same station.
+- **The surfaces reach this process through the stack's introduction** (RFC-0136), never by a route
+  that names a driver: an app does not know which chip a machine has.
 - **A chip that joins by itself** links only the library's `control` part.
 
 ## Consequences
 
-- A fault in a parser costs the driver's process and at most one network's key. init starts it again.
+- A fault in a parser costs the driver's process and the network keys it can ask for, never a
+  passphrase. init starts it again.
 - The station is tested against a model access point without a chip, and against vectors that are
   not ours: the standard's, and a handshake recorded from an independent implementation.
 - A second chip family writes a driver, not a station.

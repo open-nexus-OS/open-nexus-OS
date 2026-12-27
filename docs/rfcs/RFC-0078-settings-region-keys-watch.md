@@ -198,6 +198,18 @@ gate. Decision: `build/agents/result-architect-task0139-network-page-2026-12-17.
 - Not changed here: `time.server` stays without a write capability (which capability, and who
   holds it, is an open decision).
 
+## Amendment 2026-12-26 (TASK-0249: the WiFi keys, and what a watch without a dot means)
+
+- **A watch's prefix that ends in `.` names a namespace; any other names exactly one key.** Before,
+  `net.wlan` would also have delivered `net.wlan.join`: the network stack follows the switch and has
+  no business with the rest. Every watch in the tree already names one key or ends in `.`.
+- New keys, all with the write capability `net.configure`: `net.wlan` (`on`|`off`, default `on`) — the
+  radio interface's switch, followed by the stack and the driver; `net.wlan.join` (`auto`, or a
+  known network's id); `net.wlan.networks` — a counter settingsd alone writes, moved when a known
+  network's record changes. The records themselves and their ops are RFC-0136's; no name of a
+  network is a key's value.
+- `test_reject_a_key_below_a_watched_key`, `test_reject_secret_in_get_or_watch`.
+
 ## Alternatives considered
 
 - **Polling consumers** (status quo) — rejected: N pollers × cadence beats

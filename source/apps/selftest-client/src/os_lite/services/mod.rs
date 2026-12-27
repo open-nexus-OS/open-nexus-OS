@@ -26,3 +26,4 @@ pub(crate) mod statefs;
 pub(crate) mod statefs_enc;
 pub(crate) mod statefs_hardening;
 pub(crate) mod statefs_v2;
+pub(crate) mod vault;

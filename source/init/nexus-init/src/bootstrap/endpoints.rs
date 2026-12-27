@@ -180,6 +180,8 @@ pub(crate) struct FacadePairs {
     /// to the other, the harness one to both.
     pub sdhostd: Option<(u32, u32)>,
     pub wifid: Option<(u32, u32)>,
+    /// The simulated radio of a proof machine: the harness holds a leg.
+    pub wlansimd: Option<(u32, u32)>,
 }
 
 /// Pre-mints every facade's pair and the network driver's (one body per service would grow the
@@ -199,6 +201,7 @@ pub(crate) fn mint_facade_pairs(
         fetchd: pair("fetchd")?,
         sdhostd: pair("sdhostd")?,
         wifid: pair("wifid")?,
+        wlansimd: pair("wlansimd")?,
     })
 }
 
@@ -274,6 +277,7 @@ impl Endpoints {
             ServiceId::Fetchd => self.facades.fetchd,
             ServiceId::Sdhostd => self.facades.sdhostd,
             ServiceId::Wifid => self.facades.wifid,
+            ServiceId::Wlansimd => self.facades.wlansimd,
             _ => None,
         }
     }

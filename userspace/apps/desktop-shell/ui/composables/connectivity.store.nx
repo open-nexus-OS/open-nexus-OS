@@ -1,24 +1,45 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Connectivity state for the Control Center's tiles, its connection lists and the network
-// panel.
+// Connectivity state for the top bar's network glyph, the Control Center's tiles, its connection
+// lists and the network panel.
 //
-// DEMO STATE — there are no radio services yet. Nothing here calls `svc.*` and
-// no marker claims a radio was touched; the tiles flip so the design can be
-// checked on a real device, and that is all they do. When a radio service
-// lands, these reducers keep their shape and gain `@effect`s, the way
-// `ControlStore`'s theme/mode arms already have them.
+// WLAN is REAL (TASK-0378, RFC-0136): the host raises `WlanEvent::RadioChanged` when the radio's
+// record changed what a screen shows (docs/dev/dsl/runtime.md), and every surface reads these
+// fields, so the glyph, the tile and the list cannot disagree. What the user wants goes the other
+// way — the switch is the settings key `net.wlan`, a network is joined with `svc.wlan.*` — and what
+// came of it is the next event. A passphrase lives in `wlanSecret` while it is typed: it is gone
+// once the call took it and when the panel changes, and nothing logs it.
 //
-// The Bluetooth devices are the design's five (design artifacts: TopbarPanels): three of the
-// user's own, two in reach. A device's flag is whether it is connected; the tile names the
-// first connected one of the user's own.
+// Bluetooth is DEMO STATE (there is no such service yet): the tile and its list flip so the design
+// can be checked on a real device, and that is all they do. The devices are the design's five
+// (design artifacts: TopbarPanels): three of the user's own, two in reach. A device's flag is
+// whether it is connected; the tile names the first connected one of the user's own.
+//
+// Airplane mode is a master over both: it switches WLAN off for real and back to what it was.
 
 Store ConnStore {
-    wifiOn: Bool = true,
+    // "absent" until the first event: a machine without a radio.
+    wlanRadio: Str = "absent",
+    // "idle" | "scanning" | "joining" | "joined" | "failed", and why the last attempt failed.
+    wlanStatus: Str = "idle",
+    wlanFault: Str = "",
+    // The joined network's name and its strength as a symbol.
+    wlanName: Str = "",
+    wlanIcon: Str = "",
+    wlanNets: List<WlanNet> = [],
+    // The network whose passphrase is being typed, and the one last asked for from here.
+    wlanAsked: Str = "",
+    wlanTried: Str = "",
+    wlanSecret: Str = "",
+    wlanShowSecret: Bool = false,
+    // What the switch's next write says, and what airplane mode found: "on" | "off".
+    wlanWish: Str = "on",
+    wlanBefore: Str = "on",
+    // 0 = fine; else the refused wish's code (docs/dev/dsl/services.md, `svc.wlan`).
+    wlanError: Int = 0,
     bluetoothOn: Bool = false,
     airplaneOn: Bool = false,
-    selectedNet: Str = "home",
     btHeadphones: Bool = true,
     btWatch: Bool = false,
     btCar: Bool = false,
@@ -26,23 +47,45 @@ Store ConnStore {
     btKeyboard: Bool = false,
 }
 
+Event WlanEvent {
+    RadioChanged(Str, Str, Str, Str, Str, List<WlanNet>),
+}
+
 Event ConnEvent {
     ToggleWifi,
     ToggleBluetooth,
     ToggleAirplane,
-    PickNet(Str),
     ToggleBtDevice(Str),
+    WlanScan,
+    WlanJoin(Str),
+    WlanAsk(Str),
+    WlanUnask,
+    WlanSave(Str),
+    WlanSecretToggle,
+    WlanTaken(Bool),
+    WlanRefused(Int),
+}
+
+reduce WlanEvent {
+    RadioChanged(radio, status, fault, name, icon, nets) => {
+        state.wlanRadio = radio;
+        state.wlanStatus = status;
+        state.wlanFault = fault;
+        state.wlanName = name;
+        state.wlanIcon = icon;
+        state.wlanNets = nets;
+    },
 }
 
 reduce ConnEvent {
-    // Airplane mode is not a peer of the radios, it is a master over them:
-    // turning it on takes WiFi and Bluetooth down with it, which is what the
-    // design's sub-labels claim ("Aus") and therefore what must be true.
+    // The switch shows the radio's state; its tap only says what is wanted. Turning WLAN on ends
+    // airplane mode.
     ToggleWifi => {
-        if state.wifiOn {
-            state.wifiOn = false;
+        state.wlanError = 0;
+        if state.wlanRadio == "on" {
+            state.wlanWish = "off";
         } else {
-            state.wifiOn = true;
+            state.wlanWish = "on";
             state.airplaneOn = false;
         }
     },
@@ -57,13 +100,19 @@ reduce ConnEvent {
     ToggleAirplane => {
         if state.airplaneOn {
             state.airplaneOn = false;
+            state.wlanWish = state.wlanBefore;
         } else {
             state.airplaneOn = true;
-            state.wifiOn = false;
             state.bluetoothOn = false;
+            state.wlanWish = "off";
+            // A machine without a radio keeps the key's default.
+            if state.wlanRadio == "off" {
+                state.wlanBefore = "off";
+            } else {
+                state.wlanBefore = "on";
+            }
         }
     },
-    PickNet(id) => state.selectedNet = id,
     ToggleBtDevice(id) => {
         if id == "headphones" {
             state.btHeadphones = !state.btHeadphones;
@@ -77,4 +126,84 @@ reduce ConnEvent {
             state.btKeyboard = !state.btKeyboard;
         }
     },
+    WlanScan => state.wlanError = 0,
+    WlanJoin(id) => {
+        state.wlanTried = id;
+        state.wlanAsked = "";
+        state.wlanError = 0;
+    },
+    // A second tap on the network folds its field away again.
+    WlanAsk(id) => {
+        if state.wlanAsked == id {
+            state.wlanAsked = "";
+        } else {
+            state.wlanAsked = id;
+        }
+        state.wlanSecret = "";
+        state.wlanShowSecret = false;
+        state.wlanError = 0;
+    },
+    WlanUnask => {
+        state.wlanAsked = "";
+        state.wlanSecret = "";
+        state.wlanShowSecret = false;
+        state.wlanError = 0;
+    },
+    WlanSave(id) => {
+        state.wlanTried = id;
+        state.wlanError = 0;
+    },
+    WlanSecretToggle => state.wlanShowSecret = !state.wlanShowSecret,
+    WlanTaken(ok) => {
+        state.wlanAsked = "";
+        state.wlanSecret = "";
+        state.wlanShowSecret = false;
+        state.wlanError = 0;
+    },
+    // What was typed stays, so a wrong form can be put right.
+    WlanRefused(code) => state.wlanError = code,
+}
+
+@effect on ToggleWifi {
+    match svc.settings.set("net.wlan", state.wlanWish) {
+        Ok(ok) => dispatch(WlanTaken(ok)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on ToggleAirplane {
+    match svc.settings.set("net.wlan", state.wlanWish) {
+        Ok(ok) => dispatch(WlanTaken(ok)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanScan {
+    match svc.wlan.scan() {
+        Ok(ok) => dispatch(WlanTaken(ok)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanJoin(id) {
+    match svc.wlan.join(id) {
+        Ok(ok) => dispatch(WlanTaken(ok)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+@effect on WlanSave(id) {
+    match svc.wlan.save(id, state.wlanSecret) {
+        Ok(ok) => dispatch(WlanTaken(ok)),
+        Err(e) => dispatch(WlanRefused(e)),
+    }
+}
+
+// Another panel, none, or the tiles again: what was typed leaves with the list.
+@effect on SetPanel(p) {
+    dispatch(WlanUnask);
+}
+
+@effect on CcBack {
+    dispatch(WlanUnask);
 }

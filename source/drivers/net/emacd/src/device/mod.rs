@@ -55,7 +55,6 @@ use crate::regs::{
 use crate::rings::{Drops, FrameCache, Rings, RingsError, RING_DESCS};
 use nexus_driverkit::netring::hops::Hops;
 
-pub use link::{link_word, GENERATION_MASK};
 pub use start::{Found, Reset, ResetDone, RxFilter, Step, RESET_CHECKS, RESET_HOLD_NS};
 use start::{Progress, SoftReset};
 

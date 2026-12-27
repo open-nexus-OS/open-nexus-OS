@@ -80,6 +80,11 @@ state is in TASK-0352 § Measured.
 - **Follow-ups**: the per-app limit from a policyd-granted manifest claim (deny-by-default: the
   band's default until granted) — TASK-0352 P3 names the default, the claim is a later phase;
   RFC-0085's window amendment (P9).
+- **Still bounded by a constant** (operator 2026-12-26: gone before the web engine, written down in
+  `TASK-0111`): a process's heap, one lazy region of 64 MiB that cannot grow
+  (`nexus-service-entry`, `HEAP_SIZE`), and the 4096 elements of one window's layout
+  (`userspace/ui/layout`, `DEFAULT_MAX_NODES`). The heap grows up to the app's limit: a default
+  from the machine's RAM, more by the manifest claim named above.
 
 ## Alternatives considered
 

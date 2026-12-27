@@ -4,15 +4,15 @@
 //! CONTEXT: netstackd's control plane (RFC-0105 §2 "Control"): one request frame → at most one
 //! reply. The header names the op and the session number; the kernel names the sender. Every op
 //! but `OPEN` first resolves (sender, number) in the session table, and a handle then only in
-//! that session — there is no other way from a request to state. The driver's three `ATTACH`
-//! frames (RFC-0105 §1) arrive on the same endpoint and go to `attach`.
+//! that session — there is no other way from a request to state. The driver's `ATTACH`
+//! frames (RFC-0105 §1, `DESK` among them) arrive on the same endpoint and go to `attach`.
 //!
 //! The request AND reply bodies are `nexus_net::wire`'s (the reply table lives in
 //! `nexus_net::wire`'s reply module) — ONE definition for the stack and every client.
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable (RFC-0105 draft)
-//! TEST_COVERAGE: `tests/contract/{sessions,sockets,policy,attach}.rs`
+//! TEST_COVERAGE: `tests/contract/{sessions,sockets,policy,attach,radio}.rs`
 
 mod attach;
 mod misc;
@@ -24,7 +24,7 @@ use nexus_net::wire::{self, status, ADDR_LEN, REPLY_HEADER_LEN};
 pub use nexus_net::wire::{
     ACCEPT_REPLY_LEN, IF_CONFIGURED, IF_GATEWAY, IF_INFO_REPLY_LEN, IF_LEASED, SOCK_REPLY_LEN,
 };
-use nexus_net_os::engine::TcpRef;
+use nexus_net_os::engine::{NicId, TcpRef};
 use nexus_net_os::udp::UdpId;
 
 use super::state::{Cap, SockHandle, Stack, Sys};
@@ -50,6 +50,9 @@ pub enum Moved {
     Udp(UdpId),
     /// The SEND half of the stack's `DEVICE_NOTIFY` (the answer to the driver's `NOTIFY`).
     DeviceNotify,
+    /// The desk held for this interface's driver (the answer to `RADIO`): a clone, the held
+    /// one stays.
+    Desk(NicId),
 }
 
 /// A socket a reply hands out: if the reply cannot be delivered, [`Stack::reply_lost`] closes
@@ -158,6 +161,7 @@ fn handler<K: Sys>(op: u8) -> Option<Handler<K>> {
         wire::OP_PING => Stack::ping,
         wire::OP_IF_INFO => Stack::if_info,
         wire::OP_RESOLVE => Stack::resolve,
+        wire::OP_RADIO => Stack::radio,
         _ => return None,
     })
 }

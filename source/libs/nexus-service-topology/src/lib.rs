@@ -126,6 +126,10 @@ pub enum NamedSlot {
     UsbHidRecv,
     /// USB HID push channel: the SEND half, moved once with the SUBSCRIBE to xhcid.
     UsbHidSend,
+    /// The SEND half of the service's own request endpoint, for one that hands it to whom it cannot
+    /// name: a WiFi driver gives it to the stack, which introduces it to the surfaces (RFC-0136).
+    /// Pinned with the server pair, so it names the live endpoint after a respawn too.
+    OwnRequestSend,
     /// Device-ring notify endpoint of the network stack (netstackd, RFC-0105 §1): the RECV half,
     /// a waitset member — the network driver signals frames and buffers it handed back
     /// (`rx_done`, `tx_done`) and a link change here, on RFC-0125's empty→non-empty edge.
@@ -233,6 +237,8 @@ mod specs;
 mod specs_app;
 /// Declarations: the proof harness.
 mod specs_harness;
+/// Declarations: the WiFi drivers.
+mod specs_radio;
 /// Declarations: the policy authority, entropy, the network edge.
 mod specs_security;
 /// Declarations: storage and boot.
@@ -260,8 +266,8 @@ pub mod bootfs {
 
 pub use ids::ServiceId;
 pub use planes::{
-    client_of, driver_plane, drivers_of, needs_plane, DevicePlane, Planes, PLANE_CLIENTS,
-    PLANE_DRIVERS, PLANE_NEEDS,
+    client_of, driver_plane, drivers_of, needs_plane, net_drivers, net_medium, DevicePlane,
+    NetMedium, Planes, PLANE_CLIENTS, PLANE_DRIVERS, PLANE_NEEDS,
 };
 pub use routes::{Route, RouteKind, REQUIRED_ROUTES};
 pub use specs::{exposes_server, spec_for, ServiceSpec, SERVICE_SPECS};

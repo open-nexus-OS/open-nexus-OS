@@ -1,33 +1,37 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: the network stack engine (RFC-0105 §1/§2, ADR of TASK-0375): two library interfaces
-//! — the NIC over the device ring (`phy_ring`, in place) and `lo` (`phy_loop`, medium-ip, MTU
-//! 4096, `127.0.0.1/8` plus the NIC's own address) — each with ONE socket set (`tcp::Sockets`;
-//! UDP, ICMP and DHCP sockets enter it as its `Other` kinds). netstackd keeps no library call
+//! CONTEXT: the network stack engine (RFC-0105 §1/§2, RFC-0137, ADR of TASK-0375): up to
+//! [`MAX_NICS`] library interfaces over device rings (`phy_ring`, in place) and `lo`
+//! (`phy_loop`, medium-ip, MTU 4096, `127.0.0.1/8` plus every NIC's own address) — each with
+//! ONE socket set (`tcp::Sockets`; UDP, ICMP and DHCP sockets enter it as its `Other` kinds),
+//! and each NIC with its own address unit and name servers ([`Port`]). netstackd keeps no library call
 //! outside this module tree: it opens sockets here, runs [`Engine::turn`] once per wake, arms
 //! the timer with [`Engine::next_deadline_ns`] and parks after [`Engine::sleep_arm`].
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: `tests/through.rs` (mock driver ↔ engine ↔ client windows: TCP over the NIC
-//!   and over `lo`, UDP, ping, DHCP and the static profile, the copy counters)
+//!   and over `lo`, UDP, ping, DHCP and the static profile, the copy counters, two NICs)
 //!
 //! INVARIANTS:
-//! - The target class picks the interface: `127/8` and the own address → `lo`, else the NIC.
-//!   A listener on `0.0.0.0` or the NIC's address has backlog places in both.
+//! - The target picks the interface when a socket is made (`engine/route.rs`) and a socket
+//!   never changes it; a UDP record picks it by its own destination. No frame leaves by a NIC
+//!   that does not own its source address.
+//! - A listener has backlog places in `lo` and in the NICs that take inbound connections.
 //! - A turn is bounded: inputs (client words, UDP records, pings) → at most [`MAX_ROUNDS`] poll
 //!   rounds (each round's ingress capped by the devices) → outputs (heads, leases, records,
 //!   events, buffers back to the driver). It reports what moved; nothing moved = park.
 //! - No periodic timer: the only clock is the `now_ns` a turn is given, the only deadline
-//!   `next_deadline_ns` = the library's `poll_at` over both interfaces and the pings' give-ups.
-//!   A parked DHCP unit is not in the NIC's set: it adds nothing to that deadline.
+//!   `next_deadline_ns` = the library's `poll_at` over all interfaces and the pings' give-ups.
+//!   A parked DHCP unit is not in its NIC's set: it adds nothing to that deadline.
 //! - The engine never acts on the link word: the caller's configuration role resumes and parks
-//!   the DHCP unit (`engine/device.rs`).
+//!   the DHCP units (`engine/device.rs`) and names the default ([`Routes`]).
 //! - No TCP socket leaves `tcp::Sockets` (by value or `&mut`); no client value reaches the
 //!   library unclamped (`tcp`/`window` clamp, `records::pop` validates).
-//! - The NIC interface's multicast groups are exactly the UDP table's groups (`udp_join` joins a
-//!   new one, `udp_close` leaves an emptied one, a first `ATTACH` joins every held one).
+//! - The multicast groups of a NIC that takes inbound traffic are exactly the UDP table's groups
+//!   (`udp_join` joins a new one, `udp_close` leaves an emptied one, a first `ATTACH` joins every
+//!   held one); any other NIC is in none.
 
 use alloc::vec::Vec;
 
@@ -41,117 +45,62 @@ use smoltcp::wire::{
 };
 
 mod device;
+mod names;
 mod resolve;
+mod route;
+
+pub use names::{addr_words, EngineError, EngineEvent, NicId, Progress, TcpRef, Which};
+pub(crate) use route::RouteMap;
+pub use route::Routes;
 
 use crate::copies::Copies;
-use crate::dhcp::{AddrChange, AddrState, Dhcp, LOOPBACK};
-use crate::dns::{ResolveDone, Resolver};
-use crate::icmp::{PingDone, PingError, Pings};
+use crate::dhcp::{AddrChange, Dhcp, LOOPBACK};
+use crate::dns::Resolver;
+use crate::icmp::{PingError, Pings};
 use crate::phy_loop::PhyLoop;
 use crate::phy_ring::{PhyCounters, PhyRing};
 use crate::store::{SharedObject, TcpObject};
-use crate::tcp::{OpenError, Published, Sockets, TcpCounters, TcpId, TcpOptions};
-use crate::udp::{JoinError, UdpEdges, UdpError, UdpId, UdpKind, UdpTable};
+use crate::tcp::{Sockets, TcpCounters, TcpId, TcpOptions};
+use crate::udp::{JoinError, UdpError, UdpId, UdpKind, UdpTable};
 
 /// Poll rounds of one turn at most.
 pub const MAX_ROUNDS: u32 = 8;
 
-/// One of the two interfaces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Which {
-    Nic,
-    Lo,
-}
+/// The device interfaces the engine holds (RFC-0137).
+pub const MAX_NICS: usize = 2;
+/// Every interface's socket set: the NICs', then `lo`'s.
+pub(crate) const SETS: usize = MAX_NICS + 1;
 
-impl Which {
-    /// Index of the interface's socket set.
-    pub fn idx(self) -> usize {
-        match self {
-            Which::Nic => 0,
-            Which::Lo => 1,
-        }
-    }
-}
-
-/// A TCP socket: its interface and its place in that interface's table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TcpRef {
-    pub which: Which,
-    pub id: TcpId,
-}
-
-/// Why a socket was not opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EngineError {
-    /// The target needs the NIC and no device is attached.
-    NoDevice,
-    /// The TCP table refused (the object is dropped).
-    Open(OpenError),
-}
-
-/// What a turn raised; netstackd turns these into session events.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EngineEvent {
-    /// A TCP socket's window edges (READABLE, WRITABLE, an abort).
-    Tcp { sock: TcpRef, published: Published },
-    /// A TCP socket's library state changed (CONNECTED, ACCEPTED, CLOSED are read from it).
-    TcpState { sock: TcpRef, state: lib_tcp::State },
-    /// A UDP socket's ring edges.
-    Udp { sock: UdpId, edges: UdpEdges },
-    /// What the address unit made of the NIC's address (`ADDR`; the caller's configuration
-    /// role names the cause).
-    Addr(AddrChange),
-    /// A ping finished (`PING`).
-    Ping(PingDone),
-    /// A name query finished (`RESOLVED`).
-    Resolved(ResolveDone),
-}
-
-/// The `a`/`b` words of an `ADDR` event (RFC-0105 §2).
-pub fn addr_words(state: &AddrState, up: bool) -> (u32, u32) {
-    (u32::from_le_bytes(state.addr), u32::from(state.prefix) | u32::from(up) << 8)
-}
-
-/// What one turn moved. Only real progress is reported, so `any()` = run again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Progress {
-    pub frames_in: u64,
-    pub frames_out: u64,
-    pub lo_frames: u64,
-    /// TCP bytes applied (client tails and commits) and UDP payload bytes copied.
-    pub bytes_applied: u64,
-    pub records: u32,
-    pub pings_sent: u32,
-    pub events: u32,
-    /// Buffers or frames were queued to the driver: notify it.
-    pub notify_driver: bool,
-}
-
-impl Progress {
-    pub fn any(&self) -> bool {
-        self.frames_in | self.frames_out | self.lo_frames | self.bytes_applied != 0
-            || self.records | self.pings_sent | self.events != 0
-    }
-}
+// `lo` carries 127.0.0.1 and every NIC's own address.
+const _: () = assert!(smoltcp::config::IFACE_MAX_ADDR_COUNT > MAX_NICS);
 
 struct Nic {
     iface: Interface,
     phy: Option<PhyRing>,
 }
 
-/// The stack: both interfaces, their sockets, the address source, the pings, the counters.
+/// What one NIC has for itself: its library interface and device, its address, its names.
+#[derive(Default)]
+struct Port {
+    nic: Option<Nic>,
+    dhcp: Dhcp,
+    resolver: Resolver,
+    pending_addr: Option<AddrChange>,
+}
+
+/// The stack: the interfaces, their sockets and addresses, the pings, the counters.
 pub struct Engine {
-    sets: [Sockets; 2],
+    sets: [Sockets; SETS],
+    ports: [Port; MAX_NICS],
+    /// The NICs that take inbound connections and datagrams nobody here asked for.
+    inbound: [bool; MAX_NICS],
+    routes: Routes,
     lo_iface: Interface,
     lo: PhyLoop,
-    nic: Option<Nic>,
     udp: UdpTable,
     pings: Pings,
-    resolver: Resolver,
-    dhcp: Dhcp,
     copies: Copies,
-    states: [Vec<(TcpId, lib_tcp::State)>; 2],
-    pending_addr: Option<AddrChange>,
+    states: [Vec<(TcpId, lib_tcp::State)>; SETS],
     next_ns: Option<u64>,
     port: u16,
     seed: u64,
@@ -165,9 +114,20 @@ fn ip(addr: [u8; 4]) -> IpAddress {
     IpAddress::Ipv4(Ipv4Address::from(addr))
 }
 
+/// The traffic counters whose change is progress.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Traffic {
+    rx: u64,
+    tx: u64,
+    lo: u64,
+    bytes: u64,
+}
+
 impl Engine {
     /// The engine with `lo` up and no device; `seed` feeds the library's ISNs and ports.
-    pub fn new(seed: u64) -> Self {
+    /// `inbound` names the NICs others may open connections over; on every other one only
+    /// answers come in (RFC-0137: a new medium starts closed).
+    pub fn new(seed: u64, inbound: &[NicId]) -> Self {
         let mut lo = PhyLoop::new();
         let mut cfg = Config::new(HardwareAddress::Ip);
         cfg.random_seed = seed;
@@ -176,17 +136,16 @@ impl Engine {
             let _ = a.push(IpCidr::new(ip(LOOPBACK), 8));
         });
         Self {
-            sets: [Sockets::new(), Sockets::new()],
+            sets: core::array::from_fn(|_| Sockets::new()),
+            ports: core::array::from_fn(|_| Port::default()),
+            inbound: core::array::from_fn(|i| inbound.iter().any(|n| n.idx() == i)),
+            routes: Routes::default(),
             lo_iface,
             lo,
-            nic: None,
             udp: UdpTable::new(),
             pings: Pings::default(),
-            resolver: Resolver::default(),
-            dhcp: Dhcp::default(),
             copies: Copies::default(),
-            states: [Vec::new(), Vec::new()],
-            pending_addr: None,
+            states: core::array::from_fn(|_| Vec::new()),
             next_ns: Some(0),
             port: (seed % u64::from(EPHEMERAL_PORTS)) as u16,
             seed,
@@ -204,10 +163,12 @@ impl Engine {
         self.port = (self.port + 1) % EPHEMERAL_PORTS;
         let local = IpListenEndpoint { addr: None, port: EPHEMERAL_FIRST + self.port };
         let to = IpEndpoint::new(ip(remote.ip), remote.port);
-        let Self { sets, lo_iface, nic, .. } = self;
+        let Self { sets, lo_iface, ports, .. } = self;
         let cx = match which {
             Which::Lo => lo_iface.context(),
-            Which::Nic => nic.as_mut().ok_or(EngineError::NoDevice)?.iface.context(),
+            Which::Nic(n) => {
+                ports[n.idx()].nic.as_mut().ok_or(EngineError::NoDevice)?.iface.context()
+            }
         };
         let id = sets[which.idx()].connect(cx, obj, to, local, opts).map_err(EngineError::Open)?;
         self.track(TcpRef { which, id })
@@ -264,16 +225,15 @@ impl Engine {
         self.sets[sock.which.idx()].close(sock.id)
     }
 
-    /// Both tables' TCP byte counters, summed.
+    /// Every table's TCP byte counters, summed.
     pub fn tcp_counters(&self) -> TcpCounters {
-        let [a, b] = [self.sets[0].counters(), self.sets[1].counters()];
-        TcpCounters {
+        self.sets.iter().map(Sockets::counters).fold(TcpCounters::default(), |a, b| TcpCounters {
             rx_bytes: a.rx_bytes.wrapping_add(b.rx_bytes),
             tx_bytes: a.tx_bytes.wrapping_add(b.tx_bytes),
             tx_moved: a.tx_moved.wrapping_add(b.tx_moved),
             tx_dropped: a.tx_dropped.wrapping_add(b.tx_dropped),
             geometry: a.geometry.wrapping_add(b.geometry),
-        }
+        })
     }
 
     /// `UDP_BIND` on `local` with rings of `2^rx_log2` / `2^tx_log2` bytes. A
@@ -286,11 +246,11 @@ impl Engine {
         tx_log2: u8,
         kind: UdpKind,
     ) -> Result<UdpId, UdpError> {
-        let ifaces = self.listen_ifaces(local.ip);
-        self.udp.bind(&mut self.sets, ifaces, local, rx_log2, tx_log2, kind)
+        let ifaces = self.udp_ifaces(local.ip);
+        self.udp.bind(&mut self.sets, &ifaces, local, rx_log2, tx_log2, kind)
     }
 
-    /// Datagrams client sockets dropped: their source was not an admitted remote.
+    /// Datagrams dropped because their source was not an admitted remote.
     pub fn udp_unsolicited(&self) -> u64 {
         self.udp.unsolicited()
     }
@@ -300,30 +260,33 @@ impl Engine {
         self.udp.object(sock)
     }
 
-    /// `CLOSE` of a UDP socket; a group it was the last member of is left on the NIC.
+    /// `CLOSE` of a UDP socket; a group it was the last member of is left on the NICs.
     pub fn udp_close(&mut self, sock: UdpId) -> bool {
-        let Self { udp, sets, nic, .. } = self;
+        let Self { udp, sets, ports, .. } = self;
         udp.close(sets, sock, &mut |group| {
-            if let Some(nic) = nic.as_mut() {
+            for nic in ports.iter_mut().filter_map(|p| p.nic.as_mut()) {
                 let _ = nic.iface.leave_multicast_group(ip(group));
             }
         })
     }
 
     /// `UDP_JOIN` of `group` for bound socket `sock` (the caller asked policy). A group new to
-    /// the table is joined on the NIC now (its report leaves with the next turn), or at `ATTACH`.
+    /// the table is joined on every NIC open for inbound now (its report leaves with the next
+    /// turn), or at `ATTACH`.
     pub fn udp_join(&mut self, sock: UdpId, group: [u8; 4], now_ns: u64) -> Result<(), JoinError> {
         if !self.udp.join(sock, group)? {
             return Ok(());
         }
-        if let Some(nic) = &mut self.nic {
+        let Self { ports, inbound, udp, next_ns, .. } = self;
+        let open = ports.iter_mut().zip(inbound.iter()).filter(|(_, open)| **open);
+        for nic in open.filter_map(|(port, _)| port.nic.as_mut()) {
             // The table is the library's group table (const-asserted in `udp`): a refusal here
             // is not expected; it is undone and answered as a full table.
             if nic.iface.join_multicast_group(ip(group)).is_err() {
-                self.udp.unjoin(sock, group);
+                udp.unjoin(sock, group);
                 return Err(JoinError::Full);
             }
-            self.next_ns = Some(now_ns);
+            *next_ns = Some(now_ns);
         }
         Ok(())
     }
@@ -358,12 +321,16 @@ impl Engine {
         self.lo.counters()
     }
 
-    fn moved(&self) -> (PhyCounters, u64, u64) {
-        let phy = self.device().map(PhyRing::counters).unwrap_or_default();
+    fn traffic(&self) -> Traffic {
         let tcp = self.tcp_counters();
         let bytes = tcp.rx_bytes.wrapping_add(tcp.tx_bytes);
         let bytes = bytes.wrapping_add(self.copies.rx_bytes).wrapping_add(self.copies.tx_bytes);
-        (phy, self.lo.counters().0, bytes)
+        let mut sum = Traffic { rx: 0, tx: 0, lo: self.lo.counters().0, bytes };
+        for phy in NicId::ALL.into_iter().filter_map(|n| self.device(n)) {
+            let PhyCounters { rx_frames, tx_frames, .. } = phy.counters();
+            (sum.rx, sum.tx) = (sum.rx.wrapping_add(rx_frames), sum.tx.wrapping_add(tx_frames));
+        }
+        sum
     }
 
     /// One turn at `now_ns`: inputs, at most [`MAX_ROUNDS`] polls, outputs. `admit` hears a UDP
@@ -376,44 +343,44 @@ impl Engine {
         on: &mut dyn FnMut(EngineEvent),
     ) -> Progress {
         let now = instant(now_ns);
-        let (phy0, lo0, bytes0) = self.moved();
+        let start = self.traffic();
         let mut events = 0u32;
         let mut emit = |e: EngineEvent| {
             events += 1;
             on(e);
         };
-        if let Some(change) = self.pending_addr.take() {
-            emit(EngineEvent::Addr(change));
-        }
-        if let Some(phy) = self.device() {
-            phy.service();
+        for nic in NicId::ALL {
+            if let Some(change) = self.ports[nic.idx()].pending_addr.take() {
+                emit(EngineEvent::Addr { nic, change });
+            }
+            if let Some(phy) = self.device(nic) {
+                phy.service();
+            }
         }
         for set in &mut self.sets {
             set.before_poll();
         }
-        let own = self.dhcp.current().map(|s| s.addr);
-        let route = |a: [u8; 4]| if a[0] == 127 || own == Some(a) { Which::Lo } else { Which::Nic };
+        let map = self.route_map();
         let mut udp_edge = |sock, edges| emit(EngineEvent::Udp { sock, edges });
         let mut records =
-            self.udp.before_poll(&mut self.sets, &mut self.copies, admit, &route, &mut udp_edge);
+            self.udp.before_poll(&mut self.sets, &mut self.copies, admit, &map, &mut udp_edge);
         let pings_sent = self.pings.before_poll(&mut self.sets, now_ns);
         for _ in 0..MAX_ROUNDS {
-            let before = self.moved();
-            let [nic_set, lo_set] = &mut self.sets;
-            if let Some(Nic { iface, phy: Some(phy) }) = &mut self.nic {
-                phy.begin_round();
-                nic_set.poll(iface, now, phy);
+            let before = self.traffic();
+            for (port, set) in self.ports.iter_mut().zip(&mut self.sets) {
+                if let Some(Nic { iface, phy: Some(phy) }) = &mut port.nic {
+                    phy.begin_round();
+                    set.poll(iface, now, phy);
+                }
             }
             self.lo.begin_round();
-            lo_set.poll(&mut self.lo_iface, now, &mut self.lo);
-            let after = self.moved();
-            if (after.0.rx_frames, after.0.tx_frames, after.1)
-                == (before.0.rx_frames, before.0.tx_frames, before.1)
-            {
+            self.sets[Which::Lo.idx()].poll(&mut self.lo_iface, now, &mut self.lo);
+            let after = self.traffic();
+            if (after.rx, after.tx, after.lo) == (before.rx, before.tx, before.lo) {
                 break;
             }
         }
-        for which in [Which::Nic, Which::Lo] {
+        for which in Which::ALL {
             let set = &mut self.sets[which.idx()];
             set.after_poll(|id, published| {
                 emit(EngineEvent::Tcp { sock: TcpRef { which, id }, published })
@@ -429,35 +396,53 @@ impl Engine {
             }
         }
         let mut udp_edge = |sock, edges| emit(EngineEvent::Udp { sock, edges });
-        records += self.udp.after_poll(&mut self.sets, &mut self.copies, &mut udp_edge);
+        records +=
+            self.udp.after_poll(&mut self.sets, self.inbound, &mut self.copies, &mut udp_edge);
         self.pings.after_poll(&mut self.sets, now_ns, &mut |done| emit(EngineEvent::Ping(done)));
-        self.resolver.after_poll(&mut self.sets[0], &mut |done| emit(EngineEvent::Resolved(done)));
-        let mut notify_driver = false;
-        if let Some(nic) = &mut self.nic {
-            let change =
-                self.dhcp.after_poll(&mut self.sets[0], &mut nic.iface, &mut self.lo_iface, now_ns);
-            if let Some(change) = change {
-                let dns = self.dhcp.current().map_or([[0; 4]; 2], |s| s.dns);
-                self.resolver.set_servers(&mut self.sets[0], dns);
-                emit(EngineEvent::Addr(change));
+        let mut notify_driver = [false; MAX_NICS];
+        let mut addressed = false;
+        for nic in NicId::ALL {
+            let (port, set) = (&mut self.ports[nic.idx()], &mut self.sets[nic.idx()]);
+            port.resolver.after_poll(set, &mut |done| emit(EngineEvent::Resolved(done)));
+            let Some(Nic { iface, phy }) = &mut port.nic else { continue };
+            if let Some(change) = port.dhcp.after_poll(set, iface, now_ns) {
+                let dns = port.dhcp.current().map_or([[0; 4]; 2], |s| s.dns);
+                port.resolver.set_servers(set, dns);
+                addressed = true;
+                emit(EngineEvent::Addr { nic, change });
             }
-            if let Some(phy) = &nic.phy {
+            if let Some(phy) = phy {
                 phy.service();
-                notify_driver = phy.take_notify();
+                notify_driver[nic.idx()] = phy.take_notify();
             }
         }
+        if addressed {
+            self.sync_lo();
+        }
         self.next_ns = self.deadline(now);
-        let (phy1, lo1, bytes1) = self.moved();
+        let end = self.traffic();
         Progress {
-            frames_in: phy1.rx_frames - phy0.rx_frames,
-            frames_out: phy1.tx_frames - phy0.tx_frames,
-            lo_frames: lo1 - lo0,
-            bytes_applied: bytes1.wrapping_sub(bytes0),
+            frames_in: end.rx - start.rx,
+            frames_out: end.tx - start.tx,
+            lo_frames: end.lo - start.lo,
+            bytes_applied: end.bytes.wrapping_sub(start.bytes),
             records,
             pings_sent,
             events,
             notify_driver,
         }
+    }
+
+    /// `lo` carries `127.0.0.1/8` and every NIC's own address (the hairpin).
+    fn sync_lo(&mut self) {
+        let own = self.route_map().own;
+        self.lo_iface.update_ip_addrs(|a| {
+            a.clear();
+            let _ = a.push(IpCidr::new(ip(LOOPBACK), 8));
+            for state in own.iter().flatten() {
+                let _ = a.push(IpCidr::new(ip(state.addr), 32));
+            }
+        });
     }
 
     fn deadline(&mut self, now: Instant) -> Option<u64> {
@@ -468,10 +453,12 @@ impl Engine {
                 at = Some(at.map_or(ns, |a: u64| a.min(ns)));
             }
         };
-        if let Some(Nic { iface, phy: Some(_) }) = &mut self.nic {
-            fold(self.sets[0].poll_at(iface, now));
+        for (port, set) in self.ports.iter_mut().zip(&mut self.sets) {
+            if let Some(Nic { iface, phy: Some(_) }) = &mut port.nic {
+                fold(set.poll_at(iface, now));
+            }
         }
-        fold(self.sets[1].poll_at(&mut self.lo_iface, now));
+        fold(self.sets[Which::Lo.idx()].poll_at(&mut self.lo_iface, now));
         if self.lo.pending() > 0 {
             fold(Some(now));
         }
@@ -492,8 +479,12 @@ impl Engine {
     /// ring armed). Call [`Self::sleep_disarm`] on every wake. TCP sockets' client words are
     /// covered by the sessions' `stack_need_kick` (netstackd's).
     pub fn sleep_arm(&mut self) -> bool {
-        let dev = self.device().is_none_or(PhyRing::sleep_arm);
-        let park = dev && self.lo.pending() == 0 && self.udp.sleep_arm();
+        // Every ring is armed, also behind one that has a frame waiting.
+        let mut devices = true;
+        for phy in NicId::ALL.into_iter().filter_map(|n| self.device(n)) {
+            devices &= phy.sleep_arm();
+        }
+        let park = devices && self.lo.pending() == 0 && self.udp.sleep_arm();
         if !park {
             self.sleep_disarm();
         }
@@ -502,7 +493,7 @@ impl Engine {
 
     /// Awake again.
     pub fn sleep_disarm(&mut self) {
-        if let Some(phy) = self.device() {
+        for phy in NicId::ALL.into_iter().filter_map(|n| self.device(n)) {
             phy.sleep_disarm();
         }
         self.udp.sleep_disarm();
@@ -512,7 +503,7 @@ impl Engine {
     pub fn interface(&self, which: Which) -> Option<&Interface> {
         match which {
             Which::Lo => Some(&self.lo_iface),
-            Which::Nic => self.nic.as_ref().map(|n| &n.iface),
+            Which::Nic(n) => self.ports[n.idx()].nic.as_ref().map(|n| &n.iface),
         }
     }
 }

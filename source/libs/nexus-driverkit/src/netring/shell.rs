@@ -183,6 +183,12 @@ impl<D: NetDriver> Shell<D> {
         self.wake.deadline = true;
     }
 
+    /// The device, for a process that has more to say to it than the stack has: a radio's hears the
+    /// user's settings and the surfaces too (RFC-0136).
+    pub fn device(&mut self) -> &mut D {
+        &mut self.dev
+    }
+
     /// See [`NetDriver::next_deadline`].
     pub fn next_deadline(&self) -> Option<u64> {
         self.dev.next_deadline()
@@ -191,7 +197,8 @@ impl<D: NetDriver> Shell<D> {
     /// One request frame from `sender` (the kernel's word for who sent it).
     pub fn request(&mut self, frame: &[u8], sender: u64, k: &mut impl Kernel) -> Asked {
         match control::parse_request(frame) {
-            Ok(control::OP_STATS) => {
+            // A surface holds a radio's request endpoint too: it makes no driver print.
+            Ok(control::OP_STATS) if control::from_harness(sender) => {
                 self.dev.say_stats(self.bad);
                 Asked::Answer(control::answer(control::OP_STATS, control::STATUS_OK))
             }

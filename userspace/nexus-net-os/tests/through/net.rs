@@ -8,10 +8,12 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use nexus_abi::shared_mem::SharedMem;
-use nexus_driverkit::netring::{object_bytes, DriverSide, NetGeometry, LINK_UP, STATE_ATTACHED};
+use nexus_driverkit::netring::{
+    object_bytes, DriverSide, NetGeometry, LINK_UP, STATE_ATTACHED, STATE_DOWN,
+};
 use nexus_net::wire::WireAddr;
 use nexus_net_os::dhcp::AddrProfile;
-use nexus_net_os::engine::{Engine, EngineEvent};
+use nexus_net_os::engine::{Engine, EngineEvent, NicId};
 use nexus_net_os::store::{DeviceObject, ObjectMem, SharedObject};
 use nexus_net_os::udp::UdpId;
 
@@ -34,6 +36,15 @@ pub(crate) struct Driver {
 
 impl Driver {
     pub(crate) fn attach(engine: &mut Engine, mac: u8, profile: AddrProfile) -> Self {
+        Self::attach_nic(engine, NicId::FIRST, mac, profile)
+    }
+
+    pub(crate) fn attach_nic(
+        engine: &mut Engine,
+        nic: NicId,
+        mac: u8,
+        profile: AddrProfile,
+    ) -> Self {
         let geo = NetGeometry {
             buf_count: 64,
             head_room: 12,
@@ -45,10 +56,10 @@ impl Driver {
         let mem = Rc::new(obj.peer_view());
         let side = DriverSide::create(mem.clone(), geo).expect("create");
         side.set_link(LINK_UP | 1000 << 8);
-        engine.attach(DeviceObject::new(obj), profile, 0).expect("attach");
-        assert_eq!(side.stack_state(), STATE_ATTACHED);
+        engine.attach(nic, DeviceObject::new(obj), profile, 0).expect("attach");
+        assert_eq!(side.stack_state(), STATE_ATTACHED | STATE_DOWN, "until the switch is said");
         // The harness plays the configuration role: the link is up, so the DHCP unit runs.
-        assert_eq!(engine.dhcp_resume(0), profile == AddrProfile::Dhcp);
+        assert_eq!(engine.dhcp_resume(nic, 0), profile == AddrProfile::Dhcp);
         Self { side, mem, inbox: VecDeque::new() }
     }
 
@@ -98,7 +109,7 @@ pub(crate) struct Net {
 
 impl Net {
     pub(crate) fn new(pa: AddrProfile, pb: AddrProfile) -> Self {
-        let (mut a, mut b) = (Engine::new(1), Engine::new(2));
+        let (mut a, mut b) = (Engine::new(1, &[NicId::FIRST]), Engine::new(2, &[NicId::FIRST]));
         let da = Driver::attach(&mut a, 1, pa);
         let db = Driver::attach(&mut b, 2, pb);
         let events = [Vec::new(), Vec::new()];
