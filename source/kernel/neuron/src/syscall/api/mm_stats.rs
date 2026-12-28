@@ -3,7 +3,8 @@
 
 //! CONTEXT: `SYSCALL_MM_STATS` (61, RFC-0098 C4, TASK-0286 P5) — the memory record
 //! (`crate::accounting::MmStats`): the frame pool, the page tables, the objects, and
-//! the caller's own residency. No authority: nothing in it names another task.
+//! the caller's own residency, its charge and its limit (v8, ADR-0118). No authority: nothing
+//! in it names another task.
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
 //! API_STABILITY: Unstable (versioned record)
@@ -50,6 +51,10 @@ pub(super) fn sys_mm_stats(ctx: &mut Context<'_>, args: &Args) -> SysResult<usiz
     // TASK-0330 P10: what a storm of exits must bring back to where it began.
     stats.spaces = ctx.address_spaces.stats().live as u64;
     stats.tasks = crate::sched::record::held() as u64;
+    // ADR-0118: what the caller's process pays for and how far it may go — its own account,
+    // read in one hold of its lock (a limited spawner's child reads the account they share).
+    (stats.own_charged_bytes, stats.own_limit_bytes) =
+        ctx.tasks.current_process_task().process().charge_figures();
     let mut record = [0u8; MM_STATS_BYTES];
     let written = stats.encode(&mut record).map_err(|_| AddressSpaceError::InvalidArgs)?;
     // Through the caller's page table: a sibling thread may unmap the page since the check.

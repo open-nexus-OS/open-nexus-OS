@@ -30,8 +30,9 @@
 //! INVARIANTS:
 //! - Monotonic: `value` never decreases; `signal(v)` with `v <= value` is a no-op.
 //! - An id whose fence was freed names nothing, also once its slot holds another fence.
-//! - Bounded: at most `MAX_FENCES` live fences and `MAX_FENCE_WAITERS` waiters per fence;
-//!   over-limit → `ResourceExhausted`, deterministic, no partial state.
+//! - The table grows with its fences (ADR-0093): the kernel heap bounds it, one process has at
+//!   most `MAX_FENCES_PER_OWNER`, a fence at most `MAX_FENCE_WAITERS` waiters; past any →
+//!   `ResourceExhausted`, no partial state.
 //! - One waiter per pid: re-registering a pid replaces its target (no duplicate wakes).
 //! - Cap lifecycle: closing a fence cap frees its table entry (no dangling waiters).
 
@@ -47,8 +48,9 @@ use core::fmt;
 use crate::sync::lock_rank::Class;
 use crate::sync::slot_table::SlotTable;
 
-/// Maximum number of concurrent fences (matches the timer/waitset table bound).
-pub(crate) const MAX_FENCES: usize = 64;
+/// The fences one process may have at once: a valve against a runaway process, not the table's
+/// size.
+pub(crate) const MAX_FENCES_PER_OWNER: usize = 64;
 
 /// Maximum number of waiters blocked on a single fence (RFC-0033 hard bound).
 pub(crate) const MAX_FENCE_WAITERS: usize = 64;
@@ -63,7 +65,7 @@ pub struct FenceId(pub u32);
 /// Fence operation error codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FenceError {
-    /// No free fence slots, or the waiter set is already full.
+    /// The heap has no slot, the owner has its share, or the waiter set is already full.
     ResourceExhausted,
     /// Fence id not found in the table.
     InvalidHandle,
@@ -92,11 +94,16 @@ pub struct FenceTable {
 
 impl FenceTable {
     pub fn new() -> Self {
-        Self { slots: SlotTable::new(Class::Ipc, MAX_FENCES) }
+        Self { slots: SlotTable::new(Class::Ipc) }
     }
 
     /// Allocate a new fence (value starts at 0) owned by `owner_pid`. Returns its id.
     pub fn alloc(&self, owner_pid: u32) -> Result<FenceId, FenceError> {
+        let mut owned = 0;
+        self.slots.each(|entry| owned += usize::from(entry.owner_pid == owner_pid));
+        if owned >= MAX_FENCES_PER_OWNER {
+            return Err(FenceError::ResourceExhausted);
+        }
         self.slots
             .insert(FenceEntry { owner_pid, value: 0, waiters: Vec::new() })
             .map(FenceId)
@@ -319,13 +326,15 @@ mod tests {
     }
 
     #[test]
-    fn table_is_bounded() {
+    fn test_reject_a_fence_past_its_owners_share() {
         let t = new_table();
-        for _ in 0..MAX_FENCES {
+        for _ in 0..MAX_FENCES_PER_OWNER {
             t.alloc(1).unwrap();
         }
-        assert_eq!(t.len(), MAX_FENCES);
         assert_eq!(t.alloc(1), Err(FenceError::ResourceExhausted));
+        // The next process is not refused for it.
+        assert!(t.alloc(2).is_ok());
+        assert_eq!(t.len(), MAX_FENCES_PER_OWNER + 1);
     }
 
     /// TASK-0330 P2: a freed fence's id names nothing once another fence has its slot — a
@@ -335,7 +344,7 @@ mod tests {
         let t = new_table();
         let old = t.alloc(1).unwrap();
         t.free(old).unwrap();
-        for _ in 0..MAX_FENCES {
+        for _ in 0..MAX_FENCES_PER_OWNER {
             t.alloc(2).unwrap();
         }
         assert!(!t.exists(old));

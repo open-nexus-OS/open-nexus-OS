@@ -133,7 +133,7 @@ impl App {
                 self.view.scene(),
                 FxPx::new(1280),
                 Some(FxPx::new(1400)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(self.view.scene()),
             )
             .expect("lays out")
             .boxes

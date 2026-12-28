@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [source/services/vfsd, source/services/packagefsd, source/services/statefsd, source/services/nxfsd, source/services/blkd, userspace/nexus-vfs]
 contracts: [ADR-0043, ADR-0044, ADR-0067, RFC-0072, RFC-0097, RFC-0042, RFC-0133]
-verified: 2026-12-25
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -46,6 +46,19 @@ function, see [../network/wifi-chip.md](../network/wifi-chip.md)). Before it tou
 `storage::remote_blk::RemoteBlockDevice` on fixed slots that init wires at spawn: statefsd takes
 the `state` partition, the nxfs store in vfsd takes `data`, bundlemgrd reads the system volume.
 Markers: `blkd: backend ok (kind=… record=… sectors=…)`, `blkd: gpt ok (parts=8)`.
+
+### How fast is it
+
+`blkd` counts what the disk took for every request it sent (`source/services/blkd/src/meter.rs`):
+reads, writes and flushes; long runs (`run`), short requests one after the other (`next`), short
+ones somewhere else (`jump`). The requests are the system's own, so no benchmark runs for it. A
+class prints `blkd: perf (op=read shape=run n= kib= us= min_us= max_us=)` after 64 requests, then after
+four times as many: the disk's and its driver's time.
+
+The harness writes and reads one file of 4 MiB in the user's home and compares it
+(`SELFTEST: disk perf file (dir= bytes= us= kib_s=)`). `nx disk perf [<uart.log>]` sets the two
+beside each other and names what bounds a file: the services above the disk, the length of the
+requests, or the disk and its driver.
 
 ## Services
 

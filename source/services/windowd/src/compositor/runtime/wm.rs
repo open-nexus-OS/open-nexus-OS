@@ -14,7 +14,7 @@
 //! TEST_COVERAGE: No tests (pure logic host-tested in `window_scene`)
 
 use super::*;
-use crate::compositor::shell_window::{Frame, ResizeEdge};
+use crate::compositor::shell_window::Frame;
 use crate::window_scene::WindowId;
 
 /// Minimum resizable window size: the three title buttons + a label sliver
@@ -83,6 +83,10 @@ impl DisplayServerRuntime {
         if self.windows.fullscreen_active().is_some() {
             self.full_frame_structure(crate::damage_rects::Cause::Shown);
         }
+        // Hidden, it was not asked for the size its frame may have taken meanwhile.
+        if let WindowId::App(i) = id {
+            self.want_content_rect(usize::from(i));
+        }
     }
 
     /// Toggle fullscreen on a window (the title-bar "□"). Fullscreen covers
@@ -102,9 +106,7 @@ impl DisplayServerRuntime {
                 Self::window_name(id)
             ));
         } else {
-            // Cover the display; the OP_SURFACE_RECT push below makes the app
-            // re-create its surface at display size (its buffer is made at that
-            // size then, RFC-0114). The client re-render owns the pixels.
+            // Cover the display; the ask below has the app draw at that size.
             let _ = mode_h;
             let (fy, fh) = self.full_surface_frame(idx);
             self.apps[idx].win.enter_fullscreen(fy, mode_w, fh);
@@ -112,10 +114,9 @@ impl DisplayServerRuntime {
             let _ =
                 debug_println(&alloc::format!("windowd: fullscreen id={}", Self::window_name(id)));
         }
-        // After the fullscreen flag settles (enter or leave), push the new
-        // content rect so the app re-renders at the new size
-        // (`push_app_content_rect` reads the flag → full display vs. inset).
-        self.push_app_content_rect(idx);
+        // After the fullscreen flag settles (enter or leave): the inset the app
+        // is asked for reads it (full display vs. inset).
+        self.want_content_rect(idx);
         // Chrome visibility + window geometry both changed → full present.
         self.full_frame_structure(crate::damage_rects::Cause::Shown);
     }
@@ -137,65 +138,6 @@ impl DisplayServerRuntime {
             width: self.mode.width,
             height: self.mode.height,
         });
-    }
-
-    // ── Edge/corner resize + drag-to-edge snap (TASK-0070 Phase 3) ──
-
-    /// Begin an edge-resize drag: remember the grabbed edge, the START frame
-    /// (the math is deterministic in it) and the grab point.
-    pub(super) fn begin_window_resize(&mut self, id: WindowId, edge: ResizeEdge, cx: i32, cy: i32) {
-        let start = self.window_frame(id);
-        self.raise_window(id);
-        self.resize_drag = Some((id, edge, start, (cx, cy)));
-        self.set_cursor_shape(cursor::CursorShape::for_edge(edge));
-    }
-
-    /// Continue an active edge-resize drag: recompute the frame from the drag
-    /// START (no incremental drift), clamp to min size + display + the
-    /// status-bar floor, apply.
-    pub(super) fn apply_window_resize(&mut self, cx: i32, cy: i32) {
-        let Some((id, edge, start, (gx, gy))) = self.resize_drag else {
-            return;
-        };
-        let (min_y, (min_w, min_h)) = match id {
-            WindowId::App(i) => (self.drag_bounds(i as usize).min_y, self.app_min_size(i as usize)),
-            _ => (0, (MIN_WIN_W, MIN_WIN_H)),
-        };
-        let frame = Frame::resized(
-            start,
-            edge,
-            cx - gx,
-            cy - gy,
-            min_w,
-            min_h,
-            self.mode.width,
-            self.mode.height,
-            min_y,
-        );
-        if frame != self.window_frame(id) {
-            self.apply_window_frame(id, frame.x, frame.y, frame.w, frame.h);
-        }
-    }
-
-    /// End an edge-resize drag (pointer release): one honest size marker.
-    pub(super) fn end_window_resize(&mut self) {
-        if let Some((id, _, _, _)) = self.resize_drag.take() {
-            let frame = self.window_frame(id);
-            let _ = debug_println(&alloc::format!(
-                "windowd: resize id={} w={} h={}",
-                Self::window_name(id),
-                frame.w,
-                frame.h
-            ));
-            // Resize negotiation: the client surface keeps its created size, so
-            // on release tell the app its new CONTENT rect (window minus the
-            // title bar). It re-creates its surface at that size, which
-            // re-allocs the band on the fresh SURFACE_CREATE — the content grows
-            // with the frame instead of only the shadow.
-            if let WindowId::App(i) = id {
-                self.push_app_content_rect(i as usize);
-            }
-        }
     }
 
     /// Apply an app-chrome window-mode request (`CONTROL_WIN_MODE`): the
@@ -228,7 +170,7 @@ impl DisplayServerRuntime {
                     // content-rect push, full damage.
                     self.toggle_fullscreen(wid);
                 } else {
-                    self.push_app_content_rect(idx);
+                    self.want_content_rect(idx);
                 }
                 let _ = debug_println("windowd: win mode fullscreen");
             }
@@ -266,7 +208,7 @@ impl DisplayServerRuntime {
                 let x = ((self.mode.width.saturating_sub(w)) / 2) as i32;
                 let y = top + ((wa_h.saturating_sub(h)) / 2) as i32;
                 self.apply_window_frame(wid, x, y, w, h);
-                self.push_app_content_rect(idx);
+                self.want_content_rect(idx);
                 let _ = debug_println("windowd: win mode freeform");
             }
         }
@@ -279,22 +221,9 @@ impl DisplayServerRuntime {
         crate::window_size::minimum(self.apps[idx].intent_min, (MIN_WIN_W, MIN_WIN_H), work)
     }
 
-    /// Tell the app-client its current CONTENT rect (`OP_SURFACE_RECT`) so it
-    /// re-creates its surface at that size (WM owns geometry).
-    pub(crate) fn push_app_content_rect(&mut self, idx: usize) {
-        // The content IS the frame (TASK-0337): the app draws its chrome inside it.
-        let cw = self.apps[idx].win.w.min(u32::from(u16::MAX)) as u16;
-        let ch = self.apps[idx].win.h.min(u32::from(u16::MAX)) as u16;
-        // The status-bar rows this surface keeps clear, in the `y` the wire has
-        // always reserved and always sent as 0 (see `content_top_inset`).
-        let inset = self.content_top_inset(idx).min(u32::from(u16::MAX)) as u16;
-        let rect = nexus_display_proto::client_surface::encode_surface_rect(0, inset, cw, ch);
-        let _ = self.send_app_frame(idx, &rect);
-    }
-
     /// Apply a display-space frame to a window: damage the vacated region,
-    /// resize, re-render, damage the new region. The SINGLE geometry-apply
-    /// path shared by edge resize, snap halves, and the fullscreen toggle.
+    /// resize, damage the new region. The SINGLE geometry-apply path shared by
+    /// edge resize (`live_resize.rs`), the tiles and the mode switches.
     pub(super) fn apply_window_frame(&mut self, id: WindowId, x: i32, y: i32, w: u32, h: u32) {
         let WindowId::App(i) = id else {
             // The desktop base is always the full display — never repositioned
@@ -305,10 +234,9 @@ impl DisplayServerRuntime {
         let idx = i as usize;
         let old = self.window_damage_rect(id);
         self.structure_changed(old, crate::damage_rects::Cause::MovedRegion);
-        // Resize negotiation: let the frame grow to the requested size in BOTH
-        // axes (mode-bounded). The glass composite samples at most the content
-        // (`glass_params`), so growing past it never over-reads; on release
-        // `end_window_resize` pushes this size and the app re-creates its surface.
+        // The frame takes the requested size in BOTH axes (mode-bounded) at once; the caller asks
+        // the app for it (`want_content_rect`), and until it answers its picture stands one to
+        // one on the window's own colour (`live_resize.rs`).
         // Never below the app's minimum (RFC-0117): a tile zone or a restore smaller than it
         // gives the window its minimum on that axis.
         let (min_w, min_h) = self.app_min_size(idx);
@@ -323,8 +251,8 @@ impl DisplayServerRuntime {
     /// resize drag pins its edge shape; otherwise the topmost floating
     /// window's border band under the cursor picks one; else default.
     pub(super) fn update_cursor_shape_for_pointer(&mut self, cx: i32, cy: i32) {
-        let shape = if let Some((_, edge, _, _)) = self.resize_drag {
-            cursor::CursorShape::for_edge(edge)
+        let shape = if let Some(drag) = self.resize_drag {
+            cursor::CursorShape::for_edge(drag.grab.0)
         } else if self.press_cursor_hint()
             == nexus_display_proto::surface_text::CURSOR_HINT_GRABBING
         {

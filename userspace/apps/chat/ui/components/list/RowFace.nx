@@ -24,8 +24,8 @@ Component RowFace {
     Stack {
         Avatar { initials: $props.ini, size: 38 }
         Stack {
-            Text($props.name).textStyle(body).fontWeight(medium).fg(label)
-            Text($props.last).textStyle(footnote).fg(labelSecondary)
+            Text($props.name).textStyle(body).fontWeight(medium).fg(label).truncate(1)
+            Text($props.last).textStyle(footnote).fg(labelSecondary).truncate(1)
             Stack {
                 Badge { label: $props.t1, variant: "tinted", tint: $props.t1Tint, size: "sm" }
                 if $props.t2 != "" {

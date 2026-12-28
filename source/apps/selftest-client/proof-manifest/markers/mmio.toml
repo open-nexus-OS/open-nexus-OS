@@ -28,7 +28,7 @@ phase = "mmio"
 
 [marker."SELFTEST: heap 32m ok ("]
 phase = "mmio"
-proves = "TASK-0352 P8 (ADR-0093): every service's heap is the runtime's one 64 MiB region, mapped lazily (ADR-0077) — this client, which declares no heap size, allocated 32 MiB (past every service's old ceiling), touched every page and gave it back; committed_pages is what the pool paid: the pages touched, within a tenth"
+proves = "TASK-0352 P8, TASK-0111 P0 (ADR-0093, ADR-0118): a service's heap grows with its use — this client, which declares no heap size, allocated 32 MiB as a mapping of its own over a lazy object, touched every page and freed it; committed_pages is what the pool paid: the pages touched, within a tenth; given_back=1: neither its charge nor its resident bytes kept them"
 
 [marker."SELFTEST: heap 32m FAIL"]
 phase = "mmio"

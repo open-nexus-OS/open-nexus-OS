@@ -53,7 +53,7 @@ pub(super) fn run_recv_wake_probe() {
     }
     // ADR-0080: the process made from the sealed object; execd keeps the capability (the
     // launcher's image table is init's hand-off, not execd's to close).
-    let pid = match nexus_abi::exec_vmo(image, 16, 0, "", true) {
+    let pid = match nexus_abi::exec_vmo(image, 16, 0, "", super::limit::app_birth(None)) {
         Ok(pid) => pid as u32,
         Err(_) => {
             emit_line("execd: FAIL recv-wake probe (spawn)");

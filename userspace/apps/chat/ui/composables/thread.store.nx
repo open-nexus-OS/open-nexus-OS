@@ -62,4 +62,6 @@ reduce ThreadEvent {
 // A new conversation starts with an empty draft.
 @effect on OpenThread(id, name, ini, addr, t1, t1Tint, t2, t2Tint, verified, bridge, merged, space, push) {
     dispatch(ClearDraft);
+    // The list over a narrow window has done its work.
+    dispatch(WinPaneClose);
 }

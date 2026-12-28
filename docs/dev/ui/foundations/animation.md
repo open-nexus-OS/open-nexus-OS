@@ -228,10 +228,9 @@ loading placeholder, `Spinner`, indeterminate `ProgressBar` — build one *resti
 frame for a `phase`; their motion is the animation system's job, not a re-render.
 
 The binding runs the resting frame through the **same paint-time transform loop**
-as the modifiers, NOT a per-frame re-emit. This is a hard constraint: the app-host
-heap is a **non-freeing bump allocator**, so re-emitting the whole view every frame
-(to advance a widget's internal `phase`) would leak the old scene each frame and
-OOM. Instead the runtime stamps a continuous `AnimKind::Loop` intent on the widget
+as the modifiers, NOT a per-frame re-emit. This is a hard constraint: re-emitting the
+whole view every frame (to advance a widget's internal `phase`) costs a layout and a
+full repaint per frame. Instead the runtime stamps a continuous `AnimKind::Loop` intent on the widget
 node whose **value carries the loop sub-kind** (`loop_subkind`, `emit.rs`;
 `LOOP_*` consts in `nexus-dsl-runtime::anim`), and the app-host drives the
 widget's fixed builder structure at paint time

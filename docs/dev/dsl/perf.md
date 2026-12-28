@@ -48,7 +48,7 @@ What follows for app authors:
 | Structural nesting in source | 64 levels | parser, `NX0105` |
 | Payload container (IR + locale packs) | 512 KiB, asserted at 90 % | `dsl_apps_conformance::budget_probe` |
 | Frame arena | 4 MiB, two regions × two generations = 1 MiB per generation | `nexus_service_entry::FRAME_ARENA_BYTES` |
-| Service heap | 64 MiB region, mapped lazily | `nexus-service-entry` |
+| Memory of an app | a quarter of the machine, at least 64 MiB; more with `memory_mib` in the manifest (ADR-0118) | the kernel, `memd::limit` |
 | app-host image | 14 MiB | `scripts/check-image-budgets.sh` |
 | `@persist` snapshot | 2048 bytes | app-host |
 | Query page | `limit` 1–1000 | checker (`NX0410`), [db-queries.md](db-queries.md) |

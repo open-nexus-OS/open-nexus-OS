@@ -28,6 +28,7 @@ Component CalcDisplay {
                 .textStyle(subheadline)
                 .figures(tabular)
                 .fg(labelSecondary)
+                .truncate(1)
         }
         .direction(row)
         .minHeight(18)
@@ -38,17 +39,20 @@ Component CalcDisplay {
                     .textStyle(title1)
                     .figures(tabular)
                     .fg(label)
+                    .truncate(1)
             } else {
                 if len($state.disp) > 8 {
                     Text($state.disp)
                         .textStyle(largeTitle)
                         .figures(tabular)
                         .fg(label)
+                        .truncate(1)
                 } else {
                     Text($state.disp)
                         .textStyle(display)
                         .figures(tabular)
                         .fg(label)
+                        .truncate(1)
                 }
             }
         }

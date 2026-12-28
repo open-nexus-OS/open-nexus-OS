@@ -27,20 +27,19 @@
 //! (TASK-0333 6b-3: no service's heap is a bump that never frees).
 //!
 //! TWO PARTS since the heap scales with the harts (TASK-0366 P2): [`Central`], the lists
-//! themselves, lives under the heap's lock and is where threads exchange blocks; [`OnList`], a
-//! bitmap over the base heap with one ATOMIC bit per block slot, is shared without a lock. A
-//! block's bit is set exactly while the block is not handed out — parked in a thread's magazine
-//! (`crate::magazine`) or on a central list. A free claims the bit first, so a second free of
-//! the block is refused whichever thread comes second — its link would close a list on itself
-//! and hand the block to two owners — and counted.
+//! themselves, lives under the heap's lock and is where threads exchange blocks; the bitmaps
+//! of the heap's extents (`crate::extents::Extents`, one ATOMIC bit per block slot) are shared
+//! without a lock. A block's bit is set exactly while the block is not handed out — parked in
+//! a thread's magazine (`crate::magazine`) or on a central list. A free claims the bit first,
+//! so a second free of the block is refused whichever thread comes second — its link would
+//! close a list on itself and hand the block to two owners — and counted.
 //!
 //! OWNERS: @runtime @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: the unit tests below (host); with the magazines in `crate::magazine`
+//! TEST_COVERAGE: the unit tests below (host); the bitmaps in `crate::extents`, the magazines
+//!   in `crate::magazine`
 //! ADR: docs/adr/0065-app-host-frame-phase-allocates-from-a-generation-arena.md
-
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Block sizes, ascending. Multiples of [`BLOCK_ALIGN`], so every block is
 /// [`BLOCK_ALIGN`]-aligned and any request with a smaller alignment can reuse
@@ -69,86 +68,11 @@ pub(crate) fn class_for(size: usize, align: usize) -> Option<usize> {
 pub(crate) enum Refused {
     /// The block is not handed out: a double free.
     Twice,
-    /// The block is not one of the base heap's (outside it, or off its grid).
+    /// The block is in none of the heap's extents (outside them, or off their grid).
     Foreign,
-}
-
-/// The base heap's blocks that are NOT handed out: one atomic bit per [`BLOCK_ALIGN`] bytes,
-/// `WORDS` words — the heap's size over 1 KiB. Shared by every thread without a lock.
-pub(crate) struct OnList<const WORDS: usize> {
-    /// The grid line at or below the base heap's first byte; `0` until [`OnList::init`] —
-    /// every free refused.
-    base: AtomicUsize,
-    bits: [AtomicU64; WORDS],
-    /// Frees refused: a double free, or a block that is not the heap's.
-    refused: AtomicUsize,
-}
-
-impl<const WORDS: usize> OnList<WORDS> {
-    pub(crate) const fn empty() -> Self {
-        Self {
-            base: AtomicUsize::new(0),
-            bits: [const { AtomicU64::new(0) }; WORDS],
-            refused: AtomicUsize::new(0),
-        }
-    }
-
-    /// The base heap starts at `base`. Its blocks sit on the ABSOLUTE [`BLOCK_ALIGN`] grid the
-    /// bump carves on, and the heap's first byte need not: a heap is a byte array, aligned to 1
-    /// (QEMU, 6b-3: fourteen services refused every free as "not the heap's"). So the bitmap
-    /// starts at the grid line at or below `base` — still `WORDS * 64` units, since the heap's
-    /// last block starts below `base + HEAP_SIZE - BLOCK_ALIGN`.
-    pub(crate) fn init(&self, base: usize) {
-        self.base.store(base & !(BLOCK_ALIGN - 1), Ordering::Release);
-    }
-
-    /// The word and bit of the block at `addr`, when it is one of the base heap's.
-    fn bit(&self, addr: usize) -> Option<(&AtomicU64, u64)> {
-        let base = self.base.load(Ordering::Acquire);
-        let offset = addr.checked_sub(base).filter(|_| base != 0)?;
-        if offset % BLOCK_ALIGN != 0 {
-            return None;
-        }
-        let unit = offset / BLOCK_ALIGN;
-        Some((self.bits.get(unit / 64)?, 1 << (unit % 64)))
-    }
-
-    /// A free claims the block at `addr`: from here on it is not handed out. Refused — nothing
-    /// changed but the count — when it already is not (a double free, by this thread or any
-    /// other: of two frees racing for one block exactly one is granted), or when the block is
-    /// not the base heap's.
-    pub(crate) fn claim(&self, addr: usize) -> Result<(), Refused> {
-        let Some((word, bit)) = self.bit(addr) else {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            return Err(Refused::Foreign);
-        };
-        // AcqRel: the granted claim is ordered after the hand-out that cleared the bit, and
-        // whoever takes the block later (through a magazine or the locked central lists) is
-        // ordered after it.
-        if word.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            return Err(Refused::Twice);
-        }
-        Ok(())
-    }
-
-    /// An allocation hands the block at `addr` out — the last step before its caller owns it.
-    pub(crate) fn hand_out(&self, addr: usize) {
-        if let Some((word, bit)) = self.bit(addr) {
-            word.fetch_and(!bit, Ordering::AcqRel);
-        }
-    }
-
-    /// Frees refused since boot.
-    pub(crate) fn refused(&self) -> usize {
-        self.refused.load(Ordering::Relaxed)
-    }
-
-    /// Blocks not handed out (the tests' census).
-    #[cfg(test)]
-    pub(crate) fn claimed(&self) -> usize {
-        self.bits.iter().map(|word| word.load(Ordering::Acquire).count_ones() as usize).sum()
-    }
+    /// A block with a mapping of its own (`crate::grow::direct_len`) that the kernel does not
+    /// know: freed before, or never mapped.
+    Unmapped,
 }
 
 /// Per-class LIFO stacks of freed blocks, linked through the blocks themselves (`0` is the
@@ -166,7 +90,7 @@ impl Central {
     }
 
     /// Takes a block of `class`, if one was freed earlier. Its bit stays set: the caller parks
-    /// it in a magazine or hands it out ([`OnList::hand_out`]).
+    /// it in a magazine or hands it out (`Extents::hand_out`).
     ///
     /// # Safety
     /// Every address on the list was handed to [`Central::push`] by this allocator and is
@@ -186,7 +110,7 @@ impl Central {
     /// Puts a block on `class`'s list.
     ///
     /// # Safety
-    /// `addr` is a block this allocator carved for `class`, CLAIMED ([`OnList::claim`]) and on
+    /// `addr` is a block this allocator carved for `class`, CLAIMED (`Extents::claim`) and on
     /// no list: nothing references it, and its first word is this list's to write.
     pub(crate) unsafe fn push(&mut self, class: usize, addr: usize) {
         // SAFETY: the caller guarantees exclusive ownership of the block.
@@ -204,27 +128,22 @@ impl Central {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extents::scratch::Scratch;
+    use crate::extents::Extents;
 
-    /// Bitmap words for the 8 KiB scratch heap: one bit per 16 bytes.
-    const WORDS: usize = 8192 / BLOCK_ALIGN / 64;
-
-    /// A 16-aligned scratch region standing in for the bump's memory.
-    fn region() -> (Vec<u8>, usize) {
-        let mut buf = vec![0u8; 8192 + BLOCK_ALIGN];
-        let base = (buf.as_mut_ptr() as usize + BLOCK_ALIGN - 1) & !(BLOCK_ALIGN - 1);
-        (buf, base)
+    /// An 8 KiB scratch heap standing in for the heap's memory, with its bitmap, and its base.
+    fn region() -> (Scratch, usize) {
+        Scratch::one(8192)
     }
 
-    /// The bitmap over the scratch heap at `base`.
-    fn bits(base: usize) -> OnList<WORDS> {
-        let bits = OnList::empty();
-        bits.init(base);
-        bits
+    /// The bitmap over the scratch heap.
+    fn bits(scratch: &Scratch) -> &Extents {
+        &scratch.extents
     }
 
     /// A free as the allocator makes it: claim, then onto the list.
     unsafe fn free(
-        bits: &OnList<WORDS>,
+        bits: &Extents,
         lists: &mut Central,
         class: usize,
         addr: usize,
@@ -235,7 +154,7 @@ mod tests {
     }
 
     /// An allocation as the allocator makes it: off the list, then handed out.
-    unsafe fn take(bits: &OnList<WORDS>, lists: &mut Central, class: usize) -> Option<usize> {
+    unsafe fn take(bits: &Extents, lists: &mut Central, class: usize) -> Option<usize> {
         let addr = unsafe { lists.pop(class) }?;
         bits.hand_out(addr);
         Some(addr)
@@ -246,52 +165,31 @@ mod tests {
     /// nothing, counts, and the block is taken once; freed again after that, it is parked.
     #[test]
     fn test_reject_a_double_free_of_a_class_block() {
-        let (_buf, base) = region();
-        let (bits, mut lists) = (bits(base), Central::empty());
+        let (buf, base) = region();
+        let (bits, mut lists) = (bits(&buf), Central::empty());
         unsafe {
-            free(&bits, &mut lists, 1, base + 32).expect("the first free");
-            assert_eq!(free(&bits, &mut lists, 1, base + 32), Err(Refused::Twice));
+            free(bits, &mut lists, 1, base + 32).expect("the first free");
+            assert_eq!(free(bits, &mut lists, 1, base + 32), Err(Refused::Twice));
             assert_eq!((lists.free_blocks(), bits.refused(), bits.claimed()), (1, 1, 1));
-            assert_eq!(take(&bits, &mut lists, 1), Some(base + 32));
-            assert_eq!(take(&bits, &mut lists, 1), None, "the list did not close on itself");
+            assert_eq!(take(bits, &mut lists, 1), Some(base + 32));
+            assert_eq!(take(bits, &mut lists, 1), None, "the list did not close on itself");
             assert_eq!(bits.claimed(), 0);
-            free(&bits, &mut lists, 1, base + 32).expect("freed again once taken");
+            free(bits, &mut lists, 1, base + 32).expect("freed again once taken");
         }
     }
 
-    /// A block that is not the base heap's — past it, before it, off its 16-byte grid, or freed
-    /// before the heap has a base — never enters a list.
+    /// A block that is in no extent never enters a list (the bitmap's own refusals:
+    /// `crate::extents`, `test_reject_freeing_a_block_that_is_in_no_extent`).
     #[test]
     fn test_reject_freeing_a_block_that_is_not_the_heaps() {
-        let (_buf, base) = region();
-        let (bits, mut lists) = (bits(base), Central::empty());
+        let (buf, base) = region();
+        let (bits, mut lists) = (bits(&buf), Central::empty());
         unsafe {
             for addr in [base + 8192, base - BLOCK_ALIGN, base + 8] {
-                assert_eq!(free(&bits, &mut lists, 0, addr), Err(Refused::Foreign), "{addr:#x}");
+                assert_eq!(free(bits, &mut lists, 0, addr), Err(Refused::Foreign), "{addr:#x}");
             }
-            let unset: OnList<WORDS> = OnList::empty();
-            assert_eq!(free(&unset, &mut lists, 0, base), Err(Refused::Foreign), "no base yet");
         }
         assert_eq!((lists.free_blocks(), bits.refused(), bits.claimed()), (0, 3, 0));
-    }
-
-    /// A heap is a byte array: it may start off the 16-byte grid its blocks are carved on (QEMU,
-    /// 6b-3 — fourteen services refused every free). Its first and last blocks are parked, a
-    /// second free is still refused, and an address off the grid is still not the heap's.
-    #[test]
-    fn a_heap_that_starts_off_the_grid_parks_its_blocks() {
-        let (_buf, base) = region();
-        let (bits, mut lists) = (bits(base + 8), Central::empty());
-        unsafe {
-            free(&bits, &mut lists, 0, base + 16).expect("the heap's first block on the grid");
-            assert_eq!(free(&bits, &mut lists, 0, base + 16), Err(Refused::Twice));
-            free(&bits, &mut lists, 0, base + 8192 - BLOCK_ALIGN).expect("the heap's last block");
-            assert_eq!(
-                free(&bits, &mut lists, 0, base + 24),
-                Err(Refused::Foreign),
-                "off the grid"
-            );
-        }
     }
 
     #[test]
@@ -309,44 +207,44 @@ mod tests {
     /// into "durable state has a bounded working set".
     #[test]
     fn a_freed_block_is_reused_by_its_class_at_the_same_address() {
-        let (_buf, base) = region();
-        let (bits, mut lists) = (bits(base), Central::empty());
+        let (buf, base) = region();
+        let (bits, mut lists) = (bits(&buf), Central::empty());
         let class = class_for(40, 8).expect("class");
         unsafe {
-            assert_eq!(take(&bits, &mut lists, class), None, "nothing freed yet");
-            free(&bits, &mut lists, class, base).expect("parked");
+            assert_eq!(take(bits, &mut lists, class), None, "nothing freed yet");
+            free(bits, &mut lists, class, base).expect("parked");
             assert_eq!(lists.free_blocks(), 1);
-            assert_eq!(take(&bits, &mut lists, class), Some(base), "the same bytes come back");
-            assert_eq!(take(&bits, &mut lists, class), None, "and only once");
+            assert_eq!(take(bits, &mut lists, class), Some(base), "the same bytes come back");
+            assert_eq!(take(bits, &mut lists, class), None, "and only once");
         }
     }
 
     #[test]
     fn classes_never_share_blocks() {
-        let (_buf, base) = region();
-        let (bits, mut lists) = (bits(base), Central::empty());
+        let (buf, base) = region();
+        let (bits, mut lists) = (bits(&buf), Central::empty());
         unsafe {
-            free(&bits, &mut lists, 2, base).expect("parked");
-            assert_eq!(take(&bits, &mut lists, 3), None, "a bigger class stole a smaller block");
-            assert_eq!(take(&bits, &mut lists, 1), None, "a smaller class stole a bigger one");
-            assert_eq!(take(&bits, &mut lists, 2), Some(base));
+            free(bits, &mut lists, 2, base).expect("parked");
+            assert_eq!(take(bits, &mut lists, 3), None, "a bigger class stole a smaller block");
+            assert_eq!(take(bits, &mut lists, 1), None, "a smaller class stole a bigger one");
+            assert_eq!(take(bits, &mut lists, 2), Some(base));
         }
     }
 
     #[test]
     fn reuse_is_lifo() {
-        let (_buf, base) = region();
-        let (bits, mut lists) = (bits(base), Central::empty());
+        let (buf, base) = region();
+        let (bits, mut lists) = (bits(&buf), Central::empty());
         let (a, b, c) = (base, base + 64, base + 128);
         unsafe {
             for addr in [a, b, c] {
-                free(&bits, &mut lists, 2, addr).expect("parked");
+                free(bits, &mut lists, 2, addr).expect("parked");
             }
             assert_eq!(lists.free_blocks(), 3);
             for addr in [c, b, a] {
-                assert_eq!(take(&bits, &mut lists, 2), Some(addr));
+                assert_eq!(take(bits, &mut lists, 2), Some(addr));
             }
-            assert_eq!(take(&bits, &mut lists, 2), None);
+            assert_eq!(take(bits, &mut lists, 2), None);
         }
     }
 }

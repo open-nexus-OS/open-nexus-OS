@@ -49,8 +49,15 @@ pub mod input_stage;
 /// RFC-0113 / ADR-0090: the key-route gate — the key channel's sender, a key's target, the
 /// input method's session and pushes (pure, host-tested from `tests/`).
 pub mod key_gate;
+/// Where the lanes pull a window by its edge.
+#[cfg(test)]
+mod lane_points_tests;
 /// TASK-0074 D4: the app-modal routing gate (pure, host-tested from `tests/`).
 pub mod modal_gate;
+/// ADR-0119: what a frame draws of a window whose frame is ahead of its app (pure, host-tested).
+pub mod resize_frame;
+/// ADR-0119: the conversation about a window's size with its app (pure, host-tested).
+pub mod resize_talk;
 /// What the compositor states about each app window to the lifecycle authority (6d) — pure,
 /// host-tested, built from `window_feed`'s slot facts.
 #[cfg(any(test, all(feature = "os-lite", nexus_env = "os", target_os = "none")))]

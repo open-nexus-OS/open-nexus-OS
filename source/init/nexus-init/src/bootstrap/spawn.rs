@@ -119,13 +119,14 @@ pub(crate) fn spawn_service_with_probe(
         debug_write_str(image.name);
         debug_write_byte(b'\n');
     }
-    // ADR-0082: a service is never killable — init supervises, it does not kill.
+    // ADR-0082: a service is never killable — init supervises, it does not kill. ADR-0118: it
+    // has an account of its own and no limit.
     let pid = nexus_abi::exec_vmo(
         image.image,
         image.stack_pages,
         image.global_pointer,
         image.name,
-        false,
+        nexus_abi::Birth::service(),
     )
     .map_err(InitError::Abi)?;
     if probes_enabled {

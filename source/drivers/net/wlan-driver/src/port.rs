@@ -15,14 +15,20 @@ use nexus_abi::SharedMem;
 use nexus_driverkit::netring::{link_word, DriverSide, NetGeometry, BUF_BYTES, MIN_FRAME};
 use nexus_driverkit::shared_ring::RingError;
 use nexus_wlan::addr::Addr;
+use nexus_wlan::receive::WINDOW;
 
-/// Packet buffers of the ring.
-pub const BUFFERS: u16 = 64;
+/// Packet buffers of the ring, for both ways. One stream has at most its window under way: 180
+/// frames with the default of the stack's sockets, 718 with the widest (RFC-0105 §2). All of them
+/// may lie here and in [`WAITING_MAX`] while the stack does not run.
+pub const BUFFERS: u16 = 512;
 const MTU: u16 = 1500;
 /// The two addresses and the type in front of every frame.
 pub const HEAD: usize = MIN_FRAME as usize;
-/// Frames of the air that wait for a buffer of the stack; one more is lost, as on any card.
-const WAITING_MAX: usize = 32;
+/// Frames of the air that wait for a buffer of the stack; one more is lost, as on any card. One
+/// frame that was missing lets go of a whole window (`nexus_wlan::receive::WINDOW`) at once, and
+/// the piece behind it is there by then. With 64 buffers and 32 places 92 of 26,951 frames were
+/// lost (board, 2026-12-28).
+const WAITING_MAX: usize = 4 * WINDOW as usize;
 
 /// What went across.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

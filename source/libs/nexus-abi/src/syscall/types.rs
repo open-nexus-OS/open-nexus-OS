@@ -87,12 +87,94 @@ pub enum AbiError {
     /// ADR-0082: the receiver is frozen (EDEADLK) — a send that would park on it, or a call
     /// to it, is refused at once. The non-IPC wrappers never see it.
     Frozen,
+    /// ADR-0118: the caller's process is at its memory limit (EDQUOT) — `vmo_create`,
+    /// `thread_spawn` or `exec_vmo` would take its charge past it. Nothing was made and
+    /// nothing changed; `OutOfMemory` is the machine's pool or the window, this is the limit.
+    OverLimit,
     /// Kernel returned an error code this ABI build does not know. NEVER
     /// treated as success (fail closed) — a Phase C workpool hang traced back
     /// to -ETIMEDOUT being decoded as Ok.
     Unknown,
     /// Operation unsupported on the current build target.
     Unsupported,
+}
+
+/// What a spawner decides about a process at its birth (`exec_vmo`'s last argument, ADR-0118
+/// and ADR-0082) — once, never changed: whether the parent may ever kill it, and how much
+/// memory it may pay for. cfg-free on purpose: the word is pure logic, host-tested below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Birth {
+    /// ADR-0082: the parent may `task_kill` it and the kernel's last resort may take it.
+    pub killable: bool,
+    /// ADR-0118: the bytes of memory objects it may pay for; `None`: counted, never refused.
+    /// The kernel refuses a killable birth without one unless the spawner itself is limited —
+    /// then the child shares the spawner's account and this field is ignored.
+    pub memory_limit: Option<core::num::NonZeroU64>,
+}
+
+impl Birth {
+    /// The limit's place in the word: bits 12..=63, in 4 KiB pages.
+    const LIMIT_SHIFT: u32 = 12;
+    /// The most pages the word holds.
+    const LIMIT_PAGES_MAX: u64 = (1 << (64 - Self::LIMIT_SHIFT)) - 1;
+
+    /// A service: never killed by its parent, an account of its own, no limit.
+    pub const fn service() -> Self {
+        Self { killable: false, memory_limit: None }
+    }
+
+    /// An app: its parent may kill it, and it pays for at most `limit` bytes.
+    pub const fn app(limit: core::num::NonZeroU64) -> Self {
+        Self { killable: true, memory_limit: Some(limit) }
+    }
+
+    /// The word the kernel decodes: bit 0 killable, bits 1..=11 zero, bits 12..=63 the limit
+    /// in 4 KiB pages — rounded UP (a limit is never tightened by its encoding) and held at
+    /// the most the word carries; 0 pages = no limit.
+    pub const fn word(self) -> u64 {
+        let pages = match self.memory_limit {
+            Some(bytes) => {
+                let pages = bytes.get().div_ceil(1 << Self::LIMIT_SHIFT);
+                if pages > Self::LIMIT_PAGES_MAX {
+                    Self::LIMIT_PAGES_MAX
+                } else {
+                    pages
+                }
+            }
+            None => 0,
+        };
+        (pages << Self::LIMIT_SHIFT) | self.killable as u64
+    }
+}
+
+#[cfg(test)]
+mod birth_tests {
+    use super::Birth;
+    use core::num::NonZeroU64;
+
+    fn limit(bytes: u64) -> NonZeroU64 {
+        NonZeroU64::new(bytes).unwrap_or(NonZeroU64::MIN)
+    }
+
+    #[test]
+    fn the_birth_word_is_killable_and_the_limit_in_pages() {
+        assert_eq!(Birth::service().word(), 0);
+        assert_eq!(Birth::app(limit(64 << 20)).word(), (16384 << 12) | 1);
+        let limited_service = Birth { killable: false, memory_limit: Some(limit(8192)) };
+        assert_eq!(limited_service.word(), 2 << 12);
+        // Bits 1..=11 are never set: the kernel refuses a word that has one.
+        for bytes in [1, 4095, 4096, 4097, 1 << 40, u64::MAX] {
+            assert_eq!(Birth::app(limit(bytes)).word() & 0xffe, 0, "limit {bytes}");
+        }
+    }
+
+    #[test]
+    fn a_limit_is_rounded_up_to_pages_and_never_becomes_none() {
+        assert_eq!(Birth::app(limit(1)).word() >> 12, 1, "one byte is one page, not no limit");
+        assert_eq!(Birth::app(limit(4097)).word() >> 12, 2);
+        // More than the word holds: the most it holds — still a limit.
+        assert_eq!(Birth::app(limit(u64::MAX)).word() >> 12, (1 << 52) - 1);
+    }
 }
 
 /// The exit status a service ends with to be started again on purpose (RFC-0112: the
@@ -211,6 +293,7 @@ impl AbiError {
             2 => Some(Self::NotFound),          // ENOENT (RFC-0085: unmap miss)
             16 => Some(Self::Busy),             // EBUSY (RFC-0085: destroy w/ live maps)
             35 => Some(Self::Frozen),           // EDEADLK (ADR-0082: frozen receiver)
+            122 => Some(Self::OverLimit),       // EDQUOT (ADR-0118: the memory limit)
             // Fail closed: an unknown NEGATIVE code is an error, never a
             // success value (Phase C: -ETIMEDOUT used to decode as Ok and
             // turned every fence/waitset timeout into a silent pseudo-Ok).

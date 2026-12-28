@@ -28,6 +28,7 @@
 extern crate alloc;
 
 use blkd::gate::Gates;
+use blkd::meter::{Meter, Op};
 use blkd::parts::{self, Window as PartWindow};
 use nexus_ipc::{Server as _, Wait};
 use storage::blockproto::{self, BlockRequest, MAX_BLOCKS_PER_REQ, SECTOR_SIZE};
@@ -51,6 +52,27 @@ struct Served {
     armed: [Option<(u64, u32)>; ARMED_MAX],
     /// One device run's bounce buffer (heap once, reused by every run).
     run: alloc::vec::Vec<u8>,
+    /// What the disk took for each request (TASK-0318 P1).
+    meter: Meter,
+}
+
+/// One request's time at the disk, counted when the disk answered it; the class's line when it is
+/// due. A failed request has no speed.
+fn timed<T, E>(
+    meter: &mut Meter,
+    op: Op,
+    first: u64,
+    bytes: usize,
+    request: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let begin = nexus_abi::nsec().ok();
+    let answer = request()?;
+    let took = nexus_abi::nsec().ok().zip(begin).map(|(end, begin)| end.saturating_sub(begin));
+    let figures = took.and_then(|ns| meter.count(op, first, bytes, SECTOR_SIZE, ns));
+    if let Some(figures) = figures {
+        emit(&alloc::format!("{figures}"));
+    }
+    Ok(answer)
 }
 
 const ARMED_MAX: usize = 4;
@@ -117,7 +139,10 @@ impl Served {
             let want = core::cmp::min((len - done) as usize, run_cap - skew);
             let sectors = (skew + want).div_ceil(SECTOR_SIZE);
             let read_len = sectors * SECTOR_SIZE;
-            if self.dev.read_blocks(lba, &mut self.run[..read_len]).is_err() {
+            let (dev, run) = (&self.dev, &mut self.run[..read_len]);
+            if timed(&mut self.meter, Op::Read, lba, read_len, || dev.read_blocks(lba, run))
+                .is_err()
+            {
                 return blockproto::STATUS_IO;
             }
             let Ok(dst) = usize::try_from(vmo_off + done) else {
@@ -154,7 +179,14 @@ fn attach() -> Option<Served> {
     let parts = parts::windows(&table);
     emit_gpt_ok(parts.iter().flatten().count());
     let trace = storage::trace::partition(&table);
-    Some(Served { dev, parts, trace, armed: [None; ARMED_MAX], run: alloc::vec![0u8; RUN_BUF] })
+    Some(Served {
+        dev,
+        parts,
+        trace,
+        armed: [None; ARMED_MAX],
+        run: alloc::vec![0u8; RUN_BUF],
+        meter: Meter::new(),
+    })
 }
 
 /// `blkd: gpt ok (parts=N)` — bounded formatting (N ≤ 9).
@@ -167,8 +199,8 @@ fn emit_gpt_ok(count: usize) {
     }
 }
 
-/// Serves one decoded request into `out` (ZERO allocation — a request costs
-/// no heap; per-request `Vec`s killed this service in bring-up).
+/// Serves one decoded request into `out` (no allocation per request, only for
+/// the meter's rare line; per-request `Vec`s killed this service in bring-up).
 /// Returns the reply length.
 fn serve(served: &mut Served, gates: &Gates, sender: u64, frame: &[u8], out: &mut [u8]) -> usize {
     let Some((nonce, req)) = blockproto::decode_request(frame) else {
@@ -207,7 +239,9 @@ fn serve(served: &mut Served, gates: &Gates, sender: u64, frame: &[u8], out: &mu
             }
             let len = count as usize * SECTOR_SIZE;
             let base = blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_OK);
-            match served.dev.read_blocks(window.first_lba + lba, &mut out[base..base + len]) {
+            let first = window.first_lba + lba;
+            let (dev, into) = (&served.dev, &mut out[base..base + len]);
+            match timed(&mut served.meter, Op::Read, first, len, || dev.read_blocks(first, into)) {
                 Ok(()) => base + len,
                 Err(_) => blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_IO),
             }
@@ -222,15 +256,21 @@ fn serve(served: &mut Served, gates: &Gates, sender: u64, frame: &[u8], out: &mu
                     blockproto::STATUS_OUT_OF_RANGE,
                 );
             }
-            match served.dev.write_blocks(window.first_lba + lba, data) {
+            let first = window.first_lba + lba;
+            let dev = &mut served.dev;
+            let write = || dev.write_blocks(first, data);
+            match timed(&mut served.meter, Op::Write, first, data.len(), write) {
                 Ok(()) => blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_OK),
                 Err(_) => blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_IO),
             }
         }
-        BlockRequest::Sync { .. } => match served.dev.sync() {
-            Ok(()) => blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_OK),
-            Err(_) => blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_IO),
-        },
+        BlockRequest::Sync { .. } => {
+            let dev = &mut served.dev;
+            match timed(&mut served.meter, Op::Sync, 0, 0, || dev.sync()) {
+                Ok(()) => blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_OK),
+                Err(_) => blockproto::write_rsp_header(out, op, nonce, blockproto::STATUS_IO),
+            }
+        }
         // ARM_VMO never reaches `serve` (its moved cap is the VMO, handled
         // in the loop); answering it here would mean the cap was missing.
         BlockRequest::ArmVmo { .. } => {

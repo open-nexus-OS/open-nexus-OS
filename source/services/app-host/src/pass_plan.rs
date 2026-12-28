@@ -308,26 +308,18 @@ impl PassPlan<'_> {
             let row = &mut row[left as usize * 4..];
             let (bx, right) = (bx - left, (right - left) as u32);
             let t = &self.texts[ti as usize];
-            let (content, color, tracking) = (&t.content, &t.color, t.tracking);
+            let (color, tracking) = (&t.color, t.tracking);
             // `.textFit`: the LAYOUT chose this run's size from its container's box, so it wins
-            // over the style's — re-resolved with the REQUESTED weight, its line box scaled alike.
-            let (font, line) = match b.text_px {
-                Some(px) => (
-                    nexus_text_baked::FontSize::nearest(
-                        px.0,
-                        nexus_text_baked::measure_text::BakedTextMeasure::weight(t.weight),
-                    ),
-                    nexus_text_baked::line_height(nexus_text_baked::FontSize::nearest(
-                        px.0,
-                        nexus_text_baked::measure_text::BakedTextMeasure::weight(t.weight),
-                    )) as i32,
-                ),
-                None => (t.font, t.line),
-            };
-            let font = &font;
+            // over the style's — re-resolved with the REQUESTED weight.
+            let weight = nexus_text_baked::measure_text::BakedTextMeasure::weight(t.weight);
+            let font =
+                &b.text_px.map_or(t.font, |px| nexus_text_baked::FontSize::nearest(px.0, weight));
+            let band = nexus_text_baked::line_height(*font) as i32;
             // RFC-0116: the face's own band sits in the style's line box with half-leading
-            // (`body` is a 17 px band in a 20 px line).
-            let by = by + (line - nexus_text_baked::line_height(*font) as i32) / 2;
+            // (`body` is a 17 px band in a 20 px line). A fitted run on one line fills its box.
+            let one_line = t.ends.is_empty();
+            let line = if one_line && b.text_px.is_some() { band } else { t.line };
+            let by = by + (line - band) / 2;
             // Animated text node: fade its glyphs by the node opacity and shift them by the
             // horizontal translate (vertical translate + scale on TEXT are the fill path's).
             let (mut color, bx_glyph) = match nexus_scene_raster::covering_index(anims, b.node_id)
@@ -359,62 +351,73 @@ impl PassPlan<'_> {
                 }
                 None => (row, bx_glyph, right),
             };
-            let (cut, ell) = match focused {
-                Some(_) => (content.chars().count(), false),
-                None => nexus_text_baked::ellipsis_cut(content, *font, tracking, bw.max(0) as u32),
-            };
-            let run = || {
-                content
-                    .chars()
-                    .take(cut)
-                    .chain(core::iter::once(nexus_text_baked::ELLIPSIS).take(ell as usize))
-            };
-            // `.textAlign`: a run narrower than its box sits at the box's centre or right edge (the
-            // focused field keeps its scroll origin).
-            let bx_glyph = match (focused, t.align) {
-                (
-                    None,
-                    nexus_layout_types::TextAlign::Center | nexus_layout_types::TextAlign::Right,
-                ) => {
-                    let w = nexus_text_baked::measure(run(), *font, tracking) as i32;
-                    let slack = (bw - w).max(0);
-                    let right = t.align == nexus_layout_types::TextAlign::Right;
-                    bx_glyph + if right { slack } else { slack / 2 }
+            for (n, content) in nexus_text_baked::prepared::lines(&t.content, &t.ends).enumerate() {
+                let by = by + n as i32 * line;
+                // Of a text of several lines only the ones that reach this row are placed.
+                if !one_line && (y_eff < by - above || y_eff >= by + band + below) {
+                    continue;
                 }
-                _ => bx_glyph,
-            };
-            // TASK-0067B: the selection BEHIND the run.
-            if let Some(c) = focused {
-                paint_selection_row(row, y_eff, by, bh, bx_glyph, c.selection, right, c.highlight);
-            }
-            // The text shadows (the label halo, `.shadow(halo)` in `labelShadow`), back to front,
-            // blurred as the design draws them and faded with the text.
-            for sh in b.visual.text_shadows.iter().rev().flatten().filter(|s| s.color.a > 0) {
-                let sc = sh.color;
-                nexus_text_baked::draw_text_blur_row(
+                let (cut, ell) = match focused {
+                    Some(_) => (content.chars().count(), false),
+                    None => {
+                        nexus_text_baked::ellipsis_cut(content, *font, tracking, bw.max(0) as u32)
+                    }
+                };
+                let run = || {
+                    content
+                        .chars()
+                        .take(cut)
+                        .chain(core::iter::once(nexus_text_baked::ELLIPSIS).take(ell as usize))
+                };
+                // `.textAlign`: a line narrower than its box sits at the box's centre or right edge
+                // (the focused field keeps its scroll origin).
+                let bx_glyph = match (focused, t.align) {
+                    (
+                        None,
+                        nexus_layout_types::TextAlign::Center
+                        | nexus_layout_types::TextAlign::Right,
+                    ) => {
+                        let w = nexus_text_baked::measure(run(), *font, tracking) as i32;
+                        let slack = (bw - w).max(0);
+                        let right = t.align == nexus_layout_types::TextAlign::Right;
+                        bx_glyph + if right { slack } else { slack / 2 }
+                    }
+                    _ => bx_glyph,
+                };
+                // TASK-0067B: the selection BEHIND the run.
+                if let Some(c) = focused {
+                    let (sel, tint) = (c.selection, c.highlight);
+                    paint_selection_row(row, y_eff, by, bh, bx_glyph, sel, right, tint);
+                }
+                // The text shadows (the label halo, `.shadow(halo)` in `labelShadow`), back to
+                // front, blurred as the design draws them and faded with the text.
+                for sh in b.visual.text_shadows.iter().rev().flatten().filter(|s| s.color.a > 0) {
+                    let sc = sh.color;
+                    nexus_text_baked::draw_text_blur_row(
+                        row,
+                        y_eff as u32,
+                        by + i32::from(sh.offset_y),
+                        bx_glyph + i32::from(sh.offset_x),
+                        right,
+                        run(),
+                        *font,
+                        tracking,
+                        [sc.b, sc.g, sc.r, (u32::from(sc.a) * u32::from(color[3]) / 255) as u8],
+                        u32::from(sh.blur_radius),
+                    );
+                }
+                nexus_text_baked::draw_text_row(
                     row,
                     y_eff as u32,
-                    by + i32::from(sh.offset_y),
-                    bx_glyph + i32::from(sh.offset_x),
+                    by,
+                    bx_glyph,
                     right,
                     run(),
                     *font,
                     tracking,
-                    [sc.b, sc.g, sc.r, (u32::from(sc.a) * u32::from(color[3]) / 255) as u8],
-                    u32::from(sh.blur_radius),
+                    color,
                 );
             }
-            nexus_text_baked::draw_text_row(
-                row,
-                y_eff as u32,
-                by,
-                bx_glyph,
-                right,
-                run(),
-                *font,
-                tracking,
-                color,
-            );
         }
     }
 }

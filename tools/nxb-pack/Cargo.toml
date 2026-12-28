@@ -12,6 +12,8 @@ exec-image = { path = "../exec-image" }
 capnp = "0.24"
 hex = "0.4"
 nexus-idl-runtime = { path = "../../userspace/nexus-idl-runtime" }
+# ADR-0118: the memory grant's name and bound, shared with the publisher and the authority.
+nexus-wire = { path = "../../source/libs/nexus-wire" }
 sbom = { path = "../sbom" }
 repro = { path = "../repro" }
 sha2 = "0.11"

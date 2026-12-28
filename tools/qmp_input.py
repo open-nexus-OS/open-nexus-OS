@@ -35,6 +35,10 @@ HOME_DRAIN_S = 0.6
 TAP_TRACE_KEYS = ("apphost: tap (", "apphost: input tap miss at (")
 # app-host's line per drag gesture: `apphost: drag (sx,sy)->(ex,ey) hit=Some(n)|None`.
 DRAG_TRACE_KEY = "apphost: drag ("
+# The compositor's lines of a pulled window edge: the press it took (`… at x,y`), and what the
+# whole drag came to, written at the release.
+EDGE_PRESS_KEY = " zone=edge at "
+EDGE_RELEASE_KEY = "windowd: live resize id="
 
 
 @dataclass

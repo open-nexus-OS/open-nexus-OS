@@ -11,6 +11,8 @@
 //! TEST_COVERAGE: `tests/contract/` (sessions, sockets, policy, attach — host)
 //!
 //! INVARIANTS:
+//! - A session's [`Kind`] is set when it is made and has no setter; a status session's socket
+//!   table has no place.
 //! - A session is (kernel sender id, the number the process chose). A socket handle is resolved
 //!   only in ONE session's own table ([`Session::resolve`]): index + generation. No table maps a
 //!   bare handle or number to state.
@@ -241,24 +243,53 @@ pub(crate) struct Entry {
     pub sock: Sock,
 }
 
+/// What a session may do, decided by policyd for the kernel's sender id at `OPEN`
+/// (`authz::admit_session`) and never changed afterwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `net.session`: sockets, the interfaces' levels, every event.
+    Full,
+    /// `net.status`: no socket and no op; it hears `STATUS` and nothing else.
+    Status,
+}
+
 /// One session: who holds it, its event ring, its sockets.
 pub(crate) struct Session {
     pub sender: u64,
     pub number: u32,
+    kind: Kind,
     /// Unique per `OPEN` for the life of the stack: what the reverse index and a ping name.
     pub epoch: u32,
     /// The op count at the holder's last request (the longest idle gives way).
     pub last_active: u64,
     pub events: Events,
-    /// Exactly [`MAX_SOCKETS`] places.
+    /// Exactly [`MAX_SOCKETS`] places; none in a status session.
     pub socks: Vec<Option<Entry>>,
     generation: u32,
 }
 
 impl Session {
-    pub(crate) fn new(sender: u64, number: u32, epoch: u32, now_op: u64, events: Events) -> Self {
-        let socks = (0..MAX_SOCKETS).map(|_| None).collect();
-        Self { sender, number, epoch, last_active: now_op, events, socks, generation: 0 }
+    /// A session of `kind` for (`sender`, `number`). A status session has no socket place.
+    pub(crate) fn new(
+        (sender, number): (u64, u32),
+        kind: Kind,
+        epoch: u32,
+        now_op: u64,
+        events: Events,
+    ) -> Self {
+        let places = if kind == Kind::Full { MAX_SOCKETS } else { 0 };
+        let socks = (0..places).map(|_| None).collect();
+        Self { sender, number, kind, epoch, last_active: now_op, events, socks, generation: 0 }
+    }
+
+    /// The kind `OPEN` gave it (there is no way to change it).
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Sockets this session may hold: the `OPEN` answer's `max_sockets`.
+    pub(crate) fn max_sockets(&self) -> u16 {
+        self.socks.len() as u16
     }
 
     /// A free place, if the session holds fewer than [`MAX_SOCKETS`] sockets.
@@ -394,6 +425,9 @@ pub(crate) struct Marks {
     pub attach_lines: u8,
     /// `RADIO` refusal lines written (bounded in `authz`).
     pub survey_deny_lines: u8,
+    /// Refusal lines written for `OPEN` without a right and for a status session's ops
+    /// (bounded in `authz`).
+    pub session_deny_lines: u8,
 }
 
 /// The stack service: the engine and everything the control plane keeps about its clients.

@@ -426,6 +426,7 @@ dependencies = [
  "nexus-packagefs",
  "nexus-service-entry",
  "nexus-service-topology",
+ "nexus-wire",
  "policyd",
  "repro",
  "sbom",
@@ -1284,6 +1285,8 @@ dependencies = [
  "crash",
  "demo-exit0",
  "exec-payloads",
+ "heap-probe",
+ "memd",
  "nexus-abi",
  "nexus-display-proto",
  "nexus-idl-runtime",
@@ -1629,6 +1632,14 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
+]
+
+[[package]]
+name = "heap-probe"
+version = "0.1.0"
+dependencies = [
+ "nexus-abi",
+ "nexus-service-entry",
 ]
 
 [[package]]
@@ -3515,6 +3526,7 @@ dependencies = [
  "exec-payloads",
  "hex",
  "nexus-idl-runtime",
+ "nexus-wire",
  "repro",
  "sbom",
  "sha2",
@@ -3801,6 +3813,7 @@ name = "pinched"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "memd",
  "nexus-abi",
  "nexus-inet",
  "nexus-ipc",

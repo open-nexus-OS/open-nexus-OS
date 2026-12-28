@@ -3,7 +3,8 @@
 
 //! CONTEXT: Phase 9 of 12 — vfs (cross-process VFS probe over kernel IPC v1
 //!   via `vfs::verify_vfs()`; granular success markers emitted from inside
-//!   `verify_vfs`, FAIL marker emitted at this layer).
+//!   `verify_vfs`, FAIL marker emitted at this layer), then the file
+//!   bench of the user's file system (`disk_perf`).
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -22,5 +23,7 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     if vfs::verify_vfs().is_err() {
         emit_line(crate::markers::M_SELFTEST_VFS_FAIL);
     }
+    // TASK-0318 P1: the storage's speed, a bench and never a threshold.
+    crate::os_lite::disk_perf::disk_perf_bench();
     Ok(())
 }

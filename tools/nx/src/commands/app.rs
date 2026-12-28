@@ -58,17 +58,37 @@ pub(crate) fn app_properties(manifest_toml: &str) -> Result<String, NxError> {
     // RFC-0100 §6 (TASK-0333 6e-1): `restorable = true` rides the sidecar too — bundlemgrd derives
     // the app's `nexus.permission.STATE` grant from it (its own record in statefsd).
     let restorable = manifest_field(manifest_toml, "restorable").is_some_and(|v| v == "true");
+    // ADR-0118: the memory the app needs beyond the default limit; empty = nothing declared.
+    let memory_mib = manifest_integer(manifest_toml, "memory_mib")?
+        .map_or_else(String::new, |mib| mib.to_string());
     Ok(format!(
         "label={label}\nicon={icon}\nbundle_type={bundle_type}\npayload_kind=ui-program\n\
-         permissions={permissions}\nbackground={background}\nrestorable={restorable}\n"
+         permissions={permissions}\nbackground={background}\nrestorable={restorable}\n\
+         memory_mib={memory_mib}\n"
     ))
+}
+
+fn manifest_table(manifest_toml: &str) -> Result<toml::Table, NxError> {
+    toml::from_str(manifest_toml).map_err(|err| {
+        NxError::new(ExitClass::ValidationReject, format!("app: manifest.toml: {err}"))
+    })
+}
+
+/// A `key = <integer>` of the manifest (absent = none; another type rejects). The bounds are
+/// `nxb-pack`'s.
+fn manifest_integer(manifest_toml: &str, key: &str) -> Result<Option<i64>, NxError> {
+    let Some(value) = manifest_table(manifest_toml)?.remove(key) else { return Ok(None) };
+    value.as_integer().map(Some).ok_or_else(|| {
+        NxError::new(
+            ExitClass::ValidationReject,
+            format!("app: manifest.toml `{key}` is not a whole number"),
+        )
+    })
 }
 
 /// A `key = ["…", …]` array of the manifest (absent = empty; a non-string entry rejects).
 fn manifest_string_array(manifest_toml: &str, key: &str) -> Result<Vec<String>, NxError> {
-    let table: toml::Table = toml::from_str(manifest_toml).map_err(|err| {
-        NxError::new(ExitClass::ValidationReject, format!("app: manifest.toml: {err}"))
-    })?;
+    let table = manifest_table(manifest_toml)?;
     let Some(value) = table.get(key) else { return Ok(Vec::new()) };
     let items = value.as_array().ok_or_else(|| {
         NxError::new(
@@ -149,16 +169,17 @@ mod tests {
         assert_eq!(
             app_properties(text).unwrap(),
             "label=Calculator\nicon=calculator|#3d4757|#1a202c\nbundle_type=app\npayload_kind=ui-program\n\
-             permissions=\nbackground=\nrestorable=false\n"
+             permissions=\nbackground=\nrestorable=false\nmemory_mib=\n"
         );
         assert!(app_properties("bundle_type = \"app\"\n").is_err());
         // RFC-0111 §6: the caps and the background modes ride the sidecar, comma-joined.
-        let text = "name = \"notes\"\ncaps = [\"nexus.permission.WINDOW\", \"nexus.permission.NOTIFY\"]\nbackground = [\"audio\"]\nrestorable = true\n";
+        let text = "name = \"notes\"\ncaps = [\"nexus.permission.WINDOW\", \"nexus.permission.NOTIFY\"]\nbackground = [\"audio\"]\nrestorable = true\nmemory_mib = 2048 # the engine\n";
         let props = app_properties(text).unwrap();
         assert!(props.ends_with(
-            "permissions=nexus.permission.WINDOW,nexus.permission.NOTIFY\nbackground=audio\nrestorable=true\n"
+            "permissions=nexus.permission.WINDOW,nexus.permission.NOTIFY\nbackground=audio\nrestorable=true\nmemory_mib=2048\n"
         ));
         assert!(app_properties("name = \"x\"\ncaps = [1]\n").is_err());
+        assert!(app_properties("name = \"x\"\nmemory_mib = \"2048\"\n").is_err());
         assert!(app_properties("name = \"x\"\ncaps = \"nexus.permission.WINDOW\"\n").is_err());
     }
 }

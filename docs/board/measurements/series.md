@@ -49,6 +49,8 @@ One row per board cycle (`nx ledger series add build/logs/board--<id>/uart.log`)
 | 2026-12-25T16-39-03 | 27379 | 20469 | 457 | 3 | 2/32 | 33029 | 446 | 447 |
 | 2026-12-25T17-17-44 | 27175 | 20490 | 445 | 4 | 5/64 | 32979 | 440 | 442 |
 | 2026-12-26T12-38-35 | 27347 | 20487 | 451 | 3 | 26/160 | 33455 | 445 | 449 |
+| 2026-12-28T19-00-00-first-start | 27347 | 20479 | 459 | 5 | 2/96 | 31446 | 446 | 446 |
+| 2026-12-28T21-50-13 | 27209 | 20521 | 464 | 3 | 465/2208 | 358554 | 446 | 444 |
 
 ## The network
 
@@ -60,3 +62,14 @@ One TCP connection to the desk (`nx net perf`, the stock system's values: net-re
 | 2026-12-25T16-39-03 | eth | 181733 | 177594 | 25763 | 32375 | 1988 | 101663 | 12 |
 | 2026-12-25T17-17-44 | eth | 200183 | 158500 | 24259 | 29834 | 1922 | 83618 | 12 |
 | 2026-12-26T12-38-35 | eth | 190219 | 186935 | 38216 | 50625 | 1970 | 22684 | 9 |
+| 2026-12-28T19-00-00-first-start | eth | 453315 | 366160 | 20001 | 23200 | 2020 | 59498 | 5 |
+| 2026-12-28T21-50-13 | wlan | 86139 | 57872 | 33368 | 88750 | 5132 | 80464 | 112 |
+
+## The storage
+
+The boot medium (`nx disk perf`, the stock system's values: disk-reference.toml). Rates in KiB/s: the disk in runs, in short requests one after the other, one file through the user's file system. Times in microseconds: one short request somewhere else, one flush.
+
+| cycle | run read kib s | next read kib s | jump read us | next write kib s | jump write us | sync us | file read kib s | file write kib s | run write kib s |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-28T19-00-00-first-start | 109312 | 12350 | 152 | 4686 | 594 | — | 17187 | 8187 | — |
+| 2026-12-28T21-50-13 | 111525 | 11996 | 152 | 2976 | 587 | — | 15070 | 8160 | — |

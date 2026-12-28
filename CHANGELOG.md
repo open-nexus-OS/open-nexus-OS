@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-28 (memory grows with its use; the network at the login; the disk's speed)
+
+- **An app's memory is no fixed 64 MiB any more** (ADR-0118): the heap starts with 1 MiB, grows by
+  doubling and gives large blocks back at once. An app may use a quarter of the machine, at least
+  64 MiB; more when its manifest declares `memory_mib` and the policy grants it.
+- **The kernel accounts for what a process creates** and refuses past the limit by name
+  (`KINIT: mm limit (`). An app without a limit is not started.
+- **A window follows the pointer while it is resized** (ADR-0119): the app answers each new size, the
+  latest wins, and nothing is stretched.
+- **The kernel's timers, waitsets and fences are no 64 for the whole system any more** (ADR-0093):
+  their tables grow with the programs. On the board the 33rd app got none, and its clock stood.
+- **The vault takes its working memory for one password check and gives it back**: the fourth check
+  after a start found none left, so a saved password could not be copied.
+- **The login screen shows the network** from a right that reads the state and nothing else.
+- **The disk's speed is a number**: `nx disk perf` reads it from any run's log and names what bounds it.
+- **A connection is no longer held back by its buffer** (RFC-0105): 256 KiB each way instead of 64. On the
+  board 64 KiB carried about a quarter of what the cable gives.
+- **The stack holds back when a path loses packets**: without it a slow line was flooded. It keeps 32
+  instead of 4 holes in a window before it throws a packet away.
+- **The WiFi driver has room for a whole burst**: 92 of 26,951 packets found none on the board, now 0. Its
+  log says how many never came and how long the chip's bus was busy.
+- **WiFi carries 86 Mbit/s down and 58 up on the board** (about 50 and 39 before): 88 % and 167 % of the
+  stock system's, at less than half its CPU time per megabyte down. The cable went from about 180 to 450.
+- **`socd` reaches the log service again**: its own wait set lay in the slot of that route since
+  2026-12-09. A route that misses its slot now fails a lane.
+
+### Added - 2026-12-28 (a window's page changes while it is resized)
+
+- **A new width costs arithmetic**: a text is measured once and broken into lines for any width
+  (RFC-0057's split of prepare and layout, connected).
+- **Every app's page crosses the size classes during the drag** and keeps selection, scroll position
+  and typed text. A side pane remembers wide and narrow windows apart; a pick in a sidebar over the
+  content closes it.
+- **Scenario action `resize`**: a lane drags a window's edge and expects the size on the screen.
+
 ### Added - 2026-12-28 (WiFi finished: WPA3, the way back; the login password; a store that survives damage)
 
 - **WPA3**: the station proves the password with SAE (hash-to-element, group 19) and joins each access

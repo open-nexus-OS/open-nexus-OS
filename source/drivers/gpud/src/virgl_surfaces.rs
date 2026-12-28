@@ -26,7 +26,7 @@ use crate::protocol::{
     VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING, VIRTIO_GPU_CMD_RESOURCE_CREATE_3D,
     VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING, VIRTIO_GPU_CMD_RESOURCE_UNREF,
 };
-use crate::surfaces::Geometry;
+use crate::surfaces::{app_sample, Geometry};
 use crate::virgl::{Submit3d, PIPE_BIND_SAMPLER_VIEW, PIPE_FORMAT_B8G8R8A8_UNORM, PIPE_TEXTURE_2D};
 use crate::virgl_composite::Content;
 
@@ -141,8 +141,9 @@ impl VirtioGpuBackend {
                 RgbaColor::new(0, 0, 0, (l.shadow_alpha.min(255) * l.opacity.min(255) / 255) as u8),
             )?;
         }
-        let (src_w, src_h) =
-            if l.content_w > 0 { (l.content_w, l.content_h) } else { (l.width, l.height) };
+        // One to one (ADR-0119); a patch of one colour is spread. The frame's check refused the rest.
+        let (src_w, src_h) = app_sample((l.width, l.height), (l.content_w, l.content_h), l.solid)
+            .ok_or(GfxError::InvalidArgument)?;
         let base = u32::from(l.slot) * u32::from(g.rows);
         if upload {
             // A scroll band's whole rows (a later slice samples another offset of them), else the

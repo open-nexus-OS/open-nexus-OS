@@ -260,6 +260,12 @@ prepare_service_payloads() {
   local recvwake_elf
   recvwake_elf="$(service_elf_path recv-wake-probe)"
 
+  # TASK-0111 P0 (ADR-0118): the heap probe — a process with an app's memory limit, started by
+  # execd on the selftest's order. A bootfs file too.
+  build_service heap-probe
+  local heapprobe_elf
+  heapprobe_elf="$(service_elf_path heap-probe)"
+
   # RFC-0122 / ADR-0074: the compute broker's worker image — a bootfs file init hands to
   # pinched; every worker process (one per client, for untrusted input) is made from it.
   build_service pinched-worker
@@ -311,6 +317,7 @@ prepare_service_payloads() {
   # The launcher's images come last: execd execs them with its own stack sizes.
   BOOTFS_FILES+=("app-host:$apphost_elf:8")
   BOOTFS_FILES+=("recv-wake-probe:$recvwake_elf:16")
+  BOOTFS_FILES+=("heap-probe:$heapprobe_elf:16")
   # The broker execs its workers with its own stack size too.
   BOOTFS_FILES+=("pinched-worker:$worker_elf:16")
 }

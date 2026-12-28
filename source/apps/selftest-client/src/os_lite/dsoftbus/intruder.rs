@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 use dsoftbus_core::discovery::DeviceId;
 use dsoftbus_core::transport::{ConnectionId, Header, PacketType};
 use nexus_discovery_packet::{encode_announce_v1, AnnounceV1};
-use nexus_net::wire::{WireAddr, LOG2_DEFAULT, LOG2_MIN};
+use nexus_net::wire::{WireAddr, LOG2_MIN, UDP_LOG2_DEFAULT};
 
 use crate::os_lite::net::Net;
 
@@ -89,7 +89,7 @@ pub(crate) fn send_burst() -> Result<(), ()> {
         return Err(());
     };
     let at = WireAddr { ip: [0; 4], port: 0 };
-    let sent = match net.session.udp_bind(at, LOG2_MIN, LOG2_DEFAULT) {
+    let sent = match net.session.udp_bind(at, LOG2_MIN, UDP_LOG2_DEFAULT) {
         Ok(mut sock) => {
             let h = sock.handle();
             let mut queued = true;

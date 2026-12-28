@@ -66,8 +66,8 @@ pub(super) fn run_device_tenure_selftest(ctx: &mut Context<'_>) {
     let b = ctx.tasks.selftest_create_dummy_task(Pid::KERNEL, ctx.scheduler);
     let reach = DmaReach::ALL;
     let (Ok((named, a_first)), Ok((spare, b_first))) = (
-        vmo::create(NAMED_BYTES, VmoKind::Anon, &reach),
-        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach),
+        vmo::create(NAMED_BYTES, VmoKind::Anon, &reach, None),
+        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach, None),
     ) else {
         return fail("create");
     };

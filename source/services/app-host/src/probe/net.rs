@@ -11,6 +11,13 @@
 //! who drives the machine's radio (`net/wlan.rs`). Any other app runs none of this: no session,
 //! no member, no call.
 //!
+//! An app that holds the status right alone (`NETWORK_STATUS`, TASK-0139 P3 — the lock screen)
+//! reaches the stack by the same route and pair; the stack answers with a STATUS session
+//! (`max_sockets` 0). Such a session is never asked anything: its `STATUS` events (link,
+//! addressed, medium per interface) become the same `NetEvent::Changed` with every address,
+//! hardware address, lease and server field empty (`Record::of_status`) — one event, one
+//! reducer shape in every app.
+//!
 //! The loop's rules (the member is its own endpoint, never the event channel):
 //!   - `OPEN` is sent and never waited for: a stack that does not run leaves the app without
 //!     network events, not without a window. The answer is taken when the member reads ready.
@@ -36,12 +43,12 @@ use alloc::vec::Vec;
 
 use nexus_dsl_runtime::Value;
 use nexus_net::client::{CallError, Session};
-use nexus_net::layout::{event, SESSION_SOCK};
+use nexus_net::layout::{event, IfStatus, SESSION_SOCK};
 use nexus_net::wire::IfInfo;
 
 use super::slots::NET;
 use super::{device_for, raw_marker, tokens_for};
-use crate::net_record::{ends_today, lease_left_s, shown, Record};
+use crate::net_record::{ends_today, lease_left_s, link_first, shown, Record};
 
 /// Events taken per pass; the loop does not wait while more are queued.
 const DRAIN_PER_PASS: usize = 16;
@@ -70,6 +77,8 @@ pub(super) struct Net {
     /// Each interface's lease's end as last formatted, and the level it was formatted for
     /// (`IfInfo::config`): one level keeps one text, whatever second it is read in.
     until: [(u32, String); IFACES_MAX],
+    /// A status session's interfaces as last heard (`STATUS`); a full session keeps none.
+    status: [Option<IfStatus>; IFACES_MAX],
 }
 
 /// What one pass over the session's ring came to.
@@ -111,6 +120,7 @@ impl super::DslApp {
             case,
             shown: Vec::new(),
             until: [(0, String::new()), (0, String::new())],
+            status: [None; IFACES_MAX],
         });
         self.wlan_start(ws);
     }
@@ -129,10 +139,14 @@ impl super::DslApp {
     pub(super) fn net_woke(&mut self) -> bool {
         let Some(net) = self.net.as_mut() else { return false };
         let mut infos = Vec::new();
+        let mut statuses: Vec<IfStatus> = Vec::new();
         let mut radio = None;
         match net.pass() {
             Pass::Quiet => return false,
             Pass::Ended => {}
+            // A status session asks nothing — the stack would refuse it: what it heard is all
+            // there is to show, and the radio's driver is never asked for.
+            Pass::Read if net.status_only() => statuses.extend(net.status.iter().flatten()),
             Pass::Read => {
                 let Link::Open(session) = &mut net.link else { return false };
                 // The edges this read answers are dropped first: one raised after it is kept.
@@ -161,7 +175,13 @@ impl super::DslApp {
             let until = self.lease_until(info);
             Record::of(info, until)
         });
-        let records = shown(records.collect());
+        let mut records: Vec<Record> = records.collect();
+        let status_only = !statuses.is_empty();
+        records.extend(statuses.iter().map(Record::of_status));
+        let mut records = shown(records);
+        if status_only {
+            records = link_first(records);
+        }
         let changed = self.net_show(records);
         radio.is_some_and(|answer| self.wlan_introduced(answer)) | changed
     }
@@ -269,10 +289,24 @@ fn levels(session: &mut Session, out: &mut Vec<IfInfo>) -> Result<(), CallError>
     Ok(())
 }
 
+/// Keeps one `STATUS` word; `false` = not a word of the contract, or of no interface here.
+fn heard(status: &mut [Option<IfStatus>; IFACES_MAX], word: u32) -> bool {
+    let Some(now) = IfStatus::from_word(word) else { return false };
+    let Some(place) = status.get_mut(usize::from(now.ifindex)) else { return false };
+    *place = Some(now);
+    true
+}
+
 impl Net {
+    /// The stack gave this app the status right alone.
+    fn status_only(&self) -> bool {
+        matches!(&self.link, Link::Open(session) if session.status_only())
+    }
+
     /// The session is over: what its endpoint still holds goes, and it is said.
     fn end(&mut self, line: &str) {
         self.link = Link::Gone;
+        self.status = [None; IFACES_MAX];
         drain_pair();
         raw_marker(line);
     }
@@ -286,7 +320,13 @@ impl Net {
             }
             Link::Opening => match Session::open_answer(self.route, NET, NET.recv, self.number) {
                 Ok(Some(session)) => {
+                    let status_only = session.status_only();
                     self.link = Link::Open(session);
+                    if status_only {
+                        // Its levels came with the answer, as events: this pass takes them.
+                        raw_marker("apphost: net status session (no address, no socket)");
+                        return self.pass();
+                    }
                     Pass::Read
                 }
                 Ok(None) => {
@@ -307,6 +347,9 @@ impl Net {
                     match session.next_event() {
                         Ok(Some(e)) if e.sock == SESSION_SOCK => match e.kind {
                             event::ADDR | event::LINK => read = true,
+                            event::STATUS if session.status_only() => {
+                                read |= heard(&mut self.status, e.a);
+                            }
                             event::CLOSED => alive = false,
                             _ => {}
                         },

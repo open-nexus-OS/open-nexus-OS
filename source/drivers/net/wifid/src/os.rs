@@ -150,7 +150,7 @@ impl NetDriver for Nic {
     fn say_stats(&self, bad: u64) {
         let s = self.chip.stats();
         emit(&format!(
-            "wifid: stats (ready={} irqs={} reads={} bytes={} events={} unknown={} others={} bad={} frames={} unreported={} foreign={bad})",
+            "wifid: stats (ready={} irqs={} reads={} bytes={} events={} unknown={} others={} bad={} frames={} unreported={} bus_us={} bus_max_us={} foreign={bad})",
             u8::from(self.chip.is_ready()),
             s.irqs,
             s.reads,
@@ -160,10 +160,12 @@ impl NetDriver for Nic {
             s.others,
             s.bad,
             s.frames,
-            s.unreported
+            s.unreported,
+            s.bus_ns / 1_000,
+            s.bus_max_ns / 1_000
         ));
         emit(&format!(
-            "wifid: packets (tx={} rx={} batches={} looks={} unsent={} drop_nobuf={} closed={} repeats={} late={} dropped={} refused={} lost={})",
+            "wifid: packets (tx={} rx={} batches={} looks={} unsent={} drop_nobuf={} closed={} repeats={} late={} missing={} dropped={} refused={} lost={})",
             s.port.tx,
             s.port.rx,
             s.batches,
@@ -173,6 +175,7 @@ impl NetDriver for Nic {
             s.lost.closed,
             s.lost.repeats,
             s.lost.late,
+            s.lost.missing,
             s.lost.dropped,
             s.lost.refused,
             s.lost.unsent

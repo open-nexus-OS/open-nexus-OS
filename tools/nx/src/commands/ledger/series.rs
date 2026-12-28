@@ -6,8 +6,9 @@
 //!          (cold, pipelined, hover), `gpud: gpu work` (ns a pixel, the run's median), `gpud: ux
 //!          frame` (dropped of frames, the slowest), `gpud: gpu pass sweep` (the 16x16 frame, the
 //!          full quad under a 16x16 damage) — and, when the cycle read it, the network's speed
-//!          (`net_perf`, TASK-0249 P0: per medium) with the idle wakes, into `docs/board/measurements/series.toml`, one
-//!          table per cycle. `nx ledger lint --fix` renders two files from it, `lint` holds them
+//!          (`net_perf`, TASK-0249 P0: per medium) with the idle wakes, and the storage's
+//!          (`disk_perf`, TASK-0318 P1), into `docs/board/measurements/series.toml`, one table per
+//!          cycle. `nx ledger lint --fix` renders two files from it, `lint` holds them
 //!          current: the series as a table (`docs/board/measurements/series.md`) and the last
 //!          cycle's values as constants the device server prints as `last=` on every gate line
 //!          and judges a regression against (`source/drivers/gpud/src/backend/gpu/series.rs`).
@@ -21,6 +22,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::disk_perf;
 use crate::net_perf::{self, Values};
 
 pub(crate) const SERIES: &str = "docs/board/measurements/series.toml";
@@ -47,6 +49,8 @@ pub(crate) struct Cycle {
     pub(crate) net: [Values; MEDIA.len()],
     /// Wakes a second in the quietest idle window.
     pub(crate) idle_wakes: u64,
+    /// The storage's speed.
+    pub(crate) disk: disk_perf::Values,
 }
 
 /// The media the stack names, in the order of [`Cycle::net`].
@@ -153,6 +157,7 @@ pub(crate) fn read_log(id: &str, text: &str) -> Option<Cycle> {
         }
     }
     c.idle_wakes = net_perf::idle_wakes(text).unwrap_or(0);
+    c.disk = disk_perf::read(text).map(|r| r.values).unwrap_or_default();
     ns.sort_unstable();
     c.ns_per_px = ns.get(ns.len() / 2).copied().unwrap_or(0);
     Some(c)
@@ -197,6 +202,11 @@ pub(crate) fn load(root: &Path) -> Result<Vec<Cycle>, String> {
                     }
                 }
             }
+            for (key, slot) in disk_perf::KEYS.iter().zip(&mut cycle.disk.0) {
+                if let Some(toml::Value::Integer(n)) = c.get(&format!("disk_{key}")) {
+                    *slot = u64::try_from(*n).unwrap_or(0);
+                }
+            }
             out.push(cycle);
         }
     }
@@ -226,6 +236,9 @@ pub(crate) fn add(root: &Path, cycle: Cycle) -> Result<usize, String> {
             for (key, v) in net_perf::KEYS.iter().zip(values.0).filter(|(_, v)| *v > 0) {
                 text.push_str(&format!("{medium}_{key} = {v}\n"));
             }
+        }
+        for (key, v) in disk_perf::KEYS.iter().zip(c.disk.0).filter(|(_, v)| *v > 0) {
+            text.push_str(&format!("disk_{key} = {v}\n"));
         }
     }
     let path = root.join(SERIES);
@@ -258,7 +271,28 @@ pub(crate) fn render_table(all: &[Cycle]) -> String {
         ));
     }
     render_network(all, &mut s);
+    render_storage(all, &mut s);
     s
+}
+
+/// The storage's rows: the cycles whose log holds the block service's figures.
+fn render_storage(all: &[Cycle], s: &mut String) {
+    let read = |c: &&Cycle| c.disk != disk_perf::Values::default();
+    if !all.iter().any(|c| read(&c)) {
+        return;
+    }
+    s.push_str("\n## The storage\n\nThe boot medium (`nx disk perf`, the stock system's values: disk-reference.toml). Rates in KiB/s: the disk in runs, in short requests one after the other, one file through the user's file system. Times in microseconds: one short request somewhere else, one flush.\n\n| cycle |");
+    for key in disk_perf::KEYS {
+        s.push_str(&format!(" {} |", key.replace('_', " ")));
+    }
+    s.push_str(&format!("\n|{}\n", "---|".repeat(disk_perf::KEYS.len() + 1)));
+    for c in all.iter().filter(read) {
+        s.push_str(&format!("| {} |", c.id));
+        for v in c.disk.0 {
+            s.push_str(&if v == 0 { " — |".to_string() } else { format!(" {v} |") });
+        }
+        s.push('\n');
+    }
 }
 
 /// The network's rows: the cycles that read its speed, by medium.
@@ -403,6 +437,18 @@ mod tests {
         let md = render_table(&[c]);
         let row =
             "| 2026-12-23T10-00-00 | eth | 640000 | 500000 | 12000 | 6000 | 1900 | 18700 | 17 |";
+        assert!(md.contains(row), "{md}");
+    }
+
+    #[test]
+    fn a_cycle_that_read_the_storage_keeps_it_through_the_file() {
+        let log = format!("{LOG}{}", include_str!("../../../tests/fixtures/disk/perf.txt"));
+        let c = read_log("2026-12-28T10-00-00", &log).expect("a cycle");
+        let dir = tempfile::tempdir().expect("dir");
+        assert_eq!(add(dir.path(), c.clone()), Ok(1));
+        assert_eq!(load(dir.path()), Ok(vec![c.clone()]));
+        let md = render_table(&[c]);
+        let row = "| 2026-12-28T10-00-00 | 256000 | 25000 | 200 | 20000 | 300 | 1000 | 20480 | 10240 | — |";
         assert!(md.contains(row), "{md}");
     }
 

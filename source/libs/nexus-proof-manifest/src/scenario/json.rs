@@ -88,8 +88,9 @@ fn action_json(out: &mut String, action: &Action) {
             }
             out.push('}');
         }
-        Action::Drag { from, to } => {
-            out.push_str("{\"kind\":\"drag\",\"from\":");
+        Action::Drag { from, to } | Action::Resize { from, to } => {
+            let kind = if matches!(action, Action::Drag { .. }) { "drag" } else { "resize" };
+            out.push_str(&format!("{{\"kind\":\"{kind}\",\"from\":"));
             json_str(out, &from.0);
             out.push_str(&format!(",\"from_at\":[{},{}],\"to\":", from.1 .0, from.1 .1));
             json_str(out, &to.0);

@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/wifid, source/drivers/sdio/sdhostd, source/libs/nexus-driverkit/src/sdio, source/drivers/storage/sdhci/src/sdio, resources/firmware/wlan]
 contracts: [RFC-0135, RFC-0106, ADR-0114, ADR-0116]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -55,7 +55,7 @@ next command. `missed=1` now and then ends nothing.
 | `wifid: scan done (n= bands= ms= points= radar= stops=)` | networks, bands, time, access points, those on a radar channel, channels visited |
 | `wifid: scan heard (band= ch= dbm=)` | the strongest access point of a band |
 | `wifid: scan failed (stops= ms=)` | the firmware gave the scan up |
-| `wifid: stats (…)`, `wifid: packets (…)` | what came from the chip; the network's packets |
+| `wifid: stats (…)`, `wifid: packets (…)` | what came from the chip and how long the bus was busy (`bus_us`); the network's packets |
 | `wifid: join (sec= band= dfs=)`, `joined (ms=)`, `join failed (reason=)` | an attempt and its end |
 
 No line holds a network's name or an address.

@@ -15,7 +15,7 @@
 // static case name and cannot travel as a prop, so the caller owns the tap —
 //
 //     Stack { WinButtonFace { symbol: "sidebar.left", size: 14, active: … } }
-//     on Tap -> dispatch(WinLeft)
+//     on Tap -> dispatch(WinLeft(device.sizeClass == "wide"))
 //
 // (the host aims the hover wash at the circle, not at the bare wrapper).
 // Pass every prop: an omitted Bool reads false, an omitted `size` draws 16.

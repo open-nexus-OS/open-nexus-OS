@@ -4,8 +4,8 @@
 //! CONTEXT: The visible lanes' choreography as DATA (TASK-0333 6f-3, ADR-0089) — what the host
 //! injector does to the guest and what the guest must answer, declared next to the markers it
 //! waits for. A scenario (`proof-manifest/scenarios/<name>.toml`) is a list of steps; each step
-//! is ONE action (`login`, `click`, `move`, `chord`, `key`, `type`, `drag`, `wait`) and the
-//! markers that acknowledge it, within the step's `timeout_s`: `expect` — each a NEW line after
+//! is ONE action (`login`, `click`, `move`, `chord`, `key`, `type`, `drag`, `resize`, `wait`) and
+//! the markers that acknowledge it, within the step's `timeout_s`: `expect` — each a NEW line after
 //! the action, in any order (services write concurrently: only causality orders their lines,
 //! and a close's `app window closed` and the app's `persist saved` have none between them) —,
 //! then `then` — each after the LAST `expect` line, for what follows from them (a re-created
@@ -154,6 +154,14 @@ pub enum Action {
         /// The release point's name and point.
         to: (String, Point),
     },
+    /// Press on a window's edge at `from`, travel with the button held, release at `to`. No app
+    /// sees it: the compositor's lines acknowledge the press and the release.
+    Resize {
+        /// The name and point of the place on the edge.
+        from: (String, Point),
+        /// The name and point the edge is pulled to.
+        to: (String, Point),
+    },
     /// No input: the acknowledgement of what the step before caused, counted from THAT step's
     /// action (a wait has none of its own; counted from its own start it misses a line that came
     /// while the step before was still being acknowledged).
@@ -279,6 +287,7 @@ struct RawAction {
     /// A typing pace: only with `type`.
     pace_ms: Option<u32>,
     drag: Option<[String; 2]>,
+    resize: Option<[String; 2]>,
     wait: Option<bool>,
 }
 
@@ -438,6 +447,7 @@ fn action(step: &str, raw: RawAction, targets: &Targets) -> Result<Action, Scena
         raw.key.is_some(),
         raw.type_word.is_some(),
         raw.drag.is_some(),
+        raw.resize.is_some(),
         raw.wait.is_some(),
     ]
     .iter()
@@ -492,6 +502,11 @@ fn action(step: &str, raw: RawAction, targets: &Targets) -> Result<Action, Scena
         let from_at = point(step, &from, targets)?;
         let to_at = point(step, &to, targets)?;
         return Ok(Action::Drag { from: (from, from_at), to: (to, to_at) });
+    }
+    if let Some([from, to]) = raw.resize {
+        let from_at = point(step, &from, targets)?;
+        let to_at = point(step, &to, targets)?;
+        return Ok(Action::Resize { from: (from, from_at), to: (to, to_at) });
     }
     Err(ScenarioError::NotOneAction(step.to_string()))
 }

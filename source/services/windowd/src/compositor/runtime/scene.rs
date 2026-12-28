@@ -4,10 +4,8 @@
 //! CONTEXT: windowd compositor runtime — `build_scene_cb_into` — the per-frame
 //! GPU CommandBuffer builder (GPU-first layered scene). Post-cleanup
 //! (cleanup-map DELETE): the scene is damage blits + the z-ordered window
-//! layers (desktop base + floating app window) + cursor. All shell
-//! chrome (topbar/sidepanel/dropdown/buttons) and the legacy chat/search/
-//! settings/greeter surfaces are DELETED — that UI is DSL-app content
-//! composited through the desktop/app-window layers.
+//! layers (desktop base + floating app windows) + cursor. Shell chrome is
+//! DSL-app content composited through the desktop/app-window layers.
 //! OWNERS: @ui
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -43,16 +41,26 @@ struct AppSceneSnap {
     glass: Option<crate::compositor::shell_window::GlassCompositeParams>,
     /// The surface's declared layers (RFC-0109): regions, scroll layers' slices, washes.
     surface: Option<super::surface_layers_encode::LayerSnap>,
-    /// The window drawn as one solid surface (TASK-0336, `solid_surface.rs`).
+    /// Where those layers end on the screen: with the display — or with the picture, when the
+    /// frame is smaller than what the app drew (`resize_frame::Drawn::layers_end`).
+    layers_end: (u32, u32),
+    /// The window's solid patch (`solid_surface.rs`): the window alone (TASK-0336), or the
+    /// underlay of a body whose frame is ahead of it (ADR-0119).
     solid: Option<super::solid_surface::SolidSnap>,
 }
 
 impl AppSceneSnap {
+    /// Whether the window is its solid patch and nothing else: none of its surface is drawn.
+    fn is_patch_alone(&self) -> bool {
+        self.solid.is_some_and(|s| s.alone)
+    }
+
     /// Window `slot`'s pass: its body first — its base layer — then what its surface declared
     /// over it (RFC-0109: the regions blur the drawn body, the scroll layers' slices and the
-    /// washes follow) and the caret it holds; while it starts or closes, ONE solid surface — a
-    /// patch spread over the frame, opaque — and nothing else (TASK-0336). Returns the bodies
-    /// drawn from the window's own buffer (`windows drawn`, RFC-0114 §7).
+    /// washes follow) and the caret it holds; while its frame is ahead of its app, all of it on
+    /// its underlay (ADR-0119); while it starts or closes, ONE solid surface — a patch spread
+    /// over the frame, opaque — and nothing else (TASK-0336). Returns the bodies drawn from the
+    /// window's own buffer (`windows drawn`, RFC-0114 §7).
     fn encode(
         &self,
         enc: &mut nexus_gfx::RenderCommandEncoder<'_>,
@@ -63,7 +71,9 @@ impl AppSceneSnap {
     ) -> usize {
         if let Some(s) = self.solid {
             s.encode(enc, self.key, mode);
-            return 0;
+            if s.alone {
+                return 0;
+            }
         }
         let drawn = self.glass.map_or(0, |p| {
             usize::from(crate::compositor::shell_window::ShellWindow::composite_glass(
@@ -71,7 +81,7 @@ impl AppSceneSnap {
             ))
         });
         if let Some(l) = self.surface {
-            l.encode(enc, super::surface_layers_encode::Pass::Window, mode, quota);
+            l.encode(enc, super::surface_layers_encode::Pass::Window, self.layers_end, quota);
         }
         if let Some(c) = caret.filter(|c| c.owner == Some(slot)) {
             c.encode(enc, mode);
@@ -151,12 +161,6 @@ impl DisplayServerRuntime {
         // user decision); every other window takes the theme's shape (RFC-0116, `window_shape`).
         let fullscreen_id = self.windows.fullscreen_active();
         let shape = self.theme_mode.window_shape();
-        // Live resize (the "glass frame grows, content 1:1" path): while the app
-        // window is actively edge-resized, the frame (app_win.w/h) grows past the
-        // client's content band. Composite the backdrop blur + rounding at the
-        // FRAME size but draw the content at the BAND size, top-left — the exposed
-        // area is frosted glass. The client re-renders sharp at the new size on
-        // release (end_window_resize), snapping back to the cached band path.
         // Per-window snapshots (Copy, in the reused scratch) so the encoder block below
         // never re-borrows `self`: glass params, material layer set and geometry for EVERY app
         // window, indexed by slot.
@@ -189,8 +193,13 @@ impl DisplayServerRuntime {
                 width: base.0,
                 height: base.1,
             });
+            let solid = super::solid_surface::SolidSnap::of(&self.apps[idx], fullscreen, shape);
+            // The base one to one at the frame's top left, whatever the frame's size (ADR-0119).
+            let part = crate::resize_frame::drawn((win.w, win.h), base, solid.is_some());
             let glass = body.map(|body| {
                 let mut p = win.glass_params(body, shape);
+                (p.w, p.h) = part.body;
+                (p.content_w, p.content_h) = part.content;
                 p.gpu_glass = gpu_glass;
                 if fullscreen {
                     p.radius = 0;
@@ -208,17 +217,20 @@ impl DisplayServerRuntime {
                     0,
                 );
                 p.solid = self.solid_materials;
-                // A frame other than the surface (a live resize, the frame of a mode switch
-                // before the client re-creates at its size): the base is spread over the frame —
-                // the window body grows — and snaps sharp when the client draws at the new size.
-                if (win.w, win.h) != base {
-                    p.content_w = base.0;
-                    p.content_h = base.1;
-                    p.w = win.w;
-                    p.h = win.h;
+                if part.underlay.is_some() {
+                    // The underlay casts the window's shadow and is what lies behind the body:
+                    // nothing is left to blur.
+                    p.shadow_alpha = 0;
+                    p.gpu_glass = false;
+                    p.blur = None;
                 }
                 p
             });
+            // The same place a present's damage is put at (`surface_place`).
+            let origin = self.surface_place(idx).origin();
+            let display = (mode.width, mode.height);
+            let layers_end =
+                if part.body == base { display } else { part.layers_end(origin, display) };
             // The layers the shown surface declared: the current one's, or — while it is
             // replaced — those of the surface it replaces, with its last frame.
             let layers = if shown_id == self.apps[idx].surface_id {
@@ -233,16 +245,15 @@ impl DisplayServerRuntime {
                 surface: shown.map(|(c, sh)| super::surface_layers_encode::LayerSnap {
                     layers,
                     regions: SurfaceRegions::of(&c, sh),
-                    // The same place a present's damage is put at (`surface_place`).
-                    origin: crate::surface_place::SurfacePlace::of(win.x, win.y, win.w, win.h)
-                        .origin(),
+                    origin,
                     base,
                     owner: key,
                     layer_id: key,
                     live: super::surface_motion::live(&layers, at),
                     lift: crate::motion_geometry::Lift::Nothing,
                 }),
-                solid: super::solid_surface::SolidSnap::of(&self.apps[idx], fullscreen, shape),
+                layers_end,
+                solid,
             };
         }
         // Desktop base surface (declarative, Umbau #17): the shell/greeter
@@ -298,6 +309,8 @@ impl DisplayServerRuntime {
             win_order[..win_n].iter().rev().filter_map(|wid| {
                 let WindowId::App(slot) = *wid else { return None };
                 let sn = &app_snaps[usize::from(slot)];
+                // A window with a solid patch — alone or as an underlay — is always drawn and
+                // hides nothing: it starts, closes or is being resized.
                 let p = sn.glass.as_ref().filter(|_| sn.solid.is_none())?;
                 let t = transforms.iter().find(|(k, _)| *k == sn.key).map(|(_, t)| *t);
                 Some((usize::from(slot), p, t.unwrap_or(FrameTransform::IDENTITY)))
@@ -314,7 +327,7 @@ impl DisplayServerRuntime {
             let read = match *wid {
                 WindowId::App(slot) => app_snaps
                     .get(usize::from(slot))
-                    .filter(|sn| sn.solid.is_none() && !culled[usize::from(slot)])
+                    .filter(|sn| !sn.is_patch_alone() && !culled[usize::from(slot)])
                     .and_then(|sn| sn.shown),
                 WindowId::Desktop => desktop_layer.and(desktop_shown_id),
             };
@@ -345,7 +358,6 @@ impl DisplayServerRuntime {
         let bar_over_windows = !self.greeter_active();
         // The on-screen keyboard's slot: composed after the shell's passes (2d).
         let osk = self.osk_idx().and_then(|i| u16::try_from(i).ok());
-        // Dock layer params (bar rect is None while inactive/covered).
         self.scene_cb.clear();
         // App windows this frame draws from their own buffers (`windows drawn`, RFC-0114 §7).
         let mut drawn = 0usize;

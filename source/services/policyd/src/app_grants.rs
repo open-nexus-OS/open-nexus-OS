@@ -11,8 +11,8 @@
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: 9 tests (publish/read round trip, the three `test_reject_*`, bounds,
-//!   namespaces, the SDK route permissions)
+//! TEST_COVERAGE: the tests below (publish/read round trip, the `test_reject_*`, bounds,
+//!   namespaces, the memory grant, the SDK route permissions)
 
 extern crate alloc;
 
@@ -67,6 +67,9 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
     // The network stack's link and lease events (TASK-0139, ADR-0111): shell- and
     // settings-type only (nxb-pack).
     "nexus.permission.NETWORK",
+    // The network's status alone — link, addressed, medium (TASK-0139 P3): greeter-type only
+    // (nxb-pack); the stack gives its holder a status session (`net.status`), never a socket.
+    "nexus.permission.NETWORK_STATUS",
     // The vault behind a password prompt (RFC-0138): greeter- and settings-type only (nxb-pack);
     // what its holder may ask is keystored's decision, op by op.
     "nexus.permission.VAULT",
@@ -76,9 +79,12 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
 
 /// `true` for a recognized platform permission or a well-formed app-owned one
 /// (`app.<bundle>.<CAP>`, manifest v2.2 exports — the namespace is the bundle's own; nxb-pack
-/// refuses an export outside its bundle's namespace at pack time).
+/// refuses an export outside its bundle's namespace at pack time), or the memory an app declared
+/// (`nexus.permission.MEMORY:<n>`, ADR-0118) in the grammar's bounds.
 pub fn is_known_permission(cap: &str) -> bool {
-    KNOWN_PERMISSIONS.contains(&cap) || is_app_owned(cap)
+    KNOWN_PERMISSIONS.contains(&cap)
+        || is_app_owned(cap)
+        || wire::memory_grant_mib(cap.as_bytes()).is_some()
 }
 
 fn is_app_owned(cap: &str) -> bool {
@@ -475,6 +481,31 @@ mod tests {
         assert!(!is_known_permission("app.ch at.SEND"));
         assert!(!is_known_permission("nexus.permission.BOGUS"));
         assert!(is_known_permission(BACKGROUND));
+    }
+
+    #[test]
+    fn a_memory_grant_is_known() {
+        let mut table = AppGrants::new();
+        let mut out = [0u8; 512];
+        let put = put_frame("web", &["nexus.permission.WINDOW", "nexus.permission.MEMORY:2048"]);
+        let (_, outcome) = run(&mut table, &put, "bundlemgrd", &mut out);
+        assert_eq!(outcome, Outcome::Stored { app: b"web", n: 2, replaced: false });
+        assert_eq!(table.grants_of("web").unwrap()[1], "nexus.permission.MEMORY:2048");
+    }
+
+    /// ADR-0118: a figure outside the grammar is an unknown permission, and an unknown permission
+    /// takes the whole app with it.
+    #[test]
+    fn test_reject_memory_grant_out_of_grammar() {
+        for bad in ["MEMORY", "MEMORY:", "MEMORY:0", "MEMORY:064", "MEMORY:1048577", "MEMORY:2G"] {
+            let mut table = AppGrants::new();
+            let mut out = [0u8; 512];
+            let name = alloc::format!("nexus.permission.{bad}");
+            let put = put_frame("web", &["nexus.permission.WINDOW", &name]);
+            let (_, outcome) = run(&mut table, &put, "bundlemgrd", &mut out);
+            assert_eq!(outcome, Outcome::Rejected { app: b"web", cap: name.as_bytes() });
+            assert!(table.grants_of("web").is_none(), "{bad}");
+        }
     }
 
     /// Guard: every routable permission in the SDK routing SSOT must be one this authority

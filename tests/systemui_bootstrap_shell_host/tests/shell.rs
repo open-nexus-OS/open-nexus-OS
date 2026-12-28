@@ -216,11 +216,12 @@ fn greeter_login_success_and_failure_drive_the_contract_states() {
     // Pick + type + submit: success returns to idle with the secret CLEARED.
     mounted.dispatch(&mut host, "SessionEvent", "Pick", vec![Value::Str("admin".into())]);
     let secret_path = vec![mounted.sym("secret")];
+    let session = mounted.store_index("SessionStore");
     mounted
         .view
         .runtime
         .write_binding(
-            0,
+            session,
             nexus_dsl_runtime::ROOT_INSTANCE,
             &secret_path,
             Value::Str("secret".into()),
@@ -236,7 +237,7 @@ fn greeter_login_success_and_failure_drive_the_contract_states() {
         .view
         .runtime
         .write_binding(
-            0,
+            session,
             nexus_dsl_runtime::ROOT_INSTANCE,
             &secret_path,
             Value::Str("wrong".into()),

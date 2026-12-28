@@ -56,6 +56,24 @@ at most one `Window`; without one, every field takes its default.
 The rule is `source/services/windowd/src/window_size.rs` (host-tested in
 `source/services/windowd/tests/window_size.rs`).
 
+## While the user resizes
+
+The app hears each new size during the drag and answers the latest one
+([ADR-0119](../../adr/0119-a-window-is-resized-by-a-conversation-the-frame-follows-the-pointer-the-app-answers-the-latest-size.md)).
+Nothing is stretched: where the frame is ahead of the app, the window's own colour shows.
+
+- **A page is written once for all widths.** `device.sizeClass` follows the pointer, so an `if` over it
+  takes the other branch in the middle of a drag. The store stays: selection, scroll position and
+  typed text survive both borders.
+- **A text costs its measurement once.** A new width breaks the same prepared words into other lines.
+- **A side pane belongs to one kind of width.** The window kit keeps two flags per side: one for the
+  pane beside the content, one for the pane over it. `WinLeft(inline)` and `WinRight(inline)` move only
+  the flag of the pane that shows, so a pane closed in a narrow window is still open in a wide one. A
+  pick in a sidebar over the content closes it.
+
+Proof: `tests/dsl_apps_conformance/tests/resize_layout.rs` and `resize_state.rs` walk every app's pages
+across both borders.
+
 ## Errors
 
 | Code | When |

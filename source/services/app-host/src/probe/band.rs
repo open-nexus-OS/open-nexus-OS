@@ -379,6 +379,7 @@ impl super::DslApp {
     /// The structure (`OP_SURFACE_TREE`): the regions, every layer with its band, the patch, the
     /// motion layers with what they claim (TASK-0354 P2) — in effect with the next present.
     pub(super) fn send_tree(&mut self, client: &KernelClient, surface_id: u32) {
+        self.send_geometry(client); // first: windowd checks a structure against it
         let mut tree = lw::SurfaceTree::EMPTY;
         let mut region_nodes = [0; wire::MAX_SURFACE_LAYERS];
         let (regions, mut ghosts) = self.tree_regions(&mut tree.regions, &mut region_nodes);
@@ -422,6 +423,9 @@ impl super::DslApp {
     /// applies: windowd refuses a motion whole, offsets and all, so a wash naming what it does
     /// not know yet waits for the structure (a scroll never stalls on a wash).
     pub(super) fn send_motion(&mut self, client: &KernelClient, surface_id: u32) {
+        if self.geometry.is_some() {
+            return; // the layers it moves are the next frame's: it follows them
+        }
         let mut motion = lw::SurfaceMotion::default();
         let mut n = 0;
         for l in self.scroll_layers.iter().flatten().filter(|l| l.band.strips > 0) {

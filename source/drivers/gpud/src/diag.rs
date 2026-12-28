@@ -102,6 +102,7 @@ pub(crate) fn abi_error_name(err: nexus_abi::AbiError) -> &'static [u8] {
     use nexus_abi::AbiError as E;
     match err {
         E::InvalidSyscall => b"invalid-syscall",
+        E::OverLimit => b"over-limit",
         E::CapabilityDenied => b"capability-denied",
         E::IpcFailure => b"ipc-failure",
         E::TransferFailed => b"transfer-failed",

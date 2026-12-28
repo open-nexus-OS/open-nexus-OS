@@ -1,0 +1,39 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# The probe is NOT a boot service (`kind = "payload"` keeps it out of the boot table; init never
+# spawns it). execd runs it on the selftest's order (TASK-0111 P0, ADR-0118): a process with an
+# app's memory limit whose heap is refused what the limit forbids and grows as far as it allows.
+# build.sh builds it and packs it into the bootfs (ADR-0081); init hands execd its sealed object
+# at spawn, as the app-host's and the recv-wake probe's.
+
+[package]
+name = "heap-probe"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+# Build-truth SSOT (TASK-0324 P0): an execd payload, built through the same resolver as every
+# service so its features have exactly one home.
+[package.metadata.nexus-service]
+kind = "payload"
+features = ["os-lite"]
+
+[features]
+default = ["std"]
+std = []
+os-lite = [
+    "dep:nexus-service-entry",
+    "dep:nexus-abi",
+]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "heap-probe"
+path = "src/main.rs"
+
+[dependencies]
+nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
+nexus-abi = { path = "../../libs/nexus-abi", optional = true }

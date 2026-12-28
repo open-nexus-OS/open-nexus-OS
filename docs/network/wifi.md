@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [userspace/nexus-wlan, source/drivers/net/wlan-driver, source/drivers/net/wlansimd, source/services/app-host/src/wlan_feed.rs, source/services/settingsd/src/nets.rs]
 contracts: [RFC-0135, RFC-0136, RFC-0137, ADR-0114, ADR-0115]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

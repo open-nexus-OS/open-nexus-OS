@@ -99,6 +99,7 @@ impl<K: Sys> Stack<K> {
         self.settle_routes();
         acted |= core::mem::take(&mut self.again);
         self.publish_levels(now);
+        self.publish_status();
         self.flush_events(now);
         // A socket reset in this turn sends its RST with the next turn's poll.
         progress.any() || acted || self.lingering.iter().any(|l| l.aborted)

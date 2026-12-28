@@ -209,6 +209,7 @@ pub(super) fn run(node_id: usize, content: &str) -> TextRun {
         tracking: nexus_text_baked::Tracking::NONE,
         line: 20,
         align: nexus_layout_types::TextAlign::Left,
+        ends: alloc::vec::Vec::new(),
     }
 }
 

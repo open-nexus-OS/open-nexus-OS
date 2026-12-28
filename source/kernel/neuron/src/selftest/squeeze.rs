@@ -113,7 +113,7 @@ pub(in crate::selftest) fn run_squeeze_selftest(ctx: &mut Context<'_>) {
     let child = ctx.tasks.selftest_create_dummy_task(parent, ctx.scheduler);
     let stranger = ctx.tasks.selftest_create_dummy_task(Pid::KERNEL, ctx.scheduler);
     let reach = crate::dma_reach::DmaReach::ALL;
-    let lazy = |len| vmo::create(len, vmo::VmoKind::Lazy, &reach);
+    let lazy = |len| vmo::create(len, vmo::VmoKind::Lazy, &reach, None);
     let (Ok((own, f0)), Ok((shared, f1)), Ok((device, f2)), Ok((out, f3))) =
         (lazy(PAGES * PAGE_SIZE), lazy(PAGE_SIZE), lazy(PAGE_SIZE), lazy(PAGE_SIZE))
     else {

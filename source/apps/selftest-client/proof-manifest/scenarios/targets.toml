@@ -46,17 +46,23 @@ capture_shutter = [640, 728]
 settings_wlan_row = [600, 196]
 settings_wlan_first = [600, 312]
 # TASK-0107/0108: the same window, from Privacy & security to a shown passphrase: the sidebar's
-# button (under 1024 pixels it lies over the page), the section, the page's empty head (a press
-# puts the sidebar away), the row "Passwords", the sheet that sets the login password (its first field has the keyboard), and the
+# button (under 1024 pixels it lies over the page, and a pick puts it away), the section, the row
+# "Passwords", the sheet that sets the login password (its first field has the keyboard), and the
 # eye of the first kept item, whose sheet has the keyboard too (settings_passwords.rs).
 settings_sidebar = [211, 78]
 settings_privacy = [264, 583]
-settings_page = [688, 137]
 settings_passwords_row = [727, 187]
 settings_password_set = [727, 272]
 settings_password_again = [608, 396]
 settings_password_save = [775, 477]
 settings_password_eye = [961, 421]
+# TASK-0145B P2: the right edge of the first Settings window, and where it is pulled to: 560 wide,
+# under the border of the compact class. The same for the window of the fortieth launch (960x620 at
+# 158,108). windowd's `cascade_origin` puts the windows there (`lane_points_tests.rs`).
+settings_edge = [1085, 300]
+settings_edge_narrow = [685, 300]
+fortieth_edge = [1115, 420]
+fortieth_edge_narrow = [715, 420]
 # The lock screen's password field, there once a password is set (greeter_login.rs).
 greeter_field = [610, 508]
 # The bare desktop (no widget asserted): where a first pointer move lands.

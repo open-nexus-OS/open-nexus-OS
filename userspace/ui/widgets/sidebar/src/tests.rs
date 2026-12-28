@@ -14,7 +14,7 @@
 use super::*;
 use nexus_layout::{LayoutBox, LayoutEngine};
 use nexus_layout_types::Spacer;
-use nexus_text_baked::measure_text::BakedTextMeasure;
+use nexus_text_baked::PreparedTexts;
 use nexus_theme_tokens::BaseTokens;
 use nexus_widget_icon::{Icon, LucideSymbol};
 
@@ -26,7 +26,8 @@ fn boxes(node: &LayoutNode, width: i32) -> Vec<LayoutBox> {
         VisualStyle::default(),
         alloc::vec![node.clone()],
     );
-    LayoutEngine::new().layout(&host, FxPx::new(width), &BakedTextMeasure).expect("layout").boxes
+    let texts = PreparedTexts::of(&host);
+    LayoutEngine::new().layout(&host, FxPx::new(width), &texts).expect("layout").boxes
 }
 
 fn by_id<'a>(all: &'a [LayoutBox], id: &str) -> &'a LayoutBox {
@@ -177,7 +178,12 @@ fn split_view_keeps_the_rail_full_height_and_the_content_flexible() {
     });
     let node = SplitView::new(rail(&t), content).id("split").build();
     let all = LayoutEngine::new()
-        .layout_with_viewport(&node, FxPx::new(900), Some(FxPx::new(600)), &BakedTextMeasure)
+        .layout_with_viewport(
+            &node,
+            FxPx::new(900),
+            Some(FxPx::new(600)),
+            &PreparedTexts::of(&node),
+        )
         .expect("layout")
         .boxes;
     let rail_box = by_id(&all, "rail");

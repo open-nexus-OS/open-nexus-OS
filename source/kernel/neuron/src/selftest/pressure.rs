@@ -147,9 +147,9 @@ pub(super) fn run_purge_selftest(ctx: &mut Context<'_>) {
     let reach = crate::dma_reach::DmaReach::ALL;
     // Held by this test, as a service holds its cache, until the objects go at the end.
     let (Ok((cache, f0)), Ok((bound, f1)), Ok((eager, f2))) = (
-        vmo::create(PAGES * PAGE_SIZE, VmoKind::Lazy, &reach),
-        vmo::create(PAGE_SIZE, VmoKind::Lazy, &reach),
-        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach),
+        vmo::create(PAGES * PAGE_SIZE, VmoKind::Lazy, &reach, None),
+        vmo::create(PAGE_SIZE, VmoKind::Lazy, &reach, None),
+        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach, None),
     ) else {
         log_error!(target: "selftest", "KSELFTEST: vmo purge FAIL (create)");
         return;

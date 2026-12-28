@@ -101,9 +101,11 @@ proves = "reserving a lazy object costs nothing per page; touching a page costs 
 # TASK-0352 P7 (ADR-0093): a region table records its 65th region, a capability table its 257th
 # capability, an endpoint table its 385th endpoint — the constants that refused them (64, 256,
 # 384: the last bit at the 29th app) are gone; the heap above its reserve is the bound.
+# The timers, waitsets and fences hold 130 each, one per process: the system had 64 of each, and
+# the board's 33rd app got no waitset (2026-12-28).
 [marker."KSELFTEST: tables grow ok ("]
 phase = "end"
-proves = "the per-process region and capability tables and the endpoint table grow with their use, bounded by the pool, never by a constant (ADR-0093)"
+proves = "the per-process region and capability tables and the tables of the endpoints, timers, waitsets and fences grow with their use, bounded by the pool, never by a constant (ADR-0093)"
 
 [marker."KSELFTEST: vm window ok ("]
 phase = "end"

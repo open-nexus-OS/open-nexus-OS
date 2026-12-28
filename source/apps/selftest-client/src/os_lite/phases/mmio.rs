@@ -47,9 +47,8 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
         }
         Err(()) => emit_line(crate::markers::M_SELFTEST_VM_COMMIT_ON_TOUCH_FAIL),
     }
-    // TASK-0352 P8 (ADR-0093): the runtime's one 64 MiB heap, lazily committed — 32 MiB
-    // allocated and touched by a client that declared no heap size costs the pool the pages
-    // touched.
+    // TASK-0352 P8, TASK-0111 P0 (ADR-0118): 32 MiB allocated and touched by a client that
+    // declared no heap size cost the pool the pages touched, and the free gives them back.
     match crate::os_lite::heap::heap_32m_probe() {
         Ok(proof) => {
             emit_bytes(crate::markers::M_SELFTEST_HEAP_32M_OK.as_bytes());
@@ -57,6 +56,8 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
             emit_u64(proof.bytes);
             emit_bytes(b" committed_pages=");
             emit_u64(proof.committed_pages);
+            emit_bytes(b" given_back=");
+            emit_u64(u64::from(proof.given_back));
             emit_line(")");
         }
         Err(()) => emit_line(crate::markers::M_SELFTEST_HEAP_32M_FAIL),

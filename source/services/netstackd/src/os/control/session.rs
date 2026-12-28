@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: sessions (RFC-0105 §2 "Session"): `OPEN` makes one for (kernel sender id, the
-//! number in the header) and answers on the client's event endpoint with the session object;
+//! number in the header) — of the kind policyd gives that sender (`authz::admit_session`: a
+//! full session, a status session, or none) — and answers on the client's event endpoint with
+//! the session object;
 //! `CLOSE_SESSION` and the bounds end one; `KICK` only wakes the stack. A session's end closes
 //! every socket in it and nothing outside it.
 //! OWNERS: @runtime
@@ -20,16 +22,17 @@
 //!   its FIN or RST (bounded, `LINGER_MAX`).
 
 use nexus_net::layout::{
-    event, Event, EVENT_SLOTS, MAX_SOCKETS, SESSIONS_MAX, SESSIONS_PER_IDENTITY, SESSION_SOCK,
+    event, Event, EVENT_SLOTS, SESSIONS_MAX, SESSIONS_PER_IDENTITY, SESSION_SOCK,
 };
 use nexus_net::wire::{self, status, OpenAnswer};
 use nexus_net_os::engine::{addr_words, NicId, TcpRef};
 use nexus_net_os::TcpState;
 
 use super::{Incoming, Outcome, Reply};
+use crate::os::authz;
 use crate::os::events::Events;
 use crate::os::observability::{self, Stats};
-use crate::os::state::{Linger, Phase, Session, Sock, Stack, Sys, LINGER_MAX, LINGER_NS};
+use crate::os::state::{Kind, Linger, Phase, Session, Sock, Stack, Sys, LINGER_MAX, LINGER_NS};
 
 impl<K: Sys> Stack<K> {
     /// `OPEN`: the moved capability is the client's event endpoint; the answer travels on it.
@@ -56,6 +59,13 @@ impl<K: Sys> Stack<K> {
         if let Some(status) = refused {
             return self.refuse_open(endpoint, number, status);
         }
+        // Which kind of session this identity gets is policyd's answer, before anything of the
+        // stack's state moves: no right, no session.
+        let Self { sys, admitted, counters, marks, .. } = self;
+        let sender = request.sender;
+        let Some(kind) = authz::admit_session(sys, admitted, counters, marks, sender) else {
+            return self.refuse_open(endpoint, number, status::DENY);
+        };
         // The same pair again: the process restarted — its old session ends first.
         if let Some(si) = self.session_of(request.sender, number) {
             self.close_session(now, si, None);
@@ -79,24 +89,38 @@ impl<K: Sys> Stack<K> {
             return self.refuse_open(endpoint, number, status::NO_BUFS);
         };
         self.epochs = self.epochs.wrapping_add(1);
-        let mut session = Session::new(request.sender, number, self.epochs, self.ops, events);
+        let mut session = Session::new((sender, number), kind, self.epochs, self.ops, events);
+        // `max_sockets` is the kind as a client reads it: 64, or 0 for a status session.
         let answer = OpenAnswer {
             session: number,
             status: status::OK,
             slots: EVENT_SLOTS as u16,
-            max_sockets: MAX_SOCKETS as u16,
+            max_sockets: session.max_sockets(),
         };
         if !self.sys.open_answer(endpoint, &answer.encode(), Some(session.events.object())) {
             self.counters.open_refused = self.counters.open_refused.wrapping_add(1);
             self.sys.close(endpoint);
             return Outcome::taken();
         }
-        // An address is a level: a session opened after it was set hears it as its first edge.
-        for nic in NicId::ALL {
-            let Some(state) = self.engine.addr(nic) else { continue };
-            let (a, b) = addr_words(nic, &state, true);
-            let flags = self.addr_cause_now(nic);
-            session.events.push(Event { kind: event::ADDR, flags, sock: SESSION_SOCK, a, b });
+        match kind {
+            // An address is a level: a session opened after it was set hears it as its first
+            // edge.
+            Kind::Full => {
+                for nic in NicId::ALL {
+                    let Some(state) = self.engine.addr(nic) else { continue };
+                    let (a, b) = addr_words(nic, &state, true);
+                    let flags = self.addr_cause_now(nic);
+                    let event = Event { kind: event::ADDR, flags, sock: SESSION_SOCK, a, b };
+                    session.events.push(event);
+                }
+            }
+            // A status session hears every interface's status as it is now, and no address.
+            Kind::Status => {
+                self.publish_status();
+                for nic in NicId::ALL {
+                    session.events.push(self.status_event(nic));
+                }
+            }
         }
         self.sessions.push(session);
         if !self.marks.facade_up {

@@ -50,7 +50,7 @@ The build script and the host crate parse the same grammar: `userspace/policy/sr
 
 ## App grants (ADR-0084)
 
-policyd is the one permission authority for apps. bundlemgrd reads each app's `caps` and `background` from the verified volume's `meta/app.properties` sidecar and publishes them once per boot (`source/services/bundlemgrd/src/grants_publish.rs`, needs `app.grants.publish`). abilitymgr asks at every launch, execd at every spawn (`app.grants.read`); no answer means no launch and no routes. A publish naming an unknown permission rejects the whole app (`policyd: app grants reject (app= cap=)`). A non-empty `background = [...]` becomes `nexus.permission.BACKGROUND`; `restorable = true` becomes `nexus.permission.STATE`.
+policyd is the one permission authority for apps. bundlemgrd reads each app's `caps` and `background` from the verified volume's `meta/app.properties` sidecar and publishes them once per boot (`source/services/bundlemgrd/src/grants_publish.rs`, needs `app.grants.publish`). abilitymgr asks at every launch, execd at every spawn (`app.grants.read`); no answer means no launch and no routes. A publish naming an unknown permission rejects the whole app (`policyd: app grants reject (app= cap=)`). A non-empty `background = [...]` becomes `nexus.permission.BACKGROUND`; `restorable = true` becomes `nexus.permission.STATE`; `memory_mib = <n>` becomes `nexus.permission.MEMORY:<n>` (ADR-0118).
 
 ## Remote principals (ADR-0107)
 

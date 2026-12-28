@@ -81,6 +81,8 @@ pub mod surface_buffers;
 /// The window intent, the content rect and the app's window size (RFC-0117).
 pub mod surface_intent;
 pub mod surface_pressure;
+/// Another size for a surface inside the buffer it has, app → windowd (RFC-0114 §3).
+pub mod surface_resize;
 /// Why an app's channel went quiet: a window closed on purpose, a compositor back (RFC-0112).
 pub mod surface_restart;
 pub mod surface_seen;

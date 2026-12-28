@@ -61,7 +61,7 @@ use nexus_net_os::engine::{addr_words, NicId};
 
 use super::ifaces::SWITCH_KEYS;
 use super::observability;
-use super::state::{Stack, Sys};
+use super::state::{Kind, Stack, Sys};
 
 /// The name the static profile's marker carries.
 pub const PROFILE: &str = "os2vm";
@@ -442,11 +442,12 @@ impl<K: Sys> Stack<K> {
         self.push_addr(nic, &old, false, addr_cause::LOST);
     }
 
-    /// One `ADDR` edge for every session; any cause answers a doubt.
+    /// One `ADDR` edge for every full session (a status session never hears an address); any
+    /// cause answers a doubt.
     fn push_addr(&mut self, nic: NicId, state: &AddrState, up: bool, cause: u8) {
         self.role(nic).doubted = false;
         let (a, b) = addr_words(nic, state, up);
-        for session in &mut self.sessions {
+        for session in self.sessions.iter_mut().filter(|s| s.kind() == Kind::Full) {
             let event = Event { kind: event::ADDR, flags: cause, sock: SESSION_SOCK, a, b };
             session.events.push(event);
         }

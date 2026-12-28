@@ -18,6 +18,8 @@ min_sdk = "1.0.0"
 bundle_type = "greeter"
 payload_kind = "ui-program"
 abilities = ["greeter.GreeterAbility"]
-caps = ["nexus.permission.WINDOW", "nexus.permission.SESSION", "nexus.permission.TIME", "nexus.permission.VAULT"]
+# NETWORK_STATUS (TASK-0139 P3): the bar's network glyph. The stack gives this process a status
+# session — link, addressed, medium — and no socket, no address, no way to the radio.
+caps = ["nexus.permission.WINDOW", "nexus.permission.SESSION", "nexus.permission.TIME", "nexus.permission.VAULT", "nexus.permission.NETWORK_STATUS"]
 provides = []
 resources = []

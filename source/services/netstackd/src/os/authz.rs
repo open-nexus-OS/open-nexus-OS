@@ -17,10 +17,17 @@
 //! capability `net.survey` (`OP_CHECK_CAP_DELEGATED`; the stack holds `policy.delegate`): a
 //! refusal answers `DENY`, counts, and writes `!cap-deny: enforcer=netstackd cap=net.survey
 //! subject=0x<sid>` (4 lines per boot).
+//!
+//! `OPEN` is decided the same way (amendment 2026-12-28): `net.session` makes a full session,
+//! else `net.status` a status session, else `DENY`. An op on a status session is refused for
+//! want of `net.session` too; both write `!cap-deny: enforcer=netstackd cap=net.session
+//! subject=0x<sid>` (4 lines per boot between them).
 //! OWNERS: @runtime @security
 //! STATUS: Experimental
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: `tests/contract/radio.rs` (`test_reject_radio_without_net_survey`,
+//! TEST_COVERAGE: `tests/contract/status.rs` (`test_reject_open_without_a_session_right`,
+//!   `test_reject_open_when_policyd_is_unreachable`, the status session's rejects);
+//!   `tests/contract/radio.rs` (`test_reject_radio_without_net_survey`,
 //!   `test_reject_radio_from_an_unattributed_sender`,
 //!   `test_reject_radio_when_policyd_is_unreachable`); `tests/contract/policy.rs` (`test_reject_unattributed_connect`,
 //!   `test_reject_udp_record_to_unadmitted_destination`, a refusal is asked again,
@@ -41,7 +48,7 @@ use nexus_net::wire::WireAddr;
 use nexus_net_os::udp::UdpId;
 
 use super::observability;
-use super::state::{Counters, Marks, Owners, Session, Sock, Sys};
+use super::state::{Counters, Kind, Marks, Owners, Session, Sock, Sys};
 
 /// Wire address classes of `OP_ABI_EVAL` (`net.bind`).
 pub(crate) const ADDR_LOOPBACK: u8 = 0;
@@ -60,6 +67,15 @@ const SURVEYORS: usize = 8;
 /// Refusal lines `RADIO` may write per boot (every refusal is counted).
 const SURVEY_DENY_LINES: u8 = 4;
 
+/// The capability of a full session, and the one of a status session (`OPEN`).
+const SESSION: &str = "net.session";
+const STATUS: &str = "net.status";
+/// Senders admitted to a session with their kind, remembered per boot (a ring: the oldest is
+/// asked again).
+const HOLDERS: usize = 16;
+/// Refusal lines for want of `net.session` per boot (every refusal is counted).
+const SESSION_DENY_LINES: u8 = 4;
+
 /// One admitted evaluation tuple.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AdmitKey {
@@ -77,6 +93,9 @@ pub(crate) struct AdmitCache {
     /// Senders admitted to `net.survey` (0 = an empty place; id 0 is never admitted).
     surveyors: [u64; SURVEYORS],
     next_surveyor: usize,
+    /// Senders admitted to a session, each with the kind policyd gave it.
+    holders: [Option<(u64, Kind)>; HOLDERS],
+    next_holder: usize,
 }
 
 impl AdmitCache {
@@ -86,6 +105,8 @@ impl AdmitCache {
             next: 0,
             surveyors: [0; SURVEYORS],
             next_surveyor: 0,
+            holders: [None; HOLDERS],
+            next_holder: 0,
         }
     }
 
@@ -216,6 +237,52 @@ pub(crate) fn admit_survey<K: Sys>(
         sys.witness(&observability::cap_deny_named(SURVEY, sender));
     }
     false
+}
+
+/// The gate of `OPEN`: which kind of session `sender` gets — `net.session` a full one, else
+/// `net.status` a status one, else none. policyd decides both for the kernel's sender id; id 0
+/// is refused without asking, and no answer is a refusal. Nothing the client sent takes part.
+pub(crate) fn admit_session<K: Sys>(
+    sys: &mut K,
+    cache: &mut AdmitCache,
+    counters: &mut Counters,
+    marks: &mut Marks,
+    sender: u64,
+) -> Option<Kind> {
+    if sender != 0 {
+        if let Some((_, kind)) = cache.holders.iter().flatten().find(|(s, _)| *s == sender) {
+            return Some(*kind);
+        }
+        let kind = if sys.may(sender, SESSION) {
+            Some(Kind::Full)
+        } else if sys.may(sender, STATUS) {
+            Some(Kind::Status)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            cache.holders[cache.next_holder % HOLDERS] = Some((sender, kind));
+            cache.next_holder = cache.next_holder.wrapping_add(1);
+            return Some(kind);
+        }
+    }
+    refuse_session(sys, counters, marks, sender);
+    None
+}
+
+/// Counts one refusal for want of `net.session` — an `OPEN` with no right, or an op on a
+/// status session — and writes its line while the boot's budget lasts.
+pub(crate) fn refuse_session<K: Sys>(
+    sys: &mut K,
+    counters: &mut Counters,
+    marks: &mut Marks,
+    sender: u64,
+) {
+    counters.denied = counters.denied.wrapping_add(1);
+    if marks.session_deny_lines < SESSION_DENY_LINES {
+        marks.session_deny_lines += 1;
+        sys.witness(&observability::cap_deny_named(SESSION, sender));
+    }
 }
 
 /// The engine's admit hook: one UDP record of socket `id` to `to`, asked only when `to` is

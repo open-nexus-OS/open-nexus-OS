@@ -31,7 +31,7 @@ fn boxes(view: &View) -> Vec<LayoutBox> {
             view.scene(),
             nexus_layout_types::FxPx::new(400),
             Some(nexus_layout_types::FxPx::new(300)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes

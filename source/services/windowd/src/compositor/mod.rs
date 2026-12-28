@@ -213,6 +213,7 @@ fn dispatch_client_frame(
     mut moved_cap: Option<nexus_ipc::ReplyCap>,
     sender_sid: u64,
 ) {
+    use nexus_display_proto::client_surface as wire;
     // Pushes of their own protocol (imed, settingsd, the memory authority) are told apart by
     // MAGIC before the `'I','N'` op switch below would misread them — `pushes.rs`. No reply.
     if pushes::dispatch_push(runtime, frame, sender_sid) {
@@ -252,21 +253,19 @@ fn dispatch_client_frame(
     } else if frame_has_op(frame, OP_PUSH_KEY_INPUT) {
         // RFC-0113 §3: the key channel — in order to the focused field, never dropped.
         runtime.handle_key_input(frame, sender_sid);
-    } else if frame.get(3).copied() == Some(nexus_display_proto::client_surface::OP_SURFACE_EVENTS)
-    {
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_EVENTS) {
         // ADR-0042 per-app event channel: the moved capability is the channel's SEND half,
         // attached by the APP-HOST ITSELF and tagged with its nonce — SURFACE_CREATE repeats the
         // nonce, so windowd binds channel↔surface deterministically (never by arrival order). No
         // reply; the marker is the proof.
-        let nonce = nexus_display_proto::client_surface::decode_surface_events(frame);
+        let nonce = wire::decode_surface_events(frame);
         let send_slot = moved_cap.take().map(|cap| {
             let slot = cap.slot();
             core::mem::forget(cap); // keep the slot alive (no close)
             slot
         });
         runtime.attach_app_event_channel(send_slot, nonce);
-    } else if frame.get(3).copied() == Some(nexus_display_proto::client_surface::OP_SURFACE_CREATE)
-    {
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_CREATE) {
         // RFC-0114 §3: no capability rides with a create (one that does is closed); the answer
         // follows gpud's — only a create refused at once is answered here.
         let moved = moved_cap.take().map(|cap| {
@@ -276,8 +275,7 @@ fn dispatch_client_frame(
         });
         // Answer routing BY NONCE (the create frame carries it): the answer must reach the
         // CREATING client's own event channel.
-        let nonce =
-            nexus_display_proto::client_surface::decode_surface_create(frame).map(|c| c.nonce);
+        let nonce = wire::decode_surface_create(frame).map(|c| c.nonce);
         if let Some(answer) = runtime.handle_surface_create(frame, moved, sender_sid) {
             let delivered = match nonce {
                 Some(n) => runtime.send_frame_for_nonce(n, &answer),
@@ -285,21 +283,13 @@ fn dispatch_client_frame(
             };
             // Every client owns a nonce-bound channel; a missing one falls back to the shared
             // response endpoint (bring-up paths).
-            reply_route::answer(
-                server,
-                None,
-                &answer,
-                delivered,
-                nexus_display_proto::client_surface::OP_SURFACE_CREATE,
-            );
+            reply_route::answer(server, None, &answer, delivered, wire::OP_SURFACE_CREATE);
         }
-    } else if frame.get(3).copied() == Some(nexus_display_proto::client_surface::OP_SURFACE_PRESENT)
-    {
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_PRESENT) {
         // The ack is the release (RFC-0114 §5): it leaves once the surface's other slot is free
         // (`release_presents`, on the surface owner's channel). A refused present is NACKed now.
         if let Some((nack, owner_sees)) = runtime.handle_surface_present(frame, sender_sid) {
-            let sid = nexus_display_proto::client_surface::decode_surface_present(frame)
-                .map(|p| p.surface_id);
+            let sid = wire::decode_surface_present(frame).map(|p| p.surface_id);
             let delivered = match sid {
                 Some(id) if owner_sees => runtime.send_surface_frame(id, &nack),
                 _ => false,
@@ -307,11 +297,16 @@ fn dispatch_client_frame(
             let op = frame.get(3).copied().unwrap_or(0);
             reply_route::answer(server, moved_cap.take(), &nack, delivered, op);
         }
-    } else if frame.get(3).copied() == Some(nexus_display_proto::client_surface::OP_SURFACE_DESTROY)
-    {
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_RESIZE) {
+        // ADR-0119: the surface's next geometry, in effect with its next present. No answer when
+        // it is taken; a refusal goes to its sender alone.
+        if let Some((nack, sent)) = runtime.handle_surface_resize(frame, sender_sid) {
+            reply_route::answer(server, moved_cap.take(), &nack, sent, wire::OP_SURFACE_RESIZE);
+        }
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_DESTROY) {
         // Owner routing as for a present, resolved BEFORE the destroy drops the bookkeeping: the
         // ack rides the owning window's channel — and only its owner destroys it (RFC-0112).
-        let sid = nexus_display_proto::client_surface::decode_surface_destroy(frame);
+        let sid = wire::decode_surface_destroy(frame);
         let owner = sid.is_some_and(|id| runtime.presents_into(id, sender_sid));
         let was_desktop = sid.is_some() && sid == runtime.desktop_surface_id_for_ack();
         let app_idx = sid.and_then(|id| runtime.app_index_by_surface(id));
@@ -331,14 +326,11 @@ fn dispatch_client_frame(
     {
         // RFC-0109: the surface's motion — scroll offsets, washes. In effect at once.
         runtime.handle_surface_motion(frame, sender_sid);
-    } else if frame.get(3).copied()
-        == Some(nexus_display_proto::client_surface::OP_SURFACE_FRAME_REQ)
-    {
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_FRAME_REQ) {
         // Frame pulse request (Choreographer one-shot): armed here, answered
         // after the next composited frame in the present loop.
         runtime.handle_surface_frame_req(frame);
-    } else if frame.get(3).copied() == Some(nexus_display_proto::client_surface::OP_SURFACE_CONTROL)
-    {
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_CONTROL) {
         // Presentation control from a shell surface; applied live + persisted.
         runtime.handle_surface_control(frame, sender_sid);
     } else if frame.get(3).copied() == Some(nexus_display_proto::OP_SURFACE_TASKBAR) {
@@ -363,8 +355,7 @@ fn dispatch_client_frame(
     } else if frame.get(3).copied() == Some(nexus_display_proto::surface_restart::OP_APPS_ALIVE) {
         // RFC-0112 Phase 3: execd names the apps it told — ghosts of every other owner close.
         runtime.handle_apps_alive(frame, sender_sid);
-    } else if frame.get(3).copied() == Some(nexus_display_proto::client_surface::OP_SURFACE_INTENT)
-    {
+    } else if frame.get(3).copied() == Some(wire::OP_SURFACE_INTENT) {
         // Window intent (before create): the WM stores it + answers the content
         // rect on the app event channel. Data-only frame (no moved cap here).
         runtime.handle_surface_intent(frame, sender_sid);

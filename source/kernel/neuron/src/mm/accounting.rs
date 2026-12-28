@@ -6,7 +6,8 @@
 //! the truth; `MmStats` is a read of them, never a second set of counters. This
 //! module is the record's wire form (`mm_stats`, syscall 61), the check a caller's
 //! buffer must pass, and the bounded logging of exhaustion events (RFC-0087 §1) —
-//! pure, so all of it runs on host. The collection itself is `mm::usage` (riscv).
+//! pure, so all of it runs on host. The collection itself is `mm::usage` (riscv). What a
+//! process pays for and its limit (ADR-0118) is the child module `charge`, pure as well.
 //! NOT target-gated; `mod mm` is riscv/none-only, hence the `#[path]` in `lib.rs`.
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
@@ -17,6 +18,11 @@
 //!   record is refused, never half-written; an exhaustion is always counted and
 //!   logged on the 1st, 2nd, 4th, 8th … occurrence.
 
+/// What a process pays for and its limit (ADR-0118): the account, the charge an object carries,
+/// the birth word. Pure like this module, and included with it.
+#[path = "charge.rs"]
+pub mod charge;
+
 /// The record's layout version (bumped on any field change). v3 (TASK-0333 6b-1, ADR-0077):
 /// committed and reserved bytes — a lazy object spans more than it holds. v4 (TASK-0333 6e,
 /// ADR-0085): the caller's shared and purgeable bytes, the pressure level and its watermarks,
@@ -24,10 +30,11 @@
 /// bytes and frames their stores hold, the pages brought back since boot. v6 (TASK-0333 6f-2,
 /// ADR-0088): the pages on the pager's disk, the pages paged back in and the threads parked on
 /// one since boot, whether the boot has its swap key. v7 (TASK-0330 P10): the address spaces
-/// alive and the tasks not yet released.
-pub const MM_STATS_VERSION: u32 = 7;
+/// alive and the tasks not yet released. v8 (TASK-0111 P0, ADR-0118): the caller's charge and
+/// its limit.
+pub const MM_STATS_VERSION: u32 = 8;
 /// 64-bit fields after the 8-byte header.
-pub const MM_STATS_FIELDS: usize = 37;
+pub const MM_STATS_FIELDS: usize = 39;
 /// Bytes of the record: `version: u32`, `fields: u32`, then the fields.
 pub const MM_STATS_BYTES: usize = 8 + MM_STATS_FIELDS * 8;
 
@@ -114,6 +121,11 @@ pub struct MmStats {
     pub spaces: u64,
     /// Tasks born and not yet released — live, dying, or a zombie nobody has reaped (v7).
     pub tasks: u64,
+    /// The bytes of the memory objects the caller's process pays for (v8, ADR-0118): what it
+    /// created and what exec made for it, for their whole length, until each object's end.
+    pub own_charged_bytes: u64,
+    /// The limit of that charge (v8); `u64::MAX`: none.
+    pub own_limit_bytes: u64,
 }
 
 /// A buffer shorter than the record.
@@ -161,6 +173,8 @@ impl MmStats {
             self.swap_key,
             self.spaces,
             self.tasks,
+            self.own_charged_bytes,
+            self.own_limit_bytes,
         ]
     }
 
@@ -208,6 +222,8 @@ mod tests {
             inflated_pages: 0x5678,
             swap_key: 1,
             tasks: 0x99,
+            own_charged_bytes: 0x30_0000,
+            own_limit_bytes: u64::MAX,
             ..Default::default()
         };
         let mut out = [0xffu8; MM_STATS_BYTES + 3];
@@ -220,7 +236,10 @@ mod tests {
         assert_eq!(field(26), 0x4321, "v4's last field keeps its place");
         assert_eq!(field(30), 0x5678, "v5's last field keeps its place");
         assert_eq!(field(34), 1, "v6 ends with the key's presence");
-        assert_eq!(field(MM_STATS_FIELDS - 1), 0x99, "v7 ends with the tasks not yet released");
+        assert_eq!(field(36), 0x99, "v7 ends with the tasks not yet released");
+        assert_eq!((MM_STATS_VERSION, MM_STATS_FIELDS), (8, 39));
+        assert_eq!(field(37), 0x30_0000, "v8: the caller's charge");
+        assert_eq!(field(MM_STATS_FIELDS - 1), u64::MAX, "v8 ends with its limit: none");
         assert_eq!(out[MM_STATS_BYTES..], [0xff; 3], "nothing past the record");
     }
 

@@ -1,13 +1,14 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: the runtime heap proof (TASK-0352 P8, ADR-0093). Every service's heap is the one
-//! 64 MiB region of its image the kernel maps as a lazy object (ADR-0077): reserving it costs
-//! nothing, a page costs the pool once it is touched. This client declared no heap size and
-//! allocates 32 MiB — more than any service's old ceiling — touches every page and gives it back;
-//! its own resident bytes say what it cost: the pages touched, no more. (The pool's free count
-//! said it before; it is everybody's number — on the board, 2026-11-11, an app exited during
-//! the touch and its returned frames failed this proof.)
+//! CONTEXT: the runtime heap proof (TASK-0352 P8, TASK-0111 P0; ADR-0093, ADR-0118). A service's
+//! heap is no fixed region: it grows with its use, and a request of 1 MiB or more is a mapping of
+//! its own over a lazy object — reserving it costs nothing, a page costs the pool once it is
+//! touched, and its free gives the mapping back. This client declared no heap size and allocates
+//! 32 MiB, touches every page and frees it; its own resident bytes say what it cost (the pages
+//! touched, no more) and what came back. (The pool's free count said it before; it is everybody's
+//! number — on the board, 2026-11-11, an app exited during the touch and its returned frames
+//! failed this proof.)
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -21,11 +22,14 @@ pub(crate) struct HeapProof {
     pub bytes: u64,
     /// Frames the touch committed to this address space (its resident bytes during minus before).
     pub committed_pages: u64,
+    /// The free gave the block back: the process is charged and holds what it did before.
+    pub given_back: bool,
 }
 
 /// 32 MiB from the heap, every page touched: the frames it cost this address space are the pages
-/// touched, within a tenth (the allocator's own words). Nothing another task does moves the
-/// number.
+/// touched, within a tenth (the allocator's own words). Freed, its bytes are the kernel's again:
+/// neither the charge nor the resident bytes keep a tenth of it. Nothing another task does moves
+/// the numbers.
 pub(crate) fn heap_32m_probe() -> core::result::Result<HeapProof, ()> {
     const BYTES: usize = 32 * 1024 * 1024;
     const PAGE: usize = 4096;
@@ -39,10 +43,14 @@ pub(crate) fn heap_32m_probe() -> core::result::Result<HeapProof, ()> {
     }
     let during = nexus_abi::mm_stats().map_err(|_| ())?;
     drop(block);
+    let after = nexus_abi::mm_stats().map_err(|_| ())?;
+    let kept = |after: u64, before: u64| after.saturating_sub(before) > BYTES as u64 / 10;
+    let given_back = !kept(after.own_rss_bytes, before.own_rss_bytes)
+        && !kept(after.own_charged_bytes, before.own_charged_bytes);
     let committed_pages = during.own_rss_bytes.saturating_sub(before.own_rss_bytes) / PAGE as u64;
     let pages = (BYTES / PAGE) as u64;
-    if committed_pages < pages * 9 / 10 || committed_pages > pages * 11 / 10 {
+    if committed_pages < pages * 9 / 10 || committed_pages > pages * 11 / 10 || !given_back {
         return Err(());
     }
-    Ok(HeapProof { bytes: BYTES as u64, committed_pages })
+    Ok(HeapProof { bytes: BYTES as u64, committed_pages, given_back })
 }

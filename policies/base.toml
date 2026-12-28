@@ -32,7 +32,7 @@ updated = ["crypto.verify", "ipc.core", "statefs.boot", "policy.delegate"]
 bootctld = ["ipc.core", "statefs.boot", "policy.delegate"]
 # ADR-0107: `policy.delegate` makes dsoftbusd the bus seam, the one subject that may ask policyd
 # for a remote principal's evaluation (`[remote."<id>"]` below).
-dsoftbusd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate", "bundle.query"]
+dsoftbusd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate", "bundle.query", "net.session"]
 # TASK-0049C: logd persists evidence-class records under /state/logd/
 # (statefs.write covers PUT/TXN/SYNC; statefs.read the boot-time ring load).
 logd = ["ipc.core", "statefs.read", "statefs.write"]
@@ -44,7 +44,7 @@ timed = ["ipc.core", "policy.delegate"]
 # whether a setter holds `time.set`. time-syncd owns every source: the RTC window init grants
 # (`device.mmio.rtc`), a board's RTC function through i2cd (`i2c.rtc`), SNTP through the stack
 # (its `abi_profile` below) — and is the one holder of `time.set`.
-"time-syncd" = ["ipc.core", "device.mmio.rtc", "time.set", "i2c.rtc"]
+"time-syncd" = ["ipc.core", "device.mmio.rtc", "time.set", "i2c.rtc", "net.session"]
 # imed routes to windowd to push composed text for the focused surface
 # (RFC-0075); without ipc.core the name-route is !route-deny'd. statefs
 # read/write (TASK-0204): imed persists its adaptive-ranking personalization
@@ -83,12 +83,12 @@ wlansimd = ["ipc.core", "net.station", "vault.use", "rng.entropy"]
 # asks policyd whether the DECLARED subject of an exposure holds `net.expose`
 # (the sender is already kernel-attributed). Its RFC-0091 profile below is the
 # only one the grammar lets bind `address = "any"`.
-ingressd = ["ipc.core", "policy.delegate"]
+ingressd = ["ipc.core", "policy.delegate", "net.session"]
 # ADR-0112 (TASK-0194 P2): outbound HTTPS for callers without a connection of their own.
 # `policy.delegate` because it asks policyd whether a request's kernel-attributed sender holds
 # `net.fetch`; `rng.entropy` for the handshake (rngd is the one source, ADR-0108). Which hosts it
 # reaches is the image's pin set, which ports and ranges its `abi_profile` below.
-fetchd = ["ipc.core", "policy.delegate", "rng.entropy"]
+fetchd = ["ipc.core", "policy.delegate", "rng.entropy", "net.session"]
 # TASK-0246 P4b (ADR-0044/0067): the disk has ONE holder — the block owner, whatever its
 # backend: `device.mmio.blk` for a virtio disk, `device.mmio.mmc` for an SD/MMC host.
 # RFC-0106 per-class floor (TASK-0329 G1): `soc.glue.storage` — the disk's node alone.
@@ -141,6 +141,12 @@ memd = ["ipc.core", "statefs.read", "statefs.write"]
 # vault, which settingsd can store and delete and never read back; `rng.entropy` — the station's
 # address in a network is random.
 settingsd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate", "vault.store", "rng.entropy"]
+# A session with the network stack (RFC-0105 §2, amendment 2026-12-28): netstackd asks at `OPEN`
+# which kind the kernel's sender gets — `net.session` a full one (sockets, the interfaces' levels
+# with their addresses), `net.status` one that hears link, addressed and medium and may ask
+# nothing, neither none. Every service with a leg to the stack holds `net.session` in its row
+# above (netstackd's `tests/contract/status.rs` fails when one lacks it); of the apps, Settings and
+# the shell hold it, and the greeter — the process that takes the password — `net.status` alone.
 # The network's two surfaces (execd names an app process `app:<bundle>`): Settings, and the shell
 # with its top bar and Control Center. `net.configure` — the switches, and which networks are known
 # (RFC-0136); `net.survey` — the stack introduces the radio's driver to it: which networks are in
@@ -148,9 +154,9 @@ settingsd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate", "va
 # The vault (RFC-0138): `vault.prove` — turn a typed password into a grant; the greeter for a login,
 # Settings to show a saved secret. `vault.credential` — set, change and remove the login password;
 # `vault.list` — the names of what is saved; `vault.reveal` — one saved secret, against a grant.
-"app:settings" = ["net.configure", "net.survey", "vault.prove", "vault.credential", "vault.list", "vault.reveal"]
-"app:greeter" = ["vault.prove"]
-"app:desktop-shell" = ["net.configure", "net.survey"]
+"app:settings" = ["net.configure", "net.survey", "vault.prove", "vault.credential", "vault.list", "vault.reveal", "net.session"]
+"app:greeter" = ["vault.prove", "net.status"]
+"app:desktop-shell" = ["net.configure", "net.survey", "net.session"]
 # pinched (system-internal compute broker): routes only to resolve its own
 # server endpoint at boot; it calls no other service.
 pinched = ["ipc.core"]
@@ -164,7 +170,7 @@ pinched = ["ipc.core"]
 # `statefs.crash` (TASK-0051B): the demo.minidump child's PUT maps to this
 # subject (canonical_policy_subject_for_statefs) and the artifact probe GETs
 # `/state/crash/` — the prefix now has its own capability.
-"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read", "net.fetch", "vault.store", "vault.use"]
+"selftest-client" = ["ipc.core", "proc.spawn", "rng.entropy", "soc.glue.display", "crypto.derive.statefs", "device.keygen", "device.pubkey.read", "device.key.reload", "device.mmio.input", "statefs.read", "statefs.write", "statefs.crash", "statefs.boot", "statefs.admin", "boot.target", "boot.reset", "updates.manage", "policy.abi_mode", "net.expose", "app.grants.read", "net.fetch", "vault.store", "vault.use", "net.session"]
 "demo.testsvc" = []
 
 # RFC-0091 profile v2 (schema SSOT: userspace/policy/src/schema.rs; both

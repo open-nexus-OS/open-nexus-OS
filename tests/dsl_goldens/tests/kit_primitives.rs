@@ -72,8 +72,8 @@ Event E {
     WinMenu(Str),
     WinAct(Str),
     WinMenuPick(Str),
-    WinLeft,
-    WinRight,
+    WinLeft(Bool),
+    WinRight(Bool),
     WinTool(Str),
     WinNav(Str),
     SheetCancel(Str),
@@ -85,8 +85,8 @@ reduce E {
     WinMenu(m) => state.menu = m,
     WinAct(a) => state.x = state.x,
     WinMenuPick(id) => state.x = state.x,
-    WinLeft => state.leftOpen = 1,
-    WinRight => state.rightOpen = 1,
+    WinLeft(inline) => state.leftOpen = 1,
+    WinRight(inline) => state.rightOpen = 1,
     WinTool(t) => state.x = state.x,
     WinNav(d) => state.x = state.x,
     SheetCancel(id) => state.x = state.x,
@@ -232,12 +232,7 @@ Page P {
 }
 "#;
 
-fn mount<'p>(
-    nxir: &'p [u8],
-    tokens: &dyn Tokens,
-    which: &str,
-    states: &[(&str, &str)],
-) -> View<'p> {
+fn mount<'p>(nxir: &'p [u8], tokens: &dyn Tokens, which: &str, states: &[(&str, Arg)]) -> View<'p> {
     let symbols = nexus_dsl_runtime::Runtime::mount(nxir).expect("pre-mount").symbols().to_vec();
     let keys: Vec<u32> = Vec::new();
     let env = FixtureEnv::desktop();
@@ -252,17 +247,27 @@ fn mount<'p>(
             .expect("dispatch");
     };
     for (case, arg) in states {
-        send(case, if arg.is_empty() { vec![] } else { vec![Value::Str((*arg).to_string())] });
+        let value = match arg {
+            Arg::Text(text) => Value::Str((*text).to_string()),
+            Arg::Flag(flag) => Value::Bool(*flag),
+        };
+        send(case, vec![value]);
     }
     send("Show", vec![Value::Str(which.to_string())]);
     view
+}
+
+/// What a state event carries.
+enum Arg {
+    Text(&'static str),
+    Flag(bool),
 }
 
 /// One case: its golden stem, the state events to dispatch first, and the canvas it is drawn on.
 struct Case {
     name: &'static str,
     which: &'static str,
-    states: &'static [(&'static str, &'static str)],
+    states: &'static [(&'static str, Arg)],
     size: (i32, i32),
 }
 
@@ -271,7 +276,11 @@ const CASES: &[Case] = &[
     Case {
         name: "top_bar_active",
         which: "top_bar",
-        states: &[("WinMenu", "app"), ("WinLeft", ""), ("WinRight", "")],
+        states: &[
+            ("WinMenu", Arg::Text("app")),
+            ("WinLeft", Arg::Flag(true)),
+            ("WinRight", Arg::Flag(true)),
+        ],
         size: (680, 68),
     },
     Case { name: "button_face", which: "button_face", states: &[], size: (280, 60) },
@@ -279,7 +288,7 @@ const CASES: &[Case] = &[
     Case {
         name: "app_chip_open",
         which: "app_chip",
-        states: &[("WinMenu", "app")],
+        states: &[("WinMenu", Arg::Text("app"))],
         size: (96, 46),
     },
     Case { name: "tool_cells", which: "tool_cells", states: &[], size: (220, 46) },

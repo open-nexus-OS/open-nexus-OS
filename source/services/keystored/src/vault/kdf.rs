@@ -25,8 +25,9 @@
 //!   - The result is `Zeroizing`; nothing here has a `Debug` that shows a byte of it.
 //!   - `p = 1` always: one hart, wherever the scheduler puts it.
 //!
-//! COST: the reserved kibibytes stay committed in keystored after the first derivation (no
-//! allocator gives freed pages back to the kernel yet). The cap is half of a service's heap.
+//! COST: the reserved kibibytes are a mapping of their own for the time of one derivation: the heap
+//! maps a block of 1 MiB or more by itself and its drop gives it back (ADR-0118). A heap that kept
+//! them in one region ran out at the fourth derivation (board, 2026-12-28).
 //!
 //! ADR: docs/adr/0117 (secrets live in one process), RFC-0138
 
@@ -62,7 +63,7 @@ const _: () = {
     // One block is one KiB; with one lane every multiple of four blocks is used whole, and a
     // whole MiB is such a multiple.
     assert!(Block::SIZE == 1024);
-    // Half of a service's heap (64 MiB, `nexus-service-entry`).
+    // What one derivation may take from the machine, for its quarter of a second.
     assert!(CAP_M_KIB as usize * 1024 == 32 * 1024 * 1024);
 };
 

@@ -32,6 +32,7 @@ pub mod payload_vmo;
 pub mod policy;
 pub mod policyd;
 mod policyd_app_grants;
+mod policyd_memory_grant;
 pub mod routing;
 pub mod screencapd;
 pub mod sessiond;

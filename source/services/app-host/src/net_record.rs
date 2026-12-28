@@ -8,7 +8,9 @@
 //! is no event for the app. Pure: the session and the dispatch are `probe/net.rs`.
 //!
 //! The hardware address is in the record for the screen of the two bundle types that may hold
-//! the route (`nexus-sdk-routes`); nothing here or there prints it to a log.
+//! the route (`nexus-sdk-routes`); nothing here or there prints it to a log. The lock screen
+//! holds the status right alone (TASK-0139 P3): its record (`Record::of_status`) is built from
+//! a `STATUS` word — state, link, medium — and every other field is empty.
 //! OWNERS: @runtime @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -20,6 +22,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use nexus_net::layout::IfStatus;
 use nexus_net::wire::{
     if_state, medium, IfInfo, IF_ADMIN_DOWN, IF_CONFIGURED, IF_GATEWAY, IF_LEASED, NO_TIME,
 };
@@ -103,11 +106,7 @@ impl Record {
         }
         Self {
             index: info.ifindex,
-            medium: match info.medium {
-                medium::ETHERNET => "ethernet",
-                medium::WLAN => "wlan",
-                _ => "",
-            },
+            medium: medium_word(info.medium),
             enabled: !off,
             state,
             link: info.link_up(),
@@ -136,6 +135,36 @@ impl Record {
             mac: if info.mac == [0; 6] { String::new() } else { colon_hex(info.mac) },
         }
     }
+
+    /// The record of an interface as a STATUS session hears it (TASK-0139 P3, the lock screen):
+    /// the index, the medium, whether the link is up and whether an address is in use — as the
+    /// state word a full record would carry. Every other field is empty: the stack sent this
+    /// process no address, no hardware address, no server and no lease, and no switch
+    /// (`enabled` stays the default; an interface switched off reads `"down"`).
+    pub(crate) fn of_status(status: &IfStatus) -> Self {
+        let state = match (status.present, status.link, status.addressed) {
+            (false, ..) => "absent",
+            (true, false, _) => "down",
+            (true, true, false) => "acquiring",
+            (true, true, true) => "bound",
+        };
+        Self {
+            index: status.ifindex,
+            medium: medium_word(status.medium),
+            state,
+            link: status.present && status.link,
+            ..Self::absent()
+        }
+    }
+}
+
+/// The wire's medium as the record names it.
+fn medium_word(medium: u8) -> &'static str {
+    match medium {
+        medium::ETHERNET => "ethernet",
+        medium::WLAN => "wlan",
+        _ => "",
+    }
 }
 
 /// The records a screen shows: those of the interfaces that are there (a machine without a radio
@@ -145,6 +174,14 @@ pub(crate) fn shown(mut records: Vec<Record>) -> Vec<Record> {
     if records.is_empty() {
         records.push(Record::absent());
     }
+    records
+}
+
+/// A status session's records as its screen gets them: those with a link first, each group in
+/// the order of the interfaces' numbers (the cable before the radio). The lock screen's bar
+/// draws ONE glyph and its DSL folds no list: it takes the first record.
+pub(crate) fn link_first(mut records: Vec<Record>) -> Vec<Record> {
+    records.sort_by_key(|record| (!record.link, record.index));
     records
 }
 
@@ -304,6 +341,56 @@ mod tests {
         assert_eq!(shown(alloc::vec![of(&leased()), of(&IfInfo::default())]).len(), 1);
         assert_eq!(shown(alloc::vec![of(&IfInfo::default())]), [Record::absent()]);
         assert_eq!(shown(Vec::new()), [Record::absent()]);
+    }
+
+    /// The lock screen's record: the state word and the medium, and not one field that names
+    /// the machine or its network — whatever the status says.
+    #[test]
+    fn a_status_record_has_a_state_and_a_medium_and_no_other_field() {
+        let word = |present, link, addressed, medium| IfStatus {
+            ifindex: 1,
+            present,
+            link,
+            addressed,
+            medium,
+        };
+        let states = [
+            (word(true, true, true, medium::WLAN), "bound", true),
+            (word(true, true, false, medium::WLAN), "acquiring", true),
+            (word(true, false, false, medium::WLAN), "down", false),
+            // An address without a link is no address in use.
+            (word(true, false, true, medium::WLAN), "down", false),
+            (word(false, true, true, medium::NOT_SAID), "absent", false),
+        ];
+        for (status, state, link) in states {
+            let r = Record::of_status(&status);
+            assert_eq!((r.index, r.state, r.link, r.enabled), (1, state, link, true), "{status:?}");
+            let named = [&r.speed, &r.address, &r.gateway, &r.dns, &r.lease_until, &r.mac];
+            assert!(named.iter().all(|field| field.is_empty()) && r.source.is_empty(), "{r:?}");
+        }
+        assert_eq!(Record::of_status(&word(true, true, true, medium::ETHERNET)).medium, "ethernet");
+        assert_eq!(Record::of_status(&word(true, true, true, medium::WLAN)).medium, "wlan");
+        // An interface that is not there has no row, as in a full session.
+        let absent = Record::of_status(&word(false, false, false, medium::NOT_SAID));
+        assert_eq!(shown(alloc::vec![absent]), [Record::absent()]);
+    }
+
+    /// The bar draws the first record: the interface with a link leads, the cable before the
+    /// radio when both have one, and the order of the numbers when none has.
+    #[test]
+    fn a_status_session_s_records_lead_with_the_link() {
+        let of = |ifindex, link, medium| {
+            Record::of_status(&IfStatus { ifindex, present: true, link, addressed: link, medium })
+        };
+        let lead = |cable, radio| {
+            let records = alloc::vec![of(0, cable, medium::ETHERNET), of(1, radio, medium::WLAN)];
+            let first = link_first(shown(records)).remove(0);
+            (first.medium, first.link)
+        };
+        assert_eq!(lead(true, true), ("ethernet", true));
+        assert_eq!(lead(false, true), ("wlan", true));
+        assert_eq!(lead(true, false), ("ethernet", true));
+        assert_eq!(lead(false, false), ("ethernet", false));
     }
 
     #[test]

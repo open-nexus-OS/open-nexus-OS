@@ -47,7 +47,7 @@ Event OpsEvent {
     PurgeSel,
     Purged(Int, Int),
     OpFailed(Int),
-    ShowProps,
+    ShowProps(Bool),
     ToastAction(Str),
     ToastDismiss(Str),
 }
@@ -109,7 +109,7 @@ reduce OpsEvent {
         state.toastCount = 0;
         state.toastFailed = 0;
     },
-    ShowProps => state.busy = state.busy,
+    ShowProps(inline) => state.busy = state.busy,
     // "Rückgängig": the toast goes, the restore below runs.
     ToastAction(id) => {
         state.toastKind = "";
@@ -207,7 +207,7 @@ reduce OpsEvent {
 }
 
 // The ⋯ menu's "Eigenschaften": the properties pane opens, the menu closes.
-@effect on ShowProps {
+@effect on ShowProps(inline) {
     dispatch(WinMenu(""));
-    dispatch(WinRight);
+    dispatch(WinRight(inline));
 }

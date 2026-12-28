@@ -444,7 +444,7 @@ pub(super) fn create_surface(
     (size, win, resizable): ((u32, u32), &WindowIntent, bool),
     dsl: &mut DslApp,
     plan: band::StorePlan,
-    (pending_rect, region): (&mut Option<(u16, u16, u16)>, &mut Option<RegionPush>),
+    (pending_rect, region): (&mut Option<Asked>, &mut Option<RegionPush>),
 ) -> Result<(u32, super::surface_mem::SurfaceMem), CreateFailed> {
     let mut plan = plan;
     loop {
@@ -500,7 +500,7 @@ pub(super) fn create_surface(
 /// CLOSED: the window went on purpose while it waited (RFC-0112).
 fn recv_buffers(
     events: &KernelClient,
-    pending_rect: &mut Option<(u16, u16, u16)>,
+    pending_rect: &mut Option<Asked>,
     region: &mut Option<RegionPush>,
 ) -> Result<(wire::Buffers, Option<u32>), CreateFailed> {
     let mut frame = [0u8; 96];
@@ -527,11 +527,11 @@ fn recv_buffers(
 /// LAUNCHED apps (no content-rect wait ran): stashed too, or fresh mounts stay un-localized.
 fn stash_interleaved(
     frame: &[u8],
-    pending_rect: &mut Option<(u16, u16, u16)>,
+    pending_rect: &mut Option<Asked>,
     region: &mut Option<RegionPush>,
 ) {
-    if let Some((_, inset, w, h)) = wire::decode_surface_rect(frame) {
-        *pending_rect = Some((inset, w, h));
+    if let Some(rect) = Asked::of(frame) {
+        *pending_rect = Some(pending_rect.map_or(rect, |waiting| waiting.then(rect)));
         return;
     }
     let _ = stash_region(frame, region);
@@ -541,7 +541,7 @@ fn stash_interleaved(
 pub(super) fn recv_ack(
     client: &KernelClient,
     op: u8,
-    pending_rect: &mut Option<(u16, u16, u16)>,
+    pending_rect: &mut Option<Asked>,
     region: &mut Option<RegionPush>,
 ) -> Result<u32, &'static str> {
     // 96: an RFC-0083 snapshot (max 70 bytes) may race the ack on this

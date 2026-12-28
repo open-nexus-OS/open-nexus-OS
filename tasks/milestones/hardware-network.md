@@ -367,13 +367,15 @@ steps:
   - key: N2
     section: NET
     story: "the board's Ethernet MAC as a network device: a real lease and the resolver in the stack, the network page in Settings"
-    state: active
+    state: done
+    done: 2026-12-28
     tasks: [TASK-0138, TASK-0139]
     gate: "board: net: link up, a lease from the desk's router, a name resolves, idle link 0 wakeups/s"
   - key: N3
     section: NET
     story: "TLS on the device, entropy from the SoC's TRNG"
-    state: active
+    state: done
+    done: 2026-12-28
     tasks: [TASK-0193, TASK-0194]
     gate: "ingress TLS slot filled; no tolerated rng FAIL on the board"
   - key: N4
@@ -412,7 +414,7 @@ steps:
   - key: W2
     section: WEB
     story: "the web engine as an isolated component: provider, Context/Frame/Navigation, a page into surface layers"
-    state: planned
+    state: active
     tasks: [TASK-0111]
     gate: "QEMU and board: a local page in a surface, scrolled by the compositor; RSS and wakeups reported"
   - key: W3

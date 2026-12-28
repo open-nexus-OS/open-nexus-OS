@@ -966,7 +966,8 @@ expected_sequence=(
   # until the pager's answer, a forged answer refused (its waiter killed), the drop at death.
   "KSELFTEST: swap ok ("
   # ADR-0093 (TASK-0352 P5–P7): the tables grow, bounded by the pool — the heap by an arena, a
-  # 512 MiB reservation costs its chunk table, the region/capability/endpoint tables past 64/256/384.
+  # 512 MiB reservation costs its chunk table, the region/capability/endpoint tables past 64/256/384,
+  # the timers, waitsets and fences past the 64 the whole system had.
   "KSELFTEST: kheap grows ok ("
   "KSELFTEST: lazy sparse ok ("
   "KSELFTEST: tables grow ok ("
@@ -981,6 +982,9 @@ expected_sequence=(
   # ADR-0109, RFC-0134 (TASK-0377): what a dead driver named to its device is parked until the
   # next one claimed it; a process that is not the steward names nothing.
   "KSELFTEST: device tenure ok ("
+  # ADR-0118 (TASK-0111 P0): a process pays for the memory objects it creates — refused past its
+  # limit with nothing changed, the charge back when the object ends.
+  "KSELFTEST: mm limit ok ("
   "KSELFTEST: fence transfer ok"
   "KSELFTEST: resource sentinel ok"
   "KSELFTEST: cpuid tp ok"
@@ -1353,6 +1357,9 @@ expected_sequence=(
   # TASK-0330 P10: two hundred processes of three tasks die in waves — half by their leader's
   # exit, half killed — and the kernel's record holds no address space and no task more.
   "SELFTEST: exit storm ok (procs=200 threads=600 spaces_left=0 zombies_left=0)"
+  # TASK-0111 P0 (ADR-0118): a process with an app's memory limit is refused past it by name, and
+  # its heap serves on.
+  "SELFTEST: heap limit refuse ok ("
   "logd: reject invalid_args"
   "logd: reject over_limit"
   "logd: reject rate_limited"
@@ -1677,6 +1684,7 @@ case "${PROFILE:-full}" in
       "KSELFTEST: exec image shared ok ("
       "KSELFTEST: exec image reject ok ("
       "KSELFTEST: device tenure ok ("
+      "KSELFTEST: mm limit ok ("
       "KSELFTEST: fence transfer ok"
       "KSELFTEST: resource sentinel ok"
       "KSELFTEST: cpuid tp ok"
@@ -2220,6 +2228,19 @@ lab_sntp_stop
 lab_tls_stop
 lab_bulk_stop
 set -e
+
+# A lane that drives the guest from a declared scenario proves it only when the scenario ran to its
+# end: the injector writes `scenario complete` then, and names the step it broke off at otherwise.
+# Said here, before the ladder names a marker the script never caused; judged after the ladder.
+scenario_unfinished=""
+if [[ -f "$HYPOTHESIS_LOG" ]] \
+  && grep -aF '"message":"injector process started"' "$HYPOTHESIS_LOG" | grep -aFvq '"scenario":null' \
+  && ! grep -aFq '"message":"scenario complete"' "$HYPOTHESIS_LOG"; then
+  scenario_unfinished=$(grep -aE '"message":"(scenario step failed|injector failed)"' "$HYPOTHESIS_LOG" \
+    | tail -n 1 | sed -E 's/.*"data":(\{.*\}),"timestamp".*/\1/' || true)
+  scenario_unfinished=${scenario_unfinished:-the run ended before the last step}
+  echo "[error] the lane's input scenario did not finish: $scenario_unfinished" >&2
+fi
 
 # #region agent log (hypothesis J/K/L: run-qemu result + artifact presence)
 uart_exists=false
@@ -3013,6 +3034,26 @@ if grep -aFq "execd: exit storm again (" "$UART_LOG"; then
   echo "[error] first_failed_phase=exec missing_marker='SELFTEST: exit storm ok (procs='" >&2
   echo "[error] the exit storm left something behind and was run again" >&2
   grep -a "exit storm" "$UART_LOG" | head -n 6 >&2
+  exit 1
+fi
+# Every marker of the ladder came, and the scenario still broke off: the steps behind the break were
+# never driven (`many-apps` stayed green until 2026-12-28 with its scenario stuck at the 32nd launch).
+if [[ -n "$scenario_unfinished" ]]; then
+  echo "[error] first_failed_phase=end missing_marker='scenario complete' ($scenario_unfinished)" >&2
+  exit 1
+fi
+# TASK-0111 P0 (ADR-0118): the memory limit. The heap probe is nameless (sid=0x0) and refused on
+# purpose; any named process at its limit is an app or a service the rule gives too little — or
+# one that leaks. The 1 GiB lane also proves the growth past the old 64 MiB region.
+if grep -aF "KINIT: mm limit (" "$UART_LOG" | grep -aFvq " sid=0x0 "; then
+  echo "[error] first_failed_phase=end missing_marker='KINIT: mm limit (sid=0x0)'" >&2
+  echo "[error] a process that is not the heap probe ran into its memory limit:" >&2
+  grep -aF "KINIT: mm limit (" "$UART_LOG" | grep -aFv " sid=0x0 " | head -n 6 >&2
+  exit 1
+fi
+if [[ "$PROFILE" == "many-apps" ]] && ! grep -aFq "SELFTEST: heap grow 256m ok (" "$UART_LOG"; then
+  echo "[error] first_failed_phase=exec missing_marker='SELFTEST: heap grow 256m ok ('" >&2
+  grep -a "SELFTEST: heap \|alloc-fail svc=" "$UART_LOG" | head -n 6 >&2
   exit 1
 fi
 # TASK-0051B guards: a degraded container write in a proof boot means the

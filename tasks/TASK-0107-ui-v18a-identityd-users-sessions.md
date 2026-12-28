@@ -2,7 +2,7 @@
 schema: 1
 id: TASK-0107
 title: "The login password: one stored form in the vault, asked at the greeter, checked by sessiond"
-status: in_progress
+status: done
 owner: ["@security"]
 created: 2025-12-23
 updated: 2026-12-28
@@ -11,12 +11,16 @@ kind: service
 novelty: variant
 estimate: 3
 started: 2026-12-27
+done: 2026-12-28
+active_days: 2
 dates_source: recorded
+variance_note: "2 active days against 3: the vault of TASK-0108 carried the wrap and the grants, the greeter had its field"
 goal:
   metric: "who can open a user's session"
   baseline: "anybody at the greeter: the password field is ignored"
   target: "the right password only: every login, credential and attempt reject passes, five wrong attempts cost 30 s doubling to 1 h"
   instrument: "keystored's and sessiond's reject tests, the board cycle"
+  result: "the right password only: wrong ones refused, five cost 30 s on the board, doubling to 1 h by host test; one derivation 237 ms on the board"
 consumer: TASK-0108
 links:
   - label: Vision
@@ -43,9 +47,12 @@ phases:
     evidence: build/logs/board--2026-12-28T16-25-30
   - id: P4
     story: "on the board it takes half a second, not five"
-    state: proving
+    state: done
     gate: "board: the derivation 250-500 ms or at the floor, best effort; the sixth wrong attempt waits, a restart does not shorten it"
     started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T21-50-13
+    note: "board: the derivation 237 ms at its floor (20 MiB, 2 passes); five wrong attempts, then a wait of 30 s that ended by itself; that a restart does not shorten it is host-tested"
   - id: P1
     story: "I set a login password; it exists only as the wrap of my vault key, twice on the disk (RFC-0138 part 2)"
     state: done

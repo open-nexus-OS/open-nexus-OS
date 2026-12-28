@@ -421,21 +421,22 @@ pub fn task_kill(pid: Pid) -> SysResult<()> {
 /// from the object's own frames — shared by every process of that image — copies its data
 /// segment and gives the process a lazy `.bss` and stack. The task starts Suspended; the
 /// caller grants its capabilities and resumes it. `service_name` (≤ 64 bytes, may be empty)
-/// becomes the kernel-attributed identity (RFC-0004). `killable` (ADR-0082) is the parent's
-/// one-time decision whether it may ever [`task_kill`] this process and whether the kernel's
-/// last resort may take it: an app yes, a service no.
+/// becomes the kernel-attributed identity (RFC-0004). `birth` ([`Birth`]) is the parent's
+/// one-time decision: whether it may ever [`task_kill`] the process (ADR-0082: an app yes, a
+/// service no) and its memory limit (ADR-0118). Killable without a limit is `InvalidArgument`
+/// unless the caller is limited — then the child shares the caller's account. An image whose
+/// own `.bss` and stack pass the limit is `OverLimit`.
 #[cfg(nexus_env = "os")]
 pub fn exec_vmo(
     image: Handle,
     stack_pages: usize,
     global_pointer: u64,
     service_name: &str,
-    killable: bool,
+    birth: Birth,
 ) -> SysResult<Pid> {
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]
     {
         const SYSCALL_EXEC_VMO: usize = 63;
-        const EXEC_FLAG_KILLABLE: usize = 1 << 0;
         if stack_pages == 0 || service_name.len() > 64 {
             return Err(AbiError::InvalidArgument);
         }
@@ -447,14 +448,14 @@ pub fn exec_vmo(
                 global_pointer as usize,
                 service_name.as_ptr() as usize,
                 service_name.len(),
-                if killable { EXEC_FLAG_KILLABLE } else { 0 },
+                birth.word() as usize,
             )
         };
         decode_syscall(raw).map(|pid| pid as Pid)
     }
     #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
     {
-        let _ = (image, stack_pages, global_pointer, service_name, killable);
+        let _ = (image, stack_pages, global_pointer, service_name, birth);
         Err(AbiError::Unsupported)
     }
 }

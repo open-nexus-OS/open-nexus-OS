@@ -22,7 +22,7 @@
 //! ADR: docs/adr/0092-a-surface-is-a-buffer-the-app-draws-and-the-gpu-reads-gpud-allocates-it-for-its-owner-windowd-composes-by-reference.md
 
 use super::*;
-use crate::client_surface::Delivery;
+use crate::client_surface::{activate_layers, Committed, Delivery};
 use nexus_display_proto::client_surface as wire;
 
 mod wire_bytes;
@@ -117,6 +117,7 @@ impl DisplayServerRuntime {
                 let _ = debug_println(&alloc::format!(
                     "WINDOWD: surface create FAIL (status={status})"
                 ));
+                self.apps[idx].talk.create_refused();
                 return refused(status);
             }
         };
@@ -127,7 +128,8 @@ impl DisplayServerRuntime {
             let _ = debug_println("WINDOWD: FAIL surface bind (no channel for nonce)");
         }
         // The window FRAME follows the surface's size (windows-as-widgets P3.1): no full-screen
-        // frame for a small window, no oversized shadow. Chrome per intent.
+        // frame for a small window, no oversized shadow. Chrome per intent. While the app is
+        // being asked for the frame's size it is the other way round (ADR-0119).
         if self.app_presentation(idx).docked_bottom {
             // OVERLAY dock (OSK): bottom edge, full width, no chrome.
             let h = u32::from(height);
@@ -141,9 +143,10 @@ impl DisplayServerRuntime {
         } else if self.app_presentation(idx).full_screen || self.windows.is_fullscreen(wid) {
             let (y, h) = self.full_surface_frame(idx);
             self.apps[idx].win.set_frame(0, y, self.mode.width, h);
-        } else {
+        } else if !self.keeps_frame(idx) {
             self.frame_floating(idx, (u32::from(width), u32::from(height)));
         }
+        self.settle_underlay(idx); // the picture it replaces may have another size
         self.open_app_window(idx);
         // Track C3: a FRESH floating window fades+scales in; a starting surface ran the enter
         // spring already (TASK-0336) and the app's frame takes the window over as it is.
@@ -160,7 +163,8 @@ impl DisplayServerRuntime {
         }
         let _ = debug_println(&alloc::format!("WINDOWD: surface created id={id} {width}x{height}"));
         // gpud makes the buffer; its answer completes the create.
-        self.request_surface_buffer(id, sender_sid, (width, c.rows));
+        let size = self.buffer_size_for(idx, (width, height, c.rows));
+        self.request_surface_buffer(id, sender_sid, size);
         None
     }
 
@@ -290,10 +294,11 @@ impl DisplayServerRuntime {
                             self.mode.width,
                             self.mode.height,
                         ));
-                        let change = self.desktop_layers.activate();
+                        let change = activate_layers(&mut self.desktop_layers, &surface);
                         self.present_damage(&surface, rects, change, None, place);
                         // The desktop it replaced (a re-create) goes with this one's frame.
                         self.end_retiring(Owner::Desktop);
+                        self.note_answer(Owner::Desktop, &surface);
                         // The session's first desktop frame completes the reveal: the revealed
                         // frame is built now — with this present's structure in effect.
                         self.note_desktop_content();
@@ -303,14 +308,18 @@ impl DisplayServerRuntime {
                         // hand-over and the blur above cover the window with its shadow.
                         let (place, rect) =
                             (self.surface_place(idx), self.app_window_damage_rect(idx));
-                        let change = self.apps[idx].layers.activate();
+                        let change = activate_layers(&mut self.apps[idx].layers, &surface);
                         self.present_damage(&surface, rects, change, Some(idx), place);
                         // The app's frame takes its window over: the starting surface and a
-                        // surface it replaces give way in this present (TASK-0336, RFC-0114).
-                        if self.end_starting_surface(idx) || self.apps[idx].retiring.is_some() {
+                        // surface it replaces give way in this present (TASK-0336, RFC-0114);
+                        // another geometry changes the window where the old picture was too.
+                        let replaces = self.apps[idx].retiring.is_some()
+                            || surface.committed != Committed::Nothing;
+                        if self.end_starting_surface(idx) || replaces {
                             self.end_retiring(Owner::App(idx));
                             self.structure_changed(rect, Cause::Solid);
                         }
+                        self.note_answer(Owner::App(idx), &surface);
                         // Glass windows above see it through their backdrop: their blur is stale.
                         self.invalidate_blur_over(rect, Some(idx));
                     }

@@ -10,12 +10,12 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::vec::Vec;
 
 use super::*;
+use crate::extents::words_for;
 use crate::freelist::BLOCK_ALIGN;
 
 /// Holds the busiest test's working set: per class at most 8 threads × 48 blocks, 64 passed on
 /// and what the magazines park.
 const HEAP_BYTES: usize = 8 * 1024 * 1024;
-const BITMAP_WORDS: usize = HEAP_BYTES / BLOCK_ALIGN / 64;
 
 struct Locked {
     central: Central,
@@ -25,7 +25,9 @@ struct Locked {
 
 struct Heap {
     base: usize,
-    bits: OnList<BITMAP_WORDS>,
+    /// The address of the one extent's bitmap words.
+    bitmap: usize,
+    bits: Extents,
     locked: Mutex<Locked>,
 }
 
@@ -34,14 +36,25 @@ impl Heap {
         Layout::from_size_align(HEAP_BYTES, BLOCK_ALIGN).expect("layout")
     }
 
+    fn bitmap_layout() -> Layout {
+        Layout::from_size_align(words_for(HEAP_BYTES) * 8, 8).expect("layout")
+    }
+
     fn new() -> Arc<Self> {
-        // SAFETY: a non-zero layout; the region is freed in `Drop`.
-        let base = unsafe { std::alloc::alloc_zeroed(Self::layout()) } as usize;
-        assert_ne!(base, 0);
-        let bits = OnList::empty();
-        bits.init(base);
+        // SAFETY: non-zero layouts; both regions are freed in `Drop`.
+        let (base, bitmap) = unsafe {
+            (
+                std::alloc::alloc_zeroed(Self::layout()) as usize,
+                std::alloc::alloc_zeroed(Self::bitmap_layout()) as usize,
+            )
+        };
+        assert!(base != 0 && bitmap != 0);
+        let bits = Extents::empty();
+        // SAFETY: this thread is the table's one writer; the bitmap is zero, sized for the
+        // extent and freed only with the heap.
+        unsafe { bits.register(base, HEAP_BYTES, bitmap as *mut _, 0) }.expect("slot 0");
         let locked = Mutex::new(Locked { central: Central::empty(), cursor: base, carved: 0 });
-        Arc::new(Self { base, bits, locked })
+        Arc::new(Self { base, bitmap, bits, locked })
     }
 
     /// An allocation as the glue makes it.
@@ -108,8 +121,11 @@ impl Heap {
 
 impl Drop for Heap {
     fn drop(&mut self) {
-        // SAFETY: allocated in `new` with this layout; no thread uses the heap any more.
-        unsafe { std::alloc::dealloc(self.base as *mut u8, Self::layout()) };
+        // SAFETY: allocated in `new` with these layouts; no thread uses the heap any more.
+        unsafe {
+            std::alloc::dealloc(self.base as *mut u8, Self::layout());
+            std::alloc::dealloc(self.bitmap as *mut u8, Self::bitmap_layout());
+        }
     }
 }
 

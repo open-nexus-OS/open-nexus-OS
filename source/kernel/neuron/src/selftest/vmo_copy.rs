@@ -50,9 +50,9 @@ pub(super) fn run_vmo_copy_selftest(ctx: &mut Context<'_>) {
     let caller = ctx.tasks.selftest_create_dummy_task(Pid::KERNEL, ctx.scheduler);
     let reach = crate::dma_reach::DmaReach::ALL;
     let (Ok((eager, f0)), Ok((lazy, f1)), Ok((gone, f2))) = (
-        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach),
-        vmo::create(PAGE_SIZE, VmoKind::Lazy, &reach),
-        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach),
+        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach, None),
+        vmo::create(PAGE_SIZE, VmoKind::Lazy, &reach, None),
+        vmo::create(PAGE_SIZE, VmoKind::Anon, &reach, None),
     ) else {
         log_error!(target: "selftest", "KSELFTEST: vmo copy FAIL (create)");
         return;

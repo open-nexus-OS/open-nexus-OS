@@ -297,7 +297,8 @@ fn on_timer_irq(ctx: &mut KernelCtx) {
 - No timer storms: `missed` counter prevents event flooding under backpressure.
 - Capability lifecycle: closing a timer cap disarms and removes it from all queues.
 - No cross-process interference: timer events go to the bound endpoint only.
-- Bounded state: timer table is fixed-size (configurable, default 64 timers per hart).
+- Bounded state: the timer table grows with its timers, bounded by the kernel heap (ADR-0093); one
+  process has at most 64, and one delivery pass fires at most 64.
 
 ## Proof Strategy
 

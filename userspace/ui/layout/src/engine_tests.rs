@@ -8,9 +8,10 @@
 //! STATUS: Functional
 //! API_STABILITY: Unstable
 //! TEST_SCOPE: Layout engine (flex, grid, text, visual styles)
-//! TEST_SCENARIOS: 10 tests (empty, text, col, row, node count, depth, grid, grid_div0,
+//! TEST_SCENARIOS: 11 tests (empty, text, col, row, node count, depth, grid, grid_div0,
 //! visual_style_propagated, column_shrink_respects_zero_shrink_children,
-//! vertical_scroll_viewport_width_never_squeezes_siblings)
+//! vertical_scroll_viewport_width_never_squeezes_siblings,
+//! a_wrapped_text_in_a_row_has_the_height_it_is_placed_with)
 //! ADR: docs/adr/0030-layout-engine-deterministic-pretext.md
 
 #[cfg(test)]
@@ -533,5 +534,67 @@ mod tests {
             "the text was measured {} times: the cache should keep it near one per level",
             m.n.get()
         );
+    }
+
+    /// A text that needs more lines beside its siblings than it would alone (TASK-0145B P1): the
+    /// row is as high as the lines it is placed with, so what follows starts under them — a text
+    /// that shares a deficit, one with a zero basis, and one inside a nested column.
+    #[test]
+    fn a_wrapped_text_in_a_row_has_the_height_it_is_placed_with() {
+        /// Ten pixels a character, lines of whole characters, 20 px each.
+        struct Wrapping;
+        impl MeasureText for Wrapping {
+            fn prepare(&self, content: &TextContent, _: &TextStyle) -> PreparedTextHandle {
+                PreparedTextHandle(content.as_str().chars().count())
+            }
+            fn measure_width(&self, handle: &PreparedTextHandle) -> FxPx {
+                px(handle.0 as i32 * 10)
+            }
+            fn layout_lines(&self, h: &PreparedTextHandle, w: FxPx, _: Option<u32>) -> LineLayout {
+                let per_line = (w.0 / 10).max(1) as usize;
+                let line = |start: usize| {
+                    let text_range = start..(start + per_line).min(h.0);
+                    let width = px(text_range.len() as i32 * 10);
+                    LineMetrics { text_range, width, baseline: px(20), height: px(20) }
+                };
+                let lines = (0..h.0).step_by(per_line).map(line).collect();
+                LineLayout { lines, natural_width: self.measure_width(h) }
+            }
+        }
+        let row = |children: Vec<LayoutNode>| {
+            let mut row = s_col(children);
+            if let LayoutNode::Stack(s, _, _) = &mut row {
+                (s.direction, s.gap, s.padding) = (Direction::Row, px(0), EdgeInsets::all(px(0)));
+            }
+            row
+        };
+        let with = |mut node: LayoutNode, basis: Option<i32>, grow: u32, shrink: u32| {
+            let item = match &mut node {
+                LayoutNode::Text(t, _) => &mut t.item,
+                LayoutNode::Stack(s, _, _) => &mut s.item,
+                _ => return node,
+            };
+            (item.flex_basis, item.flex_grow, item.flex_shrink) = (basis.map(px), grow, shrink);
+            node
+        };
+        // 180 px, beside 20 px that stay, or sharing the row in halves.
+        let long = "eighteen letters!!";
+        let (icon, half) = (|| with(txt("ab"), None, 0, 0), |s: &str| with(txt(s), Some(0), 1, 1));
+        // The row gets 184 of the page's 200 px; the long text's index among the boxes, and its
+        // width beside the others: two lines in each, where alone it would be one.
+        let rows = [
+            ("deficit", row(vec![icon(), with(txt(long), None, 0, 1)]), 3, 164, 40),
+            ("basis", row(vec![half(long), half("a")]), 2, 92, 40),
+            // The column's own padding is around the lines.
+            ("nested", row(vec![icon(), with(s_col(vec![txt(long)]), None, 1, 1)]), 4, 140, 56),
+        ];
+        for (name, node, text, width, height) in rows {
+            let page = s_col(vec![node, txt("after")]);
+            let r = LayoutEngine::new().layout(&page, px(200), &Wrapping).unwrap();
+            let (laid, after) = (r.boxes[text].rect, r.boxes.last().unwrap().rect);
+            assert_eq!((laid.width.0, laid.height.0), (width, 40), "{name}: two lines");
+            assert_eq!(r.boxes[1].rect.height.0, height, "{name}: the row holds them");
+            assert_eq!(after.y.0, 8 + height + 4, "{name}: what follows starts under them");
+        }
     }
 }

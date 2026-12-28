@@ -24,12 +24,15 @@
 //!   never frees; the table lock is class Object (RFC-0102: interrupts off for the hold, under
 //!   it only the heap and the frame pool) and never held across a memset or a codec call — a
 //!   squeezed page's record is copied in and out under it, ADR-0087; a parked object (ADR-0109,
-//!   `parked`) keeps its slot and answers to no id — every lookup goes through `Slot::live`.
+//!   `parked`) keeps its slot and answers to no id — every lookup goes through `Slot::live`;
+//!   an object somebody pays for carries its charge (ADR-0118), taken before anything of it
+//!   exists and given back by the object's drop, with the table lock released.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::frame_pool;
+use crate::accounting::charge::{Account, Charge, Over};
 use crate::cap::{Held, HeldCounts, Rights};
 use crate::device_tenure::DeviceMask;
 use crate::dma_reach::{DmaReach, MAX_DMA_WINDOWS};
@@ -109,6 +112,8 @@ pub enum VmoError {
     /// An address space still maps the object (its own count, RFC-0102): freeing under a live
     /// mapping would hand recycled frames to the mapper.
     Mapped,
+    /// The payer's account is at its limit (ADR-0118): nothing was made, nothing changed.
+    OverLimit(Over),
 }
 
 /// The largest object a caller may ask for (ADR-0091): the frames the pool was ever given — no
@@ -171,12 +176,41 @@ pub struct VmoObject {
     /// The capabilities held to this object, in a table or in a message (RFC-0102): the
     /// header the table gives it with its id (`VmoTable::insert`); `None` only before that.
     held: Option<Arc<HeldCounts>>,
+    /// ADR-0118: what its payer was charged for its whole length — `None` for an object nobody
+    /// pays for (the kernel's own, a fixed one). Nothing reads it: its drop, with the object's,
+    /// gives the bytes back, whichever path ended the object.
+    charge: Option<Charge>,
 }
 
 impl VmoObject {
+    /// An object of `kind` and `len` with nothing behind it yet: no frame, no page word, no
+    /// seal, no device, no header — and `charge`, which it carries from here to its end.
+    fn bare(kind: VmoKind, len: usize, charge: Option<Charge>) -> Self {
+        Self {
+            kind,
+            len,
+            blocks: Vec::new(),
+            fixed: (0, 0),
+            lazy: None,
+            within: None,
+            sealed: false,
+            named: DeviceMask::NONE,
+            purgeable: false,
+            purged: false,
+            clean_block: 0,
+            held: None,
+            charge,
+        }
+    }
+
     /// Bytes.
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// Bytes its payer is charged for it (ADR-0118): its length, or 0 when nobody pays.
+    pub fn charged(&self) -> u64 {
+        self.charge.as_ref().map_or(0, Charge::bytes)
     }
 
     /// Bytes backed by frames: a lazy object's committed pages, every other kind's length.
@@ -316,37 +350,48 @@ impl VmoTable {
     }
 }
 
+/// The object enters the table (`VmoTable::insert`) in a hold that is this call's alone. One
+/// the table refuses stays in `object`: the caller's to undo and to drop, with no lock held —
+/// its charge is given back there, never under the table.
+fn enter(object: &mut Option<VmoObject>, read_only: bool) -> Result<Born, VmoError> {
+    TABLE.lock().insert(object, read_only)
+}
+
 /// A new object of `len` bytes (page-aligned, non-zero) that `reach` can
 /// address (`DmaReach::ALL`: any frame), frames NOT zeroed — the caller zeroes
 /// with no lock held (`zero`). Born held (`Born`).
-pub fn create(len: usize, kind: VmoKind, reach: &DmaReach) -> Result<Born, VmoError> {
+///
+/// `payer` (ADR-0118) is the account of the process the object is made by or for: it is charged
+/// the whole length FIRST — with no lock held, before a page word or a frame is taken — and
+/// refused past its limit (`OverLimit`, nothing changed). The charge then belongs to the object:
+/// every later refusal of this call drops it with what else was taken, and so does the
+/// object's end. `None`: the kernel's own object, charged to nobody.
+pub fn create(
+    len: usize,
+    kind: VmoKind,
+    reach: &DmaReach,
+    payer: Option<&Arc<Account>>,
+) -> Result<Born, VmoError> {
     if len == 0 || !len.is_multiple_of(FRAME_SIZE as usize) || kind == VmoKind::Fixed {
         return Err(VmoError::BadLength);
     }
     if max_object_bytes().is_some_and(|max| len > max) {
         return Err(VmoError::BadLength);
     }
+    let charge = match payer {
+        Some(account) => Some(account.charge(len as u64).map_err(VmoError::OverLimit)?),
+        None => None,
+    };
     if kind == VmoKind::Lazy {
         // No frame now: each page takes one when it is first touched (`commit`) — from inside
         // the device's reach when the object is made for one (ADR-0078).
         let pages = Some(LazyPages::try_new(len / PAGE).ok_or(VmoError::HeapExhausted)?);
         let within = Within::of(reach);
-        let object = VmoObject {
-            kind,
-            len,
-            blocks: Vec::new(),
-            fixed: (0, 0),
-            lazy: pages,
-            within,
-            sealed: false,
-            named: DeviceMask::NONE,
-            purgeable: false,
-            purged: false,
-            clean_block: 0,
-            held: None,
-        };
-        // A refused lazy object holds no frame: its words go with it.
-        return TABLE.lock().insert(&mut Some(object), false);
+        let mut object =
+            Some(VmoObject { lazy: pages, within, ..VmoObject::bare(kind, len, charge) });
+        // A refused lazy object holds no frame: its words and its charge go with it, at this
+        // function's end — the table's lock was `enter`'s alone.
+        return enter(&mut object, false);
     }
     let mut windows = [(0u64, 0u64); MAX_DMA_WINDOWS];
     let mut n = 0;
@@ -384,23 +429,11 @@ pub fn create(len: usize, kind: VmoKind, reach: &DmaReach) -> Result<Born, VmoEr
         }
         VmoKind::Fixed | VmoKind::Lazy => unreachable!(),
     };
-    let mut object = Some(VmoObject {
-        kind,
-        len,
-        blocks,
-        fixed: (0, 0),
-        lazy: None,
-        within: None,
-        sealed: false,
-        named: DeviceMask::NONE,
-        purgeable: false,
-        purged: false,
-        clean_block: 0,
-        held: None,
-    });
-    let result = TABLE.lock().insert(&mut object, false);
+    let mut object = Some(VmoObject { blocks, ..VmoObject::bare(kind, len, charge) });
+    let result = enter(&mut object, false);
     if let Some(refused) = object {
-        // The table refused it: the frames go back before the error leaves.
+        // The table refused it: the frames go back before the error leaves, and the charge
+        // with the object.
         frame_pool::free_blocks(&refused.blocks);
     }
     result
@@ -414,22 +447,11 @@ pub fn adopt_fixed(base: usize, len: usize) -> Result<Born, VmoError> {
     {
         return Err(VmoError::BadLength);
     }
-    let object = VmoObject {
-        kind: VmoKind::Fixed,
-        len,
-        blocks: Vec::new(),
-        fixed: (base, len),
-        lazy: None,
-        within: None,
-        sealed: false,
-        named: DeviceMask::NONE,
-        purgeable: false,
-        purged: false,
-        clean_block: 0,
-        held: None,
-    };
-    // A fixed object's frames are not the pool's: nothing goes back on a refusal.
-    TABLE.lock().insert(&mut Some(object), false)
+    // A fixed object's frames are not the pool's, and nobody pays for it: nothing goes back on
+    // a refusal.
+    let mut object =
+        Some(VmoObject { fixed: (base, len), ..VmoObject::bare(VmoKind::Fixed, len, None) });
+    enter(&mut object, false)
 }
 
 /// An object over frames the pool does not own, SEALED from birth (ADR-0081): the bootfs the
@@ -444,21 +466,9 @@ pub fn adopt_sealed(base: usize, len: usize) -> Result<Born, VmoError> {
     {
         return Err(VmoError::BadLength);
     }
-    let object = VmoObject {
-        kind: VmoKind::Fixed,
-        len,
-        blocks: Vec::new(),
-        fixed: (base, len),
-        lazy: None,
-        within: None,
-        sealed: true,
-        named: DeviceMask::NONE,
-        purgeable: false,
-        purged: false,
-        clean_block: 0,
-        held: None,
-    };
-    TABLE.lock().insert(&mut Some(object), true)
+    let bare = VmoObject::bare(VmoKind::Fixed, len, None);
+    let mut object = Some(VmoObject { fixed: (base, len), sealed: true, ..bare });
+    enter(&mut object, true)
 }
 
 /// Run `f` over the live object.

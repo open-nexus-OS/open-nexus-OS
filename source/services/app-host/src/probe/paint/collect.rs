@@ -15,10 +15,13 @@
 
 /// Pre-order text collection (index parallels `LayoutBox::node_id` − 1;
 /// the same three-consumer numbering as windowd's demo mount — do not
-/// reorder emission).
+/// reorder emission). `boxes` are the layout's of this scene and `prepared` the store it was
+/// laid out with: a text gets the line ends of its box.
 pub(in crate::probe) fn collect_texts(
     node: &nexus_layout_types::LayoutNode,
     index: &mut usize,
+    boxes: &[nexus_layout::LayoutBox],
+    prepared: &nexus_text_baked::PreparedTexts,
     out: &mut alloc::vec::Vec<crate::layout_diff::TextRun>,
 ) {
     use nexus_layout_types::LayoutNode as N;
@@ -26,7 +29,11 @@ pub(in crate::probe) fn collect_texts(
     match node {
         N::Text(text, _) => {
             let c = text.style.color;
-            out.push(run_of(*index, text.content.as_str(), &text.style, [c.b, c.g, c.r, c.a]));
+            let mut run = run_of(*index, text.content.as_str(), &text.style, [c.b, c.g, c.r, c.a]);
+            if let Some(b) = boxes.get(*index - 1).filter(|b| b.node_id == *index) {
+                break_run(&mut run, text, b, prepared);
+            }
+            out.push(run);
         }
         N::TextInput(input, _) => {
             // RFC-0075 Phase 8c: a TextField's typed content (already
@@ -62,18 +69,67 @@ pub(in crate::probe) fn collect_texts(
             // order bound every text behind a non-last open overlay to the
             // wrong box (menu labels painted into placeholder stacks).
             for child in children.iter().filter(|c| !is_absolute(c)) {
-                collect_texts(child, index, out);
+                collect_texts(child, index, boxes, prepared, out);
             }
             for child in children.iter().filter(|c| is_absolute(c)) {
-                collect_texts(child, index, out);
+                collect_texts(child, index, boxes, prepared, out);
             }
         }
         N::Grid(_, _, children) => {
             for child in children {
-                collect_texts(child, index, out);
+                collect_texts(child, index, boxes, prepared, out);
             }
         }
         _ => {}
+    }
+}
+
+/// Gives `run` the line ends of its box, as the layout broke it (RFC-0057): the box's width and
+/// the text's own maximum are the bound, a `.textFit` size is the one the layout chose. Several
+/// lines of a fitted text lie one fitted line box apart (the engine's `textfit.rs` scales it so).
+fn break_run(
+    run: &mut crate::layout_diff::TextRun,
+    text: &nexus_layout_types::TextNode,
+    b: &nexus_layout::LayoutBox,
+    prepared: &nexus_text_baked::PreparedTexts,
+) {
+    let width = match text.max_width.or(text.item.max_width) {
+        Some(max) => b.rect.width.min(max),
+        None => b.rect.width,
+    };
+    let mut ends = |style: &nexus_layout_types::TextStyle| {
+        prepared.line_ends(text.content.as_str(), style, width, text.max_lines, &mut run.ends);
+    };
+    let Some(px) = b.text_px else { return ends(&text.style) };
+    ends(&nexus_layout_types::TextStyle { font_size: px, ..text.style.clone() });
+    let size = i64::from(text.style.font_size.0);
+    if !run.ends.is_empty() && size > 0 {
+        let fitted = (i64::from(run.line) * i64::from(px.0) + size / 2) / size;
+        run.line = fitted.clamp(1, 4095) as i32;
+    }
+}
+
+impl crate::probe::state::DslApp {
+    /// What a layout at a NEW width took from the prepared texts: `prepared` and `walked` are 0
+    /// when a resize costs arithmetic alone (RFC-0057). Said for a width change only, and a
+    /// bounded number of times: a line for every relayout would put typing rhythm into the log.
+    /// The counts are taken every time, so none of what was typed adds up into the next line.
+    pub(in crate::probe) fn report_texts(&mut self) {
+        let counts = self.prepared.take_counts();
+        let (width, left) = self.texts_told;
+        if width == self.w || left == 0 {
+            return;
+        }
+        self.texts_told = (self.w, left - 1);
+        super::raw_marker(&alloc::format!(
+            "apphost: texts w={} prepared={} walked={} words={} store={}/{}",
+            self.w,
+            counts.prepared,
+            counts.walked,
+            counts.walked_words,
+            counts.bytes,
+            counts.entries
+        ));
     }
 }
 
@@ -95,6 +151,7 @@ fn run_of(
         tracking: BakedTextMeasure::tracking(style),
         line: BakedTextMeasure::line_box(style) as i32,
         align: style.text_align,
+        ends: alloc::vec::Vec::new(),
     }
 }
 

@@ -37,6 +37,8 @@ pub(super) const E2BIG: usize = 7;
 // ADR-0082: a send that would park on a frozen receiver, or a call to one — the wait could
 // end only by a thaw the parked sender may itself be holding up (the deadlock class).
 pub(super) const EDEADLK: usize = 35;
+// ADR-0118: the creating call would take the paying process past its memory limit.
+pub(super) const EDQUOT: usize = 122;
 
 #[allow(dead_code)]
 pub(super) fn encode_error(err: SysError) -> usize {
@@ -121,6 +123,7 @@ pub(super) fn spawn_errno(err: &task::SpawnError) -> usize {
         Ipc(_) => errno(EINVAL),
         AddressSpace(as_err) => address_space_errno(as_err),
         StackExhausted | OutOfMemory => errno(ENOMEM),
+        OverLimit => errno(EDQUOT),
         RunQueueFull => errno(EAGAIN),
     }
 }

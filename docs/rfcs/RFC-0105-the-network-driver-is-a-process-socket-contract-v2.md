@@ -154,7 +154,8 @@ Status: 0 OK, 1 NOT_FOUND, 2 MALFORMED, 4 IO, 5 TIMED_OUT (the protocol gave up;
   kept in the socket's own header, so a client that sees `overflow` move rescans its sockets
   (degraded, not refused). The stack notifies the event endpoint by RFC-0125's `cons_need_wake`.
 - **TCP socket object** (stack makes it lazily committed, zero at create; ONE object, both map
-  read-write): `[4096 header][rx 2^r][tx 2^t]`, r,t ∈ 12..=20, default 16. RX and TX storage ARE the
+  read-write): `[4096 header][rx 2^r][tx 2^t]`, r,t ∈ 12..=20, default 18 (amended
+  2026-12-28; it was 16). RX and TX storage ARE the
   stack library's socket buffers (`SocketBuffer::new(&'static mut [u8])`); an object is never reused
   for a second connection (this replaces M3's epoch-on-abort: an aborted socket's object dies with it).
   Header words — stack-written: `state` (1 ESTABLISHED, 2 RX_EOF, 4 TX_SHUT, 8 RESET), `error`,
@@ -422,6 +423,50 @@ no. Rejects: `test_reject_radio_without_net_survey`,
 `test_reject_radio_when_policyd_is_unreachable`, `test_reject_desk_from_a_cable_driver`,
 `test_reject_desk_from_a_non_driver`.
 
+## Amendment 2026-12-28 (TASK-0139 P3: the session's kind, the status-only right)
+
+`OPEN` asked nothing but a kernel sender id. It now asks the policy service which KIND of session
+that id gets (delegated, as `net.survey`; a yes is kept per boot with its kind, a no never):
+
+| The sender holds | `OPEN` answers | The session |
+|---|---|---|
+| `net.session` | `OK`, `max_sockets` 64 | full — everything above, unchanged byte for byte |
+| `net.status` and not `net.session` | `OK`, `max_sockets` 0 | status |
+| neither, or policyd does not answer | `DENY`, no object | none |
+
+The kind is fixed for the session's life. Nothing in the request picks it (`OPEN` has no body), and
+`max_sockets` is how a client reads it: no wire field was added.
+
+**A status session** has no socket place and hears one event kind on `SESSION_SOCK`:
+
+- event 11, `STATUS`: `a = ifindex | present << 8 | link << 9 | addressed << 10 | medium << 16`
+  (`medium` 0 not said, 1 cable, 2 wlan; every other bit is zero), `b` = how often that interface's
+  word changed. `link` = the device reports a link and the interface is in use (not switched off);
+  `addressed` = an address is in use on that link. One event per interface at `OPEN`, then one per
+  change of the word.
+- It never gets `ADDR` or `LINK`, and a full session never gets `STATUS`. The one other event it can
+  hear is the session's own `CLOSED` when it gives way to a newer session of its identity.
+- Every op but `CLOSE_SESSION` answers `DENY` before its body is read and before any policy
+  question is asked on its behalf — the socket ops, `IF_INFO`, `RESOLVE`, `PING`, `RADIO`, an
+  unknown op. `KICK` has no reply and only wakes the stack. Each refusal is counted (`denied`).
+
+Refusals for want of `net.session` — an `OPEN` with no right, an op on a status session — write
+`!cap-deny: enforcer=netstackd cap=net.session subject=0x<sid>`, 4 lines per boot between them.
+
+Every process that opened a session before holds `net.session` in its policy row from the same
+change: time-syncd, fetchd, ingressd, dsoftbusd, the proof harness, Settings and the shell. The first
+holder of `net.status` is the lock screen (ADR-0111, amended): a process that takes a password gets
+no socket, no address and no way to the radio. No signal class is part of the word: the stack does
+not hold the radio's signal.
+
+Rejects (`netstackd/tests/contract/status.rs`): `test_reject_status_session_opens_a_socket`,
+`test_reject_status_session_reads_if_info`, `test_reject_status_session_asks_for_the_radio`,
+`test_reject_open_without_a_session_right`, `test_reject_open_when_policyd_is_unreachable`,
+`test_reject_a_status_holder_never_becomes_full_by_asking_again`; the ring's raw bytes are scanned
+for the address and the hardware address in `status_session_hears_link_and_medium_and_no_address`.
+A stack client the topology names without `net.session` in its row fails
+`every_stack_client_of_the_topology_holds_net_session`.
+
 ## Amendment 2026-12-28 (TASK-0249 P4: a call with a reply inbox is answered, always)
 
 **§2 — Control.** A client waits for the answer to a call without a clock, on the endpoint its events
@@ -435,6 +480,32 @@ a driver's `NOTIFY` is refused. Line: `netstackd: radio desk dead (a client aske
 `tests/contract/undelivered.rs`. A send to an endpoint nobody receives on is `PeerClosed` for the sender
 (`EPIPE`), as it already was for a receiver.
 
+## Amendment 2026-12-28 (TASK-0249 P5: what one connection carries)
+
+**§2 — The TCP socket object.** A stream carries one buffer per answer time. With 64 KiB the board's cable
+carried 164–207 Mbit/s where a buffer of 1 MiB carried 548–588, and WiFi sent 39 instead of 65 (board,
+2026-12-28). The default of a TCP socket is therefore 2^18 each way; a UDP socket's rings keep 2^16, under
+a name of their own (`TCP_LOG2_DEFAULT`, `UDP_LOG2_DEFAULT`). The range, the layout and the window protocol
+stay. A client that moves large files still asks for more by the socket.
+
+**The sender holds back.** The stack library had no congestion control: it sent whatever the peer's window
+let through. Behind a modelled line of 2 Mbit/s a buffer of 2^18 then brought 0.5 of 2 MiB across in two
+minutes.
+Every TCP socket now runs Reno (RFC 5681; integers only, the library's cubic controller needs `std`). The
+receiver keeps 32 instead of 4 holes in a window before it throws a segment behind them away.
+
+**What it costs.** The stack made the object and pays for its whole length from the call on (ADR-0118):
+516 KiB a connection, 33 MiB a session with all 64 sockets at the default. The receive buffer is walked
+from end to end, so a stream touches all of it, however fast its client reads.
+
+**Known limits.** A first write of more than one segment waits for the first answer (180 ms at 40 ms an
+answer; `NODELAY` avoids it). After a rest the whole window leaves at once. A lost segment is repeated one
+by one, and by the clock after 1 s. A session has no budget in bytes: 64 sockets that ask for 2^20 hold
+134 MiB, as before.
+
+Proof: `userspace/nexus-net-os/tests/tcp_path.rs` (`default_window_is_not_the_bound`,
+`test_reject_flood_of_a_slow_path`, `the_slow_path_sees_a_flood`, `eight_holes_in_one_window_are_held`);
+board: `nx net perf`, the default at 90 % or more of the widest window.
 
 ## Proof
 

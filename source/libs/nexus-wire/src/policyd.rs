@@ -15,6 +15,9 @@ pub use crate::policyd_app_grants::{
     decode_app_grants_get, decode_app_grants_put, decode_app_grants_rsp, encode_app_grants_get,
     encode_app_grants_put, encode_app_grants_rsp, GrantList,
 };
+pub use crate::policyd_memory_grant::{
+    memory_grant, memory_grant_mib, MEMORY_MIB_MAX, PERMISSION_MEMORY_PREFIX,
+};
 
 /// Policyd protocol version 1 (legacy bring-up, no correlation).
 pub const VERSION_V1: u8 = 1;
@@ -60,7 +63,7 @@ pub const MAX_REMOTE_RIGHT_BYTES: usize = 32;
 pub const MAX_APP_ID_BYTES: usize = 48;
 /// Longest permission name (`nexus.permission.*` / `app.<bundle>.<CAP>`).
 pub const MAX_GRANT_BYTES: usize = 48;
-/// Most grants one app may hold — the manifest's `caps` plus `nexus.permission.BACKGROUND`.
+/// Most grants one app may hold — the manifest's `caps` plus the grants its other fields become.
 pub const MAX_APP_GRANTS: usize = 16;
 /// The grant a non-empty `background = [...]` in the manifest becomes (RFC-0111 §4/§6): an app
 /// holding it is not frozen for being hidden. ONE name for the publisher (bundlemgrd), the

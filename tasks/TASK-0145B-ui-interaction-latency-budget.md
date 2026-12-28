@@ -2,20 +2,23 @@
 schema: 1
 id: TASK-0145B
 title: "Perf v1c-B: UI interaction latency has a budget with a NUMBER, like the kernel paths already do"
-status: draft
-status_note: "seeded 2026-09-20 from TASK-0077C's measurement — the scope firewall for it"
+status: in_progress
+status_note: "resize done; open from the body: the budget with a number for a touch, asserted in a lane"
 owner: ["@ui", "@runtime"]
 created: 2026-09-20
-updated: 2026-12-27
+updated: 2026-12-28
 subsystem: observability
 kind: ui
 novelty: variant
 estimate: 3
+started: 2026-12-28
+dates_source: recorded
 goal:
   metric: "a window's content while it is resized"
   baseline: "stretched until the button is released; a relayout takes 3.3-5.9 ms on the board (n=6), every text measured anew"
   target: "sharp at every step; relayout <= 1 ms and frame <= 16.7 ms, best effort"
   instrument: "board cycle: hops one (disp>layout, layout>raster) and gpud: ux frame during a resize"
+  result: "sharp at every step: 899 of 901 new sizes in the buffer the window had, 59 of 59 frames on time; the relayout's own time not measured"
 consumer: TASK-0111
 depends_on: [TASK-0145, TASK-0077C]
 split_from: TASK-0145
@@ -35,12 +38,20 @@ links:
 phases:
   - id: P1
     story: "a new width costs arithmetic, not a measurement: a text is prepared once (its words' widths), kept while text and style stay, and broken into lines for any width; a part of the scene whose width did not change keeps its sizes (RFC-0057's prepare/layout split, connected at last)"
-    state: planned
+    state: done
     gate: "host: a resize of the chat's and Settings' real pages prepares 0 texts and lays out boxes equal to a fresh layout at every width from 480 to 1920, a long text breaks into lines; board: a relayout at a new width <= 1 ms where it takes 3.3-5.9 ms today, best effort"
+    started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T21-50-13
+    note: "host: 0 texts prepared by a resize, boxes equal to a fresh layout at every width; board: the relayout's own time is not measured, the frames of the drag are (P2)"
   - id: P2
     story: "a window follows the pointer while it is resized: the app hears each new size at once (the latest wins, one under way), draws into a buffer with room to spare, and its content is never stretched; crossing a size class changes the page during the drag (the sidebar goes or comes, a control moves into its menu) with its motion, state and prepared texts kept; an app that comes late shows its background at the new edge"
-    state: planned
+    state: done
     gate: "host: test_reject_a_stretched_surface, one size under way, the latest wins, no new buffer within the reserve; every app's pages across both class borders (640, 1024) and back keep selection, scroll and typed text; QEMU: ci-os-many-apps with a resize across a border; board: a resize of Settings and the chat at 60 frames/s, best effort, no stretched frame"
+    started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/many-apps--2026-12-28T23-30-28
+    note: "QEMU: forty windows, one pulled across the 640 border: 2 answers, both in the buffer it had; Settings the same with 6. Board: 899 of 901 sizes in place, 59 of 59 frames on time"
 ---
 
 ## Why a B variant in the 1xx UI range

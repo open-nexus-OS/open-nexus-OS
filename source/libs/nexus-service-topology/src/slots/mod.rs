@@ -408,8 +408,9 @@ pub mod socd {
     pub const REPLY: SlotPair = SlotPair::new(6, 5);
     /// Delegated policy checks (`soc.glue` of the requester).
     pub const POLICYD: SlotPair = SlotPair::new(7, REPLY.recv);
-    /// Log sink (optional target).
-    pub const LOGD: SlotPair = SlotPair::new(8, REPLY.recv);
+    /// Log sink (optional target). socd runs in the core plane, before logd's endpoint exists: the
+    /// wait set of its loop takes the lowest free slot, so this leg is declared above those.
+    pub const LOGD: SlotPair = SlotPair::new(0x6A, REPLY.recv);
     /// The read-only device tree (the alias the kernel gave init).
     pub const DEVICE_TREE: u32 = 0x67;
     /// The one-shot a bring-up's settle is spent on (TASK-0328 U3: a supply's start-up delay,

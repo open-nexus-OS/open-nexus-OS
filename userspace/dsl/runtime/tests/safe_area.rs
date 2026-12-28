@@ -69,7 +69,7 @@ fn layout(view: &View<'_>) -> nexus_layout::LayoutResult {
             view.scene(),
             FxPx::new(320),
             Some(FxPx::new(240)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
 }

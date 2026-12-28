@@ -187,7 +187,7 @@ fn probe_interactive_cycle_cost() {
             view.scene(),
             nexus_layout_types::FxPx::new(w),
             Some(nexus_layout_types::FxPx::new(h)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let d_layout = t.elapsed();
@@ -237,7 +237,7 @@ fn probe_sidebar_width_mode_invariant() {
                 view.scene(),
                 nexus_layout_types::FxPx::new(960),
                 Some(nexus_layout_types::FxPx::new(620)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out")
             .boxes

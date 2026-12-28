@@ -183,7 +183,7 @@ mod tests {
     use super::*;
     use nexus_layout::LayoutEngine;
     use nexus_layout_types::ShapeKind;
-    use nexus_text_baked::measure_text::BakedTextMeasure;
+    use nexus_text_baked::PreparedTexts;
     use nexus_theme_tokens::BaseTokens;
 
     fn body() -> LayoutNode {
@@ -243,8 +243,9 @@ mod tests {
     #[test]
     fn headers_are_44_and_content_pads_0_16_16() {
         let t = BaseTokens;
+        let node = acc(&t);
         let all = LayoutEngine::new()
-            .layout(&acc(&t), FxPx::new(360), &BakedTextMeasure)
+            .layout(&node, FxPx::new(360), &PreparedTexts::of(&node))
             .expect("layout")
             .boxes;
         let a = all.iter().find(|b| b.id == Some("a")).expect("header a");

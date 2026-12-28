@@ -41,7 +41,7 @@ use crate::window::take_kick;
 use crate::wire::{
     self, decode_sock_reply, status, AcceptReply, BindBody, ConnectBody, IfInfo, JoinBody,
     ListenBody, OpenAnswer, PingBody, ResolveBody, WireAddr, CONNECT_BODY_LEN, HEADER_LEN,
-    LOG2_DEFAULT, OPEN_ANSWER_LEN, REPLY_HEADER_LEN,
+    OPEN_ANSWER_LEN, REPLY_HEADER_LEN, TCP_LOG2_DEFAULT,
 };
 
 /// A TCP socket of a session on the OS.
@@ -84,7 +84,7 @@ pub struct TcpOptions {
 
 impl Default for TcpOptions {
     fn default() -> Self {
-        Self { flags: 0, rx_log2: LOG2_DEFAULT, tx_log2: LOG2_DEFAULT, give_up_ms: 0 }
+        Self { flags: 0, rx_log2: TCP_LOG2_DEFAULT, tx_log2: TCP_LOG2_DEFAULT, give_up_ms: 0 }
     }
 }
 
@@ -146,6 +146,8 @@ pub struct Session {
     events_recv: u32,
     number: u32,
     events: Events<Rc<MappedMem>>,
+    /// The stack's answer: 0 = a status session (it hears `STATUS`, every call is refused).
+    max_sockets: u16,
 }
 
 impl Session {
@@ -212,12 +214,18 @@ impl Session {
         let mem = MappedMem::map(object, SESSION_BYTES).map_err(|_| CallError::Memory)?;
         let events_ring =
             Events::attach(Rc::new(mem), answer.slots).map_err(|_| CallError::Protocol)?;
-        Ok(Some(Self { net, reply, events_recv, number, events: events_ring }))
+        let max_sockets = answer.max_sockets;
+        Ok(Some(Self { net, reply, events_recv, number, events: events_ring, max_sockets }))
     }
 
     /// The number this session was opened with.
     pub fn number(&self) -> u32 {
         self.number
+    }
+
+    /// The stack gave this identity the status right alone (RFC-0105 §2, amendment 2026-12-28).
+    pub fn status_only(&self) -> bool {
+        self.max_sockets == 0
     }
 
     // ----- control -------------------------------------------------------------------

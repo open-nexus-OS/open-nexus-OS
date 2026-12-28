@@ -34,7 +34,7 @@ fn strokes() -> Vec<u16> {
             view.scene(),
             FxPx::new(400),
             Some(FxPx::new(300)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes;

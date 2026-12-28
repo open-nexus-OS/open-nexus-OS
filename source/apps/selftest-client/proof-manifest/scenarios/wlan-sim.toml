@@ -118,11 +118,6 @@ settle_s = 1.0
 do = { click = "settings_privacy" }
 
 [[step]]
-name = "put the sidebar away"
-settle_s = 1.0
-do = { click = "settings_page" }
-
-[[step]]
 name = "open the passwords page"
 settle_s = 1.0
 do = { click = "settings_passwords_row" }

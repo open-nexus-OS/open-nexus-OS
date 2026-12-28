@@ -5,7 +5,7 @@ role: guide
 subsystem: security
 sources: [userspace/identity, source/services/keystored, source/services/rngd, source/services/identityd, userspace/dsoftbus/src/lib.rs, source/services/dsoftbusd/src/os/identity.rs, userspace/dsoftbus/core/src/discovery/identity.rs]
 contracts: [ADR-0006, RFC-0016, RFC-0008, ADR-0108]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -34,7 +34,7 @@ Wire: `source/services/keystored/src/protocol.rs`. Each op is checked against po
 
 | Op | Capability | Behavior |
 |---|---|---|
-| `OP_DEVICE_KEYGEN` (10) | `device.keygen` | 32 bytes from rngd → Ed25519 keypair; seed sealed into an Integrity envelope at `/state/keystore/device.signing` (statefsd, `statefs.keystore`) |
+| `OP_DEVICE_KEYGEN` (10) | `device.keygen` | 32 bytes from rngd → Ed25519 keypair; seed sealed into an Integrity envelope at `/state/keystore/device.signing` (statefsd, `statefs.keystore`); made only when the store said it holds none, and in both regions of the disk before it is used |
 | `OP_GET_DEVICE_PUBKEY` (11) | `device.pubkey.read` | returns the 32-byte public key |
 | `OP_DEVICE_SIGN` (12) | `crypto.sign`, or `crypto.derive.statefs` for the exact statefs envelope-derivation label (`statefs::derive::device_sign_allowed`) | Ed25519 signature over ≤ 1 MiB |
 | `OP_GET_DEVICE_PRIVKEY` (13) | — | always `STATUS_PRIVATE_EXPORT_DENIED` |

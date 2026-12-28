@@ -74,12 +74,24 @@ pub(crate) struct Pen {
     prev: Option<(&'static Face, usize)>,
     /// Tabular figures: digits advance by [`digit_cell`] and are not kerned.
     tabular: bool,
+    /// `whole` where the last glyph starts, the kerning into it included.
+    #[cfg(any(test, feature = "layout"))]
+    at_glyph: i32,
 }
 
 impl Pen {
     pub(crate) fn new(primary: &'static Face, tracking: Tracking) -> Self {
         let step = i64::from(tracking.milli_em) * i64::from(primary.px);
-        Self { primary, whole: 0, placed: 0, step, prev: None, tabular: tracking.tabular }
+        Self {
+            primary,
+            whole: 0,
+            placed: 0,
+            step,
+            prev: None,
+            tabular: tracking.tabular,
+            #[cfg(any(test, feature = "layout"))]
+            at_glyph: 0,
+        }
     }
 
     /// Places `ch`: the face and glyph index that draw it, and the x its
@@ -102,6 +114,10 @@ impl Pen {
                 self.whole = self.whole.saturating_add(kern(f, p, gi));
             }
         }
+        #[cfg(any(test, feature = "layout"))]
+        {
+            self.at_glyph = self.whole;
+        }
         let adv = f.glyphs.get(gi).map_or(0, |g| i32::from(g.5));
         // A tabular digit takes the face's widest-digit cell, its glyph centred in it.
         let (centre, step) = if digit(gi) {
@@ -122,6 +138,35 @@ impl Pen {
     #[inline]
     pub(crate) fn width(&self) -> i32 {
         self.whole.saturating_add(self.tracked(self.placed))
+    }
+
+    /// The run's two sums so far: advances + kerning in whole pixels, and the glyphs placed.
+    #[cfg(any(test, feature = "layout"))]
+    #[inline]
+    pub(crate) fn sums(&self) -> (i32, i64) {
+        (self.whole, self.placed)
+    }
+
+    /// The two sums where the last placed glyph starts: what follows from there counts as a fresh
+    /// pen counts it, which has no kerning into its first glyph.
+    #[cfg(any(test, feature = "layout"))]
+    #[inline]
+    pub(crate) fn sums_at_glyph(&self) -> (i32, i64) {
+        (self.at_glyph, self.placed - 1)
+    }
+
+    /// The width of a stretch of a run from the difference of its sums ([`Self::sums`]): what a
+    /// fresh pen's [`Self::width`] is after placing exactly those glyphs, floored at 0 as
+    /// `measure` floors it.
+    #[cfg(any(test, feature = "layout"))]
+    pub(crate) fn width_of(
+        primary: &'static Face,
+        tracking: Tracking,
+        whole: i32,
+        glyphs: i64,
+    ) -> u32 {
+        let pen = Self { whole, placed: glyphs, ..Self::new(primary, tracking) };
+        pen.width().max(0) as u32
     }
 
     /// The tracking of `glyphs` glyphs in whole pixels, rounded half up once.

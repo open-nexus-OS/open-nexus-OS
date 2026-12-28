@@ -154,6 +154,9 @@ Switched off or without its link the stack only HOLDS the address of the last le
 it at the next up): the record then carries no `address`, `gateway`, `dns`, `source`,
 `leaseUntil` or `speed` — only what does not change with the switch, the `mac`. An interface
 nobody drives has no record; a stack that is gone is one record with `status: "absent"`.
+With `nexus.permission.NETWORK_STATUS` (bundle type `greeter` only) the same event says `medium`,
+`link` and `status` and leaves every text empty, interfaces with a link first; such an app gets no
+socket and no `WlanEvent`.
 
 `WlanEvent` comes from the driver of the machine's radio, which the stack introduces to the app: it
 needs `nexus.permission.NETWORK`, and the policy service must grant the app `net.survey` — which
@@ -239,9 +242,9 @@ anything that outlives a frame — lives on the service heap, which frees by siz
 (every service, ADR-0065): eight classes from 16 to 2048 bytes, LIFO reuse, O(1), no
 coalescing, so a session's working set is bounded by its peak per class; each thread keeps a
 small magazine per class, so allocating and freeing take no lock. Blocks above the
-largest class return to a bounded large list (first fit, neighbours merged). Each service's
-heap is one 64 MiB region the kernel maps lazily (ADR-0077): a page costs the pool only once
-touched.
+largest class return to a bounded large list (first fit, neighbours merged); one of 1 MiB or
+more is a mapping of its own. The heap grows with its use, up to the app's memory limit
+([../../services/runtime.md](../../services/runtime.md#the-heap)).
 
 This is enforced, not trusted: `tests/dsl_apps_conformance/tests/arena_invariant.rs` runs
 the real apps for 64 frames under a **poisoning** two-generation allocator and aborts on any

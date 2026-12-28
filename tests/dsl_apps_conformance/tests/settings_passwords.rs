@@ -455,15 +455,12 @@ fn the_injectors_points_lead_to_a_shown_secret() {
         let (x, y) = common::inject_point(name);
         app.tap((x - LANE_AT.0, y - LANE_AT.1));
     };
-    // The window is too narrow for a standing sidebar: it lies over the page until a press on the
-    // page puts it away. That press does nothing else.
+    // The window is too narrow for a standing sidebar: it lies over the page until a pick.
     press(&mut app, "settings_sidebar");
+    assert!(app.texts().iter().any(|t| t == "Displays"), "the sidebar is there");
     press(&mut app, "settings_privacy");
-    press(&mut app, "settings_page");
     let page = app.texts();
     assert!(!page.iter().any(|t| t == "Displays"), "the sidebar is away: {page:?}");
-    press(&mut app, "settings_page");
-    assert_eq!(app.texts(), page);
     press(&mut app, "settings_passwords_row");
     press(&mut app, "settings_password_set");
     assert_eq!(app.sheet(), "set", "{:?}", app.texts());

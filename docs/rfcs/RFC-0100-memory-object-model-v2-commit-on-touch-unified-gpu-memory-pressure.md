@@ -125,7 +125,8 @@ has, with the GPU in the same pool.
 | sealed (6c-1b, ADR-0080) | an anonymous object sealed by `vmo_seal` — a bundle's `payload.elf` filled by bundlemgrd and hashed after the seal, an embedded image copied once from the binary; the page cache of an image, held by its spawner | at create (the image's bytes); mapped by `exec_vmo` into every process of the image — text and rodata the object's own frames, data copied | at death (the spawner's capability and the last process's reap); dropping clean pages under pressure is 6e/6f |
 
 - **exec** backs each RW segment's `.bss` beyond the page of its last file byte, and every stack,
-  with a lazy object the task owns (no capability; it dies with the space at reap, §1).
+  with a lazy object the task owns (no capability; it dies with the space at reap, §1). The process
+  born pays for them (§3).
 - **The user page fault** inside a region over a lazy object, with the access's right (a store
   needs write; a lazy page is never executable): commit the page if it is not yet committed, map
   it (4 KiB, A/D set), fence this hart's TLB for the address, resume. A valid PTE with the right
@@ -192,6 +193,20 @@ but_gpud`) into its own copy of the table (`memd: gpu charge (client= bytes= tot
 authority's picture of a process now includes what the GPU holds for it. The join to a process's
 pid comes when a client is an app (app surfaces of their own, layer 8); until then the one client
 is the compositor. Proof on every display lane and the board: both lines for `client=windowd`.
+
+**The charge and the limit (amended 2026-12-28, ADR-0118).** A process pays for every memory object it
+creates, for its whole length, from the call to the object's end: `vmo_create` of any kind, the lazy
+objects exec makes for it, every thread stack. An object another process created is not charged; page
+tables and an image's own few frames are not either. A process may have a limit: `vmo_create`,
+`thread_spawn` and `exec_vmo` answer `EDQUOT` (122) when the charge would pass it, and nothing
+changed. A page fault never asks: what it commits was paid for. The limit is given at the birth, in
+`exec_vmo`'s flag word (bit 0 killable, bits 1 to 11 zero, bits 12 to 63 the limit in pages, 0 =
+none), and never changes. A killable process without a limit is refused (`EINVAL`), unless its
+spawner is limited: then the child shares the spawner's account. Record v8 adds `own_charged_bytes`
+and `own_limit_bytes` (`u64::MAX` = none). The refusal's line, at an account's 1st, 2nd, 4th, 8th …:
+`KINIT: mm limit (pid= sid= want= charged= limit= n=)`. Proof: `KSELFTEST: mm limit ok (`,
+`test_reject_charge_past_the_limit`, `test_reject_vmo_create_past_the_limit`,
+`test_reject_exec_killable_without_limit`.
 
 **The levels.** Four: normal / warn / critical / emergency. The watermarks are set when the pool
 is built: each bank's free frames contribute 25 % / 10 % / 5 % to three pool-wide thresholds,

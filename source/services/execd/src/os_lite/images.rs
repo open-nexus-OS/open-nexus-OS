@@ -3,8 +3,8 @@
 
 //! CONTEXT: execd's images (ADR-0080): the ONE sealed object behind each image id, kept for
 //! every spawn — every process of an image maps the same frames (execd's page cache of its
-//! images). The tiny probe ELFs are embedded and sealed at their first spawn; the app-host and
-//! the recv-wake probe are files of the bootfs (ADR-0081) whose sealed objects init handed into
+//! images). The tiny probe ELFs are embedded and sealed at their first spawn; the app-host, the
+//! recv-wake probe and the heap probe are files of the bootfs (ADR-0081) whose sealed objects init handed into
 //! execd's declared slots at its spawn — never embedded, never copied. Split out of
 //! `os_lite.rs` (structure gate).
 //! OWNERS: @runtime
@@ -40,6 +40,9 @@ pub(crate) const IMG_APPHOST: u8 = 4;
 /// TASK-0330 P10: not an image — the order to run the exit storm (`exit_storm`), answered
 /// with its verdict and no pid.
 pub(super) const IMG_STORM: u8 = 8;
+/// TASK-0111 P0: not an image either — the order to run the memory limit's proofs
+/// (`heap_limit`) on the bootfs file `heap-probe`, answered the same way.
+pub(super) const IMG_HEAP: u8 = 11;
 /// TASK-0364 P4 (RFC-0124 §4): a THREAD of the child writes the byte below its stack — the
 /// guard page the kernel put there; the process ends with a store fault.
 pub(super) const IMG_THREAD_OVERFLOW: u8 = 9;
@@ -47,7 +50,7 @@ pub(super) const IMG_THREAD_OVERFLOW: u8 = 9;
 /// for ever; the process ends with the thread's status.
 pub(super) const IMG_THREAD_EXIT: u8 = 10;
 
-/// Image ids are 1..=10 (8 is an order, not an image): one sealed-image slot per id.
+/// Image ids are 1..=10 (8 is an order, not an image, and so is 11): one sealed-image slot per id.
 pub(super) const IMAGE_IDS: usize = 11;
 
 /// An app-host's stack (TASK-0346): 8 MiB of address space, LAZY (ADR-0077) — a page costs a
@@ -79,6 +82,16 @@ pub(super) fn child_name(image_id: u8) -> &'static str {
         IMG_THREAD_OVERFLOW => "demo.thread-overflow",
         IMG_THREAD_EXIT => "demo.thread-exit",
         _ => "unknown",
+    }
+}
+
+/// The proof an order names, for the ids that are no image: it runs in execd's hands and says
+/// whether it held.
+pub(super) fn ordered_proof(image_id: u8) -> Option<fn() -> bool> {
+    match image_id {
+        IMG_STORM => Some(super::exit_storm::run),
+        IMG_HEAP => Some(super::heap_limit::run),
+        _ => None,
     }
 }
 

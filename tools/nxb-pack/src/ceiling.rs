@@ -32,7 +32,9 @@ enum Holder {
 
 fn holder(permission: &str) -> Holder {
     match permission {
-        "nexus.permission.SESSION" => Holder::Roles(&[GREETER]),
+        // NETWORK_STATUS (TASK-0139 P3): link, addressed, medium — the login screen's bar and nobody
+        // else's; the stack gives its holder no socket and no address.
+        "nexus.permission.SESSION" | "nexus.permission.NETWORK_STATUS" => Holder::Roles(&[GREETER]),
         "nexus.permission.LAUNCH" | "nexus.permission.ENUMERATE" => Holder::Roles(&[SHELL]),
         // SETTINGS: the control center writes `ui.theme.*` and `ui.shell.mode` through settingsd,
         // the one authority (RFC-0083). SCREENCAP (RFC-0095): the shell's screenshot UI and
@@ -90,6 +92,7 @@ mod tests {
     fn test_reject_a_role_permission_on_another_bundle_type() {
         for (permission, holders) in [
             ("nexus.permission.SESSION", &[GREETER][..]),
+            ("nexus.permission.NETWORK_STATUS", &[GREETER]),
             ("nexus.permission.LAUNCH", &[SHELL]),
             ("nexus.permission.ENUMERATE", &[SHELL]),
             ("nexus.permission.SETTINGS", &[SETTINGS, SHELL]),

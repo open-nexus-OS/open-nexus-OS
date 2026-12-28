@@ -1,0 +1,26 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the lock screen knows of the network (TASK-0139 P3): whether a link is up, and by which
+// medium. The greeter holds the STATUS right alone (`nexus.permission.NETWORK_STATUS`): the
+// network stack gives this process a session that hears link, addressed and medium per
+// interface, and refuses every question — the process that takes the password has no socket,
+// no address and no way to the radio.
+//
+// The host raises the same `NetEvent::Changed(List<NetIface>)` every app hears, with the
+// records' address, hardware address, lease and name-server fields empty, and — for a status
+// session — the interfaces that have a link first. The bar draws one glyph, so the store keeps
+// the first record: `[]` until the stack spoke, and when it answers nothing or refuses.
+// Nothing here asks and nothing re-reads on a timer.
+
+Store NetStore {
+    netLead: List<NetIface> = [],
+}
+
+Event NetEvent {
+    Changed(List<NetIface>),
+}
+
+reduce NetEvent {
+    Changed(rows) => state.netLead = take(rows, 1),
+}

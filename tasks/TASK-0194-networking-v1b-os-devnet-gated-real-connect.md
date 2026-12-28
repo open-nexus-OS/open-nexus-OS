@@ -2,15 +2,16 @@
 schema: 1
 id: TASK-0194
 title: "TLS in the system services on the device: a pure-Rust crypto provider, entropy from the SoC's TRNG, fetchd"
-status: in_progress
+status: done
 owner: ["@networking"]
 created: 2025-12-27
-updated: 2026-12-18
+updated: 2026-12-28
 subsystem: networking
 kind: service
 novelty: first
 estimate: 3
 started: 2026-12-14
+done: 2026-12-28
 active_days: 2
 dates_source: recorded
 variance_note: "2 active days against 3: P1 (TRNG) rode in the Ethernet package, P2 (fetchd) was one day on TASK-0193's library"

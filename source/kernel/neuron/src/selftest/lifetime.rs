@@ -40,7 +40,7 @@ fn scratch_space(ctx: &mut Context<'_>, pid: Pid) -> bool {
     let Ok(handle) = ctx.address_spaces.create() else { return false };
     let reach = crate::dma_reach::DmaReach::ALL;
     // Held here until the region names it; then by the region alone.
-    let Ok((object, first)) = vmo::create(PAGE_SIZE, vmo::VmoKind::Lazy, &reach) else {
+    let Ok((object, first)) = vmo::create(PAGE_SIZE, vmo::VmoKind::Lazy, &reach, None) else {
         return false;
     };
     let flags = (PageFlags::VALID | PageFlags::USER | PageFlags::READ | PageFlags::WRITE).bits();

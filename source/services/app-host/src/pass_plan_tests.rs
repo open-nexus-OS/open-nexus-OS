@@ -50,6 +50,7 @@ pub(super) fn run(node: usize, content: &str, align: TextAlign) -> TextRun {
         tracking: BakedTextMeasure::tracking(&style),
         line: BakedTextMeasure::line_box(&style) as i32,
         align: style.text_align,
+        ends: Vec::new(),
     }
 }
 
@@ -225,6 +226,79 @@ fn a_plan_is_shared_across_threads() {
     fn shared<T: Sync>(_: &T) {}
     let s = scene();
     shared(&s.plan());
+}
+
+/// A text of several lines is each of its lines painted alone, one line box apart (RFC-0057): the
+/// gap a line ends with is not drawn, every line has its own alignment, and text behind the last
+/// allowed line ends in the ellipsis.
+#[test]
+fn lines_are_painted_as_one_line_texts_one_line_box_apart() {
+    const TEXT: &str = "It wraps over\nseveral lines of a box that is narrow";
+    let paint = |boxes: &[LayoutBox], texts: &[TextRun]| {
+        let runs: Vec<(u32, u32)> = (0..texts.len() as u32).map(|i| (i, i)).collect();
+        let s = scene();
+        whole(&PassPlan {
+            boxes,
+            texts,
+            picks: &[],
+            pick_anims: &[],
+            runs: &runs,
+            caret: None,
+            ..s.plan()
+        })
+    };
+    let halo = VisualStyle {
+        text_shadows: [
+            Some(TextShadow {
+                offset_x: 1,
+                offset_y: 2,
+                blur_radius: 4,
+                color: Rgba8::new(0, 0, 0, 200),
+            }),
+            None,
+        ],
+        ..VisualStyle::default()
+    };
+    for (align, max_lines) in [
+        (TextAlign::Left, None),
+        (TextAlign::Center, None),
+        (TextAlign::Right, None),
+        (TextAlign::Left, Some(2)),
+    ] {
+        let style = TextStyle { text_align: align, ..TextStyle::default() };
+        let node = nexus_layout_types::LayoutNode::Text(
+            nexus_layout_types::TextNode {
+                id: None,
+                content: nexus_layout_types::TextContent::new(TEXT),
+                style: style.clone(),
+                item: nexus_layout_types::FlexItem::default(),
+                max_lines,
+                min_width: None,
+                max_width: None,
+            },
+            VisualStyle::default(),
+        );
+        let mut text = run(1, TEXT, align);
+        nexus_text_baked::PreparedTexts::of(&node).line_ends(
+            TEXT,
+            &style,
+            FxPx::new(100),
+            max_lines,
+            &mut text.ends,
+        );
+        let lines: Vec<&str> = nexus_text_baked::prepared::lines(TEXT, &text.ends).collect();
+        assert!(lines.len() >= 2 && max_lines.is_none_or(|n| lines.len() == n as usize));
+        let height = text.line * lines.len() as i32;
+        let several = paint(&[boxed(1, (60, 40, 100, height), halo.clone())], &[text.clone()]);
+        let (mut boxes, mut alone) = (Vec::new(), Vec::new());
+        for (i, line) in lines.iter().enumerate() {
+            let y = 40 + i as i32 * text.line;
+            boxes.push(boxed(i + 1, (60, y, 100, text.line), halo.clone()));
+            alone.push(run(i + 1, line, align));
+        }
+        assert!(several == paint(&boxes, &alone), "{align:?} {max_lines:?}: {lines:?}");
+        assert!(several != paint(&[], &[]), "something is painted");
+    }
 }
 
 /// The scene paints something on every kind of row (the parity below would hold trivially on

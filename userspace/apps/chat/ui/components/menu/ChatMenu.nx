@@ -24,12 +24,12 @@ Component ChatMenu {
                         Stack {
                             WinMenuRow { label: @t("chat.menu.hideInfo"), icon: "sidebar.right", kind: "", shortcut: "", selected: false }
                         }
-                        on Tap -> dispatch(WinRight)
+                        on Tap -> dispatch(WinRight(device.sizeClass != "compact"))
                     } else {
                         Stack {
                             WinMenuRow { label: @t("chat.menu.showInfo"), icon: "sidebar.right", kind: "", shortcut: "", selected: false }
                         }
-                        on Tap -> dispatch(WinRight)
+                        on Tap -> dispatch(WinRight(device.sizeClass != "compact"))
                     }
                 }
             }

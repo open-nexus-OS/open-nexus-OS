@@ -350,7 +350,7 @@ impl super::DslApp {
     /// the resize crossed a `device.sizeClass` boundary, so `if device.*`
     /// arms select a different structure). Store state survives — this is a
     /// re-emit, never a remount. The caller runs `resize` (relayout) after.
-    pub(super) fn reemit_for_size_class(&mut self, new_w: u32) {
+    fn reemit_for_size_class(&mut self, new_w: u32) {
         let tokens = tokens_for(self.theme_mode);
         self.w = new_w;
         let device =
@@ -367,10 +367,6 @@ impl super::DslApp {
         self.anim_sync();
     }
 
-    /// WM resize (`OP_SURFACE_RECT`): re-lay-out the current view at the new
-    /// surface size — WITHOUT resetting store state (a remount would). Both
-    /// width AND height take effect (the scene reflows to `w`; the render
-    /// bound uses `h`). The caller re-renders into the freshly-sized VMO.
     /// Publish this app's windowd surface id to the effect host — it rides
     /// in `CONTROL_WIN_*` values (window-kit app-menu window actions).
     pub(super) fn set_surface_id(&mut self, id: u32) {
@@ -384,7 +380,16 @@ impl super::DslApp {
         let _ = id;
     }
 
+    /// WM resize (`OP_SURFACE_RECT`): the current view at the new surface size — WITHOUT
+    /// resetting store state (a remount would). Both width AND height take effect (the scene
+    /// reflows to `w`; the render bound uses `h`). Mobile-first breakpoints: a width in another
+    /// class (compact/regular/wide) changes the PAGE STRUCTURE (`if device.sizeClass` arms), and a
+    /// plain relayout keeps the old arm — so the scene is emitted for the new class first.
     pub(super) fn resize(&mut self, w: u32, h: u32) {
+        self.hop_relayout(false);
+        if size_class_for(self.w) != size_class_for(w) {
+            self.reemit_for_size_class(w);
+        }
         self.w = w;
         self.h = h;
         self.row_scratch.resize(w as usize * 4, 0);
@@ -396,5 +401,6 @@ impl super::DslApp {
         // the generation arena and kept `texts` across frames with `clear()`.
         // The shared phase re-arms and re-clamps scroll extents as well.
         self.relayout_retained();
+        self.hop_relayout(true);
     }
 }

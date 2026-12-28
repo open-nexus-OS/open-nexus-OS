@@ -182,6 +182,21 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
             nexus_service_topology::slots::app_child::RADIO,
         ],
     },
+    // The network's status alone (TASK-0139 P3, RFC-0105 amendment 2026-12-28): the same route
+    // and the stack's pair, in the `net` row's own child slots — the app-host probes one place
+    // whichever right the app holds — and NOT the radio's pair: the process that takes the
+    // password never reaches the radio. What its holder may do is the stack's decision at
+    // `OPEN` (policyd: `net.status` → a session that hears link, addressed and medium).
+    // NETWORK_STATUS is ceiling-gated to the `greeter` bundle type at pack time, NETWORK to
+    // two others: no bundle holds both, so the shared slots are granted once. The name shares
+    // no prefix with `net`: execd's `… granted svc=net` line stays the NETWORK holder's alone.
+    ServiceRoute {
+        svc: "ifstatus",
+        route: "netstackd",
+        permission: "nexus.permission.NETWORK_STATUS",
+        child_slot: 29,
+        events: &[nexus_service_topology::slots::app_child::NET],
+    },
     // The vault (RFC-0138): a typed password goes from the app's process to keystored and nowhere
     // else. What a holder may ask is gated INSIDE keystored, per op (`vault.prove`, `vault.list`,
     // …); VAULT is ceiling-gated to the `greeter` and `settings` bundle types at pack time.
@@ -206,6 +221,20 @@ pub fn route_for_permission(permission: &str) -> Option<&'static ServiceRoute> {
     SERVICE_ROUTES.iter().find(|r| r.permission == permission)
 }
 
+/// The ONE pair of rows that may share child slots: the status-only right to the network sits
+/// in the full right's slots, with the stack's pair and without the radio's. Pack time keeps
+/// the two permissions on different bundle types (nxb-pack's ceilings), so a child is granted
+/// those slots once.
+#[cfg(test)]
+fn narrows(narrow: &ServiceRoute, wide: &ServiceRoute) -> bool {
+    (narrow.permission, wide.permission)
+        == ("nexus.permission.NETWORK_STATUS", "nexus.permission.NETWORK")
+        && narrow.route == wide.route
+        && narrow.child_slot == wide.child_slot
+        && narrow.events.len() < wide.events.len()
+        && narrow.events.iter().zip(wide.events).all(|(n, w)| n == w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,12 +250,17 @@ mod tests {
             );
             assert!(r.child_slot >= CHILD_SVC_SLOT_BASE, "service slot below base: {}", r.svc);
         }
-        // No two routes may collide on svc name, permission, or child slot.
+        // No two routes may collide on svc name, permission, or child slot — a narrower right
+        // to the same service excepted (`narrows`).
         for (i, a) in SERVICE_ROUTES.iter().enumerate() {
             for b in &SERVICE_ROUTES[i + 1..] {
                 assert_ne!(a.svc, b.svc, "duplicate svc {}", a.svc);
                 assert_ne!(a.permission, b.permission, "duplicate permission {}", a.permission);
-                assert_ne!(a.child_slot, b.child_slot, "slot collision at {}", a.child_slot);
+                assert!(
+                    a.child_slot != b.child_slot || narrows(b, a),
+                    "slot collision at {}",
+                    a.child_slot
+                );
             }
         }
         // Reply-inbox slots must not collide with a service slot.
@@ -289,8 +323,15 @@ mod topology_agreement {
             app_child::JOBS.send,
             app_child::JOBS.recv,
         ];
+        // A row that narrows another claims no slot of its own: its slots are that row's.
+        let own = || {
+            SERVICE_ROUTES
+                .iter()
+                .filter(|row| !SERVICE_ROUTES.iter().any(|wide| narrows(row, wide)))
+        };
+        assert_eq!(own().count() + 1, SERVICE_ROUTES.len(), "one narrowing row, the network's");
         let mut seen: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
-        for row in SERVICE_ROUTES {
+        for row in own() {
             assert!(
                 row.child_slot >= CHILD_SVC_SLOT_BASE,
                 "svc.{} uses child slot {} below the service base",
@@ -308,7 +349,7 @@ mod topology_agreement {
         }
         // An events pair is two more fixed child slots: neither reserved, nor a route's, nor
         // another pair's.
-        for row in SERVICE_ROUTES {
+        for row in own() {
             for slot in row.events.iter().flat_map(|pair| [pair.send, pair.recv]) {
                 assert!(
                     slot >= CHILD_SVC_SLOT_BASE && !reserved.contains(&slot),
@@ -321,13 +362,35 @@ mod topology_agreement {
         }
     }
 
-    /// The one pushing route today is the network's: the stack's pair, then the radio's driver's.
+    /// The one pushing service today is the network stack: the stack's pair, then the radio's
+    /// driver's — and the status-only right, which gets the stack's pair alone.
     #[test]
     fn the_network_route_names_its_events_pairs() {
         use nexus_service_topology::slots::app_child;
         let net = route_for_permission("nexus.permission.NETWORK").expect("the net row");
         assert_eq!((net.svc, net.route), ("net", "netstackd"));
         assert_eq!(net.events, [app_child::NET, app_child::RADIO]);
-        assert_eq!(SERVICE_ROUTES.iter().filter(|r| !r.events.is_empty()).count(), 1);
+        assert_eq!(SERVICE_ROUTES.iter().filter(|r| !r.events.is_empty()).count(), 2);
+        // The app-host looks the route up by `net`, whichever right the app holds.
+        assert_eq!(route_for_svc("net").map(|r| r.permission), Some(net.permission));
+    }
+
+    /// The process that takes the password reaches the stack and never the radio: the status
+    /// row has the stack's pair in the `net` row's slots and no other.
+    #[test]
+    fn test_reject_status_row_reaches_the_radio() {
+        use nexus_service_topology::slots::app_child;
+        let net = route_for_permission("nexus.permission.NETWORK").expect("the net row");
+        let status =
+            route_for_permission("nexus.permission.NETWORK_STATUS").expect("the status row");
+        assert_eq!((status.route, status.child_slot), (net.route, net.child_slot));
+        assert_eq!(status.events, [app_child::NET]);
+        assert!(!status.events.contains(&app_child::RADIO));
+        assert!(narrows(status, net) && !narrows(net, status));
+        // Its name is no prefix-relative of `net`: a console line about one is not the other's.
+        assert!(!status.svc.starts_with(net.svc) && !net.svc.starts_with(status.svc));
+        // No other two rows may share a slot.
+        let pairs = SERVICE_ROUTES.iter().flat_map(|a| SERVICE_ROUTES.iter().map(move |b| (a, b)));
+        assert_eq!(pairs.filter(|(a, b)| narrows(a, b)).count(), 1);
     }
 }

@@ -21,6 +21,7 @@ extern crate alloc;
 mod boot_cfg;
 mod clipboard;
 mod context;
+mod disk_perf;
 mod dispatch;
 #[path = "display_bootstrap_observer.rs"]
 mod display_bootstrap;

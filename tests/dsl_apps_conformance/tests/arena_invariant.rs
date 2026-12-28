@@ -304,7 +304,8 @@ fn nothing_emission_allocates_outlives_its_generation() {
         &[("WinMenu", vec![Value::Str("app".into())]), ("WinMenu", vec![Value::Str("".into())])],
         FRAMES,
     );
-    drive("stash", "WindowEvent", &[("WinLeft", vec![]), ("WinRight", vec![])], FRAMES);
+    let inline = || vec![Value::Bool(true)];
+    drive("stash", "WindowEvent", &[("WinLeft", inline()), ("WinRight", inline())], FRAMES);
     drive_text_focus(FRAMES);
     drive_failed_emits();
 }

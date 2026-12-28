@@ -65,6 +65,8 @@ mod ipc_budgets;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 mod lifetime;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+mod mm_limit;
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
 mod pressure;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 mod process_ctl;
@@ -557,6 +559,7 @@ pub fn entry(ctx: &mut Context<'_>) {
     lifetime::run_lifetime_selftests(ctx);
     exec_image::run_exec_image_selftests(ctx);
     device_tenure::run_device_tenure_selftest(ctx);
+    mm_limit::run_mm_limit_selftest(ctx);
     fence::run_fence_selftest(ctx);
     fence::run_fence_rights_selftest(ctx);
     run_resource_sentinel_selftest(ctx);
@@ -1594,12 +1597,18 @@ fn spawn_init_process(ctx: &mut Context<'_>) {
     // the temporary authority during bring-up.
     sys_ctx.tasks.set_current(Pid::KERNEL);
     let mut plan = api::CopyPlan::new();
+    // ADR-0118: init is a service — an account of its own that counts, and no limit.
+    let Some(account) = crate::mm::charge::Account::open(crate::mm::charge::NO_LIMIT) else {
+        log_error!(target: "selftest", "KSELFTEST: init spawn FAIL (no heap for its account)");
+        panic!("boot gate: no account for init");
+    };
     let init_pid_typed = match api::spawn_sealed(
         &mut sys_ctx,
         init.vmo,
         init.stack_pages,
         init.global_pointer,
         b"init-lite",
+        &account,
         &mut plan,
     ) {
         Ok(pid) => pid,

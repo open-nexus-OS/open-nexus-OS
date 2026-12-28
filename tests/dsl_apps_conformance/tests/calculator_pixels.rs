@@ -106,7 +106,7 @@ fn the_display_numeral_has_ink() {
                 view.scene(),
                 nexus_layout_types::FxPx::new(w),
                 Some(nexus_layout_types::FxPx::new(h)),
-                &BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out");
         let mut runs = Vec::new();
@@ -174,7 +174,7 @@ fn nothing_rests_invisible_over_the_display() {
             view.scene(),
             nexus_layout_types::FxPx::new(960),
             Some(nexus_layout_types::FxPx::new(640)),
-            &BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
 
@@ -235,7 +235,7 @@ fn key_labels_have_ink() {
             view.scene(),
             nexus_layout_types::FxPx::new(960),
             Some(nexus_layout_types::FxPx::new(640)),
-            &BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let mut runs = Vec::new();

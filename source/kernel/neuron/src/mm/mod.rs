@@ -43,6 +43,9 @@ pub const USER_VADDR_LIMIT: usize = 0x40_0000_0000;
 pub const USER_VM_WINDOW_BASE: usize = 0x5000_0000;
 pub const USER_VM_WINDOW_LEN: usize = USER_VADDR_LIMIT - USER_VM_WINDOW_BASE;
 
+/// What a process pays for and its limit (ADR-0118): pure, host-tested with `accounting`.
+pub use crate::accounting::charge;
+
 pub mod devices;
 pub mod frame_pool;
 mod kernel_layout;

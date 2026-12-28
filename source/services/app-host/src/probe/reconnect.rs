@@ -85,11 +85,11 @@ impl Replay {
     }
 }
 
-/// What a rejoin brings back: the new compositor's content rect `(inset, w, h)` — the event loop
+/// What a rejoin brings back: the new compositor's content rect — the event loop
 /// re-creates the surface at it — and the presentation snapshot it pushed at the attach, when
 /// one came first (the loop applies it like any other).
 pub(super) struct Rejoined {
-    pub(super) rect: (u16, u16, u16),
+    pub(super) rect: Asked,
     pub(super) snapshot: Option<Replay>,
 }
 
@@ -146,8 +146,8 @@ fn await_rect(events: &KernelClient) -> Option<Rejoined> {
         if take_cap(f, cap) {
             return None;
         }
-        if let Some((_, inset, w, h)) = wire::decode_surface_rect(f) {
-            return Some(Rejoined { rect: (inset, w, h), snapshot });
+        if let Some(rect) = Asked::of(f) {
+            return Some(Rejoined { rect, snapshot });
         }
         if decode_surface_settings(f).is_some() {
             snapshot = Replay::of(f);

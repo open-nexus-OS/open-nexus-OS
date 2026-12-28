@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 mod background;
 mod ceiling;
+mod memory;
 mod restorable;
 
 use exec_payloads::{HELLO_ELF, HELLO_MANIFEST_NXB};
@@ -313,6 +314,8 @@ fn compile_toml_to_manifest_nxb(input: &str) -> Result<Vec<u8>, Box<dyn std::err
     background::validate(&opt_str_array(table, "background")?, &capabilities)?;
     // RFC-0100 §6: `restorable = true` is a boolean and never a cap name (`restorable.rs`).
     let _restorable = restorable::validate(table.get("restorable"), &capabilities)?;
+    // ADR-0118: `memory_mib = <n>`, the memory the app needs beyond the default (`memory.rs`).
+    let _memory_mib = memory::validate(table.get("memory_mib"), &capabilities)?;
 
     // Publisher/signature are hex strings in TOML input; tool allows zero placeholders.
     let publisher_hex = opt_str(table, "publisher").unwrap_or("00000000000000000000000000000000");

@@ -44,7 +44,7 @@ fn background_colors(view: &View, env_w: i32) -> Vec<[u8; 4]> {
             view.scene(),
             nexus_layout_types::FxPx::new(env_w),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes

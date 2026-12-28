@@ -107,8 +107,8 @@ hypotheses (`DNS`, `N*`, `B`–`F`). Rerun a slice with `RUN_PHASE=<phase>`.
 `KINIT: lock classes`, `lock long hold` (`by`: syscall; 80 timer, 83 fault; `at=` the site), `lock long wait`, `lock stall`;
 [../kernel/memory-locks.md](../kernel/memory-locks.md#proof-and-numbers).
 
-**Input lane stuck:** `H4` records from the injector name the scenario step and the missing
-marker.
+**Input lane stuck:** `H4` records name the step and its missing marker (no `scenario
+complete`: red).
 
 ## A slow frame's timeline
 
@@ -152,17 +152,19 @@ are normal: each process prints only the frames it judged slow.
 | `!init-lite entry` without `!init-lite ready` | init stopped during service spawn; look for `fatal err=` |
 | `init: up <svc>` without `<svc>: ready` | the service started but never served; a hard failure |
 | `nxboot: PANIC` | the boot chain died (reset loop) |
-| `KPGF hart=0x<n> sepc= stval= scause= ra= sp= a7= a0= a1= a2= sstatus= satp= pid=`, then `PANIC: <file>:<line hex>: <text>`, `PANIC hart=0x<n> ra=`, `PANIC: end` | a kernel page fault (`KEXC`: another exception, `KILL`: illegal instruction): `sepc` where, `stval` the address, `a7` the syscall, `satp` the space. One hart speaks; `PANIC: end` closes. No fault line: a `panic!`. Board: reset without a power cut, the next boot keeps the words (`nxboot: rescue ok (seq=<dead boot>`, `trace-all.log`). Proof: `just ci-os-kfault` |
-| `KSELFTEST: kernel fault fixture armed (seq=1 in_ms=)` | the fixture (`selftest_kernel_fault`) faults on a trace's first boot; an ordinary OS build before `just board-image` |
+| `KPGF hart=0x<n> sepc= stval= scause= ra= sp= a7= a0= a1= a2= sstatus= satp= pid=`, then `PANIC: <file>:<line hex>: <text>`, `PANIC hart=0x<n> ra=`, `PANIC: end` | a kernel page fault (`KEXC`: another exception, `KILL`: illegal instruction): `sepc` where, `stval` the address, `a7` the syscall, `satp` the space. No fault line: a `panic!`. Board: reset without a power cut, the next boot keeps the words (`nxboot: rescue ok (seq=<dead boot>`). Proof: `just ci-os-kfault` |
+| `KSELFTEST: kernel fault fixture armed (seq=1 in_ms=)` | the fixture (`selftest_kernel_fault`) is built in: an ordinary OS build before `just board-image` |
 | `KINIT: ipc call rt by hart (… trivial_fastest_us= trivial_n=)` | per calling hart; trivial = served in 16 us: P2's 64 us budget |
-| `KSELFTEST: lock budgets ok\|FAIL (harts= windows= registry=<hold>/<wait> … us hold/wait)` | the kernel's one lock verdict (RFC-0102 "Budgets"): every class's longest hold and wait since the first user dispatch; a class over is printed with its budget (`space=235/0>100/200`). A multi-hart QEMU lane's clock cannot judge it (`config/fail-marker-allow-mttcg.txt`); the one-hart lanes do. On the board: best effort (`config/fail-marker-allow-board.txt`); a `KINIT: lock stall` line or `stalls=` above 0 is red |
-| `KINIT: lock classes (w= over= stalls= …)`, `KINIT: lock takes (…)` | the same per window: `over` the windows a class was over so far, `stalls` the stall lines |
-| `KINIT: lock long hold class= us= cpu= by=<id> at=<file>:<line>` | the holder of a hold over its class's budget, by what its hart was serving (`core/trap/lock_share.rs`: a syscall number, 80 timer, 81 IPI, 82 external, 83 fault, 84 idle), and `at` the take site (path from `src/`) |
-| `KINIT: lock long wait class= us= cpu= by= turns= answered= holder=<cpu>:<by> at=<file>:<line>` | a wait over its class's budget: `turns` spin turns, `answered` those spent serving a shootdown. `us/turns` far above one turn: shootdowns (`answered > 0`) or firmware (`= 0`); near one turn: contention with `holder` |
-| `KINIT: lock stall class= at=0x<lock> waited_ms= holder=cpuN by=<id> act=[…]` | a wait named while it lasts: the lock, its holder and the first eight CPUs' activity tags. Tags: [../kernel/memory-locks.md](../kernel/memory-locks.md#proof-and-numbers). Read the holder's tag first, then the tag of the hart it waits on |
+| `KSELFTEST: lock budgets ok\|FAIL (harts= windows= registry=<hold>/<wait> … us hold/wait)` | the kernel's one lock verdict (RFC-0102 "Budgets"): every class's longest hold and wait; a class over shows its budget (`space=235/0>100/200`). One-hart lanes judge it; a multi-hart QEMU lane's clock cannot, the board is best effort (`config/fail-marker-allow-{mttcg,board}.txt`). A `KINIT: lock stall` line or `stalls=` above 0 is red |
+| `KINIT: lock classes (w= over= stalls= …)`, `KINIT: lock takes (…)` | the same per window: `over` counts windows, `stalls` stall lines |
+| `KINIT: lock long hold class= us= cpu= by=<id> at=<file>:<line>` | the holder over its class's budget, by what its hart served (`core/trap/lock_share.rs`: a syscall number, 80 timer, 81 IPI, 82 external, 83 fault, 84 idle), and `at` the take site (path from `src/`) |
+| `KINIT: lock long wait class= us= cpu= by= turns= answered= holder=<cpu>:<by> at=<file>:<line>` | a wait over its class's budget: `turns` spin turns, `answered` those spent serving a shootdown. `us/turns` far above one turn: shootdowns (`answered > 0`) or firmware; near one: contention with `holder` |
+| `KINIT: lock stall class= at=0x<lock> waited_ms= holder=cpuN by=<id> act=[…]` | a wait named while it lasts, with the first eight CPUs' [activity tags](../kernel/memory-locks.md#proof-and-numbers): read the holder's first, then the hart's it waits on |
 | `KINIT: fault long step=<fill\|pressure\|exit> us= pid= va=` | which step of a page fault ran above 10 ms; `fill` on a multi-hart QEMU lane with `QEMU_MEM_PREALLOC=0` is the host's page fault ([measurement](../board/measurements/2026-11-11-n-harts/README.md)) |
-| `KINIT: boot stack (used= left= of=)`, then a panic `boot stack: <n> bytes left` | the boot hart entered its first idle turn with less than 32 KiB of its stack: a frame in `kmain` grew (a large value built on the stack — find it with `llvm-objdump -d` on an unstripped kernel, the functions whose prologue subtracts a `lui` constant). Without the check the symptom was a `KPGF` with `stval=0x10` right after `KINIT: cpuN sched loop`: the kernel's statics below the stack overwritten |
-| `virtio-blk: device failed (needs reset)` | the device reported failure; a slow device only delays requests |
+| `KINIT: boot stack (used= left= of=)`, then a panic `boot stack: <n> bytes left` | the boot hart entered its first idle turn with less than 32 KiB of its stack: a frame in `kmain` grew (a large value on the stack: `llvm-objdump -d` on an unstripped kernel, a prologue that subtracts a `lui` constant). Unchecked it was a `KPGF` with `stval=0x10` after `KINIT: cpuN sched loop` |
+| `KINIT: mm limit (pid= sid= want= charged= limit= n=)` | the process wanted more memory than its limit (ADR-0118): the heap probe (`sid=0x0`), or an app that needs `memory_mib` or leaks. A single line can be a halved step |
+| `alloc-fail svc= … why=limit\|pool\|table\|slots` | the heap could not grow: its limit, the machine's memory, the region table, its own mapping slots |
+| `virtio-blk: device failed (needs reset)` | the device failed (a slow one only delays) |
 | `windowd: gpud reply foreign frame …` / `windowd: FAIL gpud reply ate client frame …` | something drained client-surface traffic off windowd's own inbox (`0x49` = `b'I'`, the client envelope's first byte); the desktop then shows at the probe size without input — seen only at 4 harts + virgl (`just start`) |
 
 A black screen on a visible lane is our compositor/gpud path, never the host display stack.

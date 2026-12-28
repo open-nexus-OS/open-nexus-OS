@@ -179,7 +179,8 @@ fn spawn_one(
     }
 
     // 4. exec from the sealed image; the capability stays init's for every respawn.
-    let pid = match nexus_abi::exec_vmo(vmo, stack_pages as usize, global_pointer, name, false) {
+    let birth = nexus_abi::Birth::service();
+    let pid = match nexus_abi::exec_vmo(vmo, stack_pages as usize, global_pointer, name, birth) {
         Ok(pid) => pid,
         Err(_) => {
             let _ = nexus_abi::cap_close(vmo);

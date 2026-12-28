@@ -56,8 +56,19 @@ settingsd (a watcher).
   instance of one app gets a record that says "absent" and is not retried.
 - A profile that wires the settings route to the stack must start settingsd, or the interface
   stays held; a profile without the route starts the interface on.
-- The day the permission's ceiling widens to ordinary apps, the MAC is zeroed for a sender
-  without `net.configure` before that grant ships.
+- *Amended 2026-12-28 (TASK-0139 P3), replacing "the MAC is zeroed for a sender without
+  `net.configure`":* what a sender learns is decided by the KIND of its session, not by blanking
+  fields of one reply. The stack asks policyd at `OPEN` (RFC-0105 amendment 2026-12-28):
+  `net.session` gives the full session of this ADR, `net.status` a status session — link,
+  addressed and medium per interface as `STATUS` events, every op refused, no socket — and
+  neither gives none. A filter would fail open the day a field is added; a session that never
+  receives an address cannot leak one.
+- The lock screen is the first holder of the status right: `nexus.permission.NETWORK_STATUS`,
+  ceiling-gated to the `greeter` bundle type, routes to the stack with the stack's pair alone
+  (no radio pair). app-host raises the same `NetEvent::Changed` with the address, hardware
+  address, lease and server fields empty and the interface that has a link first; the bar draws
+  the cable, the WiFi glyph or "no network". Widening either ceiling to ordinary apps is a new
+  decision.
 
 ## Alternatives considered
 

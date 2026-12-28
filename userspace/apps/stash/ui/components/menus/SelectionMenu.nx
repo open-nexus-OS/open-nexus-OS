@@ -21,13 +21,13 @@ Component SelectionMenu {
                     WinMenuRow { label: @t("stash.compress"), icon: "archivebox", kind: "disabled", shortcut: "", selected: false }
                     WinMenuRow { label: @t("stash.toFavorites"), icon: "star", kind: "disabled", shortcut: "", selected: false }
                     WinMenuDivider { }
-                    if $state.rightOpen == 1 {
+                    if ($state.rightOpen == 1 && device.sizeClass != "compact") || ($state.paneR == 1 && device.sizeClass == "compact") {
                         WinMenuRow { label: @t("stash.props"), icon: "info.circle", kind: "disabled", shortcut: "", selected: false }
                     } else {
                         Stack {
                             WinMenuRow { label: @t("stash.props"), icon: "info.circle", kind: "", shortcut: "", selected: false }
                         }
-                        on Tap -> dispatch(ShowProps)
+                        on Tap -> dispatch(ShowProps(device.sizeClass != "compact"))
                     }
                 }
             }

@@ -71,8 +71,8 @@ Component RowCells {
             .rounded(sm)
         Text($props.name).textStyle(subheadline).fg(label).truncate(1)
         Spacer
-        Text($props.date).textStyle(footnote).fg(labelSecondary).width(104).textAlign(right)
-        Text($props.size).textStyle(footnote).fg(labelSecondary).width(96).textAlign(right).figures(tabular)
+        Text($props.date).textStyle(footnote).fg(labelSecondary).width(104).textAlign(right).truncate(1)
+        Text($props.size).textStyle(footnote).fg(labelSecondary).width(96).textAlign(right).figures(tabular).truncate(1)
     }
     .direction(row)
     .align(center)

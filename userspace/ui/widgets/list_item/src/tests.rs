@@ -15,14 +15,15 @@
 use super::*;
 use nexus_layout::{LayoutBox, LayoutEngine};
 use nexus_layout_types::{Material, Rect, ShapeKind};
-use nexus_text_baked::measure_text::BakedTextMeasure;
+use nexus_text_baked::PreparedTexts;
 use nexus_theme_tokens::{BaseTokens, DarkTokens, RadiusToken};
 use nexus_widget_icon::{Icon, LucideSymbol};
 
 const W: i32 = 320;
 
 fn boxes(node: &LayoutNode) -> Vec<LayoutBox> {
-    LayoutEngine::new().layout(node, FxPx::new(W), &BakedTextMeasure).expect("layout").boxes
+    let texts = PreparedTexts::of(node);
+    LayoutEngine::new().layout(node, FxPx::new(W), &texts).expect("layout").boxes
 }
 
 fn rect(b: &LayoutBox) -> (i32, i32, i32, i32) {

@@ -26,6 +26,11 @@ pub(super) struct DslApp {
     /// 36px already resolved to the SemiBold rung, so re-resolving a
     /// `.textFit` size from the FontSize alone would silently change weight.
     pub(super) texts: alloc::vec::Vec<crate::layout_diff::TextRun>,
+    /// The scene's texts, each walked by the pen once: a new width costs arithmetic (RFC-0057).
+    /// DURABLE — it is synced before a layout generation opens and only read inside one.
+    pub(super) prepared: nexus_text_baked::PreparedTexts,
+    /// The width the last layout had, and how many lines `report_texts` may still print.
+    pub(super) texts_told: (u32, u8),
     /// The service seam: `svc.*` effects (tap handlers AND the root
     /// initial-load effects) call through this over the provisioned slots.
     pub(super) host: effect_host::AppEffectHost,
@@ -223,4 +228,10 @@ pub(super) struct DslApp {
     /// Rows a re-create at the same size carried over from the old buffer
     /// (`SurfaceMem::carry_from`): the next present names them.
     pub(super) carried: Option<u32>,
+    /// A geometry inside the surface's buffer the next frame commits (`probe/surface.rs`).
+    pub(super) geometry: Option<nexus_display_proto::client_surface::SurfaceResize>,
+    /// Resizes in place since the last line that said one, and when that was.
+    pub(super) in_place_told: (u32, u64),
+    /// The scene's scroll containers when the layers were last synced (`scroll::sync_layers`).
+    pub(super) scroll_places: alloc::vec::Vec<nexus_dsl_runtime::ScrollPlace>,
 }

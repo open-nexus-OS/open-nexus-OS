@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/services/policyd, source/services/keystored, source/apps/selftest-client/proof-manifest/markers/policy.toml, source/kernel/neuron/src/cap]
 contracts: [RFC-0005, RFC-0008, RFC-0075, RFC-0091]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -132,14 +132,14 @@ just test-kernel                        # the kernel's own reject matrices
 
 Markers that prove enforcement, declared in the proof manifest
 (`source/apps/selftest-client/proof-manifest/markers/policy.toml`,
-`source/apps/selftest-client/proof-manifest/markers/net.toml`):
+`net.toml` and `remote.toml` beside it):
 
 | marker | proves |
 |---|---|
 | `dsoftbusd: auth ok` | handshake and identity binding succeeded |
-| `dsoftbusd: identity mismatch peer=<id>` | binding enforcement rejects a wrong key |
-| `dsoftbusd: announce ignored (malformed)` | discovery input validation |
-| `policyd: audit emit ok` | an audit record reached logd |
+| `dsoftbusd: peer refused (acl) device=<id>` | a device the policy does not admit is refused |
+| `dsoftbusd: msg1 refused (unadmitted)` | a handshake from such a device is refused |
+| `policyd: audit emit ok` | an audit record reached logd (printed by policyd, no rung of the manifest) |
 | `SELFTEST: policy deny audit ok` | deny decision plus its audit record |
 | `SELFTEST: policy allow audit ok` | allow decision plus its audit record |
 | `SELFTEST: keystored sign denied ok` | signing refused without the capability |

@@ -243,7 +243,7 @@ fn dump_display() {
             view.scene(),
             nexus_layout_types::FxPx::new(960),
             Some(nexus_layout_types::FxPx::new(640)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     for b in l.boxes.iter().take(10) {

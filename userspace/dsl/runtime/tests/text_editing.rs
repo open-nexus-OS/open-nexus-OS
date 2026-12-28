@@ -115,7 +115,7 @@ fn with_focus(nth: usize, f: impl FnOnce(&mut Field<'_, '_>)) {
             view.scene(),
             FxPx::new(320),
             Some(FxPx::new(240)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     // Try each laid-out box until the nth distinct field takes focus.

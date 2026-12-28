@@ -77,7 +77,7 @@ pub(crate) struct Content {
 impl VirtioGpuBackend {
     /// Composite one layer with pipeline `p`: `content`'s rectangle spread over the destination
     /// rectangle (`x`, `y`, `w`, `h`) of `target` — bilinear when the sizes differ (downscale for
-    /// supersampled sprites, upscale while a window resizes) — at `opacity` (0..255), its corners
+    /// supersampled sprites; a patch of one colour spread) — at `opacity` (0..255), its corners
     /// cut at `radius`.
     pub(crate) fn layer_pass(
         &mut self,
@@ -163,8 +163,8 @@ impl VirtioGpuBackend {
         width: u32,
         height: u32,
         // Content SOURCE sub-size (`0` = same as `width`/`height`). When set and
-        // different from the dest, the content band is bilinear-SCALED up to the
-        // `width`×`height` frame — the window body grows live during a resize.
+        // different from the dest, the content — windowd's patch of one colour —
+        // is spread over the `width`×`height` frame.
         content_w: u32,
         content_h: u32,
         dst_x: u32,
@@ -257,9 +257,8 @@ impl VirtioGpuBackend {
                 )?;
             }
         }
-        // Composite the content straight onto the scanout RT, over the base. A content band
-        // smaller than the frame (live resize) is spread over it — the window body grows; it
-        // snaps sharp when the client re-renders.
+        // Composite the content straight onto the scanout RT, over the base; a patch smaller than
+        // the frame is spread over it.
         let content = Content {
             view: ATLAS_SVIEW,
             tex: (ATLAS_W, ATLAS_ROWS),

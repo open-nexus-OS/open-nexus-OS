@@ -1,14 +1,40 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The lock screen's status bar (operator, 2026-12-18) — a MOCKUP without function: the shell's
-// bar reduced to what a lock screen may show. Left, the notifications as status only (the bell;
-// the locked user's count with its content hidden comes with TASK-0125 P1); right, the cable,
-// the speaker and the battery, without a drop-down. Nothing here reads a service yet and
-// nothing opens: the cable will come from a status-only right (TASK-0139 P3 — the process that
-// takes the password never holds the network), the speaker and the battery from their services
-// once they exist. The shell bar's geometry: 36 tall, 12 in from the edges, each group a
-// 28-tall capsule with 8 inside, the glyphs 13 in `label`.
+// The lock screen's status bar (operator, 2026-12-18): the shell's bar reduced to what a lock
+// screen may show, without a drop-down — nothing here opens. Left, the notifications as status
+// only (the bell; the locked user's count with its content hidden comes with TASK-0125 P1);
+// right, the network, the speaker and the battery. The network glyph is live (TASK-0139 P3,
+// `NetStore`): the cable when a cable interface has a link, the WiFi glyph when the radio has
+// one, the struck-through glyph otherwise — also before the stack spoke and when it refuses.
+// The speaker and the battery are still fixed glyphs: they come from their services once those
+// exist. The shell bar's geometry: 36 tall, 12 in from the edges, each group a 28-tall capsule
+// with 8 inside, the glyphs 13 in `label`.
+
+// The network's one glyph, by the first record the host sent (the interface with a link first).
+Component LockNetGlyph {
+    if len($state.netLead) == 0 {
+        Icon { symbol: "wifi.slash", size: 13 }
+            .fg(labelSecondary)
+    } else {
+        List($state.netLead) { e in
+            Stack {
+                if e.link && e.medium == "ethernet" {
+                    Icon { symbol: "cable", size: 13 }
+                        .fg(label)
+                } else if e.link && e.medium == "wlan" {
+                    Icon { symbol: "wifi", size: 13 }
+                        .fg(label)
+                } else {
+                    Icon { symbol: "wifi.slash", size: 13 }
+                        .fg(labelSecondary)
+                }
+            }
+            .key(e.index)
+        }
+    }
+}
+
 Component LockBar {
     Stack {
         Stack {
@@ -21,8 +47,7 @@ Component LockBar {
         .height(28)
         Spacer
         Stack {
-            Icon { symbol: "cable", size: 13 }
-                .fg(label)
+            LockNetGlyph { }
             Icon { symbol: "speaker.wave", size: 13 }
                 .fg(label)
             Icon { symbol: "battery.75", size: 13 }

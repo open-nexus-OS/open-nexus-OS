@@ -5,7 +5,7 @@ role: spec
 subsystem: storage
 sources: [userspace/statefs, source/services/statefsd, tools/fsck-statefs]
 contracts: [RFC-0018, RFC-0019, RFC-0072, RFC-0139, ADR-0023, ADR-0043]
-verified: 2026-12-25
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -43,6 +43,8 @@ backing (§Damage, the read gate).
 | metricsd | `/state/observability/metricsd/*` | WAL + rollups |
 | init | `/state/init/restarts/*` | restart counters |
 | apps (`restorable = true`) | `/state/app/@self/*` | SDK route `svc.state` from app-host; `@self` is rewritten to the sender's kernel identity (`app_key.rs`) |
+| memd | `/state/memd/journal` | what memory pressure ended, the newest sixteen |
+| imed | `/state/ime/<lang>/personal` | what the input method learned |
 | dsoftbusd | remote `/state` gateway | RFC-0030 |
 
 ## Limits
@@ -231,8 +233,7 @@ first record starts in it); its other bytes are stream. The stream holds the RFC
 - statefsd runs `maybe_compact` after each request when no txn is open. It emits
   `statefsd: compaction done (gen=<n>, entries=<m>)` only after `verify_last_compaction` — a
   bounded readback of both superblock copies, checkpoint and snapshot bytes against what the cycle
-  serialized (no engine reopen: that would materialize a second state on a heap that does not
-  free). Failure: `statefsd: compaction verify failed`, no done marker. `Checkpoint` (op 14) is
+  serialized (no engine reopen: that would hold a second state in memory). Failure: `statefsd: compaction verify failed`, no done marker. `Checkpoint` (op 14) is
   the same cycle on request.
 
 ### Transaction ids

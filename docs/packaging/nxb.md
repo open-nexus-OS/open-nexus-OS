@@ -5,7 +5,7 @@ role: reference
 subsystem: app-platform
 sources: [tools/nexus-idl/schemas/manifest.capnp, tools/nxb-pack, userspace/bundlemgr, source/services/bundlemgrd, tools/nx/src/commands/app.rs, userspace/storage/src/pkgimg_bundles.rs]
 contracts: [ADR-0020, ADR-0021, ADR-0060, RFC-0089, RFC-0111, ADR-0084]
-verified: 2026-12-18
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -80,12 +80,12 @@ Pack steps: TOML → `manifest.nxb` (`schemaVersion = 2`) → write payload → 
 | 17 | `exports` | `exports` | `[{ ability, permission }]`; permission must be `app.<name>.<CAP>` |
 
 TOML keys that are not in `manifest.nxb`: `label`, `icon`, `icon_svg`, `background`,
-`restorable`. They reach the device through `meta/app.properties` or build-time icon rendering.
+`restorable`, `memory_mib`. They reach the device through `meta/app.properties` or build-time icon rendering.
 
 Host parser: `userspace/bundlemgr/src/manifest.rs` — `Error::Decode`, `MissingField`,
 `InvalidField { field, reason }`; publisher must be 16 bytes, signature 64, digests empty or 32.
 
-### Pack-time role gate (`tools/nxb-pack/src/main.rs`)
+### Pack-time role gate (`tools/nxb-pack/src/ceiling.rs`)
 
 | permission | allowed `bundle_type` |
 |---|---|
@@ -93,6 +93,8 @@ Host parser: `userspace/bundlemgr/src/manifest.rs` — `Error::Decode`, `Missing
 | `nexus.permission.LAUNCH`, `ENUMERATE` | `shell` |
 | `nexus.permission.SETTINGS`, `SCREENCAP` | `settings` or `shell` |
 | `nexus.permission.NETWORK` (the stack's session and events, [ADR-0111](../adr/0111-an-app-hears-the-network-through-its-own-stack-session.md): the interface record names the hardware address) | `settings` or `shell` |
+| `nexus.permission.NETWORK_STATUS` (link, addressed, medium; no socket, no address) | `greeter` |
+| `nexus.permission.VAULT` ([RFC-0138](../rfcs/RFC-0138-one-place-for-secrets-the-vault-in-keystored.md)) | `settings` or `greeter` |
 | `nexus.permission.FILES` | `filemanager` |
 | `nexus.permission.IME` | `ime` |
 | `nexus.permission.UPDATES` | `settings` |
@@ -101,7 +103,7 @@ Host parser: `userspace/bundlemgr/src/manifest.rs` — `Error::Decode`, `Missing
 ### `meta/app.properties`
 
 Written by `nx app compile --meta` (`tools/nx/src/commands/app.rs`), parsed by bundlemgrd
-(`volume.rs::parse_app_properties`):
+(`app_info.rs::parse_app_properties`):
 
 ```
 label=<label or capitalized name>
@@ -111,19 +113,24 @@ payload_kind=ui-program
 permissions=<caps, comma-joined>
 background=<modes, comma-joined>
 restorable=<true|false>
+memory_mib=<n, or empty>
 ```
 
 ## Grants: one authority
 
-- bundlemgrd reads every app's `permissions`/`background`/`restorable` from the verified volume
-  and publishes them to policyd once per boot. abilitymgr (launch) and execd (SDK routes) ask
+- bundlemgrd reads every app's `permissions`/`background`/`restorable`/`memory_mib` from the verified
+  volume and publishes them to policyd once per boot. abilitymgr (launch) and execd (SDK routes) ask
   policyd for grants (ADR-0084).
 - An unknown permission rejects the whole app at publish (`policyd: app grants reject (app= cap=)`).
 - `background = ["audio", …]` (≤ 8 modes of 1..=32 `[a-z0-9-]`, `tools/nxb-pack/src/background.rs`)
   becomes `nexus.permission.BACKGROUND`: a hidden app is not frozen.
 - `restorable = true` (`tools/nxb-pack/src/restorable.rs`, RFC-0100 §6) becomes
   `nexus.permission.STATE`: the app's own `/state/app/@self/…` record via `svc.state`.
-- Naming `BACKGROUND` or `STATE` in `caps` directly is a pack-time error.
+- `memory_mib = 2048` (1 to 1048576, `tools/nxb-pack/src/memory.rs`) becomes
+  `nexus.permission.MEMORY:2048`: the app's process may use that much memory, up to the machine's
+  own, where the default is a quarter of the machine and at least 64 MiB
+  ([ADR-0118](../adr/0118-a-process-pays-for-the-memory-objects-it-creates-an-apps-limit-is-a-fact-of-its-birth.md)).
+- Naming `BACKGROUND`, `STATE` or `MEMORY` in `caps` directly is a pack-time error.
 - Exports: a consumer declares `app.<bundle>.<CAP>` in `caps`; the grant resolves only if an
   app exports the ability. abilitymgr's export table (`APP_EXPORTS`, `find_export`) is generated
   at build time from the app manifests (`source/services/abilitymgr/src/caps.rs`), fail-closed.

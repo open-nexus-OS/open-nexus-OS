@@ -82,7 +82,7 @@ fn shell_grid_tiles_lay_out_in_a_row() {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes;

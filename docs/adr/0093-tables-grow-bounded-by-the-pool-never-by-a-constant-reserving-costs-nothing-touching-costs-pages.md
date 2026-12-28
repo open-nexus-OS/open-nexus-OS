@@ -32,9 +32,9 @@ state is in TASK-0352 § Measured.
   that is a security bound (a DoS limit, named as such), never by a size somebody guessed. A
   service table grows with the apps; the apps' number is bounded by memory alone.
 - **Reserving costs nothing, touching costs pages.** A lazy object's page map is sparse: its
-  cost scales with the pages touched, not the range reserved. An app's heap is one 64 MiB region
-  of its image, which the kernel maps as a lazy object (ADR-0077) — no `heap-*` feature sizes
-  it, a page costs the pool once touched; its payload object is lazy and 16 MiB long, so a
+  cost scales with the pages touched, not the range reserved. An app's heap begins in its image and
+  grows by lazy objects (ADR-0077, ADR-0118) — no `heap-*` feature sizes it, a page costs the pool
+  once touched; its payload object is lazy and 16 MiB long, so a
   payload is sized by its bundle. A process's mapping window is the whole user half.
 - **An owner's footprint includes its surfaces.** The lifecycle authority's band push names each
   process's OWNER (the app's kernel service id, `app:<bundle id>`; memd wire v2), so memd joins
@@ -60,7 +60,8 @@ state is in TASK-0352 § Measured.
 | capabilities per task | 256, never grown | doubling from the first 256; `allocate_high` keeps the top | `CapError::NoSpace` |
 | VMO object table / IPC endpoint table | 1024 / 384 | grow under `kheap::admits`; 1024 endpoints per owner stay as the DoS valve | `ENOMEM` / `NoSpace` |
 | user mapping window | 768 MiB to 0x8000_0000 | the Sv39 user half to 0x40_0000_0000 | — |
-| service heap | `heap-*` feature, 384 KiB … 16 MiB | one 64 MiB `.bss`, lazily committed | the allocation fails by name (`alloc-fail svc=`) |
+| timers / waitsets / fences | 64 of each for the whole system (the board's 33rd app got no waitset, 2026-12-28) | the slot table grows by blocks of 64 slots, the timer table by its entries; an id is given once and never again; 64 per process stay as the DoS valve | `CapError::NoSpace` |
+| service heap | `heap-*` feature, 384 KiB … 16 MiB | 1 MiB of the image, then lazy objects that double it, up to the process's limit (ADR-0118) | the allocation fails by name (`alloc-fail svc= why=`) |
 | app payload | 512 KiB VMO | a 16 MiB lazy object (`payload_vmo::VMO_LEN`), written pages only | the header's length past `MAX_LEN` is malformed |
 | abilitymgr instances | 32 | `BTreeMap`; 64 per app | `abilitymgr: launch refused (app= instances= limit=)` |
 | memd bands / GPU charge rows | 32 / 8 | `Vec`; each band entry names its owner | `memd: band dropped (pid=; no heap)` |
@@ -80,11 +81,10 @@ state is in TASK-0352 § Measured.
 - **Follow-ups**: the per-app limit from a policyd-granted manifest claim (deny-by-default: the
   band's default until granted) — TASK-0352 P3 names the default, the claim is a later phase;
   RFC-0085's window amendment (P9).
-- **Still bounded by a constant** (operator 2026-12-26: gone before the web engine, written down in
-  `TASK-0111`): a process's heap, one lazy region of 64 MiB that cannot grow
-  (`nexus-service-entry`, `HEAP_SIZE`). The 4096 elements of one window's layout are gone
+- **Was still bounded by a constant** (operator 2026-12-26: gone before the web engine): a process's
+  heap, one lazy region of 64 MiB. It grows since ADR-0118. The 4096 elements of one window's layout are gone
   (2026-12-27); its depth of 64 stays, it is the stack's bound. The heap grows up to the app's limit: a default
-  from the machine's RAM, more by the manifest claim named above.
+  from the machine's RAM, more by the manifest claim named above (ADR-0118).
 
 ## Alternatives considered
 

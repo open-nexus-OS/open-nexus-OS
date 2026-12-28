@@ -6,7 +6,8 @@
 //! resize, tile and restore. The wire path rides the QEMU lanes.
 //! OWNERS: @ui
 
-use windowd::window_size::{clamp, minimum, opening};
+use nexus_display_proto::surface_alloc::size_class;
+use windowd::window_size::{clamp, drag_reserve, minimum, opening, oversized};
 
 const WM_MIN: (u32, u32) = (204, 120);
 const WORK: (u32, u32) = (1280, 764);
@@ -15,6 +16,29 @@ const WORK: (u32, u32) = (1280, 764);
 fn the_apps_minimum_wins_over_the_wms_when_larger() {
     assert_eq!(minimum((340, 600), WM_MIN, WORK), (340, 600));
     assert_eq!(minimum((100, 0), WM_MIN, WORK), (204, 120), "a smaller or absent one is the WM's");
+}
+
+/// ADR-0119: a dragged window's buffer holds every size the drag can reach, its store included.
+#[test]
+fn a_drag_reserves_the_room_of_every_size_it_can_reach() {
+    // No store: the largest frame itself.
+    assert_eq!(drag_reserve((640, 480, 480), WORK), (1280, 764));
+    // A store of 480 rows beside a page of 480 grows with the height: two pages of it.
+    assert_eq!(drag_reserve((640, 480, 960), WORK), (1280, 764 + 2 * 480));
+    // Bounded by what a surface may have, and never smaller than the surface that asks.
+    assert_eq!(drag_reserve((640, 100, 3000), WORK), (1280, 3072));
+    assert_eq!(drag_reserve((1400, 900, 1000), WORK), (1400, 1000));
+    assert_eq!(drag_reserve((640, 480, 480), (u32::MAX, u32::MAX)), (1920, 3072));
+    assert_eq!(drag_reserve((640, 0, 0), WORK), (1280, 764), "no division by nothing");
+}
+
+#[test]
+fn a_buffer_past_its_surfaces_class_is_oversized() {
+    let class = size_class(700, 1000);
+    assert!(!oversized(class, (700, 1000)), "its own class has no room to give back");
+    assert!(oversized((class.0 + 1, class.1), (700, 1000)));
+    assert!(oversized((class.0, class.1 + 1), (700, 1000)));
+    assert!(!oversized((640, 480), (700, 1000)), "smaller is another matter");
 }
 
 #[test]

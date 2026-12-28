@@ -44,6 +44,8 @@ pub struct Lost {
     pub repeats: u64,
     /// Its place in the order was given up before it came.
     pub late: u64,
+    /// Gathered frames that did not come before their place was given up.
+    pub missing: u64,
     /// Any other reason of the order: a packet number that was used, a key for others, a part.
     pub dropped: u64,
     /// Not of this network, or it lies about itself.
@@ -93,7 +95,7 @@ impl Path {
     }
 
     pub fn lost(&self) -> Lost {
-        self.lost
+        Lost { missing: self.traffic.missing(), ..self.lost }
     }
 
     /// A frame of the station did not go: no channel, or the rules.

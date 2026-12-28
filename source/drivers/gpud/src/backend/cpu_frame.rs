@@ -274,13 +274,20 @@ impl CpuFrame {
                     );
                 }
                 if *source != 0 {
-                    // RFC-0114: the app's buffer, read where the app drew it.
+                    // RFC-0114: the app's buffer, read where the app drew it, one to one
+                    // (ADR-0119); a patch of one colour is spread. The frame's check refused the
+                    // rest.
                     let slot = nexus_gfx::command::layer_wire::layer_slot(*flags);
-                    if let Some(src) = self.surfaces.source(*source, slot) {
+                    let sample = crate::surfaces::app_sample(
+                        (*width, *height),
+                        (*content_w, *content_h),
+                        *flags & nexus_gfx::command::buffer::LAYER_SOLID != 0,
+                    );
+                    if let (Some(size), Some(src)) = (sample, self.surfaces.source(*source, slot)) {
                         blend_from_vmo(
                             (fb, len, w),
                             src,
-                            (*src_x, *src_row_abs, (*content_w, *content_h)),
+                            (*src_x, *src_row_abs, size),
                             (*dst_x, dst_y, *width, *height),
                             *opacity,
                         );

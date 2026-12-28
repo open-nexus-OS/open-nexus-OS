@@ -9,7 +9,8 @@
 //! The rule it implements lives in `crate::generation` (host-proven); the
 //! memory lives in the parent module. This file is the guard, the close and the
 //! abandon for a guard someone else owns (a failed frame is discarded, never
-//! kept — TASK-0344), the poison tripwire, and the probe's read side.
+//! kept — TASK-0344), the poison tripwire, and the probe's read side — the heap's own
+//! figures among them ([`heap_stats`], TASK-0111 P0).
 //!
 //! A scope belongs to the THREAD that opened it (TASK-0366 P2, `crate::scope_owner`): only
 //! that thread's allocations are placed in it, and only that thread closes or abandons it. A
@@ -24,7 +25,7 @@
 
 use core::marker::PhantomData;
 
-use super::{Region, ALLOCATOR, ARENA_SIZE, ON_LIST, SCOPES};
+use super::{Region, ALLOCATOR, ARENA_SIZE, DIRECT, EXTENTS, SCOPES};
 
 /// The calling thread's id — what a scope's owner is named by.
 fn me() -> u32 {
@@ -149,12 +150,48 @@ pub fn arena_stats() -> (usize, bool, usize) {
 
 /// Blocks parked for reuse — on the central free lists and in the calling thread's own
 /// magazines; reclaimable memory the probe reports beside the arena's numbers — and the frees
-/// the heap refused (a double free, or a block not the heap's; TASK-0333 6b-3).
+/// the heap refused (a double free, a block in none of its extents, or a direct block the
+/// kernel does not know; TASK-0333 6b-3, TASK-0111 P0).
 pub fn free_list_stats() -> (usize, usize) {
     ALLOCATOR.ensure_init();
     let parked = super::global_alloc::parked_here();
     let bump = ALLOCATOR.inner.lock();
-    (bump.lists.free_blocks() + parked, ON_LIST.refused())
+    (bump.lists.free_blocks() + parked, EXTENTS.refused() + DIRECT.refused_frees())
+}
+
+/// What the heap holds and where it came from (TASK-0111 P0, ADR-0118).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeapStats {
+    /// Growth extents: extent 0 (`.bss`) and every one the heap mapped since.
+    pub extents: usize,
+    /// Bytes the heap holds now: every growth extent plus the live direct mappings.
+    pub mapped: usize,
+    /// Bytes carved off the growth extents since boot (monotone).
+    pub carved: usize,
+    /// Bytes of the direct mappings alive now.
+    pub direct_live: usize,
+    /// Direct mappings made since boot — steady on a desktop at rest: no frame maps one.
+    pub direct_maps: usize,
+    /// Growths and direct mappings the kernel (or the extent table) refused.
+    pub refused: usize,
+}
+
+/// The heap's extents and mappings, for proofs and probes.
+pub fn heap_stats() -> HeapStats {
+    ALLOCATOR.ensure_init();
+    let (total, carved, refused) = {
+        let bump = ALLOCATOR.inner.lock();
+        (bump.carver.total(), bump.carver.taken(), bump.carver.refused())
+    };
+    let direct_live = DIRECT.live();
+    HeapStats {
+        extents: EXTENTS.count(),
+        mapped: total + direct_live,
+        carved,
+        direct_live,
+        direct_maps: DIRECT.maps(),
+        refused: refused + DIRECT.refused(),
+    }
 }
 
 /// The large list (TASK-0344): `(blocks, bytes)` free on it, and the frees it

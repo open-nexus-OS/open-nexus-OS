@@ -98,6 +98,10 @@ impl App<'_> {
     }
 
     fn dispatch(&mut self, event: &str, case: &str) {
+        self.dispatch_with(event, case, Vec::new());
+    }
+
+    fn dispatch_with(&mut self, event: &str, case: &str, payload: Vec<Value>) {
         let (symbols, keys) = (self.symbols.clone(), self.keys.clone());
         common::dispatch_with_keys(
             &mut self.view,
@@ -107,7 +111,7 @@ impl App<'_> {
             &keys,
             event,
             case,
-            Vec::new(),
+            payload,
         );
     }
 
@@ -215,7 +219,7 @@ fn a_tile_shows_its_picture_and_load_brings_its_facts() {
         app.tell("Load", (4000, 3000, 520));
         assert!(app.says("4000 × 3000 · 125.1 KB"), "{:?}", app.texts());
         // The properties pane: where it lies, its pixels, megapixels to a tenth, its shape.
-        app.dispatch("WindowEvent", "WinRight");
+        app.dispatch_with("WindowEvent", "WinRight", vec![Value::Bool(true)]);
         for fact in ["Information", "/Bilder/Abendsee.jpg", "4000 × 3000", "12.0 MP", "Landscape"]
         {
             assert!(app.says(fact), "{fact}: {:?}", app.texts());
@@ -322,7 +326,7 @@ fn boxes_in(app: &App<'_>, size: (i32, i32)) -> Vec<LayoutBox> {
             app.view.scene(),
             FxPx::new(size.0),
             Some(FxPx::new(size.1)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(app.view.scene()),
         )
         .expect("lays out")
         .boxes

@@ -4,8 +4,8 @@
 //! CONTEXT: a thread's own stock of freed class blocks (TASK-0366 P2, RFC-0124) — what lets
 //! the service heap scale with the harts. Per size class a small fixed magazine in the thread's
 //! control block: an allocation pops, a free pushes, and neither takes the heap's lock nor
-//! writes a word another thread reads — except the block's bit in the on-list bitmap
-//! (`crate::freelist::OnList`), which is what still refuses a double free whichever threads
+//! writes a word another thread reads — except the block's bit in its extent's bitmap
+//! (`crate::extents::Extents`), which is what still refuses a double free whichever threads
 //! are involved. An empty magazine refills a batch from the central lists under the heap's
 //! lock; a full one spills half; a thread's end spills everything.
 //!
@@ -29,7 +29,8 @@
 //!
 //! ADR: docs/adr/0065-app-host-frame-phase-allocates-from-a-generation-arena.md
 
-use crate::freelist::{Central, OnList, Refused, CLASS_SIZES};
+use crate::extents::Extents;
+use crate::freelist::{Central, Refused, CLASS_SIZES};
 
 const CLASSES: usize = CLASS_SIZES.len();
 
@@ -40,13 +41,17 @@ pub(crate) const DEPTH: usize = 15;
 const BATCH: usize = DEPTH / 2;
 
 /// `usize` words a thread's magazines occupy in its control block.
-pub(crate) const WORDS: usize = 1 + CLASSES * DEPTH;
+pub(crate) const WORDS: usize = 2 + CLASSES * DEPTH;
 
 /// One thread's parked blocks, per class.
 #[repr(C)]
 pub(crate) struct Magazines {
     held: [u8; CLASSES],
     slots: [[usize; DEPTH]; CLASSES],
+    /// The extent this thread's last block was found in (TASK-0111 P0): the first one asked
+    /// for the next block's bit, so a free or an allocation does not scan the extent table.
+    /// A memory, never a truth — any value is safe (`Extents::claim_near`), `0` included.
+    near: usize,
 }
 
 const _: () = {
@@ -59,7 +64,7 @@ const _: () = {
 impl Magazines {
     #[cfg(test)]
     pub(crate) const fn empty() -> Self {
-        Self { held: [0; CLASSES], slots: [[0; DEPTH]; CLASSES] }
+        Self { held: [0; CLASSES], slots: [[0; DEPTH]; CLASSES], near: 0 }
     }
 
     /// Blocks parked here, over every class.
@@ -86,9 +91,9 @@ impl Magazines {
 
     /// A block of `class` parked by this thread, handed out — no lock, no shared write but the
     /// block's bit.
-    pub(crate) fn take<const W: usize>(&mut self, bits: &OnList<W>, class: usize) -> Option<usize> {
+    pub(crate) fn take(&mut self, bits: &Extents, class: usize) -> Option<usize> {
         let addr = self.pop(class)?;
-        bits.hand_out(addr);
+        bits.hand_out_near(addr, &mut self.near);
         Some(addr)
     }
 
@@ -98,9 +103,9 @@ impl Magazines {
     ///
     /// # Safety
     /// [`Central::pop`]'s.
-    pub(crate) unsafe fn refill<const W: usize>(
+    pub(crate) unsafe fn refill(
         &mut self,
-        bits: &OnList<W>,
+        bits: &Extents,
         class: usize,
         central: &mut Central,
     ) -> Option<usize> {
@@ -113,12 +118,12 @@ impl Magazines {
                 _ => break,
             }
         }
-        bits.hand_out(first);
+        bits.hand_out_near(first, &mut self.near);
         Some(first)
     }
 
     /// A free: claims the block's bit — refused, with nothing written, if the block is not
-    /// handed out (a double free, whoever freed it first) or not the heap's — then parks it
+    /// handed out (a double free, whoever freed it first) or in no extent — then parks it
     /// here. With `poison` the bytes after the first word are filled with `0xDE`, so a
     /// use-after-free fails as loudly as a use-after-reset in the arena.
     ///
@@ -128,14 +133,14 @@ impl Magazines {
     /// # Safety
     /// `addr` is a block this allocator carved for `class` and nothing references it any more
     /// — or one that is not handed out, which is refused without a byte written.
-    pub(crate) unsafe fn give<const W: usize>(
+    pub(crate) unsafe fn give(
         &mut self,
-        bits: &OnList<W>,
+        bits: &Extents,
         class: usize,
         addr: usize,
         poison: bool,
     ) -> Result<bool, Refused> {
-        bits.claim(addr)?;
+        bits.claim_near(addr, &mut self.near)?;
         if poison {
             let word = core::mem::size_of::<usize>();
             // SAFETY: the claim made the block this call's alone; it spans the class's size.

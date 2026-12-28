@@ -29,6 +29,8 @@ embedded-atlas = []
 nexus-layout-types = { path = "../layout-types", optional = true }
 
 [dev-dependencies]
+# The prepared texts and the measure are part of the `layout` feature; their tests always run.
+nexus-layout-types = { path = "../layout-types" }
 # The shortcut window's key caps are text this crate must carry (`tests.rs`).
 shortcuts = { path = "../../shortcuts" }
 

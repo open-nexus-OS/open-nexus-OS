@@ -2,19 +2,23 @@
 schema: 1
 id: TASK-0318
 title: "Storage performance contract + benchmark gate: RFC-0071 perf amendment, bench harness, regression gate, client-side round-trip hygiene"
-status: draft
+status: in_progress
+status_note: "the speed is measured; open: the file system asks for 1 KiB at a time, so a file reads at 15 of 114 MB/s; the contract and its gate"
 owner: ["@runtime"]
 created: 2026-08-14
-updated: 2026-12-27
+updated: 2026-12-28
 subsystem: storage
 kind: driver
 novelty: variant
 estimate: 1
+started: 2026-12-28
+dates_source: recorded
 goal:
   metric: "the boot medium's speed, raw and through the file system"
   baseline: "not measured on the board; the driver runs HS400 enhanced strobe on 8 bits"
   target: "a number in every board cycle; raw reads >= 80 % of the stock system's on the same medium, best effort"
   instrument: "board cycle + the stock system on the same eMMC"
+  result: "every board cycle prints it: runs 114 MB/s read (48 % of stock's 235.5), a file 15.4 read and 8.3 MB/s written"
 consumer: TASK-0111
 depends_on: [TASK-0314, TASK-0316]
 implements: [RFC-0071]
@@ -30,8 +34,12 @@ links:
 phases:
   - id: P1
     story: "the storage's speed is a number in every board cycle: sequential and random reads and writes of the boot medium, and of a file through the user's file system"
-    state: planned
+    state: done
     gate: "board: one line per measure (MB/s and us per request), beside the stock system's on the same medium; the bound named (bus, driver, service or file system)"
+    started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T21-50-13
+    note: "board: runs 114 MB/s read (48 % of stock's 235.5), a file 15.4 MB/s read and 8.3 written; the bound is the request's length: the file system asks for 1 KiB at a time"
 ---
 
 ## Context

@@ -34,8 +34,10 @@ pub(super) fn layer_quotas(
         if culled.get(usize::from(slot)).is_some_and(|c| *c) {
             continue;
         }
-        bodies += usize::from(sn.glass.is_some() || sn.solid.is_some());
-        if sn.solid.is_none() {
+        // A solid patch is a layer of its own: the window alone, or under its body (ADR-0119).
+        bodies += usize::from(sn.solid.is_some());
+        if !sn.is_patch_alone() {
+            bodies += usize::from(sn.glass.is_some());
             let holds_caret = caret == Some(Some(slot));
             demand[usize::from(slot)] =
                 sn.surface.map_or(0, |l| l.layers.demand()) + usize::from(holds_caret);

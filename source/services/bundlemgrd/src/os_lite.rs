@@ -83,7 +83,7 @@ const OP_LOG_PROBE: u8 = 0x7f;
 // The app registry (LIST_APPS, RFC-0065) and the ui-program payloads (GET_PAYLOAD) come from the
 // VERIFIED SYSTEM VOLUME (TASK-0321 P5): `meta/app.properties` + `payload.elf` per bundle, read by
 // `crate::volume` at attach. Nothing is baked into this binary.
-use crate::volume::AppInfo;
+use crate::app_info::AppInfo;
 
 /// User-launchable bundle types — the ones that appear in the launcher grid.
 /// `app`, `settings`, and `filemanager` are opened by the user;
@@ -560,6 +560,7 @@ mod tests {
             permissions: alloc::vec::Vec::new(),
             background: alloc::vec::Vec::new(),
             restorable: false,
+            memory_mib: None,
         };
         alloc::vec![app("chat", "app"), app("greeter", "greeter"), app("settings", "settings")]
     }

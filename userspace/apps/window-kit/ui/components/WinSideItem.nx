@@ -49,14 +49,14 @@ Component WinSideItem {
             .justify(center)
             if $props.sub != "" {
                 Stack {
-                    Text($props.label).textStyle(body).fontWeight(semibold).fg(onAccent)
-                    Text($props.sub).textStyle(caption).fontWeight(normal).fg(onAccent)
+                    Text($props.label).textStyle(body).fontWeight(semibold).fg(onAccent).truncate(1)
+                    Text($props.sub).textStyle(caption).fontWeight(normal).fg(onAccent).truncate(1)
                 }
                 .gap(0)
                 .grow(1)
             } else {
                 Stack {
-                    Text($props.label).textStyle(body).fontWeight(semibold).fg(onAccent)
+                    Text($props.label).textStyle(body).fontWeight(semibold).fg(onAccent).truncate(1)
                 }
                 .gap(0)
                 .grow(1)
@@ -103,14 +103,14 @@ Component WinSideItem {
             .opacity(217)
             if $props.sub != "" {
                 Stack {
-                    Text($props.label).textStyle(body).fontWeight(medium).fg(label)
-                    Text($props.sub).textStyle(caption).fontWeight(normal).fg(labelSecondary)
+                    Text($props.label).textStyle(body).fontWeight(medium).fg(label).truncate(1)
+                    Text($props.sub).textStyle(caption).fontWeight(normal).fg(labelSecondary).truncate(1)
                 }
                 .gap(0)
                 .grow(1)
             } else {
                 Stack {
-                    Text($props.label).textStyle(body).fontWeight(medium).fg(label)
+                    Text($props.label).textStyle(body).fontWeight(medium).fg(label).truncate(1)
                 }
                 .gap(0)
                 .grow(1)

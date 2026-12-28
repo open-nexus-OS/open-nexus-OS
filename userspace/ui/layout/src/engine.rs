@@ -1,7 +1,6 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//!
 //! CONTEXT: Layout engine algorithms for TASK-0058 / RFC-0057.
 //! OWNERS: @ui
 //! STATUS: Done
@@ -255,23 +254,14 @@ impl LayoutEngine {
         let handle = measure.prepare(&text.content, &fitted);
         let natural_width = measure.measure_width(&handle);
         let target_width = natural_width.min(width_limit);
-        let lines = measure.layout_lines(&handle, target_width, text.max_lines);
-        let line_width = lines
-            .lines
-            .iter()
-            .map(|line| line.width)
-            .max()
-            .unwrap_or_else(|| natural_width.min(width_limit));
+        let (widest, lines) = measure.lines_size(&handle, target_width, text.max_lines);
         let width = clamp_width(
-            line_width.max(target_width.min(width_limit)),
+            widest.max(target_width),
             text.min_width.or(text.item.min_width),
             text.max_width.or(text.item.max_width),
         )
         .min(width_limit);
-        let height = clamp_to_max_height(
-            lines.lines.iter().fold(FxPx::ZERO, |acc, line| acc + line.height).max(FxPx::new(1)),
-            constraints.max_height,
-        );
+        let height = clamp_to_max_height(lines.max(FxPx::new(1)), constraints.max_height);
         boxes.push(LayoutBox {
             node_id,
             id: text.id,
@@ -489,8 +479,6 @@ impl LayoutEngine {
     ) -> Result<NodeSize, LayoutError> {
         let mut in_flow: Vec<(usize, &LayoutNode, FlexItem, NodeSize, FxPx)> = Vec::new();
         let mut absolute: Vec<(&LayoutNode, FlexItem, NodeSize)> = Vec::new();
-        let mut fixed_main = FxPx::ZERO;
-        let mut total_grow = 0u32;
         let content_width = constraints.max_width;
         for (index, child) in children.iter().enumerate() {
             let item = effective_item(child);
@@ -508,42 +496,10 @@ impl LayoutEngine {
             // below, so `.grow` splits the row exactly instead of only sharing
             // out the leftover on top of unequal label widths.
             let base_main = main_basis(stack, child, &item, measured.width, content_width);
-            fixed_main += base_main;
-            total_grow += item.flex_grow;
             in_flow.push((index, child, item, measured, base_main));
         }
         let gap_count = in_flow.len().saturating_sub(1) as i32;
-        let fixed_with_gap = fixed_main + stack.gap * gap_count;
-        let free_or_deficit = content_width.0 - fixed_with_gap.0;
-        let mut allocations: Vec<FxPx> = Vec::with_capacity(in_flow.len());
-        if free_or_deficit >= 0 {
-            let grows: Vec<u32> = in_flow.iter().map(|t| t.2.flex_grow).collect();
-            let shares = grow_shares(free_or_deficit, total_grow, &grows);
-            for ((_, _, _, _, base_main), extra) in in_flow.iter().zip(shares.iter()) {
-                allocations.push(*base_main + *extra);
-            }
-        } else if matches!(stack.overflow, Overflow::Scroll(_)) {
-            // Scroll viewport (a horizontal or paged scroller): children KEEP their content
-            // size and overflow the clip — shrinking them would leave nothing to scroll (a
-            // pager's page cells squeezed to fit its viewport).
-            for (_, _, _, _, base_main) in &in_flow {
-                allocations.push(*base_main);
-            }
-        } else {
-            let deficit = (-free_or_deficit) as u32;
-            let mut total_shrink = 0u32;
-            for (_, _, item, _, _) in &in_flow {
-                total_shrink += item.flex_shrink;
-            }
-            for (_, _, item, _, base_main) in &in_flow {
-                let shrink = if total_shrink > 0 && item.flex_shrink > 0 {
-                    (deficit as u64 * item.flex_shrink as u64 / total_shrink as u64) as i32
-                } else {
-                    0
-                };
-                allocations.push(FxPx::new((base_main.0 - shrink).max(0)));
-            }
-        }
+        let allocations = row_allocations(stack, in_flow.iter().map(|t| (t.2, t.4)), content_width);
         let mut row_height = FxPx::ZERO;
         let mut used_main = FxPx::ZERO;
         for ((_, child, item, _, _), allocation) in in_flow.iter().zip(allocations.iter()) {
@@ -557,9 +513,7 @@ impl LayoutEngine {
             row_height = row_height.max(measured.height + item.margin.vertical());
             used_main += *allocation;
         }
-        if !in_flow.is_empty() {
-            used_main += stack.gap * gap_count;
-        }
+        used_main += stack.gap * gap_count;
         let (mut cursor, extra_gap) = justify_offsets(
             stack.justify,
             content_width.saturating_sub(used_main),
@@ -725,9 +679,7 @@ impl LayoutEngine {
                 used_main += allocation;
             }
         }
-        if !in_flow.is_empty() {
-            used_main += stack.gap * gap_count;
-        }
+        used_main += stack.gap * gap_count;
         let justify_free = available_content.saturating_sub(used_main);
         let (mut cursor, extra_gap) =
             justify_offsets(stack.justify, FxPx::ZERO.max(justify_free), in_flow.len(), stack.gap);
@@ -881,17 +833,14 @@ impl LayoutEngine {
         let handle = measure.prepare(&text.content, &fitted);
         let natural_width = measure.measure_width(&handle);
         let target_width = natural_width.min(width_limit);
-        let lines = measure.layout_lines(&handle, target_width, text.max_lines);
+        let (widest, lines) = measure.lines_size(&handle, target_width, text.max_lines);
         let width = clamp_width(
-            lines.lines.iter().map(|line| line.width).max().unwrap_or(target_width),
+            widest,
             text.min_width.or(text.item.min_width),
             text.max_width.or(text.item.max_width),
         )
         .min(width_limit);
-        let height = clamp_to_max_height(
-            lines.lines.iter().fold(FxPx::ZERO, |acc, line| acc + line.height).max(FxPx::new(1)),
-            constraints.max_height,
-        );
+        let height = clamp_to_max_height(lines.max(FxPx::new(1)), constraints.max_height);
         Ok(NodeSize { width, height })
     }
 
@@ -912,11 +861,13 @@ impl LayoutEngine {
         let mut main = FxPx::ZERO;
         let mut cross = FxPx::ZERO;
         let mut visible_children = 0usize;
+        let mut based = false;
         for child in children {
             if child.item().position.is_out_of_flow() {
                 continue;
             }
             let item = child.item();
+            based |= item.flex_basis.is_some();
             let child_width = content_width.saturating_sub(item.margin.horizontal());
             let measured = self.measure_node(
                 child,
@@ -933,8 +884,10 @@ impl LayoutEngine {
                 cross = cross.max(measured.width + item.margin.horizontal());
             }
         }
-        if visible_children > 1 {
-            main += stack.gap * (visible_children as i32 - 1);
+        main += stack.gap * (visible_children.saturating_sub(1) as i32);
+        if stack.direction.is_horizontal() && (based || main > content_width) {
+            let inner = LayoutConstraints { max_width: content_width, ..constraints };
+            cross = cross.max(self.squeezed_height(stack, children, inner, depth, measure)?);
         }
         // A scroll viewport's content does not size it along its scroll axis.
         let content = if stack.direction.is_horizontal() { (main, cross) } else { (cross, main) };
@@ -954,6 +907,63 @@ impl LayoutEngine {
             ),
         })
     }
+
+    /// The height of the row's children that are placed narrower than they measure alone: a text
+    /// among them has more lines there. The widths are the placing pass's (`row_allocations`).
+    fn squeezed_height(
+        &self,
+        stack: &nexus_layout_types::Stack,
+        children: &[LayoutNode],
+        constraints: LayoutConstraints,
+        depth: usize,
+        measure: &dyn MeasureText,
+    ) -> Result<FxPx, LayoutError> {
+        let width = constraints.max_width;
+        let size_at = |child: &LayoutNode, item: FlexItem, width: FxPx| {
+            let bound = child_constraints(constraints, item, width, None);
+            self.measure_node(child, bound, depth + 1, measure)
+        };
+        let in_flow = children.iter().filter(|c| !c.item().position.is_out_of_flow());
+        let row = in_flow.map(|child| (child, effective_item(child)));
+        let mut widths: Vec<(FxPx, FxPx)> = Vec::with_capacity(children.len());
+        for (child, item) in row.clone() {
+            let alone = size_at(child, item, width)?.width;
+            widths.push((alone, main_basis(stack, child, &item, alone, width)));
+        }
+        let bases = row.clone().zip(&widths).map(|((_, item), (_, base))| (item, *base));
+        let given = row_allocations(stack, bases, width);
+        let mut tallest = FxPx::ZERO;
+        for (((child, item), (alone, _)), given) in row.zip(&widths).zip(given) {
+            let given = given.saturating_sub(item.margin.horizontal());
+            if given < *alone {
+                tallest = tallest.max(size_at(child, item, given)?.height + item.margin.vertical());
+            }
+        }
+        Ok(tallest)
+    }
+}
+
+/// The main-axis size of each child of a row `width` wide, from its `(item, basis)`: what is free
+/// is shared by `flex_grow`, a deficit by `flex_shrink`.
+fn row_allocations(
+    stack: &nexus_layout_types::Stack,
+    bases: impl Iterator<Item = (FlexItem, FxPx)> + Clone,
+    width: FxPx,
+) -> Vec<FxPx> {
+    let gaps = stack.gap * (bases.clone().count().saturating_sub(1) as i32);
+    let free = width.0 - bases.clone().fold(gaps, |sum, (_, base)| sum + base).0;
+    if free >= 0 {
+        let grows: Vec<u32> = bases.clone().map(|(item, _)| item.flex_grow).collect();
+        let shares = grow_shares(free, grows.iter().sum(), &grows);
+        return bases.zip(shares).map(|((_, base), extra)| base + extra).collect();
+    }
+    if matches!(stack.overflow, Overflow::Scroll(_)) {
+        // Children KEEP their content size and overflow the clip, or there is nothing to scroll.
+        return bases.map(|(_, base)| base).collect();
+    }
+    let total = bases.clone().map(|(item, _)| u64::from(item.flex_shrink)).sum::<u64>().max(1);
+    let share = |shrink| u64::from(free.unsigned_abs()) * u64::from(shrink) / total;
+    bases.map(|(i, base)| FxPx::new((base.0 - share(i.flex_shrink) as i32).max(0))).collect()
 }
 
 impl Default for LayoutEngine {

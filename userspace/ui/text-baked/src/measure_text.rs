@@ -1,24 +1,18 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: The pixel-real `MeasureText` over the baked atlases — PROMOTED
-//! from windowd's demo-mount `BakedTextMeasure` so every DSL layout host
-//! (windowd mount, app-host runtime, future shells) measures identically.
-//! A `TextStyle` becomes a face, a tracking and a line box HERE and nowhere
-//! else (RFC-0116 text styles). Packs (line height, width) into the opaque
-//! prepared handle.
+//! CONTEXT: A `TextStyle` becomes a face, a tracking and a line box HERE and
+//! nowhere else (RFC-0116 text styles), for the measure (`PreparedTexts`) and
+//! for every painter alike.
 //! OWNERS: @ui
 //! STATUS: Functional
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: 3 unit tests below (line box, weights, tracking) + parity via scene renders
 
 use crate::{FontSize, Tracking, Weight};
-use nexus_layout_types::{
-    FontWeight, FxPx, LineHeight, LineLayout, LineMetrics, MeasureText, PreparedTextHandle,
-    TextContent, TextStyle,
-};
+use nexus_layout_types::{FontWeight, LineHeight, TextStyle};
 
-/// Pixel-accurate measurement over the baked glyph tables.
+/// What a text style means on the baked glyph tables.
 pub struct BakedTextMeasure;
 
 impl BakedTextMeasure {
@@ -68,39 +62,10 @@ impl BakedTextMeasure {
     }
 }
 
-impl MeasureText for BakedTextMeasure {
-    fn prepare(&self, content: &TextContent, style: &TextStyle) -> PreparedTextHandle {
-        let (font, tracking) = (Self::font(style), Self::tracking(style));
-        let width = crate::measure(content.as_str().chars(), font, tracking) as usize;
-        PreparedTextHandle((Self::line_box(style) << 20) | (width & 0xF_FFFF))
-    }
-
-    fn measure_width(&self, handle: &PreparedTextHandle) -> FxPx {
-        FxPx::new((handle.0 & 0xF_FFFF) as i32)
-    }
-
-    fn layout_lines(
-        &self,
-        handle: &PreparedTextHandle,
-        width: FxPx,
-        max_lines: Option<u32>,
-    ) -> LineLayout {
-        let natural_width = self.measure_width(handle);
-        let line_height = FxPx::new((handle.0 >> 20) as i32);
-        let line = LineMetrics {
-            text_range: 0..1,
-            width: natural_width.min(width.max(FxPx::ONE)),
-            baseline: line_height,
-            height: line_height,
-        };
-        let lines = if matches!(max_lines, Some(0)) { alloc::vec![] } else { alloc::vec![line] };
-        LineLayout { lines, natural_width }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_layout_types::{FxPx, MeasureText, TextContent};
 
     fn style(px: i32, weight: FontWeight, line: LineHeight, tracking: i16) -> TextStyle {
         TextStyle {
@@ -114,7 +79,8 @@ mod tests {
 
     /// The laid-out line of `text` in `style`: (width, height).
     fn line(text: &str, style: &TextStyle) -> (i32, i32) {
-        let m = BakedTextMeasure;
+        // Nothing prepared: the store measures directly.
+        let m = crate::PreparedTexts::new();
         let handle = m.prepare(&TextContent::new(text), style);
         let laid = m.layout_lines(&handle, FxPx::new(4000), None);
         (laid.lines[0].width.0, laid.lines[0].height.0)

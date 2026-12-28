@@ -30,7 +30,14 @@ pub use crate::surface_buffers::{
 // The intent, the content rect and the app's window size (RFC-0117): their own module.
 pub use crate::surface_intent::{
     decode_surface_intent, decode_surface_rect, encode_surface_intent, encode_surface_rect,
-    SurfaceIntent, WindowSize, SURFACE_INTENT_FRAME_LEN, SURFACE_RECT_FRAME_LEN, WINDOW_SIZE_LEN,
+    SurfaceIntent, WindowSize, RECT_REMAKE, SURFACE_INTENT_FRAME_LEN, SURFACE_RECT_FRAME_LEN,
+    WINDOW_SIZE_LEN,
+};
+// Another size inside the buffer the surface has (RFC-0114 §3): its own module.
+use crate::surface_resize::surface_shape_ok;
+pub use crate::surface_resize::{
+    decode_surface_resize, encode_surface_resize, SurfaceResize, OP_SURFACE_RESIZE,
+    SURFACE_RESIZE_FRAME_LEN,
 };
 
 /// Creates an app surface (`SurfaceCreate`). No capability rides with it (RFC-0114): windowd
@@ -60,9 +67,10 @@ pub const OP_SURFACE_EVENTS: u8 = 12;
 pub const OP_SURFACE_INTENT: u8 = 13;
 /// windowd → app: the content rect the WM composed for the app's intent under
 /// the active windowing policy (the app owns no geometry). Payload:
-/// `x:u16, y:u16, w:u16, h:u16`. Sent once before create (initial size) and
+/// `flags:u16 (RECT_*), inset:u16, w:u16, h:u16`. Sent once before create (initial size) and
 /// again on every mode/resize change (the general geometry channel — no
-/// separate "query display mode" op).
+/// separate "query display mode" op); a live surface answers with
+/// [`OP_SURFACE_RESIZE`] or a new surface.
 pub const OP_SURFACE_RECT: u8 = 14;
 
 /// RETIRED (RFC-0109, number reserved forever — never reuse): the standalone
@@ -324,11 +332,7 @@ pub fn decode_surface_create(frame: &[u8]) -> Option<SurfaceCreate> {
     }
     let u16_at = |at: usize| u16::from_le_bytes([frame[at], frame[at + 1]]);
     let (width, height, rows, store_w) = (u16_at(4), u16_at(6), u16_at(21), u16_at(23));
-    if rows < height
-        || rows > crate::surface_layers::MAX_SURFACE_ROWS
-        || store_w > width
-        || (rows > height) != (store_w > 0)
-    {
+    if !surface_shape_ok(width, height, rows, store_w) {
         return None;
     }
     let mut nonce = [0u8; 8];

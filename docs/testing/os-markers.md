@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest/markers, source/apps/selftest-client/proof-manifest/phases.toml, tools/nx/chains/markers.txt, tools/nx/chains/net-lease.txt, scripts/qemu-test.sh, scripts/check-chain-markers.sh, scripts/check-net-lease-chain.sh, config/fail-marker-allow.txt, config/fail-marker-allow-mttcg.txt]
 contracts: [RFC-0013, RFC-0014, RFC-0038, RFC-0108]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -35,20 +35,20 @@ verified: 2026-12-27
 <!-- gen:markers -->
 | # | phase | markers | declared in |
 |---|---|---|---|
-| 1 | `bringup` | 714 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
+| 1 | `bringup` | 718 | board.toml, bringup.toml, ota.toml, ui.toml, usb.toml |
 | 2 | `ipc_kernel` | 29 | ipc_kernel.toml |
 | 3 | `mmio` | 14 | mmio.toml |
 | 4 | `routing` | 56 | routing.toml |
 | 5 | `ota` | 73 | ota.toml |
 | 6 | `policy` | 64 | policy.toml |
-| 7 | `exec` | 79 | exec.toml |
+| 7 | `exec` | 87 | exec.toml |
 | 8 | `logd` | 56 | logd.toml |
-| 9 | `vfs` | 29 | vfs.toml |
+| 9 | `vfs` | 32 | vfs.toml |
 | 10 | `net` | 112 | board.toml, net.toml, wlan.toml |
 | 11 | `remote` | 52 | remote.toml |
-| 12 | `end` | 229 | board.toml, end.toml, login.toml, ui.toml, usb.toml |
+| 12 | `end` | 236 | board.toml, end.toml, login.toml, ui.toml, usb.toml |
 
-1507 markers in 17 files.
+1529 markers in 17 files.
 <!-- /gen:markers -->
 
 ## Declaring a marker
@@ -88,26 +88,28 @@ frame (privacy rule, `docs/standards/SECURITY_STANDARDS.md`).
 | Chain contract | `scripts/check-chain-markers.sh` | a chain group of `tools/nx/chains/markers.txt` the lane covers is missing | `MARKER_CONTRACT=0` |
 | Net-lease chain | `scripts/check-net-lease-chain.sh` (QEMU lanes and `scripts/board-test.sh`) | a link up's segment reaches no address, a server answer reads `xid=other`, `bad≠none` or `repeat=yes`, a DHCP frame the driver never resolved, or stack and driver sums of one frame differ (order and budgets: `tools/nx/chains/net-lease.txt`; an exceeded budget is a WARN); a restarted driver counts its frames from 1 again, so frames are matched within one life of the driver | `MARKER_CONTRACT=0` |
 | Network driver's return | `scripts/check-net-restart.sh --driver virtionetd\|emacd` (lane `net-kill`; `scripts/board-test.sh` when the log holds a kill) | of seven steps one is missing or out of order: the driver asked to end with its device running, the device orphaned, the death seen by init, the device found running, the claim that freed bytes, the device up again, the transfer whole; or init did not say `service restarted` exactly once | — |
-| WiFi chip behind the SD host service | `scripts/check-wlan.sh` (`scripts/board-test.sh` section 3a') | the transport's counters at the chip's first answer: more than one notify in four operations, the line never fired, waits over 20 µs in the mean, refusals; or one of the harness's three kills (`wifid` twice, `sdhostd` once): a step missing or out of order (from the wish to end up to the next first event), `wifid` not ended by the host service's death, or init saying other restarts than three and one; radio never up, no scan ended, one given up, no network heard, an address in a line; with `--joined` (board test: `WLAN_EXPECT=joined`), no network joined or no address over it. A first event after 1,493 ms or a scan over 5,222 ms (120 % of the stock system's), an address later than 1,227 ms after the wish (150 %) is said and stays green | — |
+| WiFi chip behind the SD host service | `scripts/check-wlan.sh` (`scripts/board-test.sh` section 3a') | the counters at the chip's first answer show more than one notify in four operations, a dead line, waits over 20 µs in the mean or refusals; one of the harness's three kills (`wifid` twice, `sdhostd` once) misses a step or init says other restarts; no radio, no ended scan, no network heard, an address in a line; with `--joined` (`WLAN_EXPECT=joined`) no network joined or no address. Times over 120 % (first event, scan) or 150 % (address) of the stock system's are said and stay green | — |
 | Simulated radio | `scripts/check-wlan-sim.sh --lane join\|again` (lanes `wlan-sim`, `wlan-sim-again`) | a step (join, default way, driver's return, silence, login password) is missing or before its cause; an address over 10 s late; a failed join; an app that misses the new driver or knows the radio before a login; the network saved twice; a name, passphrase or password in the log, also in hex | — |
-| Network speed | `nx net perf <uart.log> --check` (lane `net-kill`; `scripts/board-test.sh` section 3a when the image carries the desk's address) | the reading is not whole: a direction without a run, no kernel window behind its sum (its cost is unknown), or a `SELFTEST: net perf FAIL` line. A rate under 80 % of the stock system's on the same path (`docs/board/measurements/net-reference.toml`) is said and stays green | — |
+| Network speed | `nx net perf <uart.log> --check` (lane `net-kill`; `scripts/board-test.sh` section 3a when the image carries the desk's address) | a direction has no run, no kernel window stands behind its sum, or there is a `SELFTEST: net perf FAIL` line (`why=`; `stall`: 3 s without a byte). A rate under 80 % of the stock system's on the same path (`docs/board/measurements/net-reference.toml`) is said and stays green | — |
+| Store damage | `scripts/qemu-test.sh` | on `statefs-damage` nothing was found or healed; on any other lane `statefsd: damage found (` | — |
+| Memory limit | `scripts/qemu-test.sh` | `KINIT: mm limit (` names a process that is not the heap probe (`sid=0x0`); on `many-apps` no `SELFTEST: heap grow 256m ok (` | — |
+| Storage speed | `nx disk perf <uart.log> --check` (`scripts/board-test.sh` section 3a0; any lane's log by hand) | the reading is not whole: `SELFTEST: disk perf file (dir=write\|read` or the `blkd: perf (op=… shape=next` line beside it is missing, or `SELFTEST: disk perf FAIL (step=`. A rate under 80 % of the stock system's is said and stays green | — |
 | Network state | `nx net status <uart.log> --check` (QEMU lanes whose log has a `net: state` line; `scripts/board-test.sh` adds `--expect bound`, `NET_EXPECT=<state>` for a cycle that ends otherwise) | a `net: state` line the stack's own codec cannot parse, or (board) no interface ends in the expected state | `MARKER_CONTRACT=0` |
-| TLS fetch | `scripts/qemu-test.sh` under `REQUIRE_QEMU_DHCP=1` (the lane starts `nx lab tls` and writes `lab-tls.json`); `scripts/board-test.sh` section 3d | a `SELFTEST: tls fetch`/`tls reject` marker or `fetchd: trust loaded (roots=1 pins=7)` is missing, the lab server counted other than 3 requests and 3 completed handshakes (QEMU), or a `fetchd:` line names a host, an address or a URL. A board image without a lab endpoint says `SELFTEST: tls fetch skipped (no lab endpoint)`: reported, not a proof | — |
-| Bus on the real link | `scripts/board-test.sh` section 3e → `nx lab peer judge` (the desk ran `just lab-peer run` while the board booted) | the board's `SELFTEST: quic data transfer ok (bytes=262144`, `mux bulk ok` or `bus ping ok` is missing; the desk's summary is missing, not `ok`, not on a LAN interface or not reached by the group; the lab peer's id, the run's trace id or the stranger's id of the summary is not in the board's `dsoftbusd:` lines (a summary of another boot); no `dsoftbusd: msg1 refused (unadmitted)`; or a `SELFTEST:` line of the step carries an id or an address. An image without a lab peer says `SELFTEST: bus real link skipped (no lab peer)`: reported, not a proof | — |
+| TLS fetch | `scripts/qemu-test.sh` under `REQUIRE_QEMU_DHCP=1` (the lane starts `nx lab tls` and writes `lab-tls.json`); `scripts/board-test.sh` section 3d | a `SELFTEST: tls fetch`/`tls reject` marker or `fetchd: trust loaded (roots=1 pins=7)` is missing, the lab server counted other than 3 requests and 3 completed handshakes (QEMU), or a `fetchd:` line names a host, an address or a URL. Without a lab endpoint: `SELFTEST: tls fetch skipped (no lab endpoint)`, no proof | — |
+| Bus on the real link | `scripts/board-test.sh` section 3e → `nx lab peer judge` (the desk ran `just lab-peer run` while the board booted) | the board's `SELFTEST: quic data transfer ok (bytes=262144`, `mux bulk ok` or `bus ping ok` is missing; the desk's summary is missing, not `ok`, not over a LAN interface, or of another boot (its ids are not in the board's `dsoftbusd:` lines); no `dsoftbusd: msg1 refused (unadmitted)`; or a line carries an id or an address. Without a lab peer: `SELFTEST: bus real link skipped (no lab peer)`, no proof | — |
 | Trace contract | `scripts/qemu-test.sh` (RFC-0107) | the boot disk's kept trace differs from the UART | — |
 | Pixel proof | `tools/pixel_proof_judge.py` (`visible*` lanes) | the desktop or settled frame is black, has an unpainted band, or equals the splash | — |
 | Evidence seal | `scripts/qemu-test.sh` post-pass | assemble/seal fails when sealing is required ([evidence-bundle.md](evidence-bundle.md)) | `NEXUS_EVIDENCE_DISABLE=1` (rejected under `CI=1`) |
 
 Check a chain group against any log: `just check-markers build/logs/<run>/uart.log` or
-`bash scripts/check-chain-markers.sh --log <uart.log> --groups input-live`. A group a lane covers only in part is
-checked this way on an interactive or board boot: `files-batch` (RFC-0133) — `apphost: dsl svc files.<method> ok
+`bash scripts/check-chain-markers.sh --log <uart.log> --groups input-live`. A group a lane covers only in part, checked on a board boot: `files-batch` (RFC-0133) — `apphost: dsl svc files.<method> ok
 (done=N failed=M)`, one per many-files batch of Stash, numbers only; `usb-visible` requires trash and restore.
 The lease path, hop by hop with
 times and the first divergence: `scripts/check-net-lease-chain.sh --log <uart.log>` (`--self-test` proves the checker).
-What the stack last said of each interface — switch, link, state, where the address came from, the states
-it went through — with no value that identifies the device or its network: `nx net status [<uart.log>]`.
-The network's speed in one line, then beside the stock system's: `nx net perf [<uart.log>]`; per board cycle:
-`nx ledger series add <uart.log>`.
+What the stack last said of each interface, with no identifying value:
+`nx net status [<uart.log>]`.
+The network's speed in one line, then beside the stock system's: `nx net perf [<uart.log>]`; the storage's, with
+what bounds a file: `nx disk perf [<uart.log>]`; per board cycle both: `nx ledger series add <uart.log>`.
 
 ## Kinds of lines
 
@@ -121,15 +123,14 @@ The network's speed in one line, then beside the stock system's: `nx net perf [<
   clock read between a row's stages — the ground fill, the boxes, the text runs, the straight-alpha
   conversion — each sum stated with the clock reads taken off (`clock_ns` a read, one per row and
   stage). No rung names it.
-  `windowd: damage zero (… cause=blit …)` and `gpud: glass rest misses (… band=)` are measurements too, in the proof manifest's
-  `ui` and `board` files; no rung names them.
+  `windowd: damage zero (… cause=blit …)` and `gpud: glass rest misses (… band=)` are measurements too.
 - **Chain hops** — `<svc>: chain <X><n> …`, once per boot per hop, in groups the contract names
   (`input-route` I5–I6, `input-live` I1–I2, `input-chord` K1–K4: a keyboard chord from hidrawd
   through inputd to windowd on the key channel). A `hops` line times a hop with numbers only, e.g.
   `inputd: hops chord (code= report>push=`, `windowd: hops input (staged>applied=`,
   `apphost: hops motion (pulse>sent= ticks= paint_us= rows= px= tokens=`,
   `apphost: hops hover (n= rastered=` (hovers that changed the control, how many asked for a
-  raster — a hover is motion, so 0); RFC-0108 §hops lists them all. A slow frame in app-host, windowd or gpud prints its record once when the process is idle (`<svc>: hops one/hist/cost`); `nx hops <uart.log>` joins them into one timeline per frame. On the board the
+  raster — a hover is motion, so 0); RFC-0108 §hops lists them all. A slow frame prints its record once, when idle (`<svc>: hops one/hist/cost`); `nx hops <uart.log>` joins them into one timeline per frame. On the board the
   last hop present names where a human's input stopped.
 - **Judged measurement** (RFC-0108) — `<service>: ux <name> <ok|warn|FAIL> (… budget_<unit>=<n>)`.
   Budgets live only in `source/libs/nexus-ux-budgets/src/lib.rs`; the rung is the prefix

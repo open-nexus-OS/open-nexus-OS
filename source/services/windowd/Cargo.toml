@@ -42,6 +42,8 @@ nexus-ux-budgets = { path = "../../libs/nexus-ux-budgets" }
 [dev-dependencies]
 nexus-text-baked = { path = "../../../userspace/ui/text-baked", default-features = false, features = ["layout", "embedded-atlas"] }
 pointer-state = { path = "../../../userspace/pointer-state" }
+# TASK-0145B P2: the edge the lanes pull a window by (lane_points_tests.rs).
+nexus-widget-window = { path = "../../../userspace/ui/widgets/window" }
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }
 # TASK-0346 P3: the shortcut registry's window codes are windowd's `zones::CODE_*` (tests/tile_zones.rs).
 shortcuts = { path = "../../../userspace/shortcuts" }

@@ -1,0 +1,9 @@
+# The internal storage's speed on the board's stock system (TASK-0318 P1): what `nx disk perf` sets
+# our own reading against. One request at a time past the page cache, the median of three runs of
+# 2 s: 1 MiB runs, 4 KiB one after the other, 4 KiB anywhere. Writes and flushes were not measured
+# (the eMMC holds our own system). Measured 2026-12-28
+# (docs/board/measurements/2026-12-28-emmc-speed/README.md). A target, best effort: 80 %.
+
+run_read_kib_s = 230010
+next_read_kib_s = 40164
+jump_read_us = 119

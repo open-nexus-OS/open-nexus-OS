@@ -38,7 +38,7 @@ fn layout_at(w: i32, h: i32) -> nexus_layout::LayoutResult {
             view.scene(),
             nexus_layout_types::FxPx::new(w),
             Some(nexus_layout_types::FxPx::new(h)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
 }

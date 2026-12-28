@@ -303,7 +303,7 @@ fn status_dot(tokens: &dyn Tokens, status: AvatarStatus, size: i32, dot: i32) ->
 mod tests {
     use super::*;
     use nexus_layout::LayoutEngine;
-    use nexus_text_baked::measure_text::BakedTextMeasure;
+    use nexus_text_baked::PreparedTexts;
     use nexus_theme_tokens::{BaseTokens, DarkTokens};
 
     #[test]
@@ -399,7 +399,7 @@ mod tests {
             _ => panic!(),
         }
         let all = LayoutEngine::new()
-            .layout(&node, FxPx::new(40), &BakedTextMeasure)
+            .layout(&node, FxPx::new(40), &PreparedTexts::of(&node))
             .expect("layout")
             .boxes;
         let dot = all

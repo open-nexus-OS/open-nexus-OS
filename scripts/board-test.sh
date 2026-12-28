@@ -120,6 +120,9 @@ ladder_headless=(
   # ADR-0109, RFC-0134 (TASK-0377): what a dead driver named to its device is parked until the
   # next one claimed it — on the board's own pool.
   "KSELFTEST: device tenure ok ("
+  # ADR-0118 (TASK-0111 P0): a process pays for the memory objects it creates and is refused past
+  # its limit.
+  "KSELFTEST: mm limit ok ("
   # TASK-0333 6d (ADR-0082): the process orders and their refusals, on four harts too.
   "KSELFTEST: process ctl ok ("
   # TASK-0333 6e-0 (ADR-0085): the memory pressure sink — bind, the level, the refusal, the
@@ -179,6 +182,10 @@ ladder_headless=(
   # TASK-0333 6a (RFC-0100 §1): ten VMO-holding children exited and reaped; the kernel's
   # record after the loop holds less than one holder more than before — what dies is freed.
   "SELFTEST: rss loop ok ("
+  # TASK-0111 P0 (ADR-0118): the limit on a real process, and a heap of 256 MiB — the board has
+  # the memory, so an undeclared app's default reaches.
+  "SELFTEST: heap limit refuse ok ("
+  "SELFTEST: heap grow 256m ok ("
   "gpud: dc encoder ok (hpd=1"
   "gpud: dc scanout ok ("
   # RFC-0108 (TASK-0334): the greeter's launch judged against the UX contract — the prefix is
@@ -523,6 +530,12 @@ if grep -aFq "SELFTEST: net perf " "$LOG"; then
 else
   log "net: perf not read — the image carries no desk address (NEXUS_LAB_BULK_ADDR)"
 fi
+
+# ---- 3a0. the storage's speed (TASK-0318 P1): the block service's own figures and one file through
+# the user's file system. A reading that is not whole is red; a rate under the target (80 % of the
+# stock system's on the same medium) is said by the tool and stays green (best effort).
+"$ROOT/target/debug/nx" disk perf "$LOG" --check \
+  || fail "the storage's speed was not read (the lines above)"
 
 # ---- 3a'. the WiFi chip behind the SD host service (TASK-0248 P2): the transport's counters at the
 # chip's first answer, and both services ended by the harness and back. `WLAN_EXPECT=joined` for a

@@ -18,9 +18,10 @@
 //!   `nexus-display-proto::surface_layers`, the pager decision in `pager_math`; the QEMU lanes.
 
 use super::*;
-use nexus_dsl_runtime::interact::ScrollLayerView;
+use nexus_dsl_runtime::{interact::ScrollLayerView, ScrollPlace};
 
 mod paged;
+mod sync;
 use nexus_scene_raster::ScrollView;
 pub(super) use paged::current as told_page;
 
@@ -50,6 +51,8 @@ pub(super) enum Axis {
 pub(super) struct ScrollLayer {
     /// The container's node id (its content's `LayoutBox::scroll_root`).
     pub(super) root: usize,
+    /// Which container of the page it is: its node id is another after an emit.
+    place: Option<ScrollPlace>,
     /// The viewport on the surface: x0, y0, x1, y1 (exclusive).
     pub(super) viewport: (i32, i32, i32, i32),
     pub(super) axis: Axis,
@@ -79,6 +82,7 @@ impl ScrollLayer {
         let config = animation::ScrollConfig::default();
         let mut layer = Self {
             root,
+            place: None,
             viewport,
             axis,
             extent,
@@ -147,174 +151,6 @@ impl ScrollLayer {
 }
 
 impl super::DslApp {
-    /// Rebuilds the page's scroll layers from the retained layout — every top-level scroll
-    /// container, in box order, up to the bound — keeping each one's offset, physics and band
-    /// across the re-layout (matched by its container's node id), the offset clamped to the new
-    /// content. A container past the bound is flattened: its content paints in the base at
-    /// identity, clipped to its viewport. Returns whether the set's geometry changed (the store
-    /// is planned again).
-    pub(super) fn sync_layers(&mut self) -> bool {
-        let mut next: [Option<ScrollLayer>; MAX_SCROLL_LAYERS] = [None; MAX_SCROLL_LAYERS];
-        let mut n = 0;
-        self.flat_views.clear();
-        for (bi, b) in self.layout.boxes.iter().enumerate() {
-            let nexus_layout_types::Overflow::Scroll(axis) = b.overflow else { continue };
-            if b.scroll_root.is_some() || b.rect.width.0 <= 0 || b.rect.height.0 <= 0 {
-                continue; // nested in another's content: a clip, not a layer
-            }
-            let viewport = match b.content_clip {
-                Some(c) => (c.x.0, c.y.0, c.x.0 + c.width.0, c.y.0 + c.height.0),
-                None => (
-                    b.rect.x.0,
-                    b.rect.y.0,
-                    b.rect.x.0 + b.rect.width.0,
-                    b.rect.y.0 + b.rect.height.0,
-                ),
-            };
-            // Inside the base layer (windowd refuses a viewport outside it).
-            let (sw, sh) = (self.w as i32, self.h as i32);
-            let viewport =
-                (viewport.0.max(0), viewport.1.max(0), viewport.2.min(sw), viewport.3.min(sh));
-            if viewport.2 <= viewport.0 || viewport.3 <= viewport.1 {
-                continue;
-            }
-            if n >= MAX_SCROLL_LAYERS {
-                let root = b.node_id;
-                self.flat_views.push(ScrollView { root, clip: viewport, dx: 0, dy: 0 });
-                continue;
-            }
-            let axis = match axis {
-                nexus_layout_types::ScrollAxis::Vertical => Axis::Vertical,
-                nexus_layout_types::ScrollAxis::Horizontal => Axis::Horizontal,
-                nexus_layout_types::ScrollAxis::Paged => Axis::Paged,
-            };
-            let extent = self.content_extent(b.node_id, viewport, axis);
-            let cross = self.content_cross(b.node_id, viewport);
-            let mut layer = match self.scroll_layers.iter().flatten().find(|l| l.root == b.node_id)
-            {
-                Some(old) if old.axis == axis => {
-                    let mut l = *old;
-                    l.viewport = viewport;
-                    l.extent = extent;
-                    l
-                }
-                _ => ScrollLayer::new(b.node_id, viewport, axis, extent),
-            };
-            if layer.cross != cross {
-                // Rows it did not hold are not painted: the band fills again.
-                layer.band.valid_len = 0;
-            }
-            layer.cross = cross;
-            layer.physics.set_extent(layer.viewport_len() as f32, extent as f32);
-            layer.offset = layer.offset.clamp(0, layer.max_offset());
-            layer.end_fired = false;
-            if axis == Axis::Paged {
-                let pages = crate::pager_math::last_page(layer.max_offset(), layer.viewport_len());
-                layer.track.relaid(pages + 1, nsec_now());
-            }
-            // The ground its rows start from; rows painted on another ground are painted again.
-            let ground = crate::band_ground::ground(&self.layout.boxes, bi, viewport);
-            if layer.ground != ground {
-                let why = crate::band_ground::why(&self.layout.boxes, bi, viewport);
-                if let Some(line) = crate::band_ground::note(why) {
-                    raw_marker(&line);
-                }
-                layer.ground = ground;
-                layer.band.valid_len = 0;
-            }
-            // Content that left (the list got shorter) is held no more.
-            let end = extent.max(0) as u32;
-            layer.band.valid_len =
-                layer.band.valid_len.min(end.saturating_sub(layer.band.valid_start));
-            next[n] = Some(layer);
-            n += 1;
-        }
-        if !self.flat_views.is_empty() && crate::proof_line::SCROLL_LAYERS_OVER.claim() {
-            raw_marker(&alloc::format!(
-                "apphost: scroll layers over the bound (dropped={})",
-                self.flat_views.len()
-            ));
-        }
-        let geometry = |s: &[Option<ScrollLayer>]| {
-            let mut g = [(0usize, (0, 0, 0, 0)); MAX_SCROLL_LAYERS];
-            for (slot, l) in g.iter_mut().zip(s.iter().flatten()) {
-                *slot = (l.root, l.viewport);
-            }
-            g
-        };
-        let changed = geometry(&self.scroll_layers) != geometry(&next);
-        // TASK-0351 P14: how many bands start from an opaque ground (composed without a blend)
-        // — once per geometry change, never per frame.
-        let grounded =
-            |s: &[Option<ScrollLayer>]| s.iter().flatten().filter(|l| l.ground.is_some()).count();
-        if changed || grounded(&self.scroll_layers) != grounded(&next) {
-            raw_marker(&alloc::format!(
-                "apphost: scroll bands (n={} grounded={})",
-                next.iter().flatten().count(),
-                grounded(&next)
-            ));
-        }
-        self.scroll_layers = next;
-        self.cover_layers();
-        changed
-    }
-
-    /// Marks each layer covered when an overlay drawn after it — not its own content — PAINTS
-    /// over its viewport (a menu, a sheet, an overlay pane, a modal's backdrop; kinded or bare):
-    /// its content then paints in the base, under the overlay, and the band waits. What counts
-    /// is what the overlay's subtree paints, never its box: a full-bleed layer that only places
-    /// its content (a closed menu's host) covers nothing (`band_math::covered`).
-    fn cover_layers(&mut self) {
-        let size = (self.w as i32, self.h as i32);
-        let overlays = self.view.overlays();
-        let painted: alloc::vec::Vec<(usize, crate::motion_math::Span)> = overlays
-            .entries()
-            .iter()
-            .chain(overlays.plain())
-            .filter_map(|e| {
-                let span = crate::motion_math::subtree_span(self.view.scene(), e.box_id)?;
-                let rect =
-                    crate::motion_math::paint_extent(&self.layout.boxes, span, size, |id| {
-                        self.has_text(id)
-                    })?;
-                Some((e.box_id, rect))
-            })
-            .collect();
-        for layer in self.scroll_layers.iter_mut().flatten() {
-            layer.covered = crate::band_math::covered(layer.root, layer.viewport, &painted);
-        }
-    }
-
-    /// The content's length along `axis`: how far the boxes of the layer reach past the
-    /// viewport's leading edge — a paged track's in whole pages (`pager_math::whole_pages`).
-    fn content_extent(&self, root: usize, viewport: (i32, i32, i32, i32), axis: Axis) -> i32 {
-        if axis == Axis::Paged {
-            let reach = self.content_extent(root, viewport, Axis::Horizontal);
-            return crate::pager_math::whole_pages(reach, viewport.2 - viewport.0);
-        }
-        let mut end = 0;
-        for b in self.layout.boxes.iter().filter(|b| b.scroll_root == Some(root)) {
-            let reach = if axis == Axis::Vertical {
-                b.rect.y.0 + b.rect.height.0 - viewport.1
-            } else {
-                b.rect.x.0 + b.rect.width.0 - viewport.0
-            };
-            end = end.max(reach);
-        }
-        end
-    }
-
-    /// How far scroll root `root`'s content reaches down from its viewport's top (px).
-    fn content_cross(&self, root: usize, viewport: (i32, i32, i32, i32)) -> i32 {
-        self.layout
-            .boxes
-            .iter()
-            .filter(|b| b.scroll_root == Some(root))
-            .map(|b| b.rect.y.0 + b.rect.height.0 - viewport.1)
-            .max()
-            .unwrap_or(0)
-    }
-
     /// The layers as the hit-test sees them.
     pub(super) fn hit_views(&self) -> ([ScrollLayerView; MAX_SCROLL_LAYERS], usize) {
         let mut out =
@@ -525,6 +361,12 @@ impl super::DslApp {
     }
 
     fn relayout_in_generation(&mut self) -> bool {
+        // BEFORE the generation opens: the prepared texts are durable, as the driver's Vecs are —
+        // and once this app showed a secret, only as durable as its place on the screen.
+        if self.host.vault.shown {
+            self.prepared.keep_only_shown();
+        }
+        self.prepared.sync(self.view.scene());
         // ADR-0065: THIS is the frame phase. Everything allocated from here to
         // the end of the function comes from the generation arena and is freed
         // wholesale two frames later.
@@ -542,7 +384,7 @@ impl super::DslApp {
             self.view.scene(),
             nexus_layout_types::FxPx::new(self.w as i32),
             Some(nexus_layout_types::FxPx::new(self.h as i32)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &self.prepared,
         ) {
             Ok(layout) => layout,
             // The guard drops unfinished: the failed layout is abandoned, and the boxes on
@@ -558,7 +400,8 @@ impl super::DslApp {
         // FRESH, not `clear()`+refill: a buffer kept across frames would be
         // written in generation g+1 and reset underneath it in g+2 (ADR-0065).
         let mut texts = alloc::vec::Vec::new();
-        collect_texts(self.view.scene(), &mut 0, &mut texts);
+        let boxes = &self.layout.boxes;
+        collect_texts(self.view.scene(), &mut 0, boxes, &self.prepared, &mut texts);
         self.texts = texts;
         // Store-window proof: with `tail(messages, 256)` the resident text run count stays
         // bounded no matter how many pages are loaded. Logged on a new high only (a
@@ -570,6 +413,7 @@ impl super::DslApp {
         if core::mem::take(&mut self.text_dump_pending) {
             super::paint::collect_dump_text_runs(&self.texts, &self.layout.boxes);
         }
+        self.report_texts();
         self.report_frame_arena();
         #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
         generation.complete();

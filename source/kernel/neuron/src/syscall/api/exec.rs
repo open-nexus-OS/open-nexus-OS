@@ -19,6 +19,8 @@
 
 use super::exec_image::{alloc_image, alloc_zeroed_page, map_blocks, map_lazy_fixed, plan_payload};
 use super::*;
+use crate::accounting::charge::{account_at_birth, decode_birth, Account, BadBirth, BirthWord};
+use alloc::sync::Arc;
 
 /// A service name's bytes at most.
 const MAX_NAME_LEN: usize = 64;
@@ -32,26 +34,26 @@ pub(super) struct ExecVmoArgsTyped {
     global_pointer: usize,
     name_ptr: usize,
     name_len: usize,
-    /// ADR-0082: `EXEC_FLAG_KILLABLE` — the parent may `task_kill` this process.
-    flags: usize,
+    /// Arg 5, the birth word (`charge::decode_birth`): bit 0 — ADR-0082, the parent may
+    /// `task_kill` this process; bits 1..=11 zero; bits 12..=63 — ADR-0118, its memory limit
+    /// in pages (0 = none).
+    birth: BirthWord,
 }
-
-/// ADR-0082: the process may be killed by its parent (and by the kernel's last resort).
-pub const EXEC_FLAG_KILLABLE: usize = 1 << 0;
-const EXEC_FLAGS_KNOWN: usize = EXEC_FLAG_KILLABLE;
 
 impl ExecVmoArgsTyped {
     #[inline]
     fn decode(args: &Args) -> Result<Self, Error> {
+        // Deny-by-default on the word: a reserved bit refuses the birth.
+        let birth = decode_birth(args.get(5)).map_err(|_| AddressSpaceError::InvalidArgs)?;
         let typed = Self {
             vmo_slot: args.get(0),
             stack_pages: args.get(1),
             global_pointer: args.get(2),
             name_ptr: args.get(3),
             name_len: args.get(4),
-            flags: args.get(5),
+            birth,
         };
-        if typed.stack_pages == 0 || typed.flags & !EXEC_FLAGS_KNOWN != 0 {
+        if typed.stack_pages == 0 {
             return Err(AddressSpaceError::InvalidArgs.into());
         }
         Ok(typed)
@@ -148,13 +150,15 @@ pub(crate) struct LoadedImage {
 /// Map the sealed image `vmo` into `as_handle` (ADR-0080): every `PT_LOAD` must begin on a
 /// page-aligned file offset at a page-aligned address and share no file page with another;
 /// a read-only or executable segment is mapped from the object's frames, a writable one has
-/// its file pages copied (planned into `plan`) and its `.bss` tail lazy. On an error nothing
-/// of the image stays allocated (the caller destroys the space).
+/// its file pages copied (planned into `plan`) and its `.bss` tail lazy, paid by `payer`
+/// (ADR-0118; `None`: the kernel's own proof). On an error nothing of the image stays
+/// allocated (the caller destroys the space and judges the objects it mapped).
 pub(crate) fn load_image(
     spaces: &crate::mm::AddressSpaceManager,
     as_handle: crate::mm::AsHandle,
     vmo: u32,
     plan: &mut CopyPlan,
+    payer: Option<&Arc<Account>>,
 ) -> SysResult<LoadedImage> {
     let invalid = || Error::from(AddressSpaceError::InvalidArgs);
     let object_len = crate::mm::vmo::with(vmo, |o| o.len()).ok_or_else(invalid)?;
@@ -274,6 +278,7 @@ pub(crate) fn load_image(
                         p_vaddr + file_pages,
                         total - file_pages,
                         flags,
+                        payer,
                     )?;
                 }
                 if loaded.first_rw_vaddr.is_none() {
@@ -296,11 +301,13 @@ pub(crate) fn load_image(
 }
 
 /// The process's stack: `stack_pages` + 9 head pages + a boundary page, lazy (ADR-0077: a page
-/// costs a frame when the stack first reaches it); the guard above stays unmapped.
+/// costs a frame when the stack first reaches it); the guard above stays unmapped. The
+/// process's account pays for its whole length (ADR-0118).
 fn map_process_stack(
     address_spaces: &crate::mm::AddressSpaceManager,
     as_handle: crate::mm::AsHandle,
     stack_pages: usize,
+    payer: &Arc<Account>,
 ) -> SysResult<(VirtAddr, usize)> {
     let total_pages = stack_pages.checked_add(11).ok_or(AddressSpaceError::InvalidArgs)?;
     let stack_len = total_pages.checked_mul(PAGE_SIZE).ok_or(AddressSpaceError::InvalidArgs)?;
@@ -310,7 +317,7 @@ fn map_process_stack(
         user_stack_top.checked_add(10 * PAGE_SIZE).ok_or(AddressSpaceError::InvalidArgs)?;
     let stack_bottom = mapped_top.checked_sub(stack_len).ok_or(AddressSpaceError::InvalidArgs)?;
     let stack_flags = PageFlags::VALID | PageFlags::USER | PageFlags::READ | PageFlags::WRITE;
-    map_lazy_fixed(address_spaces, as_handle, stack_bottom, stack_len, stack_flags)?;
+    map_lazy_fixed(address_spaces, as_handle, stack_bottom, stack_len, stack_flags, Some(payer))?;
     log_debug!(
         target: "exec",
         "STACK-MAP: va=0x{:x}-0x{:x} lazy pages={} sp=0x{:x}",
@@ -372,11 +379,22 @@ pub(crate) fn exec_vmo_phase_a(
         super::user_copy::read_user(ctx, typed.name_ptr, name)?;
     }
     let name: &[u8] = name;
-    let pid = spawn_sealed(ctx, vmo, typed.stack_pages, typed.global_pointer, name, plan)?;
+    // ADR-0118: the account the child pays from, decided before anything of it exists — a
+    // limited spawner's own (no way past a limit by starting processes), else a new one with
+    // the word's limit; killable without a limit is refused.
+    let spawner = super::vmo::payer(ctx.tasks.current_process());
+    let account = account_at_birth(spawner.as_ref(), typed.birth).map_err(|bad| match bad {
+        BadBirth::NoMemory => Error::Spawn(task::SpawnError::OutOfMemory),
+        BadBirth::Reserved | BadBirth::KillableWithoutLimit => {
+            AddressSpaceError::InvalidArgs.into()
+        }
+    })?;
+    let (stack_pages, gp) = (typed.stack_pages, typed.global_pointer);
+    let pid = spawn_sealed(ctx, vmo, stack_pages, gp, name, &account, plan)?;
     // ADR-0082: the parent decides at the spawn whether it may ever kill this process.
     // Its child, born above and not started: live.
     if let Some(task) = ctx.tasks.task(pid) {
-        let _ = task.set_killable(typed.flags & EXEC_FLAG_KILLABLE != 0);
+        let _ = task.set_killable(typed.birth.killable);
     }
     Ok(pid.as_index())
 }
@@ -385,13 +403,16 @@ pub(crate) fn exec_vmo_phase_a(
 /// per-service meta page (the name) and the bootstrap info page, the task spawned Suspended as
 /// the current task's child with its kernel-derived identity and born-at-class QoS. The byte
 /// moves are staged in `plan`. The one path every process takes: `exec_vmo` after its
-/// capability gate, and the kernel's own spawn of init from the bootfs (ADR-0081).
+/// capability gate, and the kernel's own spawn of init from the bootfs (ADR-0081). `account`
+/// (ADR-0118) is what the process pays from: charged here for the lazy objects made for it,
+/// and its own from the birth on.
 pub(crate) fn spawn_sealed(
     ctx: &mut Context<'_>,
     vmo: u32,
     stack_pages: usize,
     global_pointer: usize,
     name_bytes: &[u8],
+    account: &Arc<Account>,
     plan: &mut CopyPlan,
 ) -> SysResult<task::Pid> {
     if stack_pages == 0 || name_bytes.len() > 64 {
@@ -402,7 +423,7 @@ pub(crate) fn spawn_sealed(
     // to the task and failure returns them to the pool.
     let mut image = crate::task::ImageAllocs::new();
     let exec_result = (|| -> SysResult<task::Pid> {
-        let loaded = load_image(ctx.address_spaces, as_handle, vmo, plan)?;
+        let loaded = load_image(ctx.address_spaces, as_handle, vmo, plan, Some(account))?;
         let (entry, first_rw_vaddr, max_end_va) =
             (loaded.entry, loaded.first_rw_vaddr, loaded.max_end_va);
         let (shared_pages, copied_pages) = (loaded.shared_pages, loaded.copied_pages);
@@ -418,7 +439,8 @@ pub(crate) fn spawn_sealed(
         let gp = if global_pointer != 0 { global_pointer } else { derived_gp };
 
         // Stack + guarded top (records into the space).
-        let (stack_sp, mapped_top) = map_process_stack(ctx.address_spaces, as_handle, stack_pages)?;
+        let (stack_sp, mapped_top) =
+            map_process_stack(ctx.address_spaces, as_handle, stack_pages, account)?;
 
         // Per-service metadata page (RO) + bootstrap info page (RO) at stable addresses just
         // above the mapped stack top: meta = top + 1 page, info = top + 2 pages.
@@ -498,6 +520,9 @@ pub(crate) fn spawn_sealed(
                 stack_guard_va: mapped_top,
                 info_guard_va: Some(guard_va),
             });
+            // ADR-0118: its account from the birth on — what it creates is charged here. Born
+            // above and not started: live; one that is not creates nothing.
+            let _ = t.process().life.give(|estate| estate.account = Some(Arc::clone(account)));
         }
         // The record of the exec (ADR-0080): the pages this process shares with every other of
         // its image, the pages it copied, and how many live spaces map the image now.
@@ -525,7 +550,20 @@ pub(crate) fn spawn_sealed(
     })();
 
     if exec_result.is_err() {
+        // The lazy objects made for the child (`.bss` tails, the stack) are named by nothing but
+        // this space's regions: each is judged once the space is gone, so it ends here and its
+        // charge is back before the error leaves (ADR-0118). The image, held by the caller,
+        // stays. At most one object a segment, the stack and the image.
+        let mut made = [0u32; MAX_SEGMENTS + 2];
+        let mut n = 0;
+        crate::mm::usage::each_region(ctx.address_spaces, as_handle, None, |region| {
+            if region.vmo != 0 && !made[..n].contains(&region.vmo) && n < made.len() {
+                made[n] = region.vmo;
+                n += 1;
+            }
+        });
         let _ = ctx.address_spaces.destroy(as_handle);
+        crate::mm::reclaim::orphans(&made[..n], "exec");
         let _ = super::task_image::release_image(&image);
     }
     exec_result

@@ -31,7 +31,8 @@ created: 2026-05-15
 
 - **Phase 0 (Container layout)**: ✅ — `Stack`/`Grid`/`Spacer` types + flex/grid algorithms + `FxPx`/`EdgeInsets`
 - **Phase 1 (Visual + Text primitives)**: ✅ — `Rgba8`, `Border`, `CornerRadius`, `VisualStyle`, `TextStyle`, `TextAlign`, `LineHeight`, `FontWeight`, `WhiteSpace`, `MeasureText` trait
-- **Phase 2 (Text wrapping + caches)**: ✅ — UAX#14 subset, ellipsis, paragraph/run + line-layout cache split
+- **Phase 2 (Text wrapping)**: ✅ — UAX#14 subset and ellipsis in `nexus-shape`
+- **Phase 5 (the prepare/layout split in the product)**: 🟨 — corrected 2026-12-28: the caches named here were never built, and the running apps measure a text as one line. TASK-0145B P1 connects the split (`PreparedTexts` in `userspace/ui/text-baked`)
 - **Phase 3 (Host tests)**: ✅ — JSON goldens + PNG goldens
 - **Phase 4 (windowd integration)**: ✅ — proof panel replacement + `layout: engine on` marker
 
@@ -39,7 +40,7 @@ Definition: "Complete" means the contract is defined AND the proof gates are gre
 
 ## Scope boundaries (anti-drift)
 
-- **This RFC owns**: deterministic layout algorithms (flex, grid, stack) with fixed-point arithmetic; visual primitives (`Rgba8`, `Border`, `CornerRadius`, `VisualStyle`); text styling (`TextAlign`, `LineHeight`, `FontWeight`, `TextStyle`, `WhiteSpace`); `MeasureText` callback, `Position` (relative/absolute), `ZIndex`, `flex_wrap`; text wrapping (UAX#14, ellipsis, max-lines), paragraph/run + line-layout cache split; golden test contract; windowd proof panel replacement
+- **This RFC owns**: deterministic layout algorithms (flex, grid, stack) with fixed-point arithmetic; visual primitives (`Rgba8`, `Border`, `CornerRadius`, `VisualStyle`); text styling (`TextAlign`, `LineHeight`, `FontWeight`, `TextStyle`, `WhiteSpace`); `MeasureText` callback, `Position` (relative/absolute), `ZIndex`, `flex_wrap`; text wrapping (UAX#14, ellipsis, max-lines), the prepare/layout split; golden test contract; windowd proof panel replacement
 - **This RFC does NOT own**: scroll, clipping, effects, IME (TASK-0059); full CSS grid; soft hyphen/dictionary hyphenation; DSL syntax/lowering; kernel; GPU
 
 ## Goals
@@ -47,7 +48,7 @@ Definition: "Complete" means the contract is defined AND the proof gates are gre
 1. `userspace/ui/layout` crate with deterministic container layout (Stack/Grid/Spacer/flex_wrap)
 2. Visual primitives (`Rgba8`, `Border`, `CornerRadius`, `VisualStyle`) — paint-only invalidation
 3. Text primitives (`TextStyle`, `TextAlign`, `LineHeight`, `FontWeight`, `WhiteSpace`) + `MeasureText` trait
-4. Text wrapping + paragraph/run + line-layout cache split (pretext model)
+4. Text wrapping + the prepare/layout split (pretext model)
 5. Host tests: JSON + PNG goldens; windowd proof panel replacement
 
 ## Non-Goals
@@ -57,8 +58,8 @@ Scroll, clipping, effects, IME (TASK-0059); full CSS grid; soft hyphen/dictionar
 ## Constraints / invariants
 
 - **Deterministic**: no `f32`/`f64` in layout math; stable traversal order; integer-only `FxPx`
-- **Bounded**: `MAX_LAYOUT_NODES`, `MAX_LAYOUT_DEPTH`, cache budgets with LRU eviction
-- **Prepare/layout split**: paragraph cache (width-independent) + line-layout cache (width-dependent)
+- **Bounded**: `MAX_LAYOUT_DEPTH`; the prepared texts are bounded by bytes, and what the scene names is never dropped
+- **Prepare/layout split**: a text is prepared once (its words' widths, independent of the box); its lines at a width are arithmetic over them
 - **Paint-only invalidation**: `VisualStyle` separate struct from layout properties — type-level enforcement
 - No `unwrap`/`expect`, no stubs claiming success
 
@@ -185,15 +186,13 @@ nxtheme.toml -> nexus_theme::resolve("border")    -> Rgba8 -> EdgeBorder::all(px
 ### Text preparation contract (pretext model)
 
 ```
-prepare(text, style) ---- once per content+style
-  +-- shaping (rustybuzz) -> bidi -> segment boundaries -> glyph advances
-  -> ParagraphKey = (text_hash, text_style, locale, bidi_mode, fallback_lane, whitespace_mode)
-  -> PreparedParagraph (cached)
+prepare(text, style) ---- once per content + style, before the layout pass
+  +-- break places (UAX#14 subset) -> the width of each word and of the gap behind it
+  -> an entry in PreparedTexts, kept while the scene names it
 
-layout(paragraph, width, max_lines) -- per width bucket
-  +-- UAX#14 line break -> width-constrained -> ellipsis / max-lines
-  -> LineLayoutKey = (paragraph_key, width_bucket, wrapping_policy, max_lines)
-  -> LineLayout (cached)
+lines(entry, width, max_lines) -- any width, inside the layout pass
+  +-- adds up words until the width is reached -> the line's end; the last allowed line is cut
+  -> no allocation, no glyph is measured again, nothing is kept per width
 ```
 
 ### Invalidation matrix (v3a -> v3b)
@@ -202,17 +201,17 @@ layout(paragraph, width, max_lines) -- per width bucket
 |--------|-------|----------|----------|
 | theme color / VisualStyle | `paint-only` | none | repaint |
 | scroll offset | `place-only` | none | reclip, reposition |
-| width bucket change | `measure+place` | redo line layout | remeasure + reclip |
+| width change | `measure+place` | add up words again | lines + reclip |
 | text content change | `text-prep+measure+place` | reshape + relayout | full |
 
 ## Security considerations
 
 - MAX_LAYOUT_NODES, MAX_LAYOUT_DEPTH, fixed-point div-by-zero prevention, Unicode bomb bounds, cache LRU eviction
-- DON'T DO: layout on untrusted markup, unwrap/expect on measurement, cache-dependent correctness
+- DON'T DO: layout on untrusted markup, unwrap/expect on measurement, cache-dependent correctness (a text missing from the store is measured directly, with the same result)
 
 ## Failure model
 
-- A scene has as many elements as the app's memory holds (2026-12-27: the cap of 4096 is gone); TooDeep (64 levels, the stack's bound) -> the last layout stays and the app says so once; MeasureFailed -> error, no zero-width fallback; Cache exceeded -> LRU evict, recompute
+- A scene has as many elements as the app's memory holds (2026-12-27: the cap of 4096 is gone); TooDeep (64 levels, the stack's bound) -> the last layout stays and the app says so once; MeasureFailed -> error, no zero-width fallback; a text missing from the prepared store -> measured directly and counted
 
 ## Proof / validation strategy
 
@@ -241,7 +240,8 @@ Markers: `layout: engine on`, `text: wrapping on`, `SELFTEST: ui v3 wrap ok`
 
 - [x] **Phase 0 (Container layout)**: `Stack`/`Grid`/`Spacer` + `FlexItem` + `FxPx`/`EdgeInsets` + `Direction`/`Align`/`Justify`/`Overflow`/`Position`/`ZIndex` + flex/grid algorithms -- proof: `cargo test -p nexus-layout`
 - [x] **Phase 1 (Visual + Text primitives)**: `Rgba8`/`Border`/`EdgeBorder`/`CornerRadius`/`VisualStyle` + `TextAlign`/`LineHeight`/`FontWeight`/`WhiteSpace`/`TextStyle`/`TextNode` + `MeasureText` trait -- proof: `cargo test -p nexus-layout`
-- [x] **Phase 2 (Text wrapping + caches)**: `wrap.rs` -- UAX#14 subset + ellipsis + paragraph/run cache + line-layout cache -- proof: `cargo test -p nexus-shape wrap`
+- [x] **Phase 2 (Text wrapping)**: `wrap.rs` -- UAX#14 subset + ellipsis -- proof: `cargo test -p nexus-shape wrap`
+- [ ] **Phase 5 (the split in the product)**: `PreparedTexts` -- proof: `cargo test -p nexus-text-baked && cargo test -p dsl_apps_conformance resize_layout`
 - [x] **Phase 3 (Host tests)**: `tests/ui_v3a_host/` -- JSON goldens (layout boxes + VisualStyle) + PNG goldens (rendered with backgrounds/borders/text) -- proof: `cargo test -p ui_v3a_host`
 - [x] **Phase 4 (windowd integration)**: proof panel driven by layout engine with theme-resolved colors -- proof: `RUN_UNTIL_MARKER=1 just test-os visible-bootstrap`
 - [x] **TASK-0058 Done**: 31 host tests, production-grade windowd integration, single source of truth

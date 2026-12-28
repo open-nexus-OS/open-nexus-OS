@@ -212,6 +212,35 @@ phase = "exec"
 [marker."SELFTEST: exit storm FAIL (order)"]
 phase = "exec"
 
+# TASK-0111 P0 (ADR-0118): the memory limit on a real process. execd runs the bootfs file
+# `heap-probe` on the selftest's order; the process prints its proofs, execd the machine's.
+[marker."execd: app limit (app="]
+phase = "exec"
+proves = "TASK-0111 P0 (ADR-0118): the first app of the boot was born with the memory limit the memory authority's rule gives it on this machine, its declared need read from the grants policyd holds"
+
+[marker."SELFTEST: heap limit refuse ok ("]
+phase = "exec"
+proves = "TASK-0111 P0 (ADR-0118): a process born with an app's limit asked its heap for the whole limit in one piece — refused by the kernel (`KINIT: mm limit` names pid, sid, want, charged and limit), nothing charged for it, and the heap serves a smaller request afterwards"
+
+[marker."SELFTEST: heap limit refuse FAIL ("]
+phase = "exec"
+
+[marker."SELFTEST: heap grow 256m ok ("]
+phase = "exec"
+proves = "TASK-0111 P0 (ADR-0118): an app-limited process whose need is declared (or whose default reaches) held 256 MiB in 512 KiB blocks off its heap's growth extents, every byte written and read back, inside its limit; freed, the same blocks serve again without another extent"
+
+[marker."SELFTEST: heap grow 256m FAIL ("]
+phase = "exec"
+
+[marker."SELFTEST: heap grow 256m skipped (ram="]
+phase = "exec"
+
+[marker."SELFTEST: heap probe FAIL ("]
+phase = "exec"
+
+[marker."SELFTEST: heap probe FAIL (order)"]
+phase = "exec"
+
 [marker."SELFTEST: execd malformed ok"]
 phase = "exec"
 

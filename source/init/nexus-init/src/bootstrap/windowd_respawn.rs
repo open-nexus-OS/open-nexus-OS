@@ -67,7 +67,8 @@ pub(crate) fn respawn_windowd(
     let kept = &ctx.windowd;
     let (image, stack_pages, global_pointer, name) = ctx.image_for("windowd")?;
     let at = channels.iter().position(|c| c.svc_name == "windowd")?;
-    let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, false).ok()?;
+    let birth = nexus_abi::Birth::service();
+    let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, birth).ok()?;
     let (ctrl_req, ctrl_rsp) =
         (channels[at].ctrl_req_parent_slot, channels[at].ctrl_rsp_parent_slot);
     if !crate::bootstrap::respawn::reattach_ctrl(pid, (ctrl_req, ctrl_rsp), ctx.stage_fence) {

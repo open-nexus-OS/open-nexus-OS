@@ -104,7 +104,7 @@ impl Stash<'_> {
                 self.view.scene(),
                 FxPx::new(WINDOW.2),
                 Some(FxPx::new(WINDOW.3)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(self.view.scene()),
             )
             .expect("lays out")
             .boxes

@@ -12,7 +12,12 @@
 [marker."keystored: user password set ("]
 phase = "end"
 proves = "the vault derived the password's key and kept its credential in both regions of the store"
-emit_when = { profile = "wlan-sim" }
+emit_when = { profile = ["wlan-sim", "board-headless", "board-visible"] }
+
+[marker."alloc-fail svc=keystored"]
+phase = "end"
+proves = "the vault's heap had no room for a request: a password's derivation takes about 20 MiB, and without them nobody logs in (board, 2026-12-28: the fourth of a start)"
+forbidden_when = { profile = ["wlan-sim", "wlan-sim-again", "board-headless", "board-visible"] }
 
 [marker."apphost: dsl svc vault.list ok (n="]
 phase = "end"
@@ -21,17 +26,21 @@ proves = "the page that holds nexus.permission.VAULT was told the kept items; th
 [marker."apphost: dsl svc vault.setPassword ok"]
 phase = "end"
 proves = "a password typed on the page reached the vault and is set; the page's copies are overwritten"
-emit_when = { profile = "wlan-sim" }
+emit_when = { profile = ["wlan-sim", "board-headless", "board-visible"] }
 
 [marker."apphost: dsl svc vault.reveal wrong"]
 phase = "end"
 proves = "a wrong password gave no grant: nothing was shown"
-emit_when = { profile = "wlan-sim" }
+emit_when = { profile = ["wlan-sim", "board-headless", "board-visible"] }
 
 [marker."apphost: dsl svc vault.reveal ok"]
 phase = "end"
 proves = "the right password gave a grant for one use, and the item's text reached the page that asked"
-emit_when = { profile = "wlan-sim" }
+emit_when = { profile = ["wlan-sim", "board-headless", "board-visible"] }
+
+[marker."apphost: dsl svc vault.copy ok"]
+phase = "end"
+proves = "after the login password a kept secret went to the clipboard's one secret slot; it leaves after 60 s and never enters the history"
 
 [marker."apphost: dsl svc session.login wrong"]
 phase = "end"

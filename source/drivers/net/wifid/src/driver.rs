@@ -124,6 +124,9 @@ pub struct Stats {
     /// Sequences of frames that went down, and looks for room between them.
     pub batches: u64,
     pub looks: u64,
+    /// How long the bus had something of this driver to do, and the longest at once.
+    pub bus_ns: u64,
+    pub bus_max_ns: u64,
     /// Frames of the network that went no further.
     pub lost: Lost,
     /// The stack's ring.
@@ -180,6 +183,8 @@ pub struct Driver<M, P> {
     packets: Vec<u8>,
     /// The frames under way to the chip, in the order they went.
     batches: VecDeque<(Ticket, Batch)>,
+    /// Since when the bus has something to do.
+    busy_ns: Option<u64>,
     /// The stack may have a frame for which the chip has no room.
     blocked: bool,
     /// The next look for it.
@@ -214,6 +219,7 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
             reading: None,
             packets: Vec::new(),
             batches: VecDeque::new(),
+            busy_ns: None,
             blocked: false,
             look_ns: None,
             awaited: None,
@@ -370,9 +376,26 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
     }
 
     fn submit(&mut self, seq: Seq, batch: Batch) -> Result<(), Stop> {
-        let bus = self.io.bus_mut()?;
-        let ticket = bus.client.submit(seq, &mut bus.host).map_err(|(_, why)| why)?;
+        let ticket = self.on_the_bus(seq)?;
         self.batches.push_back((ticket, batch));
+        Ok(())
+    }
+
+    /// A sequence goes to the host service; the bus is busy until none of ours is out.
+    fn on_the_bus(&mut self, seq: Seq) -> Result<Ticket, Stop> {
+        let bus = self.io.bus_mut()?;
+        self.busy_ns.get_or_insert_with(|| bus.host.now_ns());
+        bus.client.submit(seq, &mut bus.host).map_err(|(_, why)| why.into())
+    }
+
+    /// The last sequence that was out came back.
+    fn off_the_bus(&mut self) -> Result<(), Stop> {
+        let now = self.io.bus_mut()?.host.now_ns();
+        if let Some(since) = self.busy_ns.take() {
+            let busy = now.saturating_sub(since);
+            self.stats.bus_ns += busy;
+            self.stats.bus_max_ns = self.stats.bus_max_ns.max(busy);
+        }
         Ok(())
     }
 
@@ -436,8 +459,7 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
         if bytes <= RX_BYTES {
             self.receive = Receive::arm(&mut seq);
         }
-        let bus = self.io.bus_mut()?;
-        let ticket = bus.client.submit(seq, &mut bus.host).map_err(|(_, why)| why)?;
+        let ticket = self.on_the_bus(seq)?;
         self.reading = Some((ticket, bytes));
         Ok(())
     }
@@ -448,11 +470,16 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
             let op = seq.op(i).copied().unwrap_or(Op::new(Kind::Delay));
             return Err(BusError::Failed { op, done }.into());
         }
-        if let Some((_, batch)) = self.batches.pop_front_if(|(mine, _)| *mine == ticket) {
+        let batch = self.batches.pop_front_if(|(mine, _)| *mine == ticket);
+        let read = if batch.is_none() { self.reading.take() } else { None };
+        if self.batches.is_empty() && self.reading.is_none() {
+            self.off_the_bus()?;
+        }
+        if let Some((_, batch)) = batch {
             self.air.path().out().ran(&batch, seq);
             return Ok(());
         }
-        let bytes = match self.reading.take() {
+        let bytes = match read {
             Some((mine, bytes)) if mine == ticket => bytes,
             _ => return Err(BusError::Broken.into()),
         };

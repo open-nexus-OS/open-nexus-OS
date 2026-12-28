@@ -2,16 +2,17 @@
 schema: 1
 id: TASK-0139
 title: "Settings' network page over the stack's link and lease events, the nx-net CLI, the policy gate"
-status: in_progress
+status: done
 owner: ["@ui"]
 created: 2025-12-25
-updated: 2026-12-18
+updated: 2026-12-28
 subsystem: ui
 kind: ui
 novelty: variant
 estimate: 2
 started: 2026-12-17
-active_days: 1
+done: 2026-12-28
+active_days: 2
 dates_source: recorded
 variance_note: "1 active day against 2: the stack's link and lease events existed (TASK-0138); the page and the CLI only read them"
 goal:
@@ -53,8 +54,12 @@ phases:
     evidence: build/logs/board--2026-12-17T17-30-19
   - id: P3
     story: "the lock screen shows the network from a status-only right: link and medium as events, no socket, no MAC, no address; the greeter's status bar (a mockup since 2026-12-18) draws the cable from it"
-    state: planned
+    state: done
     gate: "test_reject_status_session_opens_a_socket + the greeter bar follows the cable on the board"
+    started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T21-50-13
+    note: "board: the greeter's status session has no address and no socket; two starts with the cable, two on WiFi alone"
 ---
 
 ## Context

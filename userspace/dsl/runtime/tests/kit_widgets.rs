@@ -55,7 +55,7 @@ fn layout_boxes(view: &View) -> Vec<nexus_layout::LayoutBox> {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes

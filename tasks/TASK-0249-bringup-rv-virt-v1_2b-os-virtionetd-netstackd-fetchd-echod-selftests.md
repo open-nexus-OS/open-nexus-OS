@@ -69,8 +69,10 @@ phases:
     note: "from the P3 cycle: ask for an address again after 1, 2, 4, 8 s instead of 10 (the first request after a join can be lost); already seen there: cable out/in moves the default, joined again after wifid and sdhostd were killed without traffic"
   - id: P5
     story: "fast and quiet: aggregation and the firmware's rate adaptation by the metric, the tuned bus clock if the bus is the bound, the radio asleep on an idle link and awake on traffic"
-    state: planned
+    state: building
     gate: "board: net: perf over WiFi >= 80 % of the stock system on the same path, best effort; on an idle link the chip in its power-save state and wifid empty delta 0 over 10 s; driver IRQ/s <= the stock idle IRQ/s of TASK-0248 P0, best effort"
+    started: 2026-12-28
+    note: "speed done: 86 Mbit/s down, 58 up on the board (88 % and 167 % of stock), 0 packets dropped for want of room; open: idle wakeups (96 of 112 a second are beacons), power save, the scan while joined"
   - id: P6
     story: "WPA3: the station joins with SAE"
     state: proving

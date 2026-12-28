@@ -124,9 +124,11 @@ impl Cli {
                 crate::cli_net::NetAction::Status(a) => a.json,
                 crate::cli_net::NetAction::Perf(_) => false,
             },
-            Commands::Ledger(_) | Commands::Hops(_) | Commands::Lab(_) | Commands::Trust(_) => {
-                false
-            }
+            Commands::Ledger(_)
+            | Commands::Hops(_)
+            | Commands::Lab(_)
+            | Commands::Disk(_)
+            | Commands::Trust(_) => false,
         }
     }
 }
@@ -159,6 +161,8 @@ pub(crate) enum Commands {
     Lab(crate::lab_link::LabArgs),
     /// The network as a run log shows it: `nx net status` (TASK-0139).
     Net(crate::cli_net::NetArgs),
+    /// The storage as a run log shows it: `nx disk perf` (TASK-0318).
+    Disk(crate::cli_disk::DiskArgs),
     /// The trust set an image carries: `nx trust tls` (RFC-0129).
     Trust(crate::trust_tls::TrustArgs),
 }

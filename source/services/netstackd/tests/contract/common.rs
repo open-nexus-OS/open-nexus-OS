@@ -68,8 +68,10 @@ pub struct FakeSys {
     pub policyd_down: bool,
     /// Named capabilities policyd grants (subject, name); everything else is denied.
     pub caps: Vec<(u64, String)>,
-    /// Every named-capability question as the stack asked it.
+    /// Every named-capability question as the stack asked it, `OPEN`'s excepted.
     pub cap_asked: Vec<(u64, String)>,
+    /// `OPEN`'s questions (`net.session`, `net.status`).
+    pub open_asked: Vec<(u64, String)>,
     pub settled: u32,
 }
 
@@ -137,7 +139,12 @@ impl Sys for FakeSys {
     }
 
     fn may(&mut self, subject: u64, cap: &str) -> bool {
-        self.cap_asked.push((subject, cap.to_string()));
+        let asked = (subject, cap.to_string());
+        if cap == SESSION || cap == STATUS {
+            self.open_asked.push(asked);
+        } else {
+            self.cap_asked.push(asked);
+        }
         !self.policyd_down && self.caps.contains(&(subject, cap.to_string()))
     }
 
@@ -231,11 +238,34 @@ pub fn open_raw(
     Some((OpenAnswer::decode(&bytes).expect("an OPEN answer"), object))
 }
 
-/// Opens a session and attaches to its event ring.
+/// The capability of a full session, and the one of a status session.
+pub const SESSION: &str = "net.session";
+pub const STATUS: &str = "net.status";
+
+/// policyd grants `subject` the named capability `cap` from now on.
+pub fn grant(stack: &mut Stack<FakeSys>, subject: u64, cap: &str) {
+    if !stack.sys().caps.contains(&(subject, cap.to_string())) {
+        stack.sys_mut().caps.push((subject, cap.to_string()));
+    }
+}
+
+/// Opens a full session for a sender that holds `net.session` and attaches to its event ring.
 pub fn open(stack: &mut Stack<FakeSys>, sender: u64, number: u32, endpoint: Cap) -> Client {
+    grant(stack, sender, SESSION);
+    open_as(stack, sender, number, endpoint, 64)
+}
+
+/// Opens a session with what policyd grants `sender` now; the answer names `max_sockets`.
+pub fn open_as(
+    stack: &mut Stack<FakeSys>,
+    sender: u64,
+    number: u32,
+    endpoint: Cap,
+    max_sockets: u16,
+) -> Client {
     let (answer, object) = open_raw(stack, sender, number, Some(endpoint)).expect("answered");
     assert_eq!((answer.status, answer.session), (status::OK, number));
-    assert_eq!((answer.slots, answer.max_sockets), (256, 64));
+    assert_eq!((answer.slots, answer.max_sockets), (256, max_sockets));
     let mem = Rc::new(object.expect("the session object moves with the answer"));
     let ring = Ring::attach(mem.clone(), EVENT_RING_BASE, EVENT_BYTES, EVENT_SLOTS)
         .expect("the event ring")

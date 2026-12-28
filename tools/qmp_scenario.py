@@ -43,7 +43,7 @@ import sys
 import time
 from pathlib import Path
 
-from qmp_input import KEY_DOWN_HOLD_S, InputDriver, InputEnv
+from qmp_input import EDGE_PRESS_KEY, EDGE_RELEASE_KEY, KEY_DOWN_HOLD_S, InputDriver, InputEnv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The guest's window opens after its ladder; the bound only ends a dead run.
@@ -169,6 +169,9 @@ class ScenarioRunner(InputDriver):
             elif kind == "drag":
                 if not self.drag(tuple(action["from_at"]), tuple(action["to_at"])):
                     return f"drag {action['from']} -> {action['to']}", False
+            elif kind == "resize":
+                if not self.pull_edge(tuple(action["from_at"]), tuple(action["to_at"])):
+                    return f"resize {action['from']} -> {action['to']}", False
             elif kind != "wait":
                 return f"unknown action {kind}", False
         return None, anywhere
@@ -285,6 +288,37 @@ class ScenarioRunner(InputDriver):
             return False
         self.pointer_at = list(drag[1])
         return True
+
+    def pull_edge(self, press: tuple[int, int], release: tuple[int, int]) -> bool:
+        """Press on a window's edge at `press`, travel with the button held, let go at `release`.
+        The compositor keeps the whole gesture: its press line says it took an edge, its line at
+        the release that the drag is over. A press that took no edge is let go in place."""
+        self.travel(*press)
+        since = self.uart_size()
+        self.button(True)
+        took = self.line_after(since, EDGE_PRESS_KEY)
+        self.log("scenario edge press", {"target": list(press), "seen": took})
+        if took is None:
+            self.button(False)
+            self.home()
+            return False
+        self.travel(*release)
+        time.sleep(0.35)
+        since = self.uart_size()
+        self.button(False)
+        over = self.line_after(since, EDGE_RELEASE_KEY)
+        self.log("scenario edge release", {"target": list(release), "seen": over})
+        return over is not None
+
+    def line_after(self, since: int, key: str, timeout_s: float = 45.0) -> str | None:
+        """The first UART line with `key` written after byte `since`."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            for line in self.uart_tail(since).splitlines():
+                if key in line:
+                    return line.strip()
+            time.sleep(0.1)
+        return None
 
 
 def run_named(env: InputEnv, name: str) -> bool:

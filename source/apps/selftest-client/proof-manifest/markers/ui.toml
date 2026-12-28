@@ -803,6 +803,28 @@ proves = "a text field took the keyboard (the search's autofocus)"
 phase = "end"
 proves = "an app re-created its surface at a new size (a tile, a return): its next frame is laid out for it"
 
+# ADR-0119: the size is staged for the surface's next present; at most four lines a second.
+[marker."apphost: resized in place ("]
+phase = "end"
+proves = "an app answered a new size inside the buffer it has: no new surface, the geometry goes with the next present"
+
+[marker."apphost: texts w="]
+phase = "end"
+proves = "a layout pass at a new width prepared no text that was prepared before (counts and bytes, never a word)"
+
+[marker."windowd: window sized id="]
+phase = "end"
+proves = "a window shows the size its app was asked for (a tile, a maximize, a return), answered in place or with a new surface"
+
+[marker."windowd: live resize id="]
+phase = "end"
+proves = "a window's edge was pulled and let go: how many sizes the frame took, how many the app answered, and how"
+
+[marker."WINDOWD: surface resize refused id="]
+phase = "end"
+forbidden_when = { profile = "full" }
+proves = "a client named a geometry its surface's buffer does not hold, or another client's surface: refused with nothing changed"
+
 [marker."WINDOWD: surface presented id="]
 phase = "end"
 proves = "a surface's first frame reached the compositor (a re-created window is up again)"
@@ -932,3 +954,10 @@ proves = "RFC-0112 Phase 3: execd's list of the apps it told reached the composi
 [marker."execd: apps alive told (n="]
 phase = "end"
 proves = "RFC-0112 Phase 3: after the compositor-back notices execd told the new compositor the kernel ids of its live apps (n), so a ghost of a dead app never lingers"
+
+# The kernel once had 64 timers and 64 waitsets for the whole system: on the board 27 of 63 apps
+# got none (2026-12-28), so a clock stood. Nothing asked for this line.
+[marker."apphost: FAIL waitset/timer ("]
+phase = "bringup"
+proves = "an app got no waitset or no timer from the kernel: it hears its window's events alone, and what waits for a time in it stands"
+forbidden_when = { profile = ["visible", "many-apps", "many-windows", "usb-visible", "wlan-sim", "wlan-sim-again", "board-headless", "board-visible"] }

@@ -12,7 +12,8 @@
 //! OWNERS: @runtime
 //! PUBLIC API: `declare_entry!` macro for OS builds
 //! DEPENDS_ON: nexus-abi, nexus-sync
-//! INVARIANTS: Provides deterministic panic/log handling and a tiny bump allocator
+//! INVARIANTS: Provides deterministic panic/log handling and the service heap — 1 MiB of
+//!   `.bss` that grows by mapped extents with its use (ADR-0118), freed by size class
 //! ADR: docs/adr/0017-service-architecture.md
 
 // The arena RULE, kept free of the allocator so it can be proven on the host
@@ -35,6 +36,14 @@ mod large;
 mod magazine;
 #[cfg(any(test, all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
 mod scope_owner;
+// TASK-0111 P0 (ADR-0118): the heap grows with its use — a table of extents with a bitmap
+// each, the rule its growth follows, and the carver that asks the kernel for the next one.
+#[cfg(any(test, all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
+mod carve;
+#[cfg(any(test, all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
+mod extents;
+#[cfg(any(test, all(nexus_env = "os", target_arch = "riscv64", target_os = "none")))]
+mod grow;
 
 mod cursor_tripwire;
 mod debug_write;
@@ -76,6 +85,9 @@ macro_rules! declare_entry {
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 #[inline(always)]
 /// Initializes the RISC-V `gp` register so small-data accesses work before Rust runs.
+///
+/// # Safety
+/// Called once, first thing in `_start`, before any code that reads through `gp`.
 pub unsafe fn init_global_pointer() {
     core::arch::asm!(
         ".option push",
@@ -105,6 +117,10 @@ pub(crate) fn verbose_build() -> bool {
 /// Emits a single pre-allocator proof-of-life marker to the debug UART. These raw bytes have
 /// no newline and would fuse with the next line, so they are gated to verbose builds only —
 /// a normal boot stays clean; a debug build (`INIT_LITE_LOG_TOPICS=trace`) restores them.
+///
+/// # Safety
+/// None beyond a running task: it writes one byte to the debug UART. `unsafe` for the entry
+/// macro's sake, which calls it before the allocator exists.
 pub unsafe fn write_boot_marker(byte: u8) {
     if verbose_build() {
         let _ = nexus_abi::debug_putc(byte);
@@ -155,17 +171,36 @@ pub mod os {
     /// Result type expected from service OS entry functions.
     pub type ServiceResult<E> = core::result::Result<(), E>;
 
-    // ONE heap for every service (TASK-0352 P8, ADR-0093): 64 MiB of `.bss`, which the kernel
-    // maps as a lazy object (ADR-0077) — the reservation costs nothing, a page costs the pool
-    // only once it is touched, and the free lists' bitmap below is touched as sparsely as the
-    // heap. The per-service `heap-*` features this replaces were a history of ceilings: 384 KiB
-    // for most, 512/768 KiB for the proof clients, 2 MiB for windowd, 4 then 8 then 16 MiB for
-    // app-host — each raise bought a few dozen clicks on a bump that never freed, until ADR-0065
-    // (frame output in the generation arena, durable state freed by size class; `apphost: heap
-    // steady`) and 6b-3 (every service frees). A service that allocates past 64 MiB still fails
-    // its allocation, by name (`alloc-fail svc=`): the limit per app is memd's (RFC-0100 §3).
-    const HEAP_SIZE: usize = 64 * 1024 * 1024;
-    static mut HEAP: [u8; HEAP_SIZE] = [0; HEAP_SIZE];
+    // ONE heap for every service, and it grows with its use (TASK-0111 P0, ADR-0118). It
+    // starts as extent 0 — `FIRST_EXTENT` (1 MiB) of `.bss`, so the allocator exists before any
+    // kernel call and a service that stays under it never asks for memory — and every request
+    // that does not fit maps one more extent (`crate::carve`; the heap doubles, `crate::grow`).
+    // A request of 1 MiB or more gets a mapping of its own and gives it back at its free.
+    // Nothing here is a ceiling: what bounds a process is its memory limit, a fact of its
+    // birth the kernel enforces where an object is created (RFC-0100 §3), and an allocation
+    // the limit refuses fails by name (`alloc-fail svc= … why=limit`). The one 64 MiB `.bss`
+    // region this replaces (TASK-0352 P8, ADR-0093) was itself the end of a history of
+    // per-service `heap-*` ceilings; ADR-0065 (frame output in the generation arena, durable
+    // state freed by size class; `apphost: heap steady`) and 6b-3 (every service frees) are
+    // what keep a session's working set bounded.
+    use crate::extents::{words_for, Extents};
+    use crate::grow::FIRST_EXTENT;
+
+    /// Extent 0's bytes. A byte array: it may start off the block grid, which the extent
+    /// table and the carver both allow for.
+    static mut FIRST: [u8; FIRST_EXTENT] = [0; FIRST_EXTENT];
+
+    /// Extent 0's bitmap (8 KiB; a mapped extent carries its own in its first bytes).
+    static FIRST_BITS: [core::sync::atomic::AtomicU64; words_for(FIRST_EXTENT)] =
+        [const { core::sync::atomic::AtomicU64::new(0) }; words_for(FIRST_EXTENT)];
+
+    /// The heap's growth extents and their bitmaps (TASK-0366 P2, TASK-0111 P0) — atomic,
+    /// read outside the heap's lock: a free finds its block's extent and claims its bit, so
+    /// a double free is refused whichever threads are involved.
+    static EXTENTS: Extents = Extents::empty();
+
+    /// The mappings requests of `DIRECT_MIN` or more get for themselves — counters only.
+    static DIRECT: crate::carve::Direct = crate::carve::Direct::new();
 
     /// The frame arena (ADR-0065), OPT-IN per service: a service that does not
     /// enable `frame-arena` does not get the array, so its image and its .bss
@@ -184,9 +219,8 @@ pub mod os {
     static mut ARENA: [u8; ARENA_SIZE] = [0; ARENA_SIZE];
 
     struct Bump {
-        start: usize,
-        end: usize,
-        current: usize,
+        /// The cursor over the newest growth extent; asks the kernel for the next one.
+        carver: crate::carve::Carver<global_alloc::Kernel>,
         /// The frame arena, ONE PAIR PER REGION (TASK-0077C P2b): emit and
         /// layout reset on their own schedules. Empty and inert unless a
         /// service opts in AND opens a scope; `place()` then answers
@@ -201,14 +235,6 @@ pub mod os {
         large: crate::large::LargeList,
     }
 
-    /// The free lists' bitmap over the base heap: one bit per class block slot.
-    const ON_LIST_WORDS: usize = HEAP_SIZE / crate::freelist::BLOCK_ALIGN / 64;
-
-    /// The base heap's blocks that are not handed out (TASK-0366 P2) — atomic, outside the
-    /// heap's lock: a free claims its block's bit, so a double free is refused whichever
-    /// threads are involved. 512 KiB of `.bss`, touched as sparsely as the heap.
-    static ON_LIST: crate::freelist::OnList<ON_LIST_WORDS> = crate::freelist::OnList::empty();
-
     /// The thread each arena region's open scope belongs to (TASK-0366 P2): only its
     /// allocations are placed there.
     static SCOPES: crate::scope_owner::ScopeOwners = crate::scope_owner::ScopeOwners::none();
@@ -216,32 +242,33 @@ pub mod os {
     impl Bump {
         const fn empty() -> Self {
             Self {
-                start: 0,
-                end: 0,
-                current: 0,
+                carver: crate::carve::Carver::new(global_alloc::Kernel),
                 gens: [crate::generation::Generations::empty(); crate::generation::Region::COUNT],
                 lists: crate::freelist::Central::empty(),
                 large: crate::large::LargeList::empty(),
             }
         }
 
-        fn init(&mut self, base: usize, size: usize) {
-            if self.start == 0 && self.end == 0 {
-                self.start = base;
-                self.end = base + size;
-                self.current = base;
-                ON_LIST.init(base);
-                // Split the region evenly between the phases.
-                #[allow(static_mut_refs)]
-                unsafe {
-                    let per = ARENA_SIZE / crate::generation::Region::COUNT;
-                    let base = ARENA.as_mut_ptr() as usize;
-                    for (i, pair) in self.gens.iter_mut().enumerate() {
-                        pair.init(base + i * per, per);
-                    }
-                }
-                log_alloc_init(base, self.end);
+        /// The heap's start, ONCE (the caller holds the lock and has seen `ready` false):
+        /// extent 0 and the arena's split. No kernel call. Extent 0's `(base, end)`.
+        fn init(&mut self) -> (usize, usize) {
+            let base = core::ptr::addr_of_mut!(FIRST) as usize;
+            // SAFETY: under the heap's lock, once — this is the table's writer; `FIRST_BITS`
+            // is a zero static of `words_for(FIRST_EXTENT)` words nothing else names; `FIRST`
+            // is this heap's alone and lives as long as the process.
+            let registered = unsafe {
+                self.carver.first(&EXTENTS, base, FIRST_EXTENT, FIRST_BITS.as_ptr().cast_mut())
+            };
+            // Slot 0 of an empty table: never refused. (Were it, the carver starts without an
+            // extent and its first request maps one.)
+            let _ = registered;
+            // Split the region evenly between the phases.
+            let per = ARENA_SIZE / crate::generation::Region::COUNT;
+            let arena = core::ptr::addr_of_mut!(ARENA) as usize;
+            for (i, pair) in self.gens.iter_mut().enumerate() {
+                pair.init(arena + i * per, per);
             }
+            (base, base + FIRST_EXTENT)
         }
 
         /// Whether `addr` lies in the frame arena — such a block is reclaimed by
@@ -297,28 +324,10 @@ pub mod os {
             }
         }
 
-        fn alloc(&mut self, layout: Layout) -> *mut u8 {
-            let align_mask = layout.align().saturating_sub(1);
-            let cur_before = self.current;
-            let aligned = (cur_before + align_mask) & !align_mask;
-            let size = layout.size();
-            let result = match aligned.checked_add(size) {
-                Some(next) if next <= self.end => {
-                    self.current = next;
-                    aligned as *mut u8
-                }
-                _ => core::ptr::null_mut(),
-            };
-            log_alloc_event(
-                size,
-                layout.align(),
-                cur_before,
-                aligned,
-                self.current,
-                self.end,
-                result as usize,
-            );
-            result
+        /// A fresh block for `layout` off the newest extent — or off a new one, the only
+        /// thing this lock is ever held across a kernel call for (`crate::carve`).
+        fn carve(&mut self, layout: Layout) -> Result<usize, crate::carve::Refusal> {
+            self.carver.carve(&EXTENTS, &mut self.large, layout.size(), layout.align())
         }
     }
 
@@ -338,18 +347,19 @@ pub mod os {
         fn ensure_init(&self) {
             if !self.ready.load(Ordering::Acquire) {
                 let mut bump = self.inner.lock();
+                let mut first = None;
                 if !self.ready.load(Ordering::Relaxed) {
-                    #[allow(static_mut_refs)]
-                    unsafe {
-                        let base = HEAP.as_mut_ptr() as usize;
-                        bump.init(base, HEAP_SIZE);
-                    }
+                    first = Some(bump.init());
                     // A thread that ends gives its parked blocks back and abandons a scope
                     // it left open (TASK-0366 P2).
                     nexus_abi::thread::at_exit(global_alloc::thread_ends);
                     self.ready.store(true, Ordering::Release);
                 }
                 drop(bump);
+                // Said with the lock given up: no line is written under it.
+                if let Some((base, end)) = first {
+                    log_alloc_init(base, end);
+                }
             }
         }
     }
@@ -358,15 +368,19 @@ pub mod os {
     mod frame_arena;
     pub use frame_arena::{
         abandon_frame_generation, abandoned_frames, arena_stats, close_frame_generation,
-        frame_generation, free_list_stats, generation_count, large_list_stats, FrameGeneration,
+        frame_generation, free_list_stats, generation_count, heap_stats, large_list_stats,
+        FrameGeneration, HeapStats,
     };
     pub use global_alloc::carve_stats;
 
-    /// Heap introspection for proofs: (start, current, end).
+    /// Heap introspection for proofs: `(0, taken, mapped)`. `taken` is the bytes carved off
+    /// the growth extents plus the bytes ever mapped directly — it only rises, so a caller
+    /// that subtracts two readings measures what the heap took in between. `mapped` is what
+    /// the heap holds now: every growth extent plus the live direct mappings
+    /// ([`heap_stats`] has the parts).
     pub fn heap_cursor() -> (usize, usize, usize) {
-        ALLOCATOR.ensure_init();
-        let bump = ALLOCATOR.inner.lock();
-        (bump.start, bump.current, bump.end)
+        let stats = heap_stats();
+        (0, stats.carved + DIRECT.ever(), stats.mapped)
     }
     static ALLOC_LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
     static ALLOC_ZERO_LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -386,7 +400,8 @@ pub mod os {
         debug_write_bytes(b" align=0x");
         debug_write_hex(layout.align());
         debug_write_byte(b'\n');
-        exit(-1)
+        // -12: out of memory, so the launcher's crash record can say so (ADR-0118 D6).
+        exit(-12)
     }
 
     #[panic_handler]

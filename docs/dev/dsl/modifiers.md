@@ -183,7 +183,7 @@ A blur material inside another one (or inside a `Panel`) is **NX0414**: a layer 
 | `.textAlign(a)` | `left\|center\|right` | alignment |
 | `.figures(f)` | `tabular\|proportional` | the digits' width: `tabular` gives every digit the face's widest-digit cell (a count, a clock, a value that changes in place never shifts); `proportional` undoes a style's tabular figures (`clock`) |
 | `.textFit(pct, min, max)` | `Int` %, `Int` px, `Int` px | **container** modifier: derives ONE font size from this container's content-box height (`pct` %, clamped to `min`/`max`) and hands it down to its text descendants like an inherited font size; each text keeps its style's line-to-size ratio |
-| `.truncate(n)` | `Int` lines | multi-line clamp — **no effect today**: it reaches the text node, but text is always one line, so every `n` ≥ 1 behaves the same. Single-line clipping needs no opt-in: the painter marks ANY run wider than its own box with `…`. |
+| `.truncate(n)` | `Int` lines | at most `n` lines; when text is left over, the last one ends in `…`. Without it a text wraps into as many lines as its width asks for. A label, a row's name or a column that must stay one line says `.truncate(1)` |
 
 The text styles (`TextStyleToken`; values in `resources/themes/base.nxtheme.toml`
 `[textStyle.*]`, the same in every theme):
@@ -487,7 +487,6 @@ Listed so nobody spends an afternoon on a modifier that was never wired:
 | `.focusable` | ignored |
 | `.role`, `.hint` | ignored |
 | `.label` | satisfies the accessibility lint (`NX0402`) and is stored in the IR, but nothing reads it yet |
-| `.truncate` | accepted, no effect (see Typography) |
 | `.justify(around)` | degrades to `start` (`between`, `center`, `end` work) |
 
 `.key` has no paint arm either, and needs none: collection identity comes from the template's

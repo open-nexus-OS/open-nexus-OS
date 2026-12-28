@@ -24,6 +24,9 @@ impl nexus_dsl_runtime::EffectHost for NoHost {
     }
 }
 
+/// What the sidebar button says below the wide tier: not the inline pane, the overlay.
+const OVERLAY: [Value; 1] = [Value::Bool(false)];
+
 #[test]
 fn a_sidebar_overlay_is_a_bare_layer_over_the_content_and_dims_nothing() {
     let nxir = common::compile("settings");
@@ -34,7 +37,15 @@ fn a_sidebar_overlay_is_a_bare_layer_over_the_content_and_dims_nothing() {
     let mut view = View::mount(&nxir, &BaseTokens, &device, &locale).expect("mounts");
     let closed = view.overlays().plain().len();
 
-    common::dispatch(&mut view, &device, &mut NoHost, &symbols, "WindowEvent", "WinLeft", vec![]);
+    common::dispatch(
+        &mut view,
+        &device,
+        &mut NoHost,
+        &symbols,
+        "WindowEvent",
+        "WinLeft",
+        OVERLAY.to_vec(),
+    );
     let boxes = common::layout_boxes(&view);
     let plain = view.overlays().plain();
     assert_eq!(plain.len(), closed + 1, "the sidebar overlay is registered as a bare layer");
@@ -140,7 +151,15 @@ fn test_reject_an_overlay_that_paints_nothing_freezes_no_scrolling() {
     assert!(box_over, "a closed host's box overlaps the content (what the old rule counted)");
     assert!(!painted_over(&view, &boxes, viewport), "nothing paints over the content while closed");
 
-    common::dispatch(&mut view, &device, &mut NoHost, &symbols, "WindowEvent", "WinLeft", vec![]);
+    common::dispatch(
+        &mut view,
+        &device,
+        &mut NoHost,
+        &symbols,
+        "WindowEvent",
+        "WinLeft",
+        OVERLAY.to_vec(),
+    );
     let boxes = common::layout_boxes(&view);
     assert!(painted_over(&view, &boxes, viewport), "the open sheet lies over the content");
 }

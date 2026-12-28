@@ -112,7 +112,7 @@ impl Bench<'_> {
                 self.view.scene(),
                 FxPx::new(320),
                 Some(FxPx::new(240)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(self.view.scene()),
             )
             .expect("lays out");
         self.view.clear_text_focus();

@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/wifid/chip/src/transmit.rs, source/drivers/net/wifid/chip/src/association.rs, source/drivers/net/wifid/chip/src/model/network.rs, source/drivers/net/wifid/src/path.rs, source/drivers/net/wifid/src/can.rs, source/drivers/net/wifid/src/air.rs, userspace/nexus-wlan/src/traffic.rs]
 contracts: [RFC-0105, RFC-0137, ADR-0115]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -37,7 +37,8 @@ gathers frames, and enciphers data.
 on, and no scan has the radio. The driver keeps its own copy of the rules (`Action::Rules`); a frame
 they refuse is counted (`lost=`) and never reaches the chip
 (`test_reject_radio_outside_the_rules`). Before a scan, another channel, another network or another
-pair key the driver waits until what it gave the chip has left.
+pair key the driver waits until what it gave the chip has left. The link opens the same way: only
+when the chip has answered every command, so no packet meets a key still on its way.
 
 ## What the chip knows of a network
 
@@ -82,6 +83,7 @@ Ethernet frame to the stack's ring.
 | `batches`, `looks` | sequences with frames, looks for room |
 | `unsent`, `drop_nobuf` | the stack's frames without a network, frames without a buffer of the stack |
 | `repeats`, `late` | the same frame again; it came after its place in the order was given up, or again after it was handed on. Many of both = the access point does not hear our confirmations |
+| `missing` | a gathered frame that did not come before its place was given up. As many `late` ones = we do not wait long enough |
 | `closed`, `dropped`, `refused` | no key opened it; its packet number or a missing part; not of this network |
 | `lost` | the station's own frames without a channel, room or key |
 

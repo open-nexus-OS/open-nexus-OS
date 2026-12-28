@@ -35,12 +35,14 @@ use nexus_service_topology::slots::execd as topo;
 mod compositor_back;
 mod exit_storm;
 mod grants;
+mod heap_limit;
 mod images;
 mod lifecycle;
+mod limit;
 mod reaper;
 mod recv_wake_probe;
+use images::IMG_EXIT42;
 pub(crate) use images::{IMG_APPHOST, IMG_HELLO};
-use images::{IMG_EXIT42, IMG_STORM};
 use reaper::{Death, Reaper};
 use recv_wake_probe::run_recv_wake_probe;
 
@@ -887,14 +889,14 @@ fn handle_frame(state: &mut State, sender_service_id: u64, frame: &[u8]) -> Vec<
         return rsp(op, STATUS_DENIED, 0).to_vec();
     }
 
-    // TASK-0330 P10: not an image to run — the exit storm, on the selftest's order.
-    if image_id == IMG_STORM {
+    // TASK-0330 P10, TASK-0111 P0: not an image to run — a proof, on the selftest's order.
+    if let Some(proof) = images::ordered_proof(image_id) {
         let selftest = [service_id_from_name(b"selftest-client"), SID_SELFTEST_CLIENT_ALT];
-        if !crate::identity::may_order_storm(sender_service_id, selftest) {
-            emit_line("execd: exit storm denied (not the selftest)");
+        if !crate::identity::may_order_proof(sender_service_id, selftest) {
+            emit_line("execd: proof denied (not the selftest)");
             return rsp(op, STATUS_DENIED, 0).to_vec();
         }
-        return rsp(op, if exit_storm::run() { STATUS_OK } else { STATUS_FAILED }, 0).to_vec();
+        return rsp(op, if proof() { STATUS_OK } else { STATUS_FAILED }, 0).to_vec();
     }
     // ADR-0080: every process of an image runs from execd's ONE sealed object of it.
     let Some(image) = state.sealed_image(image_id) else {
@@ -932,8 +934,11 @@ fn handle_frame(state: &mut State, sender_service_id: u64, frame: &[u8]) -> Vec<
         (IMG_APPHOST, Some(app)) => crate::identity::app_service_name(app),
         _ => None,
     };
-    let spawned =
-        nexus_abi::exec_vmo(image, stack_pages, 0, name.as_ref().map_or("", |n| n.as_str()), true);
+    // ADR-0118: and limited — the memory authority's rule for this machine and the need the app's
+    // grants name.
+    let birth = limit::birth_of(app_id, app_grants.as_deref());
+    let name_str = name.as_ref().map_or("", |n| n.as_str());
+    let spawned = nexus_abi::exec_vmo(image, stack_pages, 0, name_str, birth);
     match spawned {
         Ok(pid) => {
             state.track_child(pid as u32, image_id, compositor_back::sid_of(name.as_ref()));

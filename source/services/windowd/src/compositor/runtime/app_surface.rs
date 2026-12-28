@@ -111,6 +111,7 @@ impl DisplayServerRuntime {
         self.apps[idx].transform = WinTransform::IDENTITY;
         self.apps[idx].pending_wm = None;
         self.apps[idx].drag_offset = None;
+        self.end_resize_of(idx);
         self.owe_frame();
         let _ = debug_println(&alloc::format!("WINDOWD: app window closed slot={idx}"));
     }

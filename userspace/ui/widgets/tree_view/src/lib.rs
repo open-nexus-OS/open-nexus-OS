@@ -189,7 +189,7 @@ mod tests {
     use super::*;
     use nexus_layout::LayoutEngine;
     use nexus_layout_types::ShapeKind;
-    use nexus_text_baked::measure_text::BakedTextMeasure;
+    use nexus_text_baked::PreparedTexts;
     use nexus_theme_tokens::BaseTokens;
 
     fn tree() -> TreeView {
@@ -238,8 +238,9 @@ mod tests {
     #[test]
     fn rows_are_28_and_indent_20_per_level() {
         let t = BaseTokens;
+        let node = tree().build(&t);
         let all = LayoutEngine::new()
-            .layout(&tree().build(&t), FxPx::new(300), &BakedTextMeasure)
+            .layout(&node, FxPx::new(300), &PreparedTexts::of(&node))
             .expect("layout")
             .boxes;
         let src = all.iter().find(|b| b.id == Some("src")).expect("src");

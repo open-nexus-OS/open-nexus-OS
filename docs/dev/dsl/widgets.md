@@ -278,7 +278,10 @@ Circle {
 ### `Text`
 
 A run of text. It is set in one of the thirteen text styles (`body` unless the modifiers say
-otherwise), wraps freely, and takes its colour from the `label` role.
+otherwise) and takes its colour from the `label` role. A text wider than its box wraps: after a
+space, after a hyphen between letters, at a zero-width space (U+200B), and inside a word only when
+the word alone is wider than the box; a no-break space (U+00A0) holds two words together. Once it
+wraps, a newline in it starts a new line. A label that must stay one line says `.truncate(1)`.
 
 ```nx-view
 Text("Battery").textStyle(headline)

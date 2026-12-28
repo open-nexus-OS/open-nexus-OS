@@ -202,7 +202,9 @@ pub fn report_growth(tasks: &crate::task::TaskTable, spaces: &AddressSpaceManage
 /// The record for a caller whose space is `own` (none: the kernel's view), and
 /// the summary over every space.
 pub fn snapshot(spaces: &AddressSpaceManager, own: Option<AsHandle>) -> (MmStats, SpacesSummary) {
-    let mut stats = MmStats::default();
+    // ADR-0118: nobody's charge and no limit — the kernel's view; `mm_stats` writes the
+    // calling process's own figures over them.
+    let mut stats = MmStats { own_limit_bytes: crate::mm::charge::NO_LIMIT, ..MmStats::default() };
     if let Some(pool) = super::frame_pool::stats() {
         stats.banks = pool.banks as u64;
         stats.total = pool.total as u64;

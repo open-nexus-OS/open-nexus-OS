@@ -7,8 +7,10 @@
 //! room from here on). A lazy object of 512 MiB reserved costs the heap its chunk table and a
 //! touched page one chunk (the frame comes from the pool and goes back). A region table holds
 //! its 65th record, a capability table its 257th, an endpoint table its 385th — each past the
-//! constant that used to refuse it (64, 256, 384: the last bit at the 29th app). A child of
-//! `pressure` (the selftest root sits at its module-size ratchet).
+//! constant that used to refuse it (64, 256, 384: the last bit at the 29th app). The timers, the
+//! waitsets and the fences hold 130 each, one per process, where the system had 64 (the board's
+//! 33rd app got no waitset, 2026-12-28). A child of `pressure` (the selftest root sits at its
+//! module-size ratchet).
 //! OWNERS: @kernel-mm-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -154,7 +156,8 @@ fn lazy_sparse() {
     );
 }
 
-/// A region table, a capability table and an endpoint table, each one past its old constant.
+/// A region table, a capability table, an endpoint table and the tables of the timers, waitsets
+/// and fences, each one past its old constant.
 fn tables_grow(_ctx: &mut Context<'_>) {
     let fail = |table: &str, at: usize| log_error!(target: "selftest", "KSELFTEST: tables grow FAIL ({} at={})", table, at);
     let mut space = VaSpace::new(crate::mm::USER_VM_WINDOW_BASE, crate::mm::USER_VM_WINDOW_LEN);
@@ -194,11 +197,38 @@ fn tables_grow(_ctx: &mut Context<'_>) {
     if regions != 65 || caps.capacity() < 257 || endpoints != 385 {
         return fail("counts", regions + caps.capacity() + endpoints);
     }
+    let objects = match sync_objects_grow() {
+        Ok(objects) => objects,
+        Err((table, at)) => return fail(table, at),
+    };
     log_info!(
         target: "selftest",
-        "KSELFTEST: tables grow ok (regions={} caps=257 cap_slots={} endpoints={})",
+        "KSELFTEST: tables grow ok (regions={} caps=257 cap_slots={} endpoints={} timers={} waitsets={} fences={})",
         regions,
         caps.capacity(),
-        endpoints
+        endpoints,
+        objects,
+        objects,
+        objects
     );
+}
+
+/// A timer, a waitset and a fence for each of 130 processes, in tables of their own: past the 64
+/// the whole system once had of each. How many of each, or the table that refused and where.
+#[inline(never)]
+fn sync_objects_grow() -> Result<usize, (&'static str, usize)> {
+    const PROCESSES: usize = 130;
+    let timers = crate::timer::HartTimers::new();
+    let waitsets = crate::waitset::WaitsetTable::new();
+    let fences = crate::fence::FenceTable::new();
+    for at in 0..PROCESSES {
+        let pid = at as u32;
+        timers.alloc(pid, 0, 0).map_err(|_| ("timers", at))?;
+        waitsets.alloc(pid).map_err(|_| ("waitsets", at))?;
+        fences.alloc(pid).map_err(|_| ("fences", at))?;
+    }
+    match (timers.len(), waitsets.len(), fences.len()) {
+        (PROCESSES, PROCESSES, PROCESSES) => Ok(PROCESSES),
+        (timers, ..) => Err(("sync objects", timers)),
+    }
 }

@@ -41,7 +41,7 @@ fn grid_span(view: &View<'_>, left: i32, right: i32, width: i32) -> Option<(i32,
             view.scene(),
             FxPx::new(1280),
             Some(FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .ok()?
         .boxes
@@ -94,7 +94,7 @@ fn the_calendar_shows_the_hosts_month_with_today_selected() {
                 view.scene(),
                 FxPx::new(1280),
                 Some(FxPx::new(800)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out")
             .boxes;

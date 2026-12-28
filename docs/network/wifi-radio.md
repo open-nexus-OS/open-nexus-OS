@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/wifid/chip/src/radio, source/drivers/net/wifid/chip/src/scan.rs, source/drivers/net/wifid/chip/src/reception.rs, source/drivers/net/wifid/src/air.rs, tools/gen-wlan-tables.py]
 contracts: [RFC-0136, ADR-0115, ADR-0116]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -43,7 +43,9 @@ in 12 cases (countries, front ends, bands, widths). `chip/oracle/` makes the ref
 The firmware goes over the channels by itself; the host gives it the list, takes the beacons and is
 told of each channel and of the end. It listens on each for 120 ms and sends nothing, on no channel:
 it asks nobody. `wifid` cuts the list to what the rules let it listen on. The station's `control`
-says when: at once, then after 5 s, 10 s, up to 80 s while no network is joined. While one is, only
+says when: at once, then after 5 s, 10 s, up to 80 s while no network is joined. After a loss a look
+at the few channels the network stood on runs beside them, every 3 s for ten minutes
+([wifi.md](wifi.md)). While one is joined, only
 the user's wish starts a scan: the radio leaves the network's channel for it, about 4.5 s, and
 returns to it.
 

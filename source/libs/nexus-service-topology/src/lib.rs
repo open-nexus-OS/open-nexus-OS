@@ -255,11 +255,12 @@ pub mod bootfs {
     /// Files init hands to a service instead of spawning: `(file name, receiver, the receiver's
     /// slot)`. The kernel made each a sealed object; init transfers its capability (MAP) at the
     /// receiver's spawn — and at every respawn — before the receiver runs, so its image table
-    /// is complete by construction. The launcher makes app processes and its probe from its
-    /// two; the compute broker makes a worker process per client from its one (ADR-0074).
+    /// is complete by construction. The launcher makes app processes and its two probes from its
+    /// three; the compute broker makes a worker process per client from its one (ADR-0074).
     pub const HAND_OFFS: &[(&str, &str, u32)] = &[
         ("app-host", "execd", super::slots::execd::APPHOST_IMAGE),
         ("recv-wake-probe", "execd", super::slots::execd::RECVWAKE_IMAGE),
+        ("heap-probe", "execd", super::slots::execd::HEAPPROBE_IMAGE),
         ("pinched-worker", "pinched", super::slots::pinched::WORKER_IMAGE),
     ];
 }

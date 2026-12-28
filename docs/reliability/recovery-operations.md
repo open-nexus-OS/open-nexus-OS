@@ -5,7 +5,7 @@ role: reference
 subsystem: storage
 sources: [source/services/statefsd/src/fsck_op.rs, source/services/statefsd/src/fsck_os.rs, userspace/statefs/src/fsck.rs, source/services/bootctld/src, tools/nx/src/commands/diagnose.rs, tools/fsck-statefs]
 contracts: [RFC-0087, ADR-0055]
-verified: 2026-12-09
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -31,10 +31,10 @@ Policy is deny-by-default via policyd; denials audit as access-denied.
 | aspect | behaviour |
 |---|---|
 | quiesce | both ops reply `STATUS_BUSY` (11) while any transaction is open — fsck re-opens the journal from the raw device and would drop RAM-staged transactions |
-| engine swap | the live engine is swapped for a placeholder, fsck consumes the device, then the store re-opens (fresh `SeqTracker`, replay, encryption re-enabled) |
-| repair bound | at most one ABORT appended per orphan; open transactions are capped at `MAX_OPEN_TXNS` (8) |
+| engine swap | the live engine is swapped for a placeholder, fsck consumes the device, then the store re-opens (fresh `SeqTracker`, replay, encryption re-enabled, damage said and healed as after a mount) |
+| repair bound | a sound store gets at most one ABORT per orphan; a damaged or legacy one is written anew into the other region, which leaves the orphans behind; open transactions are capped at `MAX_OPEN_TXNS` (8) |
 | report | fixed 34-byte payload (`FSCK_REPORT_WIRE_LEN`, layout in `fsck_op.rs`); status mirrors the `fsck-statefs` exit codes (clean with encryption failures is not ok) |
-| memory | the scan streams the journal region through a bounded window (`userspace/statefs/src/fsck_window.rs`) |
+| memory | the scan walks the region block by block (`userspace/statefs/src/scan.rs`); a legacy layout is read through a bounded window (`fsck_window.rs`) |
 
 Markers: `statefsd: fsck busy (open txns)` · `statefsd: fsck check ok (clean)` · `statefsd: fsck repaired (n=<k>)` · `statefsd: fsck fail (unrecoverable)` (store could not re-open).
 

@@ -50,7 +50,7 @@ below.
 | 26.9 | command | `1.0.1` `00ffff00 01ff0000` |
 | 27–31 | registers | the port as part of a network: `0xC400` = `0x1E81C`, beacon and contention values |
 | 28.2 | command | `2.1.0` the rates to choose from (24 bytes) |
-| 29.6 | command | `1.9.1B` the beacon filter (72 bytes) |
+| 29.6 | command | `1.9.1B` (72 bytes): in the public driver this number drops waiting packets; the beacon filter is `1.9.1E` |
 | 32.7 | commands | `1.6.0` with the pair key's place, then `1.A.1` the key (40 bytes) |
 | 33.2 | commands | the same for the group key |
 | 33.6 | registers | `0xCE20` = `0x081644BE`, `0xCE24` = `0x10410` |

@@ -11,83 +11,19 @@
 //! re-emit and arena-backed zero-alloc dispatch are recorded follow-ups.
 
 mod route;
+mod scope;
+pub use scope::{FrameScope, FrameScopeGuard};
 
 use crate::anim::AnimIntent;
 use crate::emit::{self, Damage, Dep, EmitCtx};
 use crate::interact::{self, HandlerEntry, ScrollLayerView};
 use crate::nav::Nav;
+use crate::scroll_place::ScrollPlace;
 use crate::store::Value;
 use crate::{DeviceEnv, EffectHost, LocaleSource, MountError, RtError, Runtime};
 use alloc::{vec, vec::Vec};
 use nexus_layout_types::LayoutNode;
 use nexus_theme_tokens::Tokens;
-
-/// A scope the host wants held for the duration of EMISSION (TASK-0077C P2b).
-///
-/// The runtime does not know what this is for and must not: from here it is
-/// "the host would like to be told when a scene is being built". The app-host
-/// routes emission into a generation arena whose memory is recycled two frames
-/// later (ADR-0065); the host test harness routes it into a POISONING arena to
-/// prove nothing reads recycled memory; every other host and test uses nothing.
-///
-/// Set ONCE after mount, held by the one funnel every emitting entry point
-/// reaches (`View::emit`). A scope argument threaded through six entry points
-/// would be an alternate surface for a fact that never varies per call
-/// (`principles.md` §5).
-///
-/// **The contract that makes it safe — and that the harness enforces:** while
-/// the scope is held, emission touches NOTHING that outlives the frame. Store
-/// mutations, focus revalidation and the live-instance sweep run after the
-/// scope has ended, and every retained output (`deps`, `handlers`,
-/// `animations`, the scene) is a FRESH value each frame — a buffer kept across
-/// frames with `clear()` would be written in generation g+1 and reset
-/// underneath its owner in g+2. And a frame that FAILS is abandoned, never
-/// kept: its outputs are dropped, so the retained ones must stay readable.
-pub trait FrameScope {
-    /// Called before emission begins; the returned guard is completed when the
-    /// frame is built and dropped unfinished when emission failed.
-    fn enter(&self) -> FrameScopeGuard;
-}
-
-/// What a [`FrameScope`] hands back. [`FrameScopeGuard::complete`] ends the
-/// scope with its frame KEPT; dropping it unfinished — emission failed and
-/// returned early — ends it ABANDONED: the frame it built is discarded and the
-/// last completed one stays the retained frame. A failed frame kept as if it
-/// had completed let the next frame reset the scene still on screen (board
-/// cycle 62: the chat's crash in the focus walk, TASK-0344).
-pub struct FrameScopeGuard {
-    on_exit: Option<fn(bool)>,
-}
-
-impl FrameScopeGuard {
-    /// A guard that runs `on_exit(completed)` when emission ends.
-    #[must_use]
-    pub fn new(on_exit: fn(bool)) -> Self {
-        Self { on_exit: Some(on_exit) }
-    }
-
-    /// A guard that does nothing.
-    #[must_use]
-    pub fn inert() -> Self {
-        Self { on_exit: None }
-    }
-
-    /// The frame is built: the scope ends with it kept.
-    pub fn complete(mut self) {
-        if let Some(on_exit) = self.on_exit.take() {
-            on_exit(true);
-        }
-    }
-}
-
-impl Drop for FrameScopeGuard {
-    /// Dropped without [`FrameScopeGuard::complete`]: the frame failed.
-    fn drop(&mut self) {
-        if let Some(on_exit) = self.on_exit.take() {
-            on_exit(false);
-        }
-    }
-}
 
 pub struct View<'p> {
     pub runtime: Runtime<'p>,
@@ -113,6 +49,8 @@ pub struct View<'p> {
     /// host reads these each frame, seeds its `AnimationDriver` on a change,
     /// and paints the interpolated result (docs/dev/ui/foundations/animation.md).
     animations: Vec<(usize, AnimIntent)>,
+    /// The current scene's scroll containers: how a host finds one again after an emit.
+    scroll_places: Vec<ScrollPlace>,
     /// Route table + history; the active page drives emission.
     pub nav: Nav,
     /// i18n key table (key index → symbol id) for locale sources.
@@ -168,6 +106,7 @@ impl<'p> View<'p> {
             overlays: crate::overlay::OverlayStack::new(),
             last_dismiss: None,
             animations: Vec::new(),
+            scroll_places: Vec::new(),
             nav,
             keys,
             initial_effects,
@@ -369,7 +308,7 @@ impl<'p> View<'p> {
         device: &dyn DeviceEnv,
         locale: &dyn LocaleSource,
     ) -> Result<(), RtError> {
-        let (scene, deps, handlers, animations, live_instances, overlays) = {
+        let (scene, deps, handlers, animations, live_instances, overlays, scroll_places) = {
             let scope = self.frame_scope.map(FrameScope::enter);
             let bytes_reader = self.runtime.reader();
             let root = bytes_reader.root().map_err(|_| RtError::Malformed)?;
@@ -384,6 +323,7 @@ impl<'p> View<'p> {
             let mut raw_handlers: Vec<HandlerEntry> = Vec::new();
             let mut anim_intents: Vec<(Vec<u32>, AnimIntent)> = Vec::new();
             let mut overlays = crate::overlay::OverlayStack::new();
+            let mut scrolls: Vec<(Vec<u32>, u64)> = Vec::new();
             let mut ctx = EmitCtx {
                 stores: self.runtime.stores(),
                 // A component body starts at the root instance; a keyed
@@ -400,6 +340,7 @@ impl<'p> View<'p> {
                 handlers: &mut raw_handlers,
                 anim_intents: &mut anim_intents,
                 overlays: &mut overlays,
+                scrolls: &mut scrolls,
                 path: Vec::new(),
                 components,
                 // The entry page has no caller, so no slot frame.
@@ -434,19 +375,21 @@ impl<'p> View<'p> {
             for entry in overlays.every_mut() {
                 entry.box_id = interact::path_to_box_id(&scene, &entry.path).unwrap_or(0);
             }
+            let scroll_places = crate::scroll_place::resolve(&scene, &scrolls);
             // The frame is built: its generation is kept. Every `?` above drops
             // the scope unfinished instead — the failed frame is abandoned and
             // the scene on screen stays the retained one.
             if let Some(scope) = scope {
                 scope.complete();
             }
-            (scene, deps, handlers, animations, live_instances, overlays)
+            (scene, deps, handlers, animations, live_instances, overlays, scroll_places)
         };
         self.scene = scene;
         self.deps = deps;
         self.handlers = handlers;
         self.animations = animations;
         self.overlays = overlays;
+        self.scroll_places = scroll_places;
         // Per-instance state is dropped for instances this emit did NOT
         // produce (TASK-0077B P1): a row that left the collection takes its
         // fields with it, so storage tracks the live set instead of growing
@@ -501,6 +444,12 @@ impl<'p> View<'p> {
         } else {
             Ok(Damage::None)
         }
+    }
+
+    /// The scroll containers of the current scene, in emit order.
+    #[must_use]
+    pub fn scroll_places(&self) -> &[ScrollPlace] {
+        &self.scroll_places
     }
 
     /// The underlying runtime (event/name lookups for hosts and tools).

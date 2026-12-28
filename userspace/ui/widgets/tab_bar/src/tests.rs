@@ -13,7 +13,7 @@
 
 use super::*;
 use nexus_layout::{LayoutBox, LayoutEngine};
-use nexus_text_baked::measure_text::BakedTextMeasure;
+use nexus_text_baked::PreparedTexts;
 use nexus_theme_tokens::{BaseTokens, DarkTokens};
 use nexus_widget_icon::{Icon, LucideSymbol};
 
@@ -24,7 +24,8 @@ fn boxes(node: &LayoutNode, width: i32) -> Vec<LayoutBox> {
         VisualStyle::default(),
         alloc::vec![node.clone()],
     );
-    LayoutEngine::new().layout(&host, FxPx::new(width), &BakedTextMeasure).expect("layout").boxes
+    let texts = PreparedTexts::of(&host);
+    LayoutEngine::new().layout(&host, FxPx::new(width), &texts).expect("layout").boxes
 }
 
 fn by_id<'a>(all: &'a [LayoutBox], id: &str) -> &'a LayoutBox {
@@ -186,8 +187,8 @@ fn full_width_items_share_the_bar_and_a_rail_stacks() {
         VisualStyle::default(),
         alloc::vec![node],
     );
-    let all =
-        LayoutEngine::new().layout(&host, FxPx::new(400), &BakedTextMeasure).expect("layout").boxes;
+    let texts = PreparedTexts::of(&host);
+    let all = LayoutEngine::new().layout(&host, FxPx::new(400), &texts).expect("layout").boxes;
     let (a, b) = (by_id(&all, "a"), by_id(&all, "b"));
     assert_eq!(a.rect.width, b.rect.width, "equal shares");
     let rail = TabBar::new()

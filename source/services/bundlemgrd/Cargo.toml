@@ -25,6 +25,7 @@ idl-capnp = ["nexus-idl-runtime/capnp", "dep:capnp"]
 os-lite = [
     "dep:nexus-service-entry",
     "dep:nexus-abi",
+    "dep:nexus-wire",
     "dep:nexus-ipc",
     "dep:nexus-log",
     "dep:nexus-metrics",
@@ -38,6 +39,10 @@ os-lite = [
     "dep:bootfmt",
     "dep:sha2",
 ]
+
+[dev-dependencies]
+# The grants of an app are proven on the host with the wire's own names.
+nexus-wire = { path = "../../libs/nexus-wire" }
 
 [package.metadata.nexus-service]
 stack_pages = 0
@@ -59,6 +64,7 @@ policyd = { path = "../policyd", default-features = false, features = ["std", "i
 nexus-packagefs = { path = "../../../userspace/nexus-packagefs", optional = true }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
+nexus-wire = { path = "../../libs/nexus-wire", optional = true }
 nexus-log = { path = "../../libs/nexus-log", default-features = false, features = ["sink-logd"], optional = true }
 nexus-metrics = { path = "../../../userspace/nexus-metrics", optional = true, default-features = false }
 storage = { path = "../../../userspace/storage", optional = true, default-features = false }

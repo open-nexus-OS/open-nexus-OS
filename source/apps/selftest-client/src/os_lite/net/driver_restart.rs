@@ -18,7 +18,7 @@
 
 use nexus_driverkit::netring::control;
 use nexus_net::client::Tcp;
-use nexus_net::wire::{WireAddr, LOG2_DEFAULT};
+use nexus_net::wire::{WireAddr, TCP_LOG2_DEFAULT};
 use nexus_service_topology::slots::selftest_client::{EMACD, VIRTIONETD};
 
 use super::lab_stream::{self, pattern, Ask};
@@ -60,7 +60,7 @@ struct Read {
 pub(crate) fn driver_restart_proof(net: &mut Net, board: bool, peer: WireAddr) {
     let (endpoint, service) = driver(board);
     let before = restart_count(service);
-    let Some(mut stream) = lab_stream::open(net, peer, Ask::Whole, LOG2_DEFAULT) else {
+    let Some(mut stream) = lab_stream::open(net, peer, Ask::Whole, TCP_LOG2_DEFAULT) else {
         emit_line(m::M_SELFTEST_NET_DRIVER_KILL_SKIPPED_NO_TRAFFIC);
         return;
     };

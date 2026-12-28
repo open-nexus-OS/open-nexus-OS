@@ -114,3 +114,15 @@ phase = "vfs"
 
 [marker."SELFTEST: vfs stat FAIL"]
 phase = "vfs"
+
+# TASK-0318 P1: the storage's speed. Bench lines, judged by the measurement (`nx disk perf`).
+[marker."SELFTEST: disk perf file (dir=write bytes="]
+phase = "vfs"
+proves = "a file of 4 MiB was written whole from a memory object into the user's file system and is durable: its bytes, the time and KiB/s as a client sees them"
+
+[marker."SELFTEST: disk perf file (dir=read bytes="]
+phase = "vfs"
+proves = "the same file was read back whole into a memory object and every byte is the one written; its bytes, the time and KiB/s as a client sees them"
+
+[marker."SELFTEST: disk perf FAIL (step="]
+phase = "vfs"

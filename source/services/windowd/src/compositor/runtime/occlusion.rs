@@ -9,7 +9,8 @@
 //! inside of its rounded rectangle — its cross, the middle column and the middle row, every pixel
 //! of which is at coverage one — when it is drawn opaque: a solid body, or a glass body whose
 //! blurred back the GPU draws, at full opacity and at the identity transform. A body in motion (a
-//! transition, a drag), fading, or spread over a resizing frame hides nothing and is always drawn.
+//! transition, a drag) or fading hides nothing and is always drawn; so is a window on a solid
+//! patch (starting, closing, its frame ahead of its app) — the scene does not name it here.
 //! The coverage test is exact (`occlude::covered`: the union, never one occluder); what lies off
 //! the display counts for nothing (the extent is clipped to it). On the CPU path (no GPU context:
 //! the headless lanes) a glass body is blended by the executor and hides nothing, so nothing is
@@ -43,15 +44,14 @@ pub(super) struct Footprint {
 }
 
 impl Footprint {
-    /// The footprint of a body drawn at `transform` on `display`; `None` for a body in motion,
-    /// spread over a resizing frame or off the display — such a body is drawn whatever lies above
-    /// it and hides nothing.
+    /// The footprint of a body drawn at `transform` on `display`; `None` for a body in motion or
+    /// off the display — such a body is drawn whatever lies above it and hides nothing.
     pub(super) fn of(
         p: &GlassCompositeParams,
         transform: FrameTransform,
         display: (u32, u32),
     ) -> Option<Self> {
-        if !transform.is_identity() || p.content_w != 0 || p.w == 0 || p.h == 0 {
+        if !transform.is_identity() || p.w == 0 || p.h == 0 {
             return None;
         }
         let pad = if p.shadow_alpha > 0 && p.shadow_blur > 0 {

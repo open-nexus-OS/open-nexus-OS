@@ -8,7 +8,9 @@
 //! animations move one cheap opaque layer, never the app's layers with their glass, and the
 //! content appears when the app has drawn it (the reference platforms' starting window). The
 //! wait the user saw as nothing (spawn → mount → first frame, 0.5–6.9 s on the board, cycle
-//! 51) is a window that is already there.
+//! 51) is a window that is already there. The same patch is a window's UNDERLAY while its frame
+//! is ahead of its app (ADR-0119, `live_resize.rs`): the app's picture stands on it one to one,
+//! and a window has one patch at most.
 //! OWNERS: @ui
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -35,6 +37,9 @@ impl DisplayServerRuntime {
     /// has no room for the patch (the window then draws as before — degraded, never broken).
     pub(super) fn show_solid(&mut self, idx: usize) -> bool {
         if self.apps[idx].solid.is_some() {
+            // The underlay of a window that closes now: its content leaves the patch.
+            let rect = self.app_window_damage_rect(idx);
+            self.structure_changed(rect, Cause::Solid);
             return true;
         }
         let Some(patch) = self.atlas_alloc.alloc(PATCH, PATCH) else {
@@ -148,8 +153,17 @@ impl DisplayServerRuntime {
             self.apps[idx].transform = WinTransform::IDENTITY;
             self.apps[idx].pending_wm = None;
             self.hide_window(crate::window_scene::WindowId::App(idx as u16));
+            self.end_resize_of(idx);
             self.structure_changed(vacated, Cause::Solid);
         }
+    }
+}
+
+impl AppWindowSlot {
+    /// Whether the window is its patch and nothing else: it starts (its app has no frame yet) or
+    /// closes (its content left at once). Otherwise a patch it has is its underlay (ADR-0119).
+    pub(super) fn is_patch_alone(&self) -> bool {
+        self.starting || self.pending_wm == Some(PendingWm::Close)
     }
 }
 
@@ -157,6 +171,8 @@ impl DisplayServerRuntime {
 /// radius and the window's shadow (blur, offset, alpha).
 #[derive(Clone, Copy)]
 pub(super) struct SolidSnap {
+    /// Nothing else of the window is drawn; `false`: the underlay of its app's picture.
+    pub(super) alone: bool,
     patch: crate::atlas::AtlasSurface,
     frame: (u32, u32, u32, u32),
     radius: u32,
@@ -173,6 +189,7 @@ impl SolidSnap {
     ) -> Option<Self> {
         let win = &app.win;
         app.solid.map(|patch| Self {
+            alone: app.is_patch_alone(),
             patch,
             frame: (win.x.max(0) as u32, win.y.max(0) as u32, win.w, win.h),
             radius: if fullscreen { 0 } else { shape.radius },

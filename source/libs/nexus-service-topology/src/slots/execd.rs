@@ -79,3 +79,6 @@ pub const NETSTACKD: SlotPair = SlotPair::new(34, REPLY.recv);
 /// `svc.vault.*` (RFC-0138). execd never calls it: it clones the SEND into an app child that holds
 /// `VAULT`, the greeter and Settings.
 pub const KEYSTORED: SlotPair = SlotPair::new(35, REPLY.recv);
+/// The heap probe's image (TASK-0111 P0): the bootfs file `heap-probe`, handed over like the
+/// app-host's.
+pub const HEAPPROBE_IMAGE: u32 = 36;

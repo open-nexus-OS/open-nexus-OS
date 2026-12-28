@@ -4,8 +4,8 @@
 //! `nx-dsl render`: a host preview of an app (or one page file) as a PNG — compile, mount in a
 //! theme, lay out at a display size, paint the boxes with the shared painter
 //! (`nexus-scene-raster`) and the text runs with the baked atlas (`nexus-text-baked`) the way
-//! app-host draws them (one line per run, cut with an ellipsis, the face centred in the style's
-//! line box), over a neutral wallpaper stand-in. A development aid for design work: the
+//! app-host draws them (line by line, an overlong one cut with an ellipsis, the face centred in the
+//! style's line box), over a neutral wallpaper stand-in. A development aid for design work: the
 //! compositor's blur and motion are not drawn and scroll layers draw at rest.
 
 use nexus_layout::LayoutBox;
@@ -144,11 +144,12 @@ pub(crate) fn cmd_render(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     }
+    let texts = nexus_text_baked::PreparedTexts::of(view.scene());
     let layout = match nexus_layout::LayoutEngine::new().layout_with_viewport(
         view.scene(),
         FxPx::new(w as i32),
         Some(FxPx::new(h as i32)),
-        &BakedTextMeasure,
+        &texts,
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -157,7 +158,7 @@ pub(crate) fn cmd_render(args: &[String]) -> ExitCode {
         }
     };
 
-    let bgra = paint(view.scene(), &layout.boxes, (w, h), tokens, dark, surface);
+    let bgra = paint(view.scene(), &layout.boxes, &texts, (w, h), tokens, dark, surface);
     let mut rgba = bgra;
     for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
@@ -181,6 +182,9 @@ struct Run {
     content: String,
     style: TextStyle,
     color: [u8; 4],
+    /// The text's own bounds: a field is one line.
+    max_lines: Option<u32>,
+    max_width: Option<FxPx>,
 }
 
 /// Pre-order text collection in the layout engine's numbering (the root is 1; a stack's
@@ -195,6 +199,8 @@ fn collect(node: &LayoutNode, index: &mut usize, out: &mut Vec<Run>) {
                 content: String::from(text.content.as_str()),
                 style: text.style.clone(),
                 color: [c.b, c.g, c.r, c.a],
+                max_lines: text.max_lines,
+                max_width: text.max_width.or(text.item.max_width),
             });
         }
         LayoutNode::TextInput(input, _) => {
@@ -207,7 +213,9 @@ fn collect(node: &LayoutNode, index: &mut usize, out: &mut Vec<Run>) {
                 }
                 _ => (String::from(input.content.as_str()), [c.b, c.g, c.r, c.a]),
             };
-            out.push(Run { node: *index, content, style: input.style.clone(), color });
+            let style = input.style.clone();
+            let (max_lines, max_width) = (Some(1), None);
+            out.push(Run { node: *index, content, style, color, max_lines, max_width });
         }
         LayoutNode::Stack(_, _, children) => {
             let absolute = |c: &&LayoutNode| matches!(c.item().position, Position::Absolute);
@@ -231,6 +239,7 @@ fn collect(node: &LayoutNode, index: &mut usize, out: &mut Vec<Run>) {
 fn paint(
     scene: &LayoutNode,
     boxes: &[LayoutBox],
+    texts: &nexus_text_baked::PreparedTexts,
     (w, h): (u32, u32),
     tokens: &dyn Tokens,
     dark: bool,
@@ -286,7 +295,25 @@ fn paint(
         }
         let mut run = run.clone();
         run.color[3] = (u32::from(run.color[3]) * u32::from(b.opacity) / 255) as u8;
-        draw_run(&mut buf, (w, h), b, &run);
+        // As app-host breaks it (`collect.rs::break_run`): the box's width and the text's own
+        // maximum are the bound; each line is a run of its own, one line box under the last.
+        let width = run.max_width.map_or(b.rect.width, |max| b.rect.width.min(max));
+        let (own, size) = (run.style.font_size, b.text_px.unwrap_or(run.style.font_size));
+        let style = TextStyle { font_size: size, ..run.style.clone() };
+        let mut ends = Vec::new();
+        texts.line_ends(&run.content, &style, width, run.max_lines, &mut ends);
+        if ends.is_empty() {
+            draw_run(&mut buf, (w, h), b, &run);
+            continue;
+        }
+        let line = BakedTextMeasure::line_box(&run.style) as i32;
+        let line = (line * size.0 + own.0 / 2) / own.0.max(1);
+        for (i, content) in nexus_text_baked::prepared::lines(&run.content, &ends).enumerate() {
+            let mut at = (*b).clone();
+            at.rect.y = b.rect.y + FxPx::new(line * i as i32);
+            at.rect.height = FxPx::new(line);
+            draw_run(&mut buf, (w, h), &at, &Run { content: content.to_string(), ..run.clone() });
+        }
     }
     // The wallpaper stand-in (a vertical gradient) under the surface, with the shadows windowd
     // draws under the surface's regions; the compositor's blur of it is not drawn (the gradient

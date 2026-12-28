@@ -95,10 +95,14 @@ pub mod flags {
     pub const KEEPALIVE: u8 = 2;
 }
 
-/// Socket buffer sizes are `2^log2` bytes, `log2` in this range (RFC-0105 §2), default 16.
+/// Socket buffer sizes are `2^log2` bytes, `log2` in this range (RFC-0105 §2).
 pub const LOG2_MIN: u8 = 12;
 pub const LOG2_MAX: u8 = 20;
-pub const LOG2_DEFAULT: u8 = 16;
+/// Each buffer of a TCP socket. A stream carries one of them per answer time: 64 KiB held the cable
+/// at a quarter of what it carries (board, 2026-12-28). The stack pays for both from the call on.
+pub const TCP_LOG2_DEFAULT: u8 = 18;
+/// Each ring of a UDP socket: datagrams wait there, no window depends on it.
+pub const UDP_LOG2_DEFAULT: u8 = 16;
 /// A listener's backlog range.
 pub const BACKLOG_MAX: u8 = 8;
 /// `give_up_ms` 0 means this.
@@ -258,10 +262,10 @@ pub fn is_multicast_v4(ip: [u8; 4]) -> bool {
     ip[0] & 0xF0 == 0xE0
 }
 
-/// A socket size exponent inside the contract's range (0 = the default).
-fn log2_ok(v: u8) -> Option<u8> {
+/// A socket size exponent inside the contract's range (0 = `default`).
+fn log2_ok(v: u8, default: u8) -> Option<u8> {
     match v {
-        0 => Some(LOG2_DEFAULT),
+        0 => Some(default),
         LOG2_MIN..=LOG2_MAX => Some(v),
         _ => None,
     }
@@ -288,8 +292,8 @@ impl ConnectBody {
         if flags & !(flags::NODELAY | flags::KEEPALIVE) != 0 {
             return Err(status::MALFORMED);
         }
-        let rx_log2 = log2_ok(body[ADDR_LEN + 1]).ok_or(status::MALFORMED)?;
-        let tx_log2 = log2_ok(body[ADDR_LEN + 2]).ok_or(status::MALFORMED)?;
+        let rx_log2 = log2_ok(body[ADDR_LEN + 1], TCP_LOG2_DEFAULT).ok_or(status::MALFORMED)?;
+        let tx_log2 = log2_ok(body[ADDR_LEN + 2], TCP_LOG2_DEFAULT).ok_or(status::MALFORMED)?;
         let raw = u32::from_le_bytes([body[24], body[25], body[26], body[27]]);
         let give_up_ms = if raw == 0 { GIVE_UP_DEFAULT_MS } else { raw };
         Ok(Self { addr, flags, rx_log2, tx_log2, give_up_ms })
@@ -323,8 +327,8 @@ impl ListenBody {
         Ok(Self {
             addr,
             backlog,
-            rx_log2: log2_ok(body[ADDR_LEN + 1]).ok_or(status::MALFORMED)?,
-            tx_log2: log2_ok(body[ADDR_LEN + 2]).ok_or(status::MALFORMED)?,
+            rx_log2: log2_ok(body[ADDR_LEN + 1], TCP_LOG2_DEFAULT).ok_or(status::MALFORMED)?,
+            tx_log2: log2_ok(body[ADDR_LEN + 2], TCP_LOG2_DEFAULT).ok_or(status::MALFORMED)?,
             flags,
         })
     }
@@ -345,8 +349,8 @@ impl BindBody {
         }
         Ok(Self {
             addr: decode_addr(&body[..ADDR_LEN])?,
-            rx_log2: log2_ok(body[ADDR_LEN]).ok_or(status::MALFORMED)?,
-            tx_log2: log2_ok(body[ADDR_LEN + 1]).ok_or(status::MALFORMED)?,
+            rx_log2: log2_ok(body[ADDR_LEN], UDP_LOG2_DEFAULT).ok_or(status::MALFORMED)?,
+            tx_log2: log2_ok(body[ADDR_LEN + 1], UDP_LOG2_DEFAULT).ok_or(status::MALFORMED)?,
         })
     }
 }
@@ -487,8 +491,14 @@ mod tests {
         let d = ConnectBody::decode(&c.encode()).expect("decode");
         assert_eq!(
             (d.rx_log2, d.tx_log2, d.give_up_ms),
-            (LOG2_DEFAULT, LOG2_DEFAULT, GIVE_UP_DEFAULT_MS)
+            (TCP_LOG2_DEFAULT, TCP_LOG2_DEFAULT, GIVE_UP_DEFAULT_MS)
         );
+        let l = ListenBody { addr: A, backlog: 1, rx_log2: 0, tx_log2: 0, flags: 0 };
+        let l = ListenBody::decode(&l.encode()).expect("decode");
+        assert_eq!((l.rx_log2, l.tx_log2), (TCP_LOG2_DEFAULT, TCP_LOG2_DEFAULT));
+        let b = BindBody { addr: A, rx_log2: 0, tx_log2: 0 };
+        let b = BindBody::decode(&b.encode()).expect("decode");
+        assert_eq!((b.rx_log2, b.tx_log2), (UDP_LOG2_DEFAULT, UDP_LOG2_DEFAULT));
     }
 
     #[test]

@@ -77,7 +77,7 @@ Component WinTopBar {
                         large: false,
                     }
                 }
-                on Tap -> dispatch(WinLeft)
+                on Tap -> dispatch(WinLeft(device.sizeClass == "wide"))
             } else {
                 Stack { }
             }
@@ -99,7 +99,7 @@ Component WinTopBar {
                         large: false,
                     }
                 }
-                on Tap -> dispatch(WinRight)
+                on Tap -> dispatch(WinRight(device.sizeClass != "compact"))
             } else {
                 Stack { }
             }

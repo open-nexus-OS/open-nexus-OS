@@ -19,9 +19,9 @@ Component ViewMenu {
             WinMenuDivider { }
             WinMenuRow { label: @t("stash.foldersFirst"), icon: "folder", kind: "disabled", shortcut: "", selected: false }
             Stack {
-                CheckRow { label: @t("win.viewProps"), icon: "sidebar.right", checked: $state.rightOpen == 1, shortcut: "" }
+                CheckRow { label: @t("win.viewProps"), icon: "sidebar.right", checked: ($state.rightOpen == 1 && device.sizeClass != "compact") || ($state.paneR == 1 && device.sizeClass == "compact"), shortcut: "" }
             }
-            on Tap -> dispatch(WinRight)
+            on Tap -> dispatch(WinRight(device.sizeClass != "compact"))
             Stack {
                 CheckRow { label: @t("stash.setHidden"), icon: "eye", checked: $state.showHidden, shortcut: @t("win.keyHidden") }
             }

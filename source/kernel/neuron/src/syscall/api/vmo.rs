@@ -4,7 +4,8 @@
 //! CONTEXT: Memory syscalls split out of the former single-file api.rs:
 //! sys_device_cap_create, sys_vmo_* (create/destroy/share) over the
 //! page-backed objects of `mm::vmo` (TASK-0286 P3a — the arena and `VmoPool`
-//! are gone) and user-slice validation helpers; the copies into and out of an object
+//! are gone) and user-slice validation helpers; who pays for a created object and the
+//! refusal past its limit (ADR-0118: `payer`, `over_limit`); the copies into and out of an object
 //! (`vmo_write`, `vmo_read`) are `vmo_copy`'s. (The fixed-VA sys_map/sys_mmio_map
 //! were retired by RFC-0085 P6; sys_as_create/sys_as_map — a map into ANY space by
 //! raw handle — by ADR-0091.)
@@ -15,6 +16,9 @@
 //! ADR: docs/adr/0016-kernel-libs-architecture.md
 
 use super::*;
+use crate::accounting::charge::{Account, Over};
+use crate::task::TaskTable;
+use alloc::sync::Arc;
 
 // Typed decoders for the Decode→Check→Execute syscall discipline
 
@@ -184,9 +188,13 @@ pub(crate) fn vmo_create_reserve(
         (reach, crate::mm::devices::noncoherent(dev).unwrap_or(false))
     };
     let aligned = align_len(typed.len).ok_or(Error::Capability(CapError::PermissionDenied))?;
+    // ADR-0118: the calling process pays for what it creates, of every kind and for a device
+    // too. Its account is copied out of one hold of its lock; the charge is taken with none.
+    let payer = payer(ctx.tasks.current_process());
     // Born held: the capability this call installs in phase C is the object's first, and it
     // keeps the object out of the lifetime rule's reach across the phases.
-    let born = crate::mm::vmo::create(aligned, typed.kind(), &reach).map_err(create_error)?;
+    let born = crate::mm::vmo::create(aligned, typed.kind(), &reach, payer.as_ref())
+        .map_err(|err| create_error(err, payer.as_deref()))?;
     if noncoherent {
         // ADR-0092: its device reads memory, not the CPU caches — before anyone can map it.
         crate::mm::vmo::clean::set_block(born.0, crate::hal::platform::cbom_block());
@@ -196,14 +204,36 @@ pub(crate) fn vmo_create_reserve(
 
 /// A refused create keeps its cause across the ABI (ADR-0091, as ADR-0054 for maps): a length
 /// no memory could back is `EINVAL`, no frame or no kernel heap for it — the object table's
-/// growth included (ADR-0093) — is `ENOMEM`.
-fn create_error(err: crate::mm::vmo::VmoError) -> Error {
+/// growth included (ADR-0093) — is `ENOMEM`, the payer's limit is `EDQUOT` (ADR-0118).
+pub(super) fn create_error(err: crate::mm::vmo::VmoError, payer: Option<&Account>) -> Error {
     use crate::mm::vmo::VmoError;
     match err {
         VmoError::BadLength => AddressSpaceError::InvalidArgs.into(),
         VmoError::Exhausted | VmoError::HeapExhausted => AddressSpaceError::OutOfFrames.into(),
+        VmoError::OverLimit(over) => over_limit(payer, over),
         _ => Error::Capability(CapError::PermissionDenied),
     }
+}
+
+/// The account the process `process` pays its memory objects from (ADR-0118), copied out of
+/// one hold of its lock; `None` for the kernel's own task, which pays nobody.
+pub(super) fn payer(process: task::Pid) -> Option<Arc<Account>> {
+    crate::sched::record::get(process)?.process().account()
+}
+
+/// A charge was refused (ADR-0118): `EDQUOT` to the caller, and the kernel's line — who wanted
+/// how much with which limit — on the account's 1st, 2nd, 4th, 8th … refusal. The one place a
+/// refusal is counted and named, for `vmo_create`, `thread_spawn` and `exec_vmo`; called with
+/// no lock held. The process named is the caller's: at an exec, the spawner. `account` is the
+/// payer that refused (only a payer's account refuses; with none there is nothing to count).
+pub(super) fn over_limit(account: Option<&Account>, over: Over) -> Error {
+    let me = TaskTable::facade().current_process_task();
+    let line = account
+        .and_then(|account| account.refusal(me.process_pid().as_raw(), me.service_id(), over));
+    if let Some(line) = line {
+        log_info!(target: "mm", "{}", line);
+    }
+    Error::Spawn(task::SpawnError::OverLimit)
 }
 
 /// Phase C (the process's lock): the object's first capability (its length is the object's own,

@@ -37,13 +37,13 @@ Component ThreadActions {
                 .tint(accent)
             }
             .label(@t("chat.info"))
-            on Tap -> dispatch(WinRight)
+            on Tap -> dispatch(WinRight(device.sizeClass != "compact"))
         } else {
             Stack {
                 WinButtonFace { symbol: "info.circle", size: 14, active: false, danger: false, disabled: false, large: false }
             }
             .label(@t("chat.info"))
-            on Tap -> dispatch(WinRight)
+            on Tap -> dispatch(WinRight(device.sizeClass != "compact"))
         }
     }
     .direction(row)

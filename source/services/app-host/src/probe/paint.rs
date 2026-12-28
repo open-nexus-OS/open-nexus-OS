@@ -111,8 +111,8 @@ impl super::DslApp {
     /// `dump_text_runs`/`dump_handler_boxes`), `dmg` = what the dispatch
     /// reported, `txt` = the first text runs AFTER the relayout.
     ///
-    /// Bounded so a tap storm cannot flood the log (32: the live lane's greeter + shell phases
-    /// trace ~16 in one process). Never in the keyboard overlay, where a tap is a keystroke.
+    /// Bounded by rate so a tap storm cannot flood the log (`line_rate`: 32 in ten seconds).
+    /// Never in the keyboard overlay, where a tap is a keystroke.
     /// Returns whether the tap was traced (it then owes a settle line).
     pub(super) fn trace_tap(
         &self,
@@ -122,10 +122,8 @@ impl super::DslApp {
         damage: Option<nexus_dsl_runtime::Damage>,
         diff: Option<crate::layout_diff::Changed>,
     ) -> bool {
-        static TAPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-        if self.taps_are_keystrokes
-            || TAPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= 32
-        {
+        static TAPS: crate::line_rate::LineRate = crate::line_rate::LineRate::new();
+        if self.taps_are_keystrokes || !TAPS.admit(nsec_now(), 32) {
             return false;
         }
         // The first runs' lengths, never their content (a run may be a file's name).

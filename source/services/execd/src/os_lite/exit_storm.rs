@@ -96,8 +96,9 @@ fn wave(image: u32, kill: bool, tally: &mut Tally) {
     let mut pids = [0 as Pid; WAVE];
     let mut started = 0usize;
     for pid in pids.iter_mut() {
-        // One stack page: the leader pushes nothing, its threads use registers only.
-        let Ok(child) = nexus_abi::exec_vmo(image, 1, 0, "", true) else {
+        // One stack page: the leader pushes nothing, its threads use registers only. Killable
+        // and limited like every child of execd (ADR-0118).
+        let Ok(child) = nexus_abi::exec_vmo(image, 1, 0, "", super::limit::app_birth(None)) else {
             tally.fail("spawn");
             break;
         };

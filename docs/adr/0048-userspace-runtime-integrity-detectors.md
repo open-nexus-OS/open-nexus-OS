@@ -32,11 +32,11 @@ from scratch each time (the boot-gate doctrine).
    registers it writes (`out`/`lateout`/explicit clobbers). Debug shims that
    stage values in callee-saved registers are forbidden — that is what
    `SELFTEST: regsoak` exists for instead.
-2. **Allocator tripwire**: the service bump allocator checks cursor
-   MONOTONICITY on every allocation. A cursor that moves backwards means its
+2. **Allocator tripwire**: the service heap checks at every carve that the
+   count of carved bytes only rises. One that moves backwards means its
    state was overwritten; it reports `!alloc-cursor-regressed svc=… prev=…
-   now=…` once, loudly. `heap_cursor()` exposes (start, current, end) for
-   probes.
+   now=…` once, loudly. `heap_cursor()` exposes (0, taken, mapped) for
+   probes (the heap grows since ADR-0118; it was one region with a cursor).
 3. **Standing selftest detectors** (bringup phase, markers declared in the
    proof manifest):
    - `SELFTEST: regsoak ok` — seeds s2–s11/t0–t6 with patterns, spins across

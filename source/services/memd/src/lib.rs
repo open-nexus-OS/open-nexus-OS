@@ -31,7 +31,8 @@
 //!   state store (`/state/memd/journal`, a ring of the newest sixteen) — victim, band, reason,
 //!   level, free frames, when.
 //!
-//! [`bands`] is the table and the victim rule, [`authority`] the state machine over levels and
+//! [`limit`] is the rule for how much memory an app may create; the launcher applies it at the
+//! spawn (ADR-0118). [`bands`] is the table and the victim rule, [`authority`] the state machine over levels and
 //! bands, [`answer`] one request → one reply, [`order`] the kill order's bytes, [`swap`] the
 //! pager's books, [`journal`] the kill ledger's record; the host tests drive exactly the code
 //! the service loop runs.
@@ -56,10 +57,12 @@ pub mod authority;
 pub mod bands;
 pub mod gpu;
 pub mod journal;
+pub mod limit;
 pub mod order;
 pub mod swap;
 
-#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+// The daemon, with its feature alone: execd and pinched take the library for `limit`.
+#[cfg(all(feature = "os-lite", nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 pub mod os_lite;
-#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+#[cfg(all(feature = "os-lite", nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 mod pager;

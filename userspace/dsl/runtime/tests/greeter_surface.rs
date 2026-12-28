@@ -97,7 +97,7 @@ fn greeter_login_flow_is_tappable_end_to_end() {
                 view.scene(),
                 nexus_layout_types::FxPx::new(1280),
                 Some(nexus_layout_types::FxPx::new(800)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out")
     };
@@ -236,7 +236,7 @@ fn greeter_layout_matches_the_design_geometry() {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let boxes = &result.boxes;

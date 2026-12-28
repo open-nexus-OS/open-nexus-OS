@@ -36,6 +36,7 @@ pub mod persist;
 pub mod probe;
 pub mod reduce;
 pub mod registry;
+mod scroll_place;
 pub mod store;
 pub mod svc;
 pub mod view;
@@ -57,6 +58,7 @@ pub use nav::{Nav, NavEntry};
 pub use nexus_textedit::Command as EditCommand;
 pub use nexus_theme_tokens as theme_tokens;
 pub use overlay::{DismissReason, OverlayEntry, OverlayKind, OverlayStack, MODAL_DEPTH_MAX};
+pub use scroll_place::{follow, ScrollPlace};
 pub use store::{StoreSlot, StoreState, Value, ROOT_INSTANCE};
 pub use view::{FrameScope, FrameScopeGuard, View};
 

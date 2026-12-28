@@ -44,7 +44,7 @@ fn spacer_centering_works_under_bounded_viewport() {
             view.scene(),
             nexus_layout_types::FxPx::new(w),
             Some(nexus_layout_types::FxPx::new(h)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     // Find the card box (the tallest non-root box that isn't a spacer): assert
@@ -122,7 +122,7 @@ Page Main {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     // Handlers were registered at mount; find the first Tap handler's box and
@@ -202,7 +202,7 @@ Page Main {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let mut dump = String::new();
@@ -328,7 +328,7 @@ fn shell_app_grid_tiles_launch_and_hover() {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let boxes = layout.boxes;
@@ -439,7 +439,7 @@ fn platform_override_arms_select_by_device_env() {
                     view.scene(),
                     nexus_layout_types::FxPx::new(1280),
                     Some(nexus_layout_types::FxPx::new(800)),
-                    &nexus_text_baked::measure_text::BakedTextMeasure,
+                    &nexus_text_baked::PreparedTexts::of(view.scene()),
                 )
                 .expect("lays out")
                 .boxes;
@@ -523,7 +523,7 @@ fn control_center_toggles_reach_settings_set() {
                 view.scene(),
                 nexus_layout_types::FxPx::new(1280),
                 Some(nexus_layout_types::FxPx::new(800)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out")
             .boxes
@@ -620,7 +620,7 @@ fn grow_and_size_mods_reach_the_layout_tree() {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let heights: Vec<i32> = layout
@@ -671,7 +671,7 @@ fn real_shell_control_panel_overlays_top_right() {
                 view.scene(),
                 nexus_layout_types::FxPx::new(1280),
                 Some(nexus_layout_types::FxPx::new(800)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out")
             .boxes
@@ -749,7 +749,7 @@ fn real_shell_selects_compact_and_regular_dock_families() {
                 view.scene(),
                 nexus_layout_types::FxPx::new(w),
                 Some(nexus_layout_types::FxPx::new(800)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out");
         // The dock family sits at the BOTTOM at every width class.
@@ -788,7 +788,7 @@ fn real_shell_column_grows_on_tablet() {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let mut dump = String::new();

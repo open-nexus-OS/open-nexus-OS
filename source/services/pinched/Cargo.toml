@@ -19,6 +19,7 @@ os-lite = [
     "dep:nexus-workpool",
     "dep:nexus-sync",
     "dep:nexus-inet",
+    "dep:memd",
 ]
 
 [package.metadata.nexus-service]
@@ -33,6 +34,9 @@ nexus-workpool = { path = "../../libs/nexus-workpool", optional = true }
 libm = "0.2"
 nexus-sync = { path = "../../libs/nexus-sync", optional = true }
 nexus-inet = { path = "../../libs/nexus-inet", optional = true }
+# ADR-0118: the memory authority's rule for a process's limit (`memd::limit`, pure) — a worker
+# is born killable, so it is born limited.
+memd = { path = "../memd", optional = true }
 
 [[bin]]
 name = "pinched"

@@ -10,6 +10,7 @@
 
 mod cli;
 mod cli_app;
+mod cli_disk;
 mod cli_image;
 mod cli_ledger;
 mod cli_net;
@@ -17,6 +18,7 @@ mod cli_recovery;
 mod cli_ui;
 mod cli_update;
 mod commands;
+mod disk_perf;
 mod error;
 mod hops;
 mod lab_bulk;

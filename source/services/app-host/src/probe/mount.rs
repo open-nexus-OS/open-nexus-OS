@@ -98,6 +98,7 @@ impl DslApp {
                 Err(_) => raw_marker("apphost: FAIL initial effects"),
             }
         }
+        let prepared = nexus_text_baked::PreparedTexts::of(view.scene());
         let engine = nexus_layout::LayoutEngine::new();
         let layout = engine
             .layout_with_viewport(
@@ -107,18 +108,21 @@ impl DslApp {
                 // children distribute it, so DSL centering works (an
                 // unbounded root hugged everything to the top-left).
                 Some(nexus_layout_types::FxPx::new(h as i32)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &prepared,
             )
             .map_err(|why| raw_marker(&alloc::format!("apphost: FAIL layout ({why})")))
             .ok()?;
         let mut texts = alloc::vec::Vec::new();
-        collect_texts(view.scene(), &mut 0, &mut texts);
+        collect_texts(view.scene(), &mut 0, &layout.boxes, &prepared, &mut texts);
+        prepared.take_counts(); // the mount's own: the first resize says what IT cost
         let mut app = Self {
             view,
             symbols,
             keys,
             layout,
             texts,
+            prepared,
+            texts_told: (w, 32),
             host,
             base_alpha,
             // The desktop base paints at base alpha 0 (the wallpaper shows): its regions are
@@ -195,6 +199,9 @@ impl DslApp {
             motion_seq: 0,
             motion_rows: None,
             carried: None,
+            geometry: None,
+            in_place_told: (0, 0),
+            scroll_places: alloc::vec::Vec::new(),
         };
         // Seed the animation state from the mounted scene: resting
         // transforms for value-tracked nodes, enter transitions for

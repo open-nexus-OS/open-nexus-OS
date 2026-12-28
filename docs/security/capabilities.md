@@ -5,7 +5,7 @@ role: reference
 subsystem: security
 sources: [policies/base.toml, source/services/policyd/src/app_grants.rs, source/services/policyd/build.rs, userspace/policy/src/lib.rs, source/libs/nexus-sdk-routes]
 contracts: [ADR-0014, RFC-0005, ADR-0084, RFC-0111]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -46,9 +46,9 @@ Examples in the code: keystored checks `crypto.sign`, `device.keygen`, `device.p
 | Services, drivers, init, selftest | `policies/base.toml` → `[allow] "<service>" = ["cap", …]`, compiled into policyd at build time | lowercase `<domain>.<verb>` or `<domain>.<resource>.<verb>`; trimmed and lowercased before evaluation |
 | Apps | the app manifest's `caps = [...]` (e.g. `userspace/apps/calculator/manifest.toml`) → verified volume sidecar → bundlemgrd publishes → policyd's app-grant table ([ADR-0084](../adr/0084-one-permission-authority-policyd-holds-every-app-grant-published-by-the-bundle-manager-asked-by-the-launchers.md)) | `nexus.permission.<NAME>` from `KNOWN_PERMISSIONS`, or app-owned `app.<bundle>.<CAP>`; case is kept |
 
-Derived app grants never appear in `caps`: `background = [...]` becomes `nexus.permission.BACKGROUND`, `restorable = true` becomes `nexus.permission.STATE`. An unknown name rejects the whole app at publish. execd turns an app's routable grants into SDK service routes (`source/libs/nexus-sdk-routes/`); a route whose row names an `events` pair (`nexus.permission.NETWORK`: the stack's link and lease events, packer ceiling `settings` and `shell`) also gets that endpoint pair.
+Derived app grants never appear in `caps`: `background = [...]` becomes `nexus.permission.BACKGROUND`, `restorable = true` becomes `nexus.permission.STATE`, `memory_mib = <n>` becomes `nexus.permission.MEMORY:<n>` ([ADR-0118](../adr/0118-a-process-pays-for-the-memory-objects-it-creates-an-apps-limit-is-a-fact-of-its-birth.md)). An unknown name rejects the whole app at publish. execd turns an app's routable grants into SDK service routes (`source/libs/nexus-sdk-routes/`); a route whose row names an `events` pair (`nexus.permission.NETWORK`: the stack's link and lease events, packer ceiling `settings` and `shell`) also gets that endpoint pair. `nexus.permission.NETWORK_STATUS` (`greeter` alone) gets the stack's pair in the same slots, never the radio's.
 
-An app process is a policy subject of its own, `app:<bundle>` (execd's name for it). `"app:settings" = ["net.configure"]` is the first: settingsd asks policyd about the kernel's sender id before it sets a key that names a write capability (`net.ethernet`, RFC-0078) and answers `STATUS_DENIED` to anyone else.
+An app process is a policy subject of its own, `app:<bundle>` (execd's name for it). `app:settings` with `net.configure` is an example: settingsd asks policyd about the kernel's sender id before it sets a key that names a write capability (`net.ethernet`, RFC-0078) and answers `STATUS_DENIED` to anyone else.
 
 Argument-level limits on a capability (which statefs prefix, which CIDR) are RFC-0091 profiles, not capability names — see [abi-filters.md](abi-filters.md).
 
@@ -106,7 +106,9 @@ Generated from `policies/base.toml [allow]`.
 | `net.configure` | app:desktop-shell, app:settings |
 | `net.expose` | selftest-client |
 | `net.fetch` | selftest-client |
+| `net.session` | app:desktop-shell, app:settings, dsoftbusd, fetchd, ingressd, selftest-client, time-syncd |
 | `net.station` | wifid, wlansimd |
+| `net.status` | app:greeter |
 | `net.survey` | app:desktop-shell, app:settings |
 | `policy.abi_mode` | selftest-client |
 | `policy.delegate` | bootctld, bundlemgrd, dsoftbusd, fetchd, i2cd, ingressd, init-lite, keystored, netstackd, nexus-init, rngd, settingsd, socd, statefsd, timed, updated, xhcid |

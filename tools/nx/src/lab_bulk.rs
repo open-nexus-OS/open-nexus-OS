@@ -98,18 +98,24 @@ fn send(to: &mut TcpStream, bytes: u64) -> u64 {
     sent
 }
 
-/// Reads to the client's end; the count, `None` for a wrong byte or a broken connection.
+/// Reads to the client's end; the count, `None` for a wrong byte or a broken connection — which of
+/// the two and after how many bytes goes to the console: the device sees only that it ended.
 fn take(from: &mut TcpStream) -> Option<u64> {
     let want = chunk();
     let mut got = vec![0u8; want.len() - PERIOD];
     let mut count = 0u64;
     loop {
-        let n = from.read(&mut got).ok()?;
-        if n == 0 {
-            return Some(count);
-        }
+        let n = match from.read(&mut got) {
+            Ok(0) => return Some(count),
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("[lab bulk] take broke after {count} bytes: {:?}", e.kind());
+                return None;
+            }
+        };
         let at = (count % PERIOD as u64) as usize;
         if got[..n] != want[at..at + n] {
+            eprintln!("[lab bulk] take got a wrong byte in the {n} after {count}");
             return None;
         }
         count += n as u64;

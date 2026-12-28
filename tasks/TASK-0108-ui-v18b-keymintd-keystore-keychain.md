@@ -2,7 +2,7 @@
 schema: 1
 id: TASK-0108
 title: "The user's vault key: a saved secret is shown after the password; the passwords page in Settings"
-status: in_progress
+status: done
 owner: ["@security"]
 created: 2025-12-23
 updated: 2026-12-28
@@ -11,12 +11,16 @@ kind: service
 novelty: variant
 estimate: 2
 started: 2026-12-27
+done: 2026-12-28
+active_days: 1
 dates_source: recorded
+variance_note: "1 active day against 2: the vault and its wire existed since the WiFi join; the page is one more in Settings"
 goal:
   metric: "where a saved secret can be seen again"
   baseline: "nowhere: the vault answers unsupported"
   target: "one page; only with a proof at most 30 s old; a copied one in 0 history lists"
   instrument: "keystored's and clipboardd's reject tests, the board cycle"
+  result: "one page in Settings; a secret shown or copied only after the password, with a grant of 30 s and one use; a copied one ended by time on the board, in 0 history lists"
 consumer: TASK-0107
 links:
   - label: Vision
@@ -41,9 +45,12 @@ phases:
     evidence: build/logs/board--2026-12-28T16-25-30
   - id: P3
     story: "I copy one and it does not stay"
-    state: proving
+    state: done
     gate: "host: clipboardd's three rejects (list, restore, read after 60 s); board: pasted once, gone after a minute, never in the history"
     started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T21-50-13
+    note: "board: a copied password was held and ended by time; no line and no history names it"
   - id: P1
     story: "what I saved is sealed under my password, not only under the device's key"
     state: done

@@ -37,7 +37,8 @@
 //! next wait.
 //!
 //! INVARIANTS:
-//! - Bounded table: at most `MAX_WAITSETS` live waitsets; over-limit → `ResourceExhausted`.
+//! - The table grows with its waitsets (ADR-0093): the kernel heap bounds it, and one process
+//!   has at most `MAX_WAITSETS_PER_OWNER`; past either → `ResourceExhausted`.
 //! - An id whose waitset was freed names nothing, also once its slot holds another waitset.
 //! - Bounded members: at most `MAX_WAITSET_MEMBERS` (64) per waitset; over-limit → `ResourceExhausted`.
 //! - Member set is deduplicated: adding an endpoint already present is a no-op (`Ok`); arming a
@@ -59,8 +60,9 @@ use crate::sync::lock_rank::Class;
 use crate::sync::slot_table::SlotTable;
 use core::fmt;
 
-/// Maximum number of concurrent waitsets (matches the timer table bound).
-pub(crate) const MAX_WAITSETS: usize = 64;
+/// The waitsets one process may have at once: a valve against a runaway process, not the table's
+/// size. It was the whole system's bound until 2026-12-28.
+pub(crate) const MAX_WAITSETS_PER_OWNER: usize = 64;
 
 /// Maximum number of endpoint members per waitset (RFC-0033 hard bound). It must cover
 /// init's full control-channel set PLUS its respawn timer, so the routing responder blocks
@@ -109,7 +111,7 @@ pub struct WaitsetId(pub u32);
 /// Waitset operation error codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitsetError {
-    /// No free waitset slots, or the member set is already full.
+    /// The heap has no slot, the owner has its share, or the member set is already full.
     ResourceExhausted,
     /// Waitset id not found in the table.
     InvalidHandle,
@@ -132,11 +134,16 @@ pub struct WaitsetTable {
 
 impl WaitsetTable {
     pub fn new() -> Self {
-        Self { slots: SlotTable::new(Class::Ipc, MAX_WAITSETS) }
+        Self { slots: SlotTable::new(Class::Ipc) }
     }
 
     /// Allocate a new, empty waitset owned by `owner_pid`. Returns its id.
     pub fn alloc(&self, owner_pid: u32) -> Result<WaitsetId, WaitsetError> {
+        let mut owned = 0;
+        self.slots.each(|entry| owned += usize::from(entry.owner_pid == owner_pid));
+        if owned >= MAX_WAITSETS_PER_OWNER {
+            return Err(WaitsetError::ResourceExhausted);
+        }
         self.slots
             .insert(WaitsetEntry { owner_pid, members: Vec::new() })
             .map(WaitsetId)
@@ -274,7 +281,7 @@ mod tests {
         let t = new_table();
         let old = t.alloc(1).unwrap();
         t.free(old).unwrap();
-        for _ in 0..MAX_WAITSETS {
+        for _ in 0..MAX_WAITSETS_PER_OWNER {
             t.alloc(2).unwrap();
         }
         assert!(!t.owned_by(old, 1) && !t.owned_by(old, 2));
@@ -324,13 +331,30 @@ mod tests {
     }
 
     #[test]
-    fn table_is_bounded() {
+    fn test_reject_a_waitset_past_its_owners_share() {
         let t = new_table();
-        for _ in 0..MAX_WAITSETS {
+        let first = t.alloc(1).unwrap();
+        for _ in 1..MAX_WAITSETS_PER_OWNER {
             t.alloc(1).unwrap();
         }
-        assert_eq!(t.len(), MAX_WAITSETS);
         assert_eq!(t.alloc(1), Err(WaitsetError::ResourceExhausted));
+        // The next process is not refused for it, and a freed one is given again.
+        assert!(t.alloc(2).is_ok());
+        t.free(first).unwrap();
+        assert!(t.alloc(1).is_ok());
+        assert_eq!(t.len(), MAX_WAITSETS_PER_OWNER + 1);
+    }
+
+    /// A waitset for each of 300 processes: the 65th of the system was refused until 2026-12-28.
+    #[test]
+    fn the_table_grows_with_the_processes() {
+        let t = new_table();
+        let ids: Vec<WaitsetId> = (0..300).map(|pid| t.alloc(pid).unwrap()).collect();
+        for (pid, &id) in ids.iter().enumerate() {
+            assert!(t.owned_by(id, pid as u32));
+        }
+        assert_eq!(t.free_owned_by(200), 1);
+        assert!(!t.owned_by(ids[200], 200) && t.len() == 299);
     }
 
     #[test]

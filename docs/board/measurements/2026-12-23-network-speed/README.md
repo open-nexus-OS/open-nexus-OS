@@ -51,6 +51,24 @@ The driver and the ring carry the stock system's rate: with the wide window the 
 megabyte is eight to thirteen times the stock system's; it is taken over all harts, so the idle
 load of the desktop is in it, and at a quarter of the rate it weighs four times as much.
 
+### 2026-12-28: a default buffer of 256 KiB, packets recovered in one round trip
+
+Board cycle `2026-12-28T21-50-13`, four starts on one image; the desk still on WiFi, so its air is
+part of the cable's path too. The median of three runs with the default buffer; "wide" is one run
+with 1 MiB.
+
+| | down Mbit/s | wide | up Mbit/s | wide | CPU down ms/MB | CPU up ms/MB | answer p50 / p99 ms |
+|---|---|---|---|---|---|---|---|
+| WiFi | **86** (88 % of stock) | 93 | **58** (167 %) | 60 | 33.4 | 88.8 | 5.1 / 80 |
+| cable, first start (idle at the greeter) | **453** (64 %) | 501 | **366** (57 %) | 439 | 20.0 | 23.2 | 2.0 / 59 |
+| cable, second start (three runs: 156, 162, 438) | **162** | 697 | **349** (55 %) | 431 | 20.7 | 28.6 | 2.1 / 165 |
+
+- WiFi is past its target both ways; the chip's driver dropped no packet (`drop_nobuf=0`, 92 in the
+  cycle before). The default buffer reaches 93 % of the wide one: the window is not the bound.
+- The cable is 2.5 times the old default and below its target. The same image read 162 and 697 in
+  one start, so this path is no measure of the cable; that needs a desk on a cable.
+- One start ended during its first upward run; its downward runs were 80, 89 and 67 over WiFi.
+
 ## What follows
 
 1. **WiFi on the stock system is bound by its bus work, not by the air.** 98 Mbit/s cost 17 times

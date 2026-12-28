@@ -85,7 +85,7 @@ fn header(segs: &[Seg], out: &mut [u8]) {
 /// which the caller holds for as long as nothing else names the object.
 fn make_image(segs: &[Seg]) -> Option<vmo::Born> {
     let reach = crate::dma_reach::DmaReach::ALL;
-    let (id, first) = vmo::create(PAGES * PAGE_SIZE, vmo::VmoKind::Anon, &reach).ok()?;
+    let (id, first) = vmo::create(PAGES * PAGE_SIZE, vmo::VmoKind::Anon, &reach, None).ok()?;
     vmo::zero(id);
     for page in 0..PAGES {
         let pa = vmo::translate(id, page * PAGE_SIZE)?;
@@ -112,7 +112,7 @@ fn make_image(segs: &[Seg]) -> Option<vmo::Born> {
 fn load_into(spaces: &mut AddressSpaceManager, id: u32) -> Option<(AsHandle, api::LoadedImage)> {
     let handle = spaces.create().ok()?;
     let mut plan = api::CopyPlan::new();
-    match api::load_image(spaces, handle, id, &mut plan) {
+    match api::load_image(spaces, handle, id, &mut plan, None) {
         Ok(loaded) => {
             api::run_copy_plan(&plan);
             Some((handle, loaded))
@@ -235,13 +235,13 @@ fn run_rejects(ctx: &mut Context<'_>) {
 
     // 3. A lazy object has no seal.
     let reach = crate::dma_reach::DmaReach::ALL;
-    if let Ok((lazy, first)) = vmo::create(PAGE_SIZE, vmo::VmoKind::Lazy, &reach) {
+    if let Ok((lazy, first)) = vmo::create(PAGE_SIZE, vmo::VmoKind::Lazy, &reach, None) {
         steps[2] = vmo::seal(lazy) == Err(vmo::SealError::Kind);
         drop(first);
         let _ = vmo::destroy(lazy);
     }
     // 4. An object a device was told the runs of has no seal.
-    if let Ok((named, first)) = vmo::create(PAGE_SIZE, vmo::VmoKind::Anon, &reach) {
+    if let Ok((named, first)) = vmo::create(PAGE_SIZE, vmo::VmoKind::Anon, &reach, None) {
         // A device with a steward: the object is freed at its end, then the record retired.
         let device = super::vmo_runs::claimed_record(7);
         steps[3] = vmo::name_for_device(named, device)
@@ -252,7 +252,7 @@ fn run_rejects(ctx: &mut Context<'_>) {
     }
     // 5. A writably mapped object has no seal until the mapping is gone.
     if let (Ok((id, first)), Ok(handle)) =
-        (vmo::create(PAGE_SIZE, vmo::VmoKind::Anon, &reach), ctx.address_spaces.create())
+        (vmo::create(PAGE_SIZE, vmo::VmoKind::Anon, &reach, None), ctx.address_spaces.create())
     {
         let flags = PageFlags::VALID | PageFlags::USER | PageFlags::READ | PageFlags::WRITE;
         let runs = vmo::runs(id).unwrap_or_default();
@@ -334,7 +334,7 @@ fn exec_refuses_unsealed_then_reaches_the_loader(
     // The image arrives sealed (step 1 sealed it): unseal is not a thing — so test the order
     // with a second, unsealed object first.
     let reach = crate::dma_reach::DmaReach::ALL;
-    let born = vmo::create(PAGE_SIZE, vmo::VmoKind::Anon, &reach).ok();
+    let born = vmo::create(PAGE_SIZE, vmo::VmoKind::Anon, &reach, None).ok();
     let unsealed = born.as_ref().map(|(raw, _)| *raw);
     let before_seal = born.is_some_and(|(_, cap)| {
         sys_ctx.tasks.caps_of_mut(owner).is_some_and(|mut caps| caps.set(VMO_SLOT + 1, cap).is_ok())

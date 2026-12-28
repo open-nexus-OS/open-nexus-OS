@@ -95,16 +95,16 @@ do = { click = "launch_settings" }
 expect = ["windowd: transition open", "apphost: ux launch "]
 timeout_s = 120
 
-# A tile and its return each re-create the window's surface (destroyed → created → the app resized
-# → its first frame presented): the step ends on the new surface's first frame (`then`, after the
-# resize) — a minimize sent before it was up lost to the re-created surface taking the focus back
-# (2026-10-29).
+# A tile and its return each give the window another size. The app answers inside its buffer or with
+# a new surface (`apphost: resized` begins both its lines, ADR-0119); the step ends when the
+# compositor shows the size (`then`) — a minimize sent before a new surface was up lost to it taking
+# the focus back (2026-10-29).
 [[step]]
 name = "tile left"
 settle_s = 1.5
 do = { chord = ["ctrl", "meta_l", "left"] }
 expect = ["windowd: wm tile (zone=left-half", "windowd: focus id=app", "apphost: resized"]
-then = ["WINDOWD: surface presented id="]
+then = ["windowd: window sized id=app"]
 timeout_s = 60
 
 [[step]]
@@ -112,7 +112,30 @@ name = "return the tile"
 settle_s = 1.5
 do = { chord = ["ctrl", "meta_l", "down"] }
 expect = ["SELFTEST: ui v7 tile ok", "apphost: resized"]
-then = ["WINDOWD: surface presented id="]
+then = ["windowd: window sized id=app"]
+timeout_s = 60
+
+# -- live resize (TASK-0145B P2 / ADR-0119) ---------------------------------------------------------
+# The right edge is pulled across both borders' lower one (640) and back: the page changes under the
+# pointer, and the app answers the sizes on the way. The launcher's sheet lies above every window and
+# would take the second press (2026-12-28: it started Images); it is put away until Settings is closed.
+[[step]]
+name = "put the launcher away"
+settle_s = 1.5
+do = { click = "launcher_button" }
+
+[[step]]
+name = "pull the window narrow"
+settle_s = 1.5
+do = { resize = ["settings_edge", "settings_edge_narrow"] }
+expect = ["windowd: live resize id=app", "apphost: resized"]
+timeout_s = 60
+
+[[step]]
+name = "pull it wide again"
+settle_s = 1.5
+do = { resize = ["settings_edge_narrow", "settings_edge"] }
+expect = ["windowd: live resize id=app", "apphost: resized"]
 timeout_s = 60
 
 # -- lifecycle (TASK-0333 6d, 6f-1, 6f-2): hidden → frozen → squeezed → swapped out → shown -----
@@ -151,7 +174,12 @@ do = { chord = ["ctrl", "meta_l", "w"] }
 expect = ["windowd: wm chord (zone=close", "WINDOWD: app window closed", "apphost: persist saved ("]
 timeout_s = 45
 
-# The launcher sheet stayed open under the window, so the tile is pressable at once; if no launch
+[[step]]
+name = "bring the launcher back"
+settle_s = 1.5
+do = { click = "launcher_button" }
+
+# The launcher sheet is open, so the tile is pressable at once; if no launch
 # follows (the sheet closed), open the sheet and press the tile again.
 [[step]]
 name = "launch settings again"

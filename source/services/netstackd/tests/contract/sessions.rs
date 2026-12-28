@@ -13,7 +13,7 @@ use nexus_abi::shared_mem::SharedMem;
 use nexus_net::layout::{event, SESSION_SOCK};
 use nexus_net::wire::{self, status, PingBody, WireAddr};
 
-use crate::common::{call, frame, open, open_raw, settle, stack};
+use crate::common::{call, frame, grant, open, open_raw, settle, stack, SESSION};
 use netstackd::Incoming;
 
 const A: u64 = 0xA11CE;
@@ -168,6 +168,7 @@ fn sessions_are_bounded_in_all_and_per_identity() {
     }
     assert_eq!(stack.sessions(), 32);
     // A ninth identity displaces nobody: refused, told why, its endpoint closed.
+    grant(&mut stack, 9, SESSION);
     let (answer, object) = open_raw(&mut stack, 9, 1, Some(999)).expect("told why");
     assert_eq!(answer.status, status::NO_BUFS);
     assert!(object.is_none());

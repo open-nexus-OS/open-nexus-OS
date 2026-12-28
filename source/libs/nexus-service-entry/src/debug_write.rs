@@ -36,7 +36,7 @@ pub(crate) fn debug_write_hex(mut value: usize) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut buf = [0u8; core::mem::size_of::<usize>() * 2];
     for idx in (0..buf.len()).rev() {
-        buf[idx] = HEX[(value & 0xF) as usize];
+        buf[idx] = HEX[value & 0xF];
         value >>= 4;
     }
     for byte in &buf {

@@ -122,8 +122,7 @@ impl VirtioGpuBackend {
                 let _ = self.composite_buffer_rt(&l, step.upload);
                 continue;
             }
-            // A content band smaller than the layer (a live resize) is spread over it; the window
-            // snaps sharp when the client renders at the new size.
+            // windowd's own content: a patch smaller than its layer is spread over it.
             let ok = self
                 .composite_layer_rt(
                     l.src_row_abs,

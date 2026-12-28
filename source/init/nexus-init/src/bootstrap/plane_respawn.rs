@@ -83,7 +83,8 @@ pub(crate) fn respawn_plane_driver(
     let spec = SERVICE_SPECS.iter().find(|s| s.id == driver)?;
     let (image, stack_pages, global_pointer, name) = ctx.image_for(driver.name())?;
     let at = channels.iter().position(|c| c.svc_name == driver.name())?;
-    let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, false).ok()?;
+    let birth = nexus_abi::Birth::service();
+    let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, birth).ok()?;
     let ctrl = (channels[at].ctrl_req_parent_slot, channels[at].ctrl_rsp_parent_slot);
     if !reattach_ctrl(pid, ctrl, ctx.stage_fence) {
         return None;

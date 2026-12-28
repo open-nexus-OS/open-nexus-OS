@@ -403,8 +403,14 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     // TASK-0330 P10: the exit storm — two hundred processes of three tasks die in execd's
     // hands, which prints the verdict (`SELFTEST: exit storm ok (…)`); an order execd did not
     // answer with "nothing left" is named here as well.
-    if !services::execd::execd_exit_storm(&execd_client, "selftest-client") {
+    use services::execd::{execd_proof, ORDER_EXIT_STORM, ORDER_HEAP_LIMIT};
+    if !execd_proof(&execd_client, "selftest-client", ORDER_EXIT_STORM) {
         emit_line(crate::markers::M_SELFTEST_EXIT_STORM_FAIL_ORDER);
+    }
+    // TASK-0111 P0 (ADR-0118): a process with an app's memory limit is refused past it and, where
+    // the machine has the memory, grows its heap by 256 MiB. The process prints the proofs.
+    if !execd_proof(&execd_client, "selftest-client", ORDER_HEAP_LIMIT) {
+        emit_line(crate::markers::M_SELFTEST_HEAP_PROBE_FAIL_ORDER);
     }
 
     let _ = (logd, execd_client, statefsd);

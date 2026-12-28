@@ -8,7 +8,8 @@
 //! (`sched::baseline_window`), whose `KINIT: hart busy pm` line says what the bytes cost the
 //! harts; one more run with the widest windows says whether the window was the bound.
 //! `nx net perf <uart.log>` reads the lines, `nx ledger series add` keeps them per board cycle.
-//! A reading, never a threshold here: `FAIL` is a step that did not end or a wrong byte.
+//! A reading, never a threshold here: `FAIL` is a step that did not end or a wrong byte, and says
+//! which and after how many bytes.
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal (binary crate)
@@ -22,7 +23,7 @@ use alloc::vec::Vec;
 
 use nexus_net::client::Tcp;
 use nexus_net::layout::{event, PING_LOST, SESSION_SOCK};
-use nexus_net::wire::{medium_name, WireAddr, LOG2_DEFAULT, LOG2_MAX};
+use nexus_net::wire::{medium_name, WireAddr, LOG2_MAX, TCP_LOG2_DEFAULT};
 
 use super::lab_stream::{self, pattern, Ask, PERIOD};
 use super::session::Arrival;
@@ -65,6 +66,48 @@ struct Moved {
     ns: u64,
 }
 
+/// Why a run broke off.
+#[derive(Clone, Copy)]
+enum Why {
+    /// No connection to the peer.
+    NoStream,
+    /// Nothing moved for `STEP_MS`: the path is gone, or the peer reads no more.
+    Stall,
+    /// The other side ended or reset the stream.
+    Ended,
+    /// A byte that does not belong there.
+    Byte,
+    /// The peer counted other bytes than were sent.
+    Count,
+}
+
+impl Why {
+    /// A wait that began at `since` and came back without what it waited for.
+    fn after(since: u64) -> Self {
+        if now().saturating_sub(since) >= super::STEP_MS * 1_000_000 {
+            Why::Stall
+        } else {
+            Why::Ended
+        }
+    }
+
+    fn name(self) -> &'static [u8] {
+        match self {
+            Why::NoStream => b"no-stream",
+            Why::Stall => b"stall",
+            Why::Ended => b"ended",
+            Why::Byte => b"byte",
+            Why::Count => b"count",
+        }
+    }
+}
+
+/// A run that broke off, after `at` bytes.
+struct Broke {
+    why: Why,
+    at: u64,
+}
+
 /// The reading's one step.
 pub(crate) fn perf(net: &mut Net, peer: WireAddr) {
     let medium = net.session.if_info().map_or("", |i| medium_name(i.medium));
@@ -74,7 +117,7 @@ pub(crate) fn perf(net: &mut Net, peer: WireAddr) {
         nexus_abi::sched::baseline_window();
         let mut sum = Moved { bytes: 0, ns: 0 };
         for run in 1..=RUNS {
-            let Some(moved) = one_run(net, peer, dir, LOG2_DEFAULT, run) else { return };
+            let Some(moved) = one_run(net, peer, dir, TCP_LOG2_DEFAULT, run) else { return };
             sum.bytes += moved.bytes;
             sum.ns += moved.ns;
         }
@@ -97,6 +140,7 @@ fn one_run(net: &mut Net, peer: WireAddr, dir: Dir, win: u8, run: u64) -> Option
     let mut chunk: Vec<u8> = vec![0; CHUNK];
     let moved =
         lab_stream::open(net, peer, if dir == Dir::Down { Ask::Endless } else { Ask::Take }, win)
+            .ok_or(Broke { why: Why::NoStream, at: 0 })
             .and_then(|mut stream| {
                 let moved = match dir {
                     Dir::Down => down(net, &mut stream, &mut chunk),
@@ -105,11 +149,16 @@ fn one_run(net: &mut Net, peer: WireAddr, dir: Dir, win: u8, run: u64) -> Option
                 net.close(stream);
                 moved
             });
-    let Some(moved) = moved else {
-        emit_bytes(m::M_SELFTEST_NET_PERF_FAIL_DIR.as_bytes());
-        emit_bytes(dir.name());
-        emit_bytes(b")\n");
-        return None;
+    let moved = match moved {
+        Ok(moved) => moved,
+        Err(broke) => {
+            emit_bytes(m::M_SELFTEST_NET_PERF_FAIL_DIR.as_bytes());
+            emit_bytes(dir.name());
+            emit_bytes(b" why=");
+            emit_bytes(broke.why.name());
+            fields(&[(b" run=", run), (b" at=", broke.at)]);
+            return None;
+        }
     };
     let us = (moved.ns / 1_000).max(1);
     emit_bytes(m::M_SELFTEST_NET_PERF_RUN_DIR.as_bytes());
@@ -125,44 +174,51 @@ fn one_run(net: &mut Net, peer: WireAddr, dir: Dir, win: u8, run: u64) -> Option
 }
 
 /// Reads for `RUN_NS`; every read is checked at both ends, so a hole or a repeat is seen.
-fn down(net: &mut Net, stream: &mut Tcp, chunk: &mut [u8]) -> Option<Moved> {
+fn down(net: &mut Net, stream: &mut Tcp, chunk: &mut [u8]) -> Result<Moved, Broke> {
     let (start, mut last, mut got) = (now(), now(), 0usize);
+    let broke = |why, got: usize| Err(Broke { why, at: got as u64 });
     while last.saturating_sub(start) < RUN_NS {
         let n = net.session.read(stream, chunk);
         if n == 0 {
+            let since = now();
             match net.arrival(stream, super::STEP_MS) {
                 Arrival::Ready | Arrival::Woke => continue,
-                Arrival::End | Arrival::Broken => return None,
+                Arrival::End | Arrival::Broken => return broke(Why::after(since), got),
             }
         }
         if chunk[0] != pattern(got) || chunk[n - 1] != pattern(got + n - 1) {
-            return None;
+            return broke(Why::Byte, got);
         }
         got += n;
         last = now();
     }
-    Some(Moved { bytes: got as u64, ns: last.saturating_sub(start) })
+    Ok(Moved { bytes: got as u64, ns: last.saturating_sub(start) })
 }
 
 /// Writes for `RUN_NS`, ends the stream and takes the peer's count: the time runs until the peer
 /// has everything, not until the last write found room.
-fn up(net: &mut Net, stream: &mut Tcp, chunk: &mut [u8]) -> Option<Moved> {
+fn up(net: &mut Net, stream: &mut Tcp, chunk: &mut [u8]) -> Result<Moved, Broke> {
     for (at, byte) in chunk.iter_mut().enumerate() {
         *byte = pattern(at);
     }
     let (start, mut sent) = (now(), 0u64);
     while now().saturating_sub(start) < RUN_NS {
+        let since = now();
         if !net.write_all(stream, chunk) {
-            return None;
+            return Err(Broke { why: Why::after(since), at: sent });
         }
         sent += chunk.len() as u64;
     }
-    net.session.shutdown(stream.handle()).ok()?;
-    let mut count = [0u8; 8];
-    if net.read_exact(stream, &mut count) != Some(true) || u64::from_le_bytes(count) != sent {
-        return None;
+    let (since, mut count) = (now(), [0u8; 8]);
+    if net.session.shutdown(stream.handle()).is_err()
+        || net.read_exact(stream, &mut count) != Some(true)
+    {
+        return Err(Broke { why: Why::after(since), at: sent });
     }
-    Some(Moved { bytes: sent, ns: now().saturating_sub(start) })
+    if u64::from_le_bytes(count) != sent {
+        return Err(Broke { why: Why::Count, at: sent });
+    }
+    Ok(Moved { bytes: sent, ns: now().saturating_sub(start) })
 }
 
 /// The answer time: `ECHOES` echoes to the peer, each after the last one's answer.

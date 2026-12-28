@@ -14,7 +14,7 @@
 
 mod common;
 
-use nexus_dsl_runtime::{FixtureEnv, IdentityLocale, NoIo, View};
+use nexus_dsl_runtime::{FixtureEnv, IdentityLocale, NoIo, Value, View};
 use nexus_layout_types::{LayoutNode, Material};
 
 fn children(node: &LayoutNode) -> &[LayoutNode] {
@@ -121,7 +121,7 @@ fn stash_compiles_and_mounts() {
 #[test]
 fn the_content_and_properties_regions_carry_a_window_pane() {
     with_stash(|view, tokens, device, locale| {
-        fire(view, tokens, device, locale, "WinRight");
+        send(view, tokens, device, locale, ("WindowEvent", "WinRight"), vec![Value::Bool(true)]);
         send(view, tokens, device, locale, ("SelectionEvent", "Pick"), path("/a.txt"));
         // Every material surface and whether it sits on another one (nested).
         let mut levels = Vec::new();
@@ -151,7 +151,7 @@ fn the_content_and_properties_regions_carry_a_window_pane() {
 #[test]
 fn settings_mode_replaces_the_content_and_hides_the_properties_pane() {
     with_stash(|view, tokens, device, locale| {
-        fire(view, tokens, device, locale, "WinRight");
+        send(view, tokens, device, locale, ("WindowEvent", "WinRight"), vec![Value::Bool(true)]);
         let before = texts(view.scene());
         assert!(
             before.iter().any(|t| t == "Properties"),
@@ -204,7 +204,7 @@ fn path(p: &str) -> Vec<nexus_dsl_runtime::Value> {
 #[test]
 fn the_properties_pane_follows_the_selection() {
     with_stash(|view, tokens, device, locale| {
-        fire(view, tokens, device, locale, "WinRight");
+        send(view, tokens, device, locale, ("WindowEvent", "WinRight"), vec![Value::Bool(true)]);
         let empty = texts(view.scene());
         assert!(
             empty.iter().any(|t| t.starts_with("Select a file")),

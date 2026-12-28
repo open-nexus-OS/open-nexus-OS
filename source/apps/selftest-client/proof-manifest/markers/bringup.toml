@@ -188,6 +188,14 @@ proves = "the loader refuses a segment off the page grid and two segments on one
 phase = "bringup"
 proves = "two processes hold one device: the first claims it and names an object to it; beside the living steward the other's claim and naming are refused; the steward exits through the real funnel and is reaped — its object answers to no id and its frames stay out of the pool (parked); the other is still refused until it claims, and that claim answers exactly the parked bytes and gives the pool exactly those frames (parked = freed); a set flag bit and a slot that holds no device are refused"
 
+# ADR-0118 (TASK-0111 P0): a process pays for the memory objects it creates.
+[marker."KSELFTEST: mm limit ok ("]
+phase = "bringup"
+proves = "a process with a limited account creates a lazy object and is charged its whole length, not its touched pages; a first touch asks no account; one object more past the limit is refused with the figures (charged, want, limit) and changes nothing — not the account, not the object table, not the pool; the object's end gives the charge back"
+
+[marker."KSELFTEST: mm limit FAIL ("]
+phase = "bringup"
+
 # ADR-0102 (TASK-0330 P2): a syscall off the kernel lock copies user memory by its own walk.
 [marker."KSELFTEST: user copy ok"]
 phase = "bringup"
@@ -1964,6 +1972,12 @@ phase = "bringup"
 
 [marker."init: service restarted name="]
 phase = "bringup"
+
+# socd's leg to logd was missing from 2026-12-09 to 12-28: its own wait set lay in the slot.
+[marker."init: FAIL declared slot "]
+phase = "bringup"
+proves = "a capability did not land in the slot the topology declares: the service runs without that leg"
+forbidden_when = { profile = ["headless", "visible", "many-apps", "many-windows", "usb-visible", "smp8", "lowmem", "net-kill", "wlan-sim", "wlan-sim-again", "board-headless", "board-visible"] }
 
 [marker."init: FAIL service respawn name="]
 phase = "bringup"

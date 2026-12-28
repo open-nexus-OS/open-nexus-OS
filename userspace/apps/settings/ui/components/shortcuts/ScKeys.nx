@@ -11,7 +11,7 @@ Component ScKeys {
     }
     Stack {
         Stack {
-            Text($props.keys).textStyle(footnote).fontWeight(medium).fg(label)
+            Text($props.keys).textStyle(footnote).fontWeight(medium).fg(label).truncate(1)
         }
         .paddingX(8)
         .paddingY(4)

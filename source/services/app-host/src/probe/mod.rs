@@ -52,14 +52,17 @@ mod reconnect;
 mod scroll;
 mod state;
 mod store;
+mod surface;
 mod surface_mem;
 mod windows; // RFC-0086 feed intake // RFC-0095: hover, leave and the drag gesture
+use crate::resize_answer::Asked;
 use boot::*;
 pub(crate) use env::{device_for, size_class_for, tokens_for};
 pub(crate) use interaction::TapOutcome;
 pub(crate) use locale::app_locale;
 use paint::collect_texts;
 use state::DslApp;
+use surface::Surface;
 
 // The child's fixed slots and payload budgets (`probe/slots.rs`, re-sourced from the topology).
 mod slots;
@@ -155,12 +158,12 @@ pub(super) fn run() -> Result<(), &'static str> {
     let mut win = WindowIntent { style, level, mode, nonce, size };
     // The WM owns every window's geometry (TASK-0336): an `auto` window asks too — the ask
     // shows the launch's starting surface.
-    let (mut safe_top, mut surf_w, mut surf_h) =
+    let (safe_top, surf_w, surf_h) =
         compositor_owned_geometry(&client, &events, &win, &mut boot_region)?;
     // Content rect arriving DURING an ack wait (windowd's corrective push
     // after a small create) — stashed by `recv_ack` instead of dropped,
     // applied by the event loop as if it had just been received.
-    let mut pending_rect: Option<(u16, u16, u16)> = None;
+    let mut pending_rect: Option<Asked> = None;
     // The last-APPLIED region push (locale/tz/keymap/hour). REMOUNTS
     // (theme toggle, profile switch) rebuild the DslApp from the payload
     // and must re-apply it — or a tablet/theme switch silently falls
@@ -202,24 +205,25 @@ pub(super) fn run() -> Result<(), &'static str> {
     //    app (RFC-0114) and moves it here with the answer: drawn in place, read by the GPU where
     //    it lies. A WM resize (or a store that outgrew it) re-creates it.
     let plan = dsl.plan_for_create();
-    let (mut surface_id, mut mem) = boot::create_surface(
+    let made = boot::create_surface(
         (&client, &events),
         ((surf_w, surf_h), &win, resizable),
         dsl,
         plan,
         (&mut pending_rect, &mut boot_region),
     )?;
-    dsl.set_surface_id(surface_id);
+    let mut surf = Surface::new(made, (surf_w, surf_h), safe_top);
+    dsl.set_surface_id(surf.id);
     dsl.taps_are_keystrokes = level == wire::WIN_LEVEL_OVERLAY;
     raw_marker("APPHOST: surface created");
     boot_env::mark_stage(2, start_ns);
     boot_env::mark_stage(3, start_ns);
     // The first frame, into slot 0: the base, the patch, every band's visible window.
     let mut first = band::PresentDamage::default();
-    mem.begin_frame(true);
+    surf.mem.begin_frame(true);
     // Everything: whatever a mount-time dispatch named is in it.
     dsl.pending = Default::default();
-    if !dsl.redraw(&mut mem, crate::band_math::Change::Whole, &mut first) {
+    if !dsl.redraw(&mut surf.mem, crate::band_math::Change::Whole, &mut first) {
         raw_marker("APPHOST: FAIL dsl frame (render)");
         return Err("apphost: first render failed");
     }
@@ -229,13 +233,13 @@ pub(super) fn run() -> Result<(), &'static str> {
     // 6. The structure BEFORE the first present (windowd clears it at create) — the first
     //    composite is the whole window with its layers — then SURFACE_PRESENT seq=1 of slot 0
     //    naming every row drawn, strictly one in flight, and the motion (offsets, no wash yet).
-    let slot = mem.end_frame(&first);
+    let slot = surf.mem.end_frame(&first);
     dsl.sync_ink(); // RFC-0121: the first frame's ink rides its structure
-    dsl.send_tree(&client, surface_id);
-    dsl.send_present(&client, surface_id, (1, slot), &first)?;
+    dsl.send_tree(&client, surf.id);
+    dsl.send_present(&client, surf.id, (1, slot), &first)?;
     let _ = recv_ack(&events, wire::OP_SURFACE_PRESENT, &mut pending_rect, &mut boot_region)?;
     if let Some(dsl) = app.as_mut() {
-        dsl.send_motion(&client, surface_id);
+        dsl.send_motion(&client, surf.id);
     }
     boot_env::mark_first_frame(start_ns);
     if let Some(dsl) = app.as_ref() {
@@ -243,7 +247,7 @@ pub(super) fn run() -> Result<(), &'static str> {
         // `anim_sync`: arm the frame pulse so they play from the first
         // frame (value/effect tokens are inert until a state change).
         if dsl.anim_active() || dsl.bands_pending() {
-            let req = wire::encode_surface_frame_req(surface_id);
+            let req = wire::encode_surface_frame_req(surf.id);
             let _ = client.send(&req, Wait::Blocking);
         }
     }
@@ -263,7 +267,7 @@ pub(super) fn run() -> Result<(), &'static str> {
     //    Fixed design — never drop a tap, decouple the present:
     //    * every tap is applied to the MODEL immediately (the counter
     //      increments even if the display lags);
-    //    * a present-ack is pure flow control (clears `present_in_flight`);
+    //    * a present-ack is pure flow control (clears `surf.in_flight`);
     //    * at most one present is outstanding; what changes while one is in
     //      flight stays pending (`DslApp::pending`, `probe/damage.rs`: the
     //      rectangles to repaint, in the base and in the bands that hold
@@ -271,17 +275,15 @@ pub(super) fn run() -> Result<(), &'static str> {
     //      ack triggers a single coalesced present of the latest state.
     //    Plain blocking recv (P0.2): the sender-wake of an exec'd child in
     //    blocking recv is proven every boot by the recv-wake gate.
-    let mut seq: u32 = 1;
     // Every frame windowd sends fits (RFC-0113: 64 bytes cut long text and candidate pages).
     let mut event_frame = [0u8; nexus_display_proto::surface_text::CLIENT_EVENT_FRAME_MAX];
     let mut recv_errs = CircuitBreaker::new(service_loop::DEFECT_LIMIT, 1);
     let mut odd_frame_markers: u32 = 0;
     let mut tap_miss_markers: u32 = 0;
     let mut wheel_rx_markers: u32 = 0;
-    let mut present_in_flight = false;
     // RFC-0112: the compositor died — the loop rejoins the next one (`reconnect`); until the
     // surface is made again, nothing of this window is sent.
-    let (mut rejoin_due, mut surface_lost) = (false, false);
+    let mut rejoin_due = false;
     let mut replay: Option<reconnect::Replay> = None;
     raw_marker("APPHOST: event loop armed");
     // From now on a DSL effect's service call is sent without waiting (TASK-0367 P5).
@@ -298,17 +300,15 @@ pub(super) fn run() -> Result<(), &'static str> {
             // The rect first — it re-creates the surface — then the attach's snapshot.
             pending_rect = Some(back.rect);
             replay = back.snapshot;
-            (surface_lost, present_in_flight, last_settings_gen) = (true, false, None);
+            (surf.lost, surf.in_flight, last_settings_gen) = (true, false, None);
             raw_marker("APPHOST: compositor back (reattached)");
             continue;
         }
         // A rect stashed during an ack wait (`recv_ack`) is replayed here
         // as if it had just been received — same resize path, no drop.
-        let len = if let Some((inset, rw, rh)) = pending_rect.take() {
-            // Replay the stashed rect VERBATIM — dropping `inset` here would
-            // lose the safe area on exactly the create-time corrective push
-            // that this stash exists to rescue.
-            let f = wire::encode_surface_rect(0, inset, rw, rh);
+        let len = if let Some(rect) = pending_rect.take() {
+            // Verbatim: its inset is the safe area, its flag asks for a new surface.
+            let f = rect.frame();
             event_frame[..f.len()].copy_from_slice(&f);
             f.len()
         } else if let Some(frame) = replay.take() {
@@ -352,14 +352,14 @@ pub(super) fn run() -> Result<(), &'static str> {
                         continue;
                     }
                     // A grown store, and what only the tail shows, wait for a pulse to the tail.
-                    if surface_lost {
-                        // Nothing to show it on until the rejoin made the surface again.
-                    } else if dsl.replan_owed() || dsl.tail_owed(present_in_flight) {
-                        let req = wire::encode_surface_frame_req(surface_id);
+                    if !surf.live() {
+                        // Nothing to show it on until the surface is made again.
+                    } else if dsl.replan_owed() || dsl.tail_owed(surf.in_flight) {
+                        let req = wire::encode_surface_frame_req(surf.id);
                         let _ = client.send(&req, Wait::Blocking);
-                    } else if (!dsl.pending.is_empty() || dsl.tree_dirty) && !present_in_flight {
-                        present_in_flight =
-                            dsl.present_pending(&client, surface_id, &mut mem, &mut seq);
+                    } else if (!dsl.pending.is_empty() || dsl.tree_dirty) && !surf.in_flight {
+                        surf.in_flight =
+                            dsl.present_pending(&client, surf.id, &mut surf.mem, &mut surf.seq);
                     }
                     continue;
                 }
@@ -397,56 +397,35 @@ pub(super) fn run() -> Result<(), &'static str> {
             raw_marker("APPHOST: window closed - exiting");
             return Ok(());
         }
-        // Shared surface re-create trigger (WM resize / band change / a rejoin).
-        let mut recreate_surface = false;
+        // The surface is to be made anew; `true`: at its size, because the store outgrew it.
+        let mut anew: Option<bool> = None;
         // Classify the frame: present-ack (flow control) vs input vs theme vs other.
         if let Some((status, acked)) =
             wire::decode_surface_ack(&event_frame[..len], wire::OP_SURFACE_PRESENT)
         {
             // The ack of the present in flight is the release of the other slot (RFC-0114 §5):
             // the next frame may be drawn there. Any other seq names no present of this surface.
-            if acked == seq {
-                present_in_flight = false;
+            if acked == surf.seq {
+                surf.in_flight = false;
                 hop_trace::acked(app.as_mut());
             }
             marker::present_nack(status, acked, &mut odd_frame_markers);
-        } else if let Some((_, inset, rw, rh)) = wire::decode_surface_rect(&event_frame[..len]) {
-            // WM resize (the compositor owns geometry): re-layout at the
-            // new size, then run the SHARED surface re-create below — after a rejoin at any size.
-            recreate_surface = surface_lost;
-            let (nw, nh) = (u32::from(rw), u32::from(rh));
-            // The safe area rides the SAME frame as the size, so a maximize
-            // never shows one without the other.
-            if u32::from(inset) != safe_top {
-                safe_top = u32::from(inset);
-                if let Some(dsl) = app.as_mut() {
-                    dsl.apply_safe_area_top(safe_top);
-                }
-                recreate_surface = true;
+        } else if let Some(rect) = Asked::of(&event_frame[..len]) {
+            if app.as_mut().is_some_and(|dsl| surf.asked(rect, &client, dsl)) {
+                anew = Some(false);
             }
-            if nw > 0 && nh > 0 && (nw, nh) != (surf_w, surf_h) {
-                surf_w = nw;
-                surf_h = nh;
-                if let Some(dsl) = app.as_mut() {
-                    // Mobile-first breakpoints: a resize that crosses a
-                    // width class (compact/regular/wide) changes the
-                    // PAGE STRUCTURE (`if device.sizeClass` arms) — a
-                    // plain relayout keeps the old arm, so re-emit the
-                    // scene at the new class first. State survives (same
-                    // View, no remount); the relayout below reflows it.
-                    if size_class_for(dsl.w) != size_class_for(nw) {
-                        dsl.reemit_for_size_class(nw);
-                    }
-                    dsl.resize(surf_w, surf_h);
-                }
-                recreate_surface = true;
-            }
+        } else if let Some((status, _)) =
+            wire::decode_surface_ack(&event_frame[..len], wire::OP_SURFACE_RESIZE)
+        {
+            // Taken, a resize is not answered: this one was refused, the size gets a surface.
+            raw_marker(&alloc::format!("apphost: FAIL resize in place (status={status})"));
+            anew = Some(false);
         } else if wire::decode_surface_frame(&event_frame[..len]).is_some() {
             // The compositor's frame pulse (RFC-0110): the scroll and the DSL animations advance
             // to the time the next frame is shown (`probe/pulse.rs`).
             if let Some(dsl) = app.as_mut() {
                 let at = scroll::frame_time(&event_frame[..len]);
-                dsl.on_frame_pulse(at, &client, surface_id);
+                dsl.on_frame_pulse(at, &client, surf.id);
             }
         } else if let Some((_, kind, x, y, facts, motion)) =
             drag::decode_pointer(&event_frame[..len])
@@ -465,19 +444,19 @@ pub(super) fn run() -> Result<(), &'static str> {
                         dsl.note_motion(kind, motion);
                     }
                     let (x, y) = (i32::from(x), i32::from(y));
-                    dsl.pointer_frame(&client, surface_id, kind, x, y);
+                    dsl.pointer_frame(&client, surf.id, kind, x, y);
                 }
             } else if kind == wire::INPUT_KIND_WHEEL {
                 // Wheel impulse into the physics of the scroll layer under the pointer: motion,
                 // never a raster (`probe/scroll.rs`). A page trigger is a model change.
                 if let Some(dsl) = app.as_mut() {
                     let rx = &mut wheel_rx_markers;
-                    dsl.dispatched(|d| d.wheel_event(&client, surface_id, y, rx));
+                    dsl.dispatched(|d| d.wheel_event(&client, surf.id, y, rx));
                 }
             } else if kind == wire::INPUT_KIND_TAP {
                 if let Some(dsl) = app.as_mut() {
                     let outcome = dsl.tap(i32::from(x), i32::from(y), facts);
-                    dsl.announce_text_focus(&client, surface_id, i32::from(x), i32::from(y));
+                    dsl.announce_text_focus(&client, surf.id, i32::from(x), i32::from(y));
                     // TASK-0346 P2: the caret where the press landed on the focused field — its
                     // selection is the field's rows.
                     if dsl.press_text(i32::from(x), i32::from(y), facts) {
@@ -486,7 +465,7 @@ pub(super) fn run() -> Result<(), &'static str> {
                     // The press may have started a dip or a layer fade, the tap an animation or
                     // a pager glide: they tick on the frame pulse, whatever the tap repainted.
                     if dsl.anim_active() || dsl.momentum_active() || dsl.layers_live() {
-                        let req = wire::encode_surface_frame_req(surface_id);
+                        let req = wire::encode_surface_frame_req(surf.id);
                         let _ = client.send(&req, Wait::Blocking);
                     }
                     // A repaint is pending with its damage (`tap`: the layout diff's
@@ -556,84 +535,31 @@ pub(super) fn run() -> Result<(), &'static str> {
         } else {
             marker::odd_frame(&event_frame[..len], &mut odd_frame_markers);
         }
-        // A layer set whose bands outgrew the surface's rows (planned at the relayout)
-        // re-creates the surface (same flow as a WM resize, same size).
-        let mut store_only = false;
-        if app.as_mut().is_some_and(|dsl| dsl.take_replan()) {
-            (store_only, recreate_surface) = (!recreate_surface, true);
+        // A layer set whose bands outgrew the surface's rows (planned at the relayout).
+        if let Some(dsl) = app.as_mut() {
+            if dsl.take_replan() && anew.is_none() && surf.store_grew(dsl) {
+                anew = Some(true);
+            }
         }
-        // SHARED surface re-create (WM resize / a store that outgrew it): plan the store, destroy
-        // + create — a new buffer from gpud (RFC-0114), the old one unmapped once the new one is
-        // here (windowd shows the old surface's last frame until the new one presents) — then
-        // the structure and a full present.
-        if recreate_surface {
-            if let Some(dsl) = app.as_mut() {
-                dsl.cut_ghosts("recreate");
-                let plan = dsl.plan_for_create();
-                let (held, t0) =
-                    (band::StorePlan { rows: dsl.store_rows, width: dsl.store_w }, nsec_now());
-                // A lost surface died with its compositor: nothing to destroy.
-                if !surface_lost {
-                    let _ = send_wait(&client, &wire::encode_surface_destroy(surface_id));
-                }
-                let mut late_region: Option<boot::RegionPush> = None;
-                let made = boot::create_surface(
-                    (&client, &events),
-                    ((surf_w, surf_h), &win, resizable),
-                    dsl,
-                    plan,
-                    (&mut pending_rect, &mut late_region),
-                );
-                if let Some(r) = late_region.take() {
-                    let _ = dsl.apply_region(r.hour_fmt, &r.locale, &r.tz, &r.keymap);
-                    last_region = Some(r);
-                }
-                match made {
-                    Ok((id, mut new_mem)) => {
-                        // Only the store grew, at the same size: what was drawn comes over.
-                        let carried =
-                            (store_only && !surface_lost).then(|| new_mem.carry_from(&mem));
-                        surface_id = id;
-                        mem = new_mem;
-                        dsl.set_surface_id(surface_id);
-                        // The new surface declares its layers anew (windowd cleared them).
-                        dsl.tree_dirty = true;
-                        dsl.motion_dirty = true;
-                        // The fresh surface's seq restarts at 0 on the windowd side (strict
-                        // last_seq+1): ours too, or the next present is rejected BAD_SEQ.
-                        seq = 0;
-                        present_in_flight = false;
-                        match carried.flatten() {
-                            Some(rows) => dsl.carried = Some(rows), // the pending change stays
-                            None => dsl.pending.whole(),            // everything, anew
+        // The surface is made anew (`probe/surface.rs`): a size its buffer does not hold, a store
+        // that outgrew it, a rejoin.
+        if let (Some(store_only), Some(dsl)) = (anew, app.as_mut()) {
+            let along = (&mut pending_rect, &mut last_region);
+            let window = (&win, resizable);
+            match surf.make_anew((&client, &events), window, dsl, store_only, along) {
+                Ok(()) => {}
+                Err(ended) => {
+                    persist::save_app(Some(dsl), persist::Reason::Close);
+                    return match ended {
+                        surface::Ended::Closed => {
+                            raw_marker("APPHOST: window closed - exiting");
+                            Ok(())
                         }
-                        if core::mem::take(&mut surface_lost) {
-                            // The new compositor routes no key here until it hears the focus.
-                            dsl.reannounce_text_focus(&client, surface_id);
-                            raw_marker("apphost: surface re-created");
-                        } else {
-                            dsl.say_resized(store_only, held, nsec_now().saturating_sub(t0) / 1000);
+                        surface::Ended::Refused(m) => {
+                            raw_marker("APPHOST: FAIL surface after rejoin - exiting");
+                            Err(m)
                         }
-                        // Fresh surface id: re-arm parked pulses.
-                        if dsl.anim_active() {
-                            let req = wire::encode_surface_frame_req(surface_id);
-                            let _ = client.send(&req, Wait::Blocking);
-                        }
-                    }
-                    // The compositor went (again): the rejoin waits for the next one.
-                    Err(boot::CreateFailed::Gone) => surface_lost = true,
-                    Err(boot::CreateFailed::Closed) => {
-                        persist::save_app(Some(dsl), persist::Reason::Close);
-                        raw_marker("APPHOST: window closed - exiting");
-                        return Ok(());
-                    }
-                    Err(boot::CreateFailed::Refused(m)) if surface_lost => {
-                        // No window any more — the launch's fail-closed rule.
-                        persist::save_app(Some(dsl), persist::Reason::Close);
-                        raw_marker("APPHOST: FAIL surface after rejoin - exiting");
-                        return Err(m);
-                    }
-                    Err(boot::CreateFailed::Refused(m)) => raw_marker(m),
+                    };
                 }
             }
         }
@@ -642,18 +568,19 @@ pub(super) fn run() -> Result<(), &'static str> {
         // clears the in-flight slot, so a tap that arrived mid-present is
         // shown without waiting for the next input. A held drag computes
         // only its newest position, here (`probe/drag.rs`).
-        if let (false, Some(dsl)) = (present_in_flight || surface_lost, app.as_mut()) {
-            dsl.drag_flush(&client, surface_id);
+        if let (false, Some(dsl)) = (surf.in_flight || !surf.live(), app.as_mut()) {
+            dsl.drag_flush(&client, surf.id);
         }
-        if let (false, Some(dsl)) = (present_in_flight || surface_lost, app.as_mut()) {
+        if let (false, Some(dsl)) = (surf.in_flight || !surf.live(), app.as_mut()) {
             if !dsl.pending.is_empty() || dsl.bands_pending() || dsl.tree_dirty {
-                present_in_flight = dsl.present_pending(&client, surface_id, &mut mem, &mut seq);
+                surf.in_flight =
+                    dsl.present_pending(&client, surf.id, &mut surf.mem, &mut surf.seq);
             }
         }
         // The motion — offsets, the wash — in effect at once (after any structure it names).
-        if let (false, Some(dsl)) = (surface_lost, app.as_mut()) {
+        if let (false, Some(dsl)) = (!surf.live(), app.as_mut()) {
             if dsl.motion_dirty {
-                dsl.send_motion(&client, surface_id);
+                dsl.send_motion(&client, surf.id);
             }
         }
     }

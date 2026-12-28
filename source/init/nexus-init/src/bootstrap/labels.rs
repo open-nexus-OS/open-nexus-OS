@@ -25,6 +25,7 @@ pub(crate) fn abi_error_label(err: AbiError) -> &'static str {
         AbiError::NotFound => "not-found",
         AbiError::Busy => "busy",
         AbiError::Frozen => "frozen",
+        AbiError::OverLimit => "over-limit",
         AbiError::Unknown => "unknown-errno",
         AbiError::Unsupported => "unsupported",
     }

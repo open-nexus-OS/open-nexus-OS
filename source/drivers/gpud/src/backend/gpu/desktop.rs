@@ -384,14 +384,15 @@ impl Desktop {
         for i in 0..planned.layers {
             if let Some(s) = self.frame.step(i) {
                 let l = s.layer;
-                let (w, h) = (
-                    if l.content_w > 0 { l.content_w } else { l.width },
-                    if l.content_h > 0 { l.content_h } else { l.height },
-                );
                 // RFC-0114: an app's buffer is bound whole and cleaned by the app that drew it.
                 if l.source != 0 {
                     continue;
                 }
+                // windowd's own content; a patch is smaller than the layer it is spread over.
+                let (w, h) = (
+                    if l.content_w > 0 { l.content_w } else { l.width },
+                    if l.content_h > 0 { l.content_h } else { l.height },
+                );
                 // Its band's pages told the GPU first (the rows a piece of it can sample).
                 self.surface.enter(dev, (self.client, self.ctx), (l.src_row_abs, h))?;
                 self.cleaned.clean(target, i, (l.src_x, l.src_row_abs, w, h));

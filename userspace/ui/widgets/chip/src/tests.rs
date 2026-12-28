@@ -14,7 +14,7 @@
 use super::*;
 use nexus_layout::{LayoutBox, LayoutEngine};
 use nexus_layout_types::Fraction;
-use nexus_text_baked::measure_text::BakedTextMeasure;
+use nexus_text_baked::PreparedTexts;
 use nexus_theme_tokens::{BaseTokens, DarkTokens};
 
 fn boxes(node: &LayoutNode) -> Vec<LayoutBox> {
@@ -23,7 +23,8 @@ fn boxes(node: &LayoutNode) -> Vec<LayoutBox> {
         VisualStyle::default(),
         alloc::vec![node.clone()],
     );
-    LayoutEngine::new().layout(&host, FxPx::new(600), &BakedTextMeasure).expect("layout").boxes
+    let texts = PreparedTexts::of(&host);
+    LayoutEngine::new().layout(&host, FxPx::new(600), &texts).expect("layout").boxes
 }
 
 fn label(node: &LayoutNode) -> &nexus_layout_types::TextNode {

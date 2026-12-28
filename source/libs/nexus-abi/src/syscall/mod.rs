@@ -43,9 +43,10 @@ pub use time::*;
 pub use types::*;
 // ADR-0056: `ExitReason` is deliberately cfg-free (pure decode logic, host
 // tested + host consumers like the supervision engine); the os glob above
-// already covers it there, so the explicit re-export is host-only.
+// already covers it there, so the explicit re-export is host-only. `Birth` (ADR-0118) is
+// cfg-free for the same reason: a launcher's rule about it is host-tested.
 #[cfg(not(nexus_env = "os"))]
-pub use types::{ExitReason, Rights, EXIT_RESTART_REQUESTED};
+pub use types::{Birth, ExitReason, Rights, EXIT_RESTART_REQUESTED};
 
 // Root-level shared items the submodules reach through their `use super::*`.
 #[cfg(nexus_env = "os")]

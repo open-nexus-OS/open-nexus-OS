@@ -3,9 +3,10 @@ schema: 1
 id: TASK-0332
 title: "A Rust `std` target for the OS (`riscv64gc-unknown-nexus`) + C library and C++ runtime port, for isolated components such as the web engine"
 status: draft
-status_note: "seeded 2026-09-21 by the hardware fast track — `tasks/IMPLEMENTATION-ORDER.md`; rewritten to end state at its block's P0"
+status_note: "operator 2026-12-28: built on the own PC, no rented machine; foreign code as unmodified submodules, licence stated; rewritten to end state at P0"
 owner: ["@runtime", "@devx"]
 created: 2026-09-21
+updated: 2026-12-28
 subsystem: app-platform
 implements: [RFC-0103]
 links:

@@ -86,6 +86,7 @@ mod input_hover;
 mod input_wheel;
 pub(crate) mod intent;
 mod key_input;
+mod live_resize;
 mod marker_emit;
 mod motion;
 mod observer;
@@ -150,7 +151,7 @@ pub(crate) const HOVER_ROUTE_APP: u8 = 2;
 /// One concurrently open floating app-client window (RFC-0065 multi-window):
 /// `WindowId::App(i)` indexes the runtime's `apps[i]`. Bundles the per-window
 /// state that used to live as `app_win`/`app_*` singletons — the frame object
-/// (bands, drag, hover), the bound surface, the live-resize overlay, the glass
+/// (bands, drag, hover), the bound surface, the conversation about its size, the glass
 /// layer set, the window intent and the app's dedicated event channel.
 pub(crate) struct AppWindowSlot {
     /// The window's key on every wire (RFC-0114 §7): its layers' id and owner, its damage's
@@ -162,8 +163,11 @@ pub(crate) struct AppWindowSlot {
     pub(crate) surface_id: Option<u32>,
     /// A drag's offset, carried as the layer transform until the release (TASK-0336).
     pub(crate) drag_offset: Option<(i32, i32)>,
-    /// Drawn as one solid surface: starting or closing (TASK-0336, `solid_surface.rs`).
+    /// The window's solid patch (`solid_surface.rs`): the window alone while it starts or closes
+    /// (TASK-0336), under its app's picture while its frame is ahead of it (ADR-0119).
     pub(crate) solid: Option<crate::atlas::AtlasSurface>,
+    /// What the window and its app say about its size (`live_resize.rs`).
+    talk: crate::resize_talk::ResizeTalk,
     /// Reserved by a launch whose surface does not exist yet (its starting surface is up).
     pub(crate) starting: bool,
     /// The surface's declared layers (RFC-0109): regions, scroll layers, washes.
@@ -262,6 +266,7 @@ impl AppWindowSlot {
             surface_id: None,
             drag_offset: None,
             solid: None,
+            talk: crate::resize_talk::ResizeTalk::default(),
             starting: false,
             layers: surface_layers::SurfaceLayers::EMPTY,
             intent_style: nexus_display_proto::client_surface::WIN_STYLE_TITLEBAR,
@@ -568,14 +573,10 @@ pub(crate) struct DisplayServerRuntime {
     cursor_shape: cursor::CursorShape,
     /// Hotspot of the ACTIVE shape (SW/GL draw offset; gpud gets it per upload).
     cursor_hot: (i32, i32),
-    /// Active edge-resize drag: (window, edge, drag-START frame, grab point).
-    /// Resize math is deterministic in the start frame (`Frame::resized`).
-    resize_drag: Option<(
-        crate::window_scene::WindowId,
-        crate::compositor::shell_window::ResizeEdge,
-        crate::compositor::shell_window::Frame,
-        (i32, i32),
-    )>,
+    /// Active edge-resize drag (`live_resize.rs`): the window's slot and what it began with.
+    resize_drag: Option<crate::resize_talk::Drag<live_resize::EdgeGrab>>,
+    /// What the desktop and its app say about its size.
+    desktop_talk: crate::resize_talk::ResizeTalk,
 }
 
 #[derive(Default)]
@@ -856,6 +857,7 @@ impl DisplayServerRuntime {
             cursor_shape: cursor::CursorShape::Default,
             cursor_hot: crate::cursor_assets::ARROW_HOT,
             resize_drag: None,
+            desktop_talk: crate::resize_talk::ResizeTalk::default(),
         })
     }
 

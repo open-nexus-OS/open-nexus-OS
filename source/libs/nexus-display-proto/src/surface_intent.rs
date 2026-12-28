@@ -111,19 +111,24 @@ pub fn decode_surface_intent(frame: &[u8]) -> Option<SurfaceIntent> {
 
 pub const SURFACE_RECT_FRAME_LEN: usize = HEADER_LEN + 8;
 
-/// Encodes the WM-composed content rect (`x, y, w, h`) for the app's surface.
+/// Flag of a rect: the app answers with a new surface even when its buffer holds the size
+/// (ADR-0119: the room a window had while it was dragged is given back). The other bits are 0.
+pub const RECT_REMAKE: u16 = 1;
+
+/// Encodes the content rect the window manager composed for the app's surface: `RECT_*` flags,
+/// the top inset, the size.
 #[must_use]
-pub fn encode_surface_rect(x: u16, y: u16, w: u16, h: u16) -> [u8; SURFACE_RECT_FRAME_LEN] {
+pub fn encode_surface_rect(flags: u16, inset: u16, w: u16, h: u16) -> [u8; SURFACE_RECT_FRAME_LEN] {
     let mut f = [0u8; SURFACE_RECT_FRAME_LEN];
     f[..HEADER_LEN].copy_from_slice(&header(OP_SURFACE_RECT));
-    f[4..6].copy_from_slice(&x.to_le_bytes());
-    f[6..8].copy_from_slice(&y.to_le_bytes());
+    f[4..6].copy_from_slice(&flags.to_le_bytes());
+    f[6..8].copy_from_slice(&inset.to_le_bytes());
     f[8..10].copy_from_slice(&w.to_le_bytes());
     f[10..12].copy_from_slice(&h.to_le_bytes());
     f
 }
 
-/// `(x, y, w, h)`.
+/// `(flags, inset, w, h)`.
 #[must_use]
 pub fn decode_surface_rect(frame: &[u8]) -> Option<(u16, u16, u16, u16)> {
     if !has_op(frame, OP_SURFACE_RECT) || frame.len() != SURFACE_RECT_FRAME_LEN {
@@ -199,6 +204,13 @@ mod tests {
         });
         // The pre-RFC-0117 frame (12 payload bytes) is malformed, not read with a zero size.
         assert_eq!(decode_surface_intent(&f[..HEADER_LEN + 12]), None);
+    }
+
+    #[test]
+    fn the_rect_carries_its_flags() {
+        let f = encode_surface_rect(RECT_REMAKE, 36, 640, 480);
+        assert_eq!(decode_surface_rect(&f), Some((RECT_REMAKE, 36, 640, 480)));
+        assert_eq!(f[4..8], [1, 0, 36, 0], "the flags stand where the unused x stood");
     }
 
     #[test]

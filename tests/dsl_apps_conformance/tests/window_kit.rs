@@ -62,8 +62,8 @@ Event E {
     WinMenu(Str),
     WinAct(Str),
     WinMenuPick(Str),
-    WinLeft,
-    WinRight,
+    WinLeft(Bool),
+    WinRight(Bool),
     WinTool(Str),
     WinNav(Str),
     ModalClose(Str),
@@ -83,8 +83,8 @@ reduce E {
     WinMenu(m) => state.menu = m,
     WinAct(a) => state.x = 1,
     WinMenuPick(id) => state.x = 2,
-    WinLeft => state.leftOpen = 0,
-    WinRight => state.rightOpen = 0,
+    WinLeft(inline) => state.leftOpen = 0,
+    WinRight(inline) => state.rightOpen = 0,
     WinTool(t) => state.x = 3,
     WinNav(d) => state.x = 4,
     ModalClose(id) => state.shown = false,
@@ -151,7 +151,7 @@ impl<'p> Kit<'p> {
                 self.scene(),
                 FxPx::new(w),
                 Some(FxPx::new(h)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(self.scene()),
             )
             .expect("lays out")
             .boxes
@@ -483,7 +483,7 @@ fn the_title_chrome_is_52_px_of_circles_around_a_toolbar_centred_on_the_window()
     assert!(pinned(&kit, &boxes, "WinTool", Some("list.bullet")));
     assert!(!pinned(&kit, &boxes, "WinTool", Some("magnifyingglass")));
     assert!(pinned(&kit, &boxes, "WinLeft", None) && pinned(&kit, &boxes, "WinRight", None));
-    kit.dispatch("WinLeft", vec![]);
+    kit.dispatch("WinLeft", vec![Value::Bool(true)]);
     assert!(!pinned(&kit, &kit.boxes(960, 600), "WinLeft", None), "a hidden sidebar unpins");
     // Below wide the sidebar is an overlay: its toggle follows the overlay flag instead.
     let regular = Kit::mount(&nxir, env("regular"));

@@ -39,6 +39,9 @@ pub(crate) struct Side {
     next: u64,
     /// Chains that are over and wait for an idle table (`copy`'s clipboard exchange).
     parked: Vec<(u64, Box<Call>)>,
+    /// A secret was shown: from then on it was ordinary text to everything that keeps texts
+    /// (`relayout_in_generation` tells the prepared ones).
+    pub(crate) shown: bool,
     /// The deadlines of `VaultEvent`, on the timer's clock (`probe/overlay.rs`).
     pub(crate) deadlines: Deadlines,
 }
@@ -54,6 +57,7 @@ impl Side {
             has_secret: sym("hasSecret"),
             next: FIRST_TICKET,
             parked: Vec::new(),
+            shown: false,
             deadlines: Deadlines::new(),
         }
     }
@@ -162,6 +166,7 @@ impl AppEffectHost {
             }
             // Shown: from here it is the page's text, for `SHOWN_SECONDS`.
             (_, Out::Secret(secret)) => {
+                self.vault.shown = true;
                 self.vault.deadlines.arm(Case::ShownExpired, now, SHOWN_SECONDS);
                 Ok(Value::Str(String::from_utf8_lossy(&secret).into_owned()))
             }

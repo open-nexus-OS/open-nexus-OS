@@ -15,7 +15,7 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: unit tests below (sizes, offsets disjoint, the event codec, rejects)
 
-use crate::wire::{LOG2_MAX, LOG2_MIN};
+use crate::wire::{LOG2_MAX, LOG2_MIN, TCP_LOG2_DEFAULT};
 
 /// Header bytes of every socket object (one page).
 pub const OBJECT_HEADER: usize = 4096;
@@ -79,6 +79,55 @@ pub mod event {
     /// `b` = the interface index. Raised beside `ADDR` cause 5, never in its place; the level is
     /// `IF_INFO`'s (amendment 2026-12-17).
     pub const LINK: u8 = 10;
+    /// The one kind a STATUS session hears (amendment 2026-12-28): `a` = the interface's
+    /// status word ([`super::IfStatus`]), `b` = how often that word changed. Sent once per
+    /// interface at `OPEN` and at every change; a full session never gets it.
+    pub const STATUS: u8 = 11;
+}
+
+/// What a status session learns of one interface: that it is there, whether its link is up,
+/// whether it holds an address, and its medium — no address, no hardware address, no name.
+/// The word: `ifindex | present << 8 | link << 9 | addressed << 10 | medium << 16`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IfStatus {
+    pub ifindex: u8,
+    pub present: bool,
+    pub link: bool,
+    pub addressed: bool,
+    /// `wire::medium`: 0 not said, 1 cable, 2 wlan.
+    pub medium: u8,
+}
+
+impl IfStatus {
+    const PRESENT: u32 = 1 << 8;
+    const LINK: u32 = 1 << 9;
+    const ADDRESSED: u32 = 1 << 10;
+    /// Every bit the word may carry: the index, the three levels, the medium's two bits.
+    const KNOWN: u32 = 0xFF | Self::PRESENT | Self::LINK | Self::ADDRESSED | 0x3 << 16;
+
+    /// The `STATUS` event's `a`.
+    pub const fn word(&self) -> u32 {
+        self.ifindex as u32
+            | (self.present as u32) << 8
+            | (self.link as u32) << 9
+            | (self.addressed as u32) << 10
+            | (self.medium as u32 & 0x3) << 16
+    }
+
+    /// `None` for a word with a bit this contract does not name, or a medium it does not know.
+    pub const fn from_word(a: u32) -> Option<Self> {
+        let medium = (a >> 16) as u8;
+        if a & !Self::KNOWN != 0 || medium > crate::wire::medium::WLAN {
+            return None;
+        }
+        Some(Self {
+            ifindex: a as u8,
+            present: a & Self::PRESENT != 0,
+            link: a & Self::LINK != 0,
+            addressed: a & Self::ADDRESSED != 0,
+            medium,
+        })
+    }
 }
 
 /// The interface index in an `ADDR` event's `b` (zero while the stack has one interface).
@@ -127,7 +176,7 @@ impl Event {
 
     /// `None` for an unknown kind or non-zero reserved bytes (the client counts and skips it).
     pub fn decode(b: &[u8; EVENT_BYTES]) -> Option<Self> {
-        if !(event::READABLE..=event::LINK).contains(&b[0]) || b[2..4] != [0, 0] {
+        if !(event::READABLE..=event::STATUS).contains(&b[0]) || b[2..4] != [0, 0] {
             return None;
         }
         Some(Self {
@@ -258,6 +307,11 @@ pub const fn udp_record_slots(payload: usize) -> u32 {
 }
 
 const _: () = assert!(MAX_SOCKETS <= u16::MAX as usize);
+/// What the stack holds for a session whose sockets all have the default sizes: 33 MiB.
+const _: () = assert!(match tcp_object_bytes(TCP_LOG2_DEFAULT, TCP_LOG2_DEFAULT) {
+    Some(bytes) => MAX_SOCKETS * bytes <= 64 << 20,
+    None => false,
+});
 const _: () = assert!(UDP_ADMIT_CACHE == 8, "RFC-0105 §2: 8 admitted remotes per UDP socket");
 const _: () = assert!(SESSION_OVERFLOW + 4 <= SESSION_BYTES);
 const _: () = assert!(tcp::TX_WANT + 4 <= OBJECT_HEADER);
@@ -316,9 +370,27 @@ mod tests {
     }
 
     #[test]
+    fn a_status_word_round_trips_and_is_its_five_fields() {
+        let radio = IfStatus { ifindex: 1, present: true, link: true, addressed: false, medium: 2 };
+        assert_eq!(radio.word(), 1 | 1 << 8 | 1 << 9 | 2 << 16);
+        assert_eq!(IfStatus::from_word(radio.word()), Some(radio));
+        assert_eq!(IfStatus::from_word(0), Some(IfStatus::default()));
+        let e = Event { kind: event::STATUS, flags: 0, sock: SESSION_SOCK, a: radio.word(), b: 3 };
+        assert_eq!(Event::decode(&e.encode()), Some(e));
+    }
+
+    #[test]
+    fn test_reject_status_word_with_an_unnamed_bit_or_medium() {
+        for bit in [11, 12, 15, 18, 24, 31] {
+            assert_eq!(IfStatus::from_word(1 << bit), None, "bit {bit}");
+        }
+        assert_eq!(IfStatus::from_word(3 << 16), None, "a medium nobody named");
+    }
+
+    #[test]
     fn test_reject_event_of_unknown_kind_or_dirty_reserved() {
         let mut b = Event { kind: event::READABLE, flags: 0, sock: 1, a: 0, b: 0 }.encode();
-        b[0] = event::LINK + 1;
+        b[0] = event::STATUS + 1;
         assert_eq!(Event::decode(&b), None);
         b[0] = 0;
         assert_eq!(Event::decode(&b), None);

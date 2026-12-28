@@ -2,11 +2,23 @@
 schema: 1
 id: TASK-0111
 title: "The web engine as an isolated component: a provider, Context/Frame/Navigation, a page into surface layers"
-status: draft
+status: in_progress
+status_note: "operator 2026-12-28: engine = HTML, CSS, JavaScript only, an unmodified submodule, licence stated; browser, codecs, media, files are ours"
 owner: ["@ui"]
 created: 2025-12-23
-updated: 2026-12-27
+updated: 2026-12-28
 subsystem: security
+kind: service
+novelty: first
+estimate: 7
+started: 2026-12-28
+dates_source: recorded
+goal:
+  metric: "a page of HTML, CSS and JavaScript, drawn by an engine in a process of its own"
+  baseline: "no engine; an app's heap ends at 64 MiB"
+  target: "3 local reference pages drawn, scrolled at 60 frames/s (best effort), the engine's death ends no other process"
+  instrument: "QEMU lane + board cycle"
+consumer: TASK-0113
 tracks: [TRACK-DSL-V1-DEVX, TRACK-ADS-SAFETY-FAMILYMODE]
 links:
   - label: Vision
@@ -28,8 +40,16 @@ links:
 phases:
   - id: P0
     story: "an app's memory and a window's elements grow with their use: the heap is no fixed region any more and its limit is memd's (from the machine's RAM, more when the manifest declares it and policyd grants it); the layout's elements grow with the scene"
-    state: planned
+    state: done
     gate: "host: a heap that grows past 64 MiB and gives back, a scene of 20,000 elements laid out, test_reject_* for growth past the limit (the refusal names app, figure and limit); QEMU: an app that declares the need allocates and touches 256 MiB, one that does not is refused at its limit; the idle memory of the desktop not above today's, best effort"
+    started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T21-50-13
+    note: "QEMU and board: 256 MiB granted and touched, refused at the limit with app, figure and limit named; the idle desktop's processes hold 178 MB where they held 211; board: 41 windows, 0 refused allocations of an app"
+  - id: P1
+    story: "a program with hundreds of connections cannot fill the network service: each session has a budget in bytes; above it a new connection gets smaller buffers, none is refused (operator 2026-12-28: the first step of the browser work; RFC-0105 §2 amendment, design in build/agents/arch-tcp-window-2026-12-28.md)"
+    state: planned
+    gate: "host: test_reject_session_over_its_socket_budget, test_reject_header_sizes_outside_the_object; 64 sockets that ask for 2^20 stay inside the budget (134 MiB today) and all of them carry data; QEMU: the network lanes green"
 ---
 
 ## Context

@@ -152,7 +152,7 @@ pub(in crate::selftest) fn run_swap_selftest(ctx: &mut Context<'_>) {
         task.set_service_id(api::service_id_from_name(b"rngd"));
     }
     let reach = crate::dma_reach::DmaReach::ALL;
-    let lazy = |pages: usize| vmo::create(pages * PAGE_SIZE, vmo::VmoKind::Lazy, &reach);
+    let lazy = |pages: usize| vmo::create(pages * PAGE_SIZE, vmo::VmoKind::Lazy, &reach, None);
     let (Ok((own, own_first)), Ok((key, key_first)), Ok((buf, buf_first))) =
         (lazy(PAGES), lazy(1), lazy(BUF_PAGES))
     else {

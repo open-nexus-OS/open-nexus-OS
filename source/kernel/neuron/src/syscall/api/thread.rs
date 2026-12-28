@@ -21,10 +21,12 @@
 //! TEST_COVERAGE: `thread_rules` (host: `test_reject_thread_stack_out_of_bounds`); `SELFTEST:
 //!   thread tls ok`, `thread stack guard ok`, `thread join ok`, `thread stack bounds ok`
 //! INVARIANTS: a refused start leaves no region; a set flag bit and a stack outside the bounds
-//!   are refused, never clamped
+//!   are refused, never clamped; the stack is charged to the thread's process (ADR-0118) — a
+//!   refused start, for the limit or any later cause, leaves the charge as it was
 
 use super::ipc_ctx::{Ipc, IpcResult, Outcome};
 use super::*;
+use crate::mm::vm_ops::StackError;
 use crate::task::{ExitReason, TaskTable, ThreadStart};
 
 /// `SYSCALL_THREAD_SPAWN` (75). Args: (entry, arg0, arg1, stack_bytes, flags).
@@ -40,7 +42,14 @@ pub(super) fn thread_spawn(ipc: &Ipc<'_>, args: &Args) -> IpcResult {
         return Err(Error::Capability(CapError::PermissionDenied));
     }
     let space = ipc.space()?;
-    let stack = crate::mm::vm_ops::map_stack(ipc.spaces, space, stack_len)?;
+    // ADR-0118: the thread's process pays for the stack; past its limit the start is refused
+    // (`EDQUOT`) before a region or an object exists.
+    let payer = super::vmo::payer(ipc.process());
+    let stack = crate::mm::vm_ops::map_stack(ipc.spaces, space, stack_len, payer.as_ref())
+        .map_err(|err| match err {
+            StackError::Over(over) => super::vmo::over_limit(payer.as_deref(), over),
+            StackError::Op(err) => err.into(),
+        })?;
     let start = ThreadStart {
         entry,
         args: [args.get(1), args.get(2)],

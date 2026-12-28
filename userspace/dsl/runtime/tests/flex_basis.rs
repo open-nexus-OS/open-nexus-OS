@@ -37,7 +37,7 @@ fn key_widths(src: &str, w: i32, h: i32) -> Vec<i32> {
             view.scene(),
             nexus_layout_types::FxPx::new(w),
             Some(nexus_layout_types::FxPx::new(h)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     [2usize, 4, 6, 8]
@@ -119,7 +119,7 @@ fn fitted_px(pct: u32, min: i32, max: i32, label: &str, w: i32, h: i32) -> i32 {
             view.scene(),
             nexus_layout_types::FxPx::new(w),
             Some(nexus_layout_types::FxPx::new(h)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out");
     let requested = layout

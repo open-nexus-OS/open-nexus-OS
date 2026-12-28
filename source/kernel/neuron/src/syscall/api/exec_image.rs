@@ -6,7 +6,8 @@
 //! frames, mapped by `vm_ops::map_runs_at`), the meta/info pages — are pool blocks, largest
 //! first, allocated and recorded on the task's `ImageAllocs`, zeroed and filled by the staged
 //! copy plan (phase B, no lock held), mapped back to back into the child; `.bss` and the stack
-//! are lazy objects. Split out of `exec.rs` (module-size ratchet).
+//! are lazy objects, charged to the account the process is born with (ADR-0118). Split out of
+//! `exec.rs` (module-size ratchet).
 //! OWNERS: @kernel-team
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -14,6 +15,8 @@
 
 use super::exec::{CopyOp, CopyPlan};
 use super::*;
+use crate::accounting::charge::Account;
+use alloc::sync::Arc;
 use core::ptr;
 
 /// `len` bytes of image memory as pool blocks (largest first), recorded on
@@ -84,18 +87,26 @@ pub(super) fn map_blocks(
 
 /// `len` bytes of kernel-placed memory at `va` (a `.bss` tail, a stack) backed by a new lazy
 /// object the child owns: recorded, no frame taken (ADR-0077). Nothing names the object but the
-/// child's region; it dies with the space at reap (RFC-0100 §1).
+/// child's region; it dies with the space at reap (RFC-0100 §1). `payer` (ADR-0118) is the
+/// account the process is born with: it pays for the object's whole length, and an image whose
+/// own objects pass the limit is refused here (`EDQUOT` to the spawner).
 pub(super) fn map_lazy_fixed(
     address_spaces: &crate::mm::AddressSpaceManager,
     as_handle: crate::mm::AsHandle,
     va: usize,
     len: usize,
     flags: PageFlags,
+    payer: Option<&Arc<Account>>,
 ) -> SysResult<()> {
     let reach = crate::dma_reach::DmaReach::ALL;
     // Held by this call until the region names it; then by the region alone.
-    let (vmo, first) = crate::mm::vmo::create(len, crate::mm::vmo::VmoKind::Lazy, &reach)
-        .map_err(|_| Error::Capability(CapError::PermissionDenied))?;
+    let (vmo, first) = crate::mm::vmo::create(len, crate::mm::vmo::VmoKind::Lazy, &reach, payer)
+        .map_err(|err| match err {
+            crate::mm::vmo::VmoError::OverLimit(over) => {
+                super::vmo::over_limit(payer.map(Arc::as_ref), over)
+            }
+            _ => Error::Capability(CapError::PermissionDenied),
+        })?;
     let recorded = address_spaces.get(as_handle).map_err(Error::from).and_then(|mut space| {
         crate::mm::space_regions::record_lazy(&mut space, va, len, flags.bits(), vmo)
             .map_err(|err| crate::mm::vm_ops::VmOpError::from(err).into())

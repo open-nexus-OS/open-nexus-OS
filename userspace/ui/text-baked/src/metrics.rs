@@ -48,9 +48,9 @@ pub const ELLIPSIS: char = '\u{2026}';
 /// `measure(prefix + '…', size, tracking) <= max_w`, exactly — kerning into
 /// the ellipsis and the tracking after it included.
 ///
-/// This exists because the platform does not wrap: `layout_lines` always
-/// yields exactly one line, so a run wider than its box was simply clipped
-/// mid-glyph and a truncated label was indistinguishable from a short one.
+/// It is for the runs that do not wrap (`.truncate(1)`, a text field) and for the
+/// last line `.truncate(n)` allows: clipped mid-glyph, a truncated label is
+/// indistinguishable from a short one.
 #[must_use]
 pub fn ellipsis_cut(text: &str, size: FontSize, tracking: Tracking, max_w: u32) -> (usize, bool) {
     if measure(text.chars(), size, tracking) <= max_w {

@@ -5,13 +5,17 @@
 //! pure, host-tested state machine: the surface table (it grows with the surfaces; ids are never
 //! reused), create validation, the surface's BUFFER once gpud made it, strict seq flow control
 //! (one present in flight per surface), damage clamped to the surface's rows, and the SLOT
-//! LEDGER — which slot the frames read and when a present's ack, the release, is due. No pixel
+//! LEDGER — which slot the frames read and when a present's ack, the release, is due. A surface
+//! takes another size inside its buffer in one step: staged, then in effect with its next accepted
+//! present and the layers sent for it (`OP_SURFACE_RESIZE`, ADR-0119). At every instant its width
+//! and rows lie inside its buffer. No pixel
 //! moves here or anywhere in windowd: a frame names the surface's buffer and slot, and the GPU
 //! reads the app's memory.
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: tests below (`surface_release_*`, the bounds, `test_reject_*`)
+//! TEST_COVERAGE: `client_surface_tests.rs` (`surface_release_*`, the bounds, `test_reject_*`),
+//!   `client_surface_resize_tests.rs` (the staged geometry, `test_reject_resize_*`)
 //! ADR: docs/adr/0092-a-surface-is-a-buffer-the-app-draws-and-the-gpu-reads-gpud-allocates-it-for-its-owner-windowd-composes-by-reference.md
 
 extern crate alloc;
@@ -20,10 +24,13 @@ use alloc::vec::Vec;
 
 use nexus_display_proto::client_surface::{
     DamageRect, FORMAT_BGRA8888, INPUT_KIND_RELEASE, INPUT_KIND_TAP, INPUT_KIND_WHEEL,
-    MAX_DAMAGE_RECTS, SURFACE_STATUS_BAD_SEQ, SURFACE_STATUS_BAD_SURFACE, SURFACE_STATUS_MALFORMED,
-    SURFACE_STATUS_QUOTA,
+    MAX_DAMAGE_RECTS, SURFACE_STATUS_BAD_SEQ, SURFACE_STATUS_BAD_SURFACE, SURFACE_STATUS_DENIED,
+    SURFACE_STATUS_MALFORMED, SURFACE_STATUS_QUOTA,
 };
 use nexus_display_proto::surface_alloc::SLOTS_MAX;
+use nexus_display_proto::surface_resize::surface_shape_ok;
+
+use crate::layer_geometry::{SurfaceLayers, TreeChange};
 
 /// What a frame is to the client it goes to (TASK-0306, ADR-0075 — TASK-0339).
 ///
@@ -127,6 +134,37 @@ impl SlotLedger {
     }
 }
 
+/// A surface's size inside its buffer: `(width, height, rows, store_w)`, as the create names it.
+pub type Geometry = (u16, u16, u16, u16);
+
+/// Whether a surface of this geometry may exist, at its create and at a resize: the layout holds
+/// it, and it has the shape the wire allows (`surface_shape_ok`, the one rule for both).
+fn geometry_ok((width, height, rows, store_w): Geometry) -> bool {
+    (MIN_SURFACE_DIM..=MAX_SURFACE_W).contains(&width)
+        && (MIN_SURFACE_DIM..=MAX_SURFACE_H).contains(&height)
+        && surface_shape_ok(width, height, rows, store_w)
+}
+
+/// A geometry waiting for the surface's next present (`OP_SURFACE_RESIZE`), and whether a layer
+/// tree that fits it came after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Staged {
+    geometry: Geometry,
+    tree: bool,
+}
+
+/// What a present did to its surface's geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Committed {
+    /// None was staged: the surface has the size it had.
+    #[default]
+    Nothing,
+    /// The staged one took effect, with the tree sent after it.
+    WithTree,
+    /// The staged one took effect and no tree came for it: the surface has no layers now.
+    Bare,
+}
+
 /// One live client surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientSurface {
@@ -148,6 +186,9 @@ pub struct ClientSurface {
     /// The client dropped the surface (`SURFACE_DESTROY`): it takes no present, and its last
     /// frame shows until its successor's first present or the window's close.
     pub retiring: bool,
+    /// What the newest present did to the geometry.
+    pub committed: Committed,
+    staged: Option<Staged>,
     ledger: SlotLedger,
 }
 
@@ -206,15 +247,7 @@ impl ClientSurfaces {
         if format != FORMAT_BGRA8888 {
             return Err(SURFACE_STATUS_MALFORMED);
         }
-        if width < MIN_SURFACE_DIM
-            || height < MIN_SURFACE_DIM
-            || width > MAX_SURFACE_W
-            || height > MAX_SURFACE_H
-            || rows < height
-            || rows > nexus_display_proto::surface_layers::MAX_SURFACE_ROWS
-            || store_w > width
-            || (rows > height) != (store_w > 0)
-        {
+        if !geometry_ok((width, height, rows, store_w)) {
             return Err(SURFACE_STATUS_MALFORMED);
         }
         self.surfaces.try_reserve(1).map_err(|_| SURFACE_STATUS_QUOTA)?;
@@ -235,6 +268,8 @@ impl ClientSurfaces {
             buffer_cap: None,
             last_seq: 0,
             retiring: false,
+            committed: Committed::Nothing,
+            staged: None,
             ledger: SlotLedger::default(),
         });
         Ok(id)
@@ -303,11 +338,66 @@ impl ClientSurfaces {
         self.get_mut(id)?.buffer_cap.take()
     }
 
+    /// `OP_SURFACE_RESIZE` of surface `id` from `sender_sid`: its next geometry inside the buffer
+    /// it has (RFC-0114 §3), staged for its next present. `owner_sid`: the kernel id its owner
+    /// had at the create (`None`: no window holds such a surface). Another sender is `DENIED`;
+    /// whatever is refused changes nothing.
+    pub fn resize(
+        &mut self,
+        id: u32,
+        owner_sid: Option<u64>,
+        sender_sid: u64,
+        geometry: Geometry,
+    ) -> Result<(), u8> {
+        let owner_sid = owner_sid.ok_or(SURFACE_STATUS_BAD_SURFACE)?;
+        if !crate::layer_geometry::owns(owner_sid, sender_sid) {
+            return Err(SURFACE_STATUS_DENIED);
+        }
+        self.stage_geometry(id, geometry)
+    }
+
+    /// Stages surface `id`'s next geometry: it takes effect in the surface's next accepted
+    /// present, never before. The buffer must hold it — its columns and rows are the buffer's
+    /// for good, so what holds now holds at the commit. A later stage replaces an earlier one,
+    /// and the tree that came for that one no longer counts.
+    pub fn stage_geometry(&mut self, id: u32, geometry: Geometry) -> Result<(), u8> {
+        let surface = self.get_mut(id).filter(|s| !s.retiring);
+        let surface = surface.ok_or(SURFACE_STATUS_BAD_SURFACE)?;
+        let buffer = surface.buffer.ok_or(SURFACE_STATUS_BAD_SURFACE)?;
+        let (width, _, rows, _) = geometry;
+        if !geometry_ok(geometry) || width > buffer.width || rows > buffer.rows {
+            return Err(SURFACE_STATUS_MALFORMED);
+        }
+        surface.staged = Some(Staged { geometry, tree: false });
+        Ok(())
+    }
+
+    /// The geometry waiting for surface `id`'s next present.
+    #[must_use]
+    pub fn staged_geometry(&self, id: u32) -> Option<Geometry> {
+        Some(self.get_by_id(id)?.staged?.geometry)
+    }
+
+    /// The geometry a layer tree that arrives now is for: the one staged, else the surface's.
+    #[must_use]
+    pub fn tree_geometry(&self, id: u32) -> Option<Geometry> {
+        let s = self.get_by_id(id)?;
+        Some(self.staged_geometry(id).unwrap_or((s.width, s.height, s.rows, s.store_w)))
+    }
+
+    /// A tree that fits [`Self::tree_geometry`] waits for surface `id`'s next present.
+    pub fn note_tree(&mut self, id: u32) {
+        if let Some(staged) = self.get_mut(id).and_then(|s| s.staged.as_mut()) {
+            staged.tree = true;
+        }
+    }
+
     /// Validates a present: a live surface with its buffer, a slot of it, strictly the next seq
-    /// (one in flight — the app waits for the ack). Returns the surface and the damage clamped
-    /// to its rows — the base's and the store's (RFC-0109) — and its width (empty rects
-    /// dropped). The slot is what the frames read from now on; the ack is owed from `now_ns`
-    /// until every other slot is free (`take_releases`).
+    /// (one in flight — the app waits for the ack). A staged geometry takes effect here
+    /// (`committed` says so), before anything is measured against the surface. Returns the
+    /// surface and the damage clamped to its rows — the base's and the store's (RFC-0109) — and
+    /// its width (empty rects dropped). The slot is what the frames read from now on; the ack is
+    /// owed from `now_ns` until every other slot is free (`take_releases`).
     pub fn present(
         &mut self,
         surface_id: u32,
@@ -325,6 +415,18 @@ impl ClientSurfaces {
         if seq != surface.last_seq.wrapping_add(1) {
             return Err(SURFACE_STATUS_BAD_SEQ);
         }
+        // Accepted from here on: nothing below refuses.
+        surface.committed = match surface.staged.take() {
+            None => Committed::Nothing,
+            Some(Staged { geometry, tree }) => {
+                (surface.width, surface.height, surface.rows, surface.store_w) = geometry;
+                if tree {
+                    Committed::WithTree
+                } else {
+                    Committed::Bare
+                }
+            }
+        };
         let mut clamped = [DamageRect { x: 0, y: 0, width: 0, height: 0 }; MAX_DAMAGE_RECTS];
         let mut count = 0usize;
         for rect in damage.iter().take(MAX_DAMAGE_RECTS) {
@@ -352,6 +454,7 @@ impl ClientSurfaces {
         let s = self.get_mut(surface_id).filter(|s| !s.retiring);
         let s = s.ok_or(SURFACE_STATUS_BAD_SURFACE)?;
         s.retiring = true;
+        s.staged = None;
         s.ledger.owed = None;
         Ok(())
     }
@@ -387,9 +490,38 @@ impl ClientSurfaces {
     }
 }
 
+/// The layers an accepted present of `surface` brings into effect, and what they change on the
+/// screen: the tree waiting for it; after another geometry the whole surface, with no layers when
+/// no tree came for that geometry (fail-closed, like a new surface — an older tree was made for
+/// another size).
+pub(crate) fn activate_layers(layers: &mut SurfaceLayers, surface: &ClientSurface) -> TreeChange {
+    match surface.committed {
+        Committed::Nothing => layers.activate(),
+        Committed::WithTree => {
+            let mut change = layers.activate();
+            change.whole = true;
+            change
+        }
+        Committed::Bare => {
+            // Said once per surface stays once: a client that resizes at the frame rate with a
+            // broken tree must not flood the log.
+            let said = !layers.first_refusal();
+            layers.clear();
+            if said {
+                let _ = layers.first_refusal();
+            }
+            TreeChange::STRUCTURE
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "client_surface_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "client_surface_resize_tests.rs"]
+mod resize_tests;
 
 #[cfg(test)]
 mod delivery_tests {

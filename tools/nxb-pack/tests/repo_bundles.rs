@@ -217,6 +217,51 @@ fn test_reject_network_cap_outside_shell_and_settings() {
 }
 
 #[test]
+fn test_reject_network_status_cap_outside_the_greeter() {
+    // Privilege ceiling (TASK-0139 P3): the status-only right is the lock screen's. No other
+    // bundle type ships it — not Settings and not the shell either, which hold NETWORK: the two
+    // rights share the child's slots (nexus-sdk-routes) and no bundle may hold both.
+    let pack = |bundle_type: &str, caps: &str| {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let toml = tmp.path().join("manifest.toml");
+        std::fs::write(
+            &toml,
+            format!(
+                "name = \"rogue\"\nversion = \"0.1.0\"\nmin_sdk = \"1.0.0\"\n\
+                 bundle_type = \"{bundle_type}\"\nabilities = [\"rogue.MainAbility\"]\n\
+                 caps = [{caps}]\n"
+            ),
+        )
+        .expect("write manifest");
+        let payload = tmp.path().join("placeholder.elf");
+        std::fs::write(
+            &payload,
+            &exec_image::tiny::build_elf(&exec_image::tiny::print_and_exit(0, b"x\0")),
+        )
+        .expect("write payload");
+        let out = tmp.path().join("rogue.nxb");
+        Command::new(env!("CARGO_BIN_EXE_nxb-pack"))
+            .arg("--toml")
+            .arg(&toml)
+            .arg(&payload)
+            .arg(&out)
+            .status()
+            .expect("run nxb-pack")
+            .success()
+    };
+    const STATUS: &str = "\"nexus.permission.NETWORK_STATUS\"";
+    for bundle_type in ["app", "filemanager", "ime", "shell", "settings"] {
+        assert!(!pack(bundle_type, STATUS), "NETWORK_STATUS on {bundle_type} must fail the pack");
+    }
+    // The greeter may hold it — and never the full right beside it.
+    assert!(pack("greeter", STATUS), "the greeter's own right packs");
+    let both = format!("{STATUS}, \"nexus.permission.NETWORK\"");
+    for bundle_type in ["greeter", "shell", "settings"] {
+        assert!(!pack(bundle_type, &both), "both network rights on {bundle_type} must fail");
+    }
+}
+
+#[test]
 fn test_reject_vault_cap_outside_greeter_and_settings() {
     // Privilege ceiling (RFC-0138): a login password is typed at the greeter and in Settings; no
     // other bundle type reaches the vault, not even the shell.

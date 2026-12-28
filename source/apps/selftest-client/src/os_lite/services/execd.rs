@@ -43,11 +43,15 @@ pub(crate) fn execd_spawn_image(
     }
 }
 
-/// TASK-0330 P10: orders execd's exit storm (`IMG_STORM`) and waits for its verdict — execd
-/// prints the proof line itself; `true` when it answered that nothing was left.
-pub(crate) fn execd_exit_storm(execd: &KernelClient, requester: &str) -> bool {
-    const IMG_STORM: u8 = 8;
-    matches!(execd_exec(execd, requester, IMG_STORM), Ok((0, _)))
+/// execd's orders that are no image (`IMG_STORM`, `IMG_HEAP` in its table): the proof runs in
+/// execd's hands.
+pub(crate) const ORDER_EXIT_STORM: u8 = 8;
+pub(crate) const ORDER_HEAP_LIMIT: u8 = 11;
+
+/// Orders one of execd's proofs (TASK-0330 P10, TASK-0111 P0) and waits for its verdict — execd,
+/// or the process it starts, prints the proof line itself; `true` when it answered that it held.
+pub(crate) fn execd_proof(execd: &KernelClient, requester: &str, order: u8) -> bool {
+    matches!(execd_exec(execd, requester, order), Ok((0, _)))
 }
 
 /// One exec request and its answer: `(status, pid)`.

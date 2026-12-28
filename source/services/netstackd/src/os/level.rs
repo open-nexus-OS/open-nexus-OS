@@ -3,8 +3,10 @@
 
 //! CONTEXT: an interface's LEVEL as its readers get it (RFC-0105 amendment 2026-12-17): the
 //! one `IfInfo` the stack builds per interface — encoded for `IF_INFO`, formatted for the
-//! console's state line —, the `LINK` edge for every session, and the configuration counter
+//! console's state line —, the `LINK` edge for every full session, and the configuration counter
 //! that moves when the level does. The role (`address`) decides the state; nothing here does.
+//! A status session (amendment 2026-12-28) gets none of it: it hears `STATUS`, a word of four
+//! bits and the medium built here from the same sources and from no `IfInfo`.
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable (`net: state …` is a marker contract; `nx net status` parses it)
@@ -16,8 +18,11 @@
 //! - The state line carries classes and counts, never an address, a MAC or a server
 //!   (`nexus_net::wire::StateLine`); it is printed when what it says changed, not per turn.
 //! - `config` moves with every change of the reply's content, its two countdowns excepted.
+//! - `LINK` goes to full sessions only, `STATUS` to status sessions only; a `STATUS` word holds
+//!   no address, no hardware address and no counter of the level's.
 
-use nexus_net::layout::{event, Event, SESSION_SOCK};
+use nexus_driverkit::netring::LINK_UP;
+use nexus_net::layout::{event, Event, IfStatus, SESSION_SOCK};
 use nexus_net::wire::{
     if_state, medium, IfInfo, StateLine, IF_ADMIN_DOWN, IF_CONFIGURED, IF_GATEWAY, IF_LEASED,
     NO_TIME,
@@ -26,7 +31,7 @@ use nexus_net_os::engine::NicId;
 
 use super::address::{Admin, IfaceState};
 use super::ifaces::{wire_medium, CABLE, MAX_IFACES};
-use super::state::{Stack, Sys};
+use super::state::{Kind, Stack, Sys};
 
 const NS_PER_S: u64 = 1_000_000_000;
 
@@ -39,6 +44,10 @@ pub(crate) struct Level {
     /// The line last printed, without its countdown.
     said: Option<StateLine>,
     config: u32,
+    /// The status word last published to the status sessions (`IfStatus::word`; 0 before the
+    /// first), and how often it changed.
+    status: u32,
+    moved: u32,
 }
 
 /// The role's state as the wire names it.
@@ -104,13 +113,53 @@ impl<K: Sys> Stack<K> {
         info
     }
 
-    /// One `LINK` edge for every session: the state after it, the link word, the interface.
+    /// One `LINK` edge for every full session: the state after it, the link word, the interface.
     pub(crate) fn push_link(&mut self, nic: NicId) {
         let flags = wire_state(self.iface_state(nic));
         let a = self.engine.device(nic).map_or(0, |d| d.link());
         let b = u32::from(nic.index());
-        for session in &mut self.sessions {
+        for session in self.sessions.iter_mut().filter(|s| s.kind() == Kind::Full) {
             session.events.push(Event { kind: event::LINK, flags, sock: SESSION_SOCK, a, b });
+        }
+    }
+
+    /// `nic` as a status session hears it: there or not, in use on a link that is up or not,
+    /// with an address in use or not, and the medium. Nothing of it names the machine or the
+    /// network.
+    fn status_now(&self, nic: NicId) -> IfStatus {
+        let present = self.ports[nic.idx()].device.bound != 0;
+        let carrier = self.engine.device(nic).is_some_and(|d| d.link() & LINK_UP != 0);
+        let link = present && carrier && self.iface_state(nic).up();
+        IfStatus {
+            ifindex: nic.index(),
+            present,
+            link,
+            addressed: link && self.engine.addr(nic).is_some(),
+            medium: if present { wire_medium(nic) } else { medium::NOT_SAID },
+        }
+    }
+
+    /// `nic`'s `STATUS` event as last published ([`Self::publish_status`] first).
+    pub(crate) fn status_event(&self, nic: NicId) -> Event {
+        let level = &self.ports[nic.idx()].level;
+        Event { kind: event::STATUS, flags: 0, sock: SESSION_SOCK, a: level.status, b: level.moved }
+    }
+
+    /// One `STATUS` event for every status session per interface whose status word changed
+    /// since it was last published. A full session never hears it.
+    pub(crate) fn publish_status(&mut self) {
+        for nic in NicId::ALL {
+            let word = self.status_now(nic).word();
+            let level = &mut self.ports[nic.idx()].level;
+            if level.status == word {
+                continue;
+            }
+            level.status = word;
+            level.moved = level.moved.wrapping_add(1);
+            let event = self.status_event(nic);
+            for session in self.sessions.iter_mut().filter(|s| s.kind() == Kind::Status) {
+                session.events.push(event);
+            }
         }
     }
 

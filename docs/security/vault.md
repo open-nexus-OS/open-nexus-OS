@@ -5,7 +5,7 @@ role: guide
 subsystem: security
 sources: [source/services/keystored/src/vault.rs, source/services/keystored/src/vault_os.rs, source/services/keystored/src/vault, source/libs/nexus-wire/src/vault.rs, source/services/settingsd/src/nets.rs]
 contracts: [RFC-0138, ADR-0117, RFC-0136, RFC-0139]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -40,7 +40,7 @@ hash of it; that the wrap opens is the check.
 
 | Step | Who | What happens |
 |---|---|---|
-| typed | greeter or Settings (`vault.prove`) | `PROVE`: the attempt is counted on the disk, then the key is derived (about half a second, up to 32 MiB) |
+| typed | greeter or Settings (`vault.prove`) | `PROVE`: the attempt is counted on the disk, then the key is derived (tuned to a quarter of a second, up to 32 MiB; a slow machine stays at the floor and takes longer) |
 | right | keystored | a *grant*: 16 random bytes, one use, 30 seconds, for this sender, user and purpose |
 | login | `sessiond` (`vault.login`) | asks the vault about the grant in every login, also of a user without a password |
 | show | Settings (`vault.reveal`) | one saved secret of the active user, for one grant |

@@ -585,12 +585,12 @@ pub(crate) fn rung(dev: &mut Device, display: &mut dyn Display, rc: &mut RungCon
         Err(e) => fail(&e),
     }
     display.gpu_canvas_discard(canvas.row);
-    // gpud's heap after the GPU rungs: how far its bump cursor got, and the most a pass took.
-    let (start, now, end) = nexus_service_entry::os::heap_cursor();
+    // gpud's heap after the GPU rungs: carved + live direct, of what is mapped; a pass's most.
+    let heap = nexus_service_entry::os::heap_stats();
     emit(&alloc::format!(
         "gpud: gpu heap (used={} of={} pass_bytes={})",
-        now - start,
-        end - start,
+        heap.carved + heap.direct_live,
+        heap.mapped,
         rig.pass_heap.get()
     ));
 }

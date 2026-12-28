@@ -157,6 +157,9 @@ impl DisplayServerRuntime {
             if made {
                 self.free_surface_buffer(a.buffer);
             }
+            if waiting && self.ask_without_room(id) {
+                return;
+            }
             if waiting {
                 let _ = debug_println(&alloc::format!(
                     "WINDOWD: FAIL surface buffer (id={id} status={})",
@@ -181,6 +184,15 @@ impl DisplayServerRuntime {
             return;
         }
         self.deliver_buffers(id);
+    }
+
+    /// gpud had no memory for surface `id`'s buffer: when what was asked held the room of a drag
+    /// (ADR-0119), the surface's own size is asked for — once. Returns whether it was.
+    fn ask_without_room(&mut self, id: u32) -> bool {
+        let Some(Owner::App(idx)) = self.owner_of(id) else { return false };
+        let Some(size) = self.apps[idx].talk.buffer_refused() else { return false };
+        self.request_surface_buffer(id, self.apps[idx].owner_sid, size);
+        true
     }
 
     /// The channel of surface `id`'s client.
@@ -239,12 +251,14 @@ impl DisplayServerRuntime {
         match owner {
             Some(Owner::Desktop) => {
                 self.desktop_surface_id = None;
+                self.desktop_talk.create_refused();
                 if self.buffers.desktop_retiring.is_none() {
                     self.hide_window(crate::window_scene::WindowId::Desktop);
                 }
             }
             Some(Owner::App(idx)) => {
                 self.apps[idx].surface_id = None;
+                self.apps[idx].talk.create_refused();
                 if self.apps[idx].retiring.is_none() && !self.apps[idx].starting {
                     self.apps[idx].win.visible = false;
                     self.hide_window(crate::window_scene::WindowId::App(idx as u16));

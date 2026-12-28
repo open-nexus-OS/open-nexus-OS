@@ -21,7 +21,11 @@ nexus-abi = { path = "../../source/libs/nexus-abi" }
 # `auto-icmp-echo-reply`: the stack answers a ping (also over `lo`); `multicast`: `UDP_JOIN`
 # (RFC-0105 §2) with the default group table of 4 (`udp::MAX_GROUPS` asserts it); three
 # addresses per interface: `lo` carries 127.0.0.1 and both NICs' own (`engine::MAX_NICS`).
-smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-icmp", "socket-dhcpv4", "socket-dns", "dns-max-server-count-2", "medium-ethernet", "medium-ip", "auto-icmp-echo-reply", "multicast", "iface-max-addr-count-3"] }
+# `socket-tcp-reno`: a sender holds back when its path loses frames (every TCP socket, by the
+# feature alone); without it a slow line is flooded (`tests/tcp_path.rs`). The library's other
+# controller needs `std`'s floating point. 32 segment counts: the holes a receive window may have
+# before a segment behind them is thrown away, 512 bytes a socket.
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-icmp", "socket-dhcpv4", "socket-dns", "dns-max-server-count-2", "medium-ethernet", "medium-ip", "auto-icmp-echo-reply", "multicast", "iface-max-addr-count-3", "socket-tcp-reno", "assembler-max-segment-count-32"] }
 # The device ring's stack side, in place (`phy_ring`), and the UDP objects' rings (both builds).
 nexus-driverkit = { path = "../../source/libs/nexus-driverkit" }
 

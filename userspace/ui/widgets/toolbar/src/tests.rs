@@ -14,7 +14,7 @@
 use super::*;
 use nexus_layout::{LayoutBox, LayoutEngine};
 use nexus_layout_types::FontWeight;
-use nexus_text_baked::measure_text::BakedTextMeasure;
+use nexus_text_baked::PreparedTexts;
 use nexus_theme_tokens::BaseTokens;
 
 fn btn(id: &'static str) -> LayoutNode {
@@ -33,7 +33,8 @@ fn btn(id: &'static str) -> LayoutNode {
 }
 
 fn boxes(node: &LayoutNode) -> Vec<LayoutBox> {
-    LayoutEngine::new().layout(node, FxPx::new(600), &BakedTextMeasure).expect("layout").boxes
+    let texts = PreparedTexts::of(node);
+    LayoutEngine::new().layout(node, FxPx::new(600), &texts).expect("layout").boxes
 }
 
 fn by_id<'a>(all: &'a [LayoutBox], id: &str) -> &'a LayoutBox {

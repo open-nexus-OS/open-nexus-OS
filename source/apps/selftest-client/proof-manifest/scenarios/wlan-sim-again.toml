@@ -3,7 +3,9 @@
 #
 # CONTEXT: The simulated radio's second boot (TASK-0249 P3, TASK-0107), on the disk of `wlan-sim`:
 # the known network is joined, its driver ended, its access points silent and back, all while the
-# greeter waits. Then its user logs in: the wrong password once, then the one the lane before set.
+# greeter waits. Then its user logs in: the wrong password four times (five are free), then the one the
+# lane before set. Each try takes about 20 MiB for its derivation and gives them back: the board's
+# fourth found none left (2026-12-28).
 # OWNERS: @ui @runtime @drivers
 # STATUS: Functional
 # API_STABILITY: Unstable
@@ -47,6 +49,45 @@ expect = ["apphost: dsl svc session.login wrong"]
 timeout_s = 60
 
 # The field is empty again and kept the keyboard.
+[[step]]
+name = "type a wrong password, second time"
+settle_s = 1.0
+do = { type = "login_wrong" }
+acked_by = "the second wrong password is refused"
+
+[[step]]
+name = "the second wrong password is refused"
+settle_s = 0.5
+do = { key = "ret" }
+expect = ["apphost: dsl svc session.login wrong"]
+timeout_s = 60
+
+[[step]]
+name = "type a wrong password, third time"
+settle_s = 1.0
+do = { type = "login_wrong" }
+acked_by = "the third wrong password is refused"
+
+[[step]]
+name = "the third wrong password is refused"
+settle_s = 0.5
+do = { key = "ret" }
+expect = ["apphost: dsl svc session.login wrong"]
+timeout_s = 60
+
+[[step]]
+name = "type a wrong password, fourth time"
+settle_s = 1.0
+do = { type = "login_wrong" }
+acked_by = "the fourth wrong password is refused"
+
+[[step]]
+name = "the fourth wrong password is refused"
+settle_s = 0.5
+do = { key = "ret" }
+expect = ["apphost: dsl svc session.login wrong"]
+timeout_s = 60
+
 [[step]]
 name = "type the right one"
 settle_s = 1.0

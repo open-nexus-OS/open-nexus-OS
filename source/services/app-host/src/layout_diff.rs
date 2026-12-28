@@ -83,6 +83,9 @@ pub(crate) struct TextRun {
     pub(crate) line: i32,
     /// `.textAlign`: where a run narrower than its box sits in it.
     pub(crate) align: nexus_layout_types::TextAlign,
+    /// Where the run's lines end in `content` (`nexus_text_baked::prepared::lines`), `line` px
+    /// apart from the box's top. Empty: one line, drawn as it is.
+    pub(crate) ends: alloc::vec::Vec<u32>,
 }
 
 /// Pixel-equality of two boxes for damage purposes: everything the painter reads from a box.
@@ -332,6 +335,7 @@ fn part(
             || a.tracking != b.tracking
             || a.line != b.line
             || a.align != b.align
+            || a.ends != b.ends
         {
             return Some(false);
         }

@@ -224,6 +224,12 @@ rejects the WHOLE app and removes its earlier entry; a read for an app never pub
 No answer — DENY or no transport — is a refused launch (`abilitymgr: launch denied (grants
 app=`) and a child with no service routes (`execd: FAIL app grants (app=`), each a marker.
 
+`memory_mib = <n>` in the manifest (ADR-0118; 1 to 1048576) is one such grant,
+`nexus.permission.MEMORY:<n>` (1 to 7 digits, no leading zero; it may not be named in `caps`
+directly). The launcher turns it into the process's memory limit (`memd::limit::for_app`). A figure
+outside the grammar rejects the whole app, as an unknown permission does. Without the grant the app
+starts with the default limit.
+
 `background = [...]` in the manifest (`nxb-pack`: at most 8 modes of 1..=32 `[a-z0-9-]`; the
 grant may not be named in `caps` directly) is one such grant (`nexus.permission.BACKGROUND`),
 deny-by-default: an app without it is frozen after the grace; an app with it stays `Background`

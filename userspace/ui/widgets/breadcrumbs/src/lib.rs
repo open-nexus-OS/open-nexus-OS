@@ -116,7 +116,7 @@ mod tests {
     use super::*;
     use nexus_layout::LayoutEngine;
     use nexus_layout_types::ShapeKind;
-    use nexus_text_baked::measure_text::BakedTextMeasure;
+    use nexus_text_baked::PreparedTexts;
     use nexus_theme_tokens::BaseTokens;
 
     fn trail() -> Breadcrumbs {
@@ -182,8 +182,9 @@ mod tests {
     #[test]
     fn a_crumb_is_a_26_px_capsule() {
         let t = BaseTokens;
+        let node = trail().build(&t);
         let all = LayoutEngine::new()
-            .layout(&trail().build(&t), FxPx::new(600), &BakedTextMeasure)
+            .layout(&node, FxPx::new(600), &PreparedTexts::of(&node))
             .expect("layout")
             .boxes;
         let home = all.iter().find(|b| b.id == Some("home")).expect("crumb");

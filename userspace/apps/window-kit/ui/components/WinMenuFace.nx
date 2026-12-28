@@ -21,7 +21,7 @@ Component WinMenuFace {
         Stack {
             WinMenuIcon { icon: $props.icon, tone: $props.tone }
             Stack {
-                Text($props.label).textStyle(body).fontWeight(medium).fg($props.tone)
+                Text($props.label).textStyle(body).fontWeight(medium).fg($props.tone).truncate(1)
             }
             .grow(1)
             .paddingTrailing(8)
@@ -38,7 +38,7 @@ Component WinMenuFace {
         Stack {
             WinMenuIcon { icon: $props.icon, tone: $props.tone }
             Stack {
-                Text($props.label).textStyle(body).fontWeight(medium).fg($props.tone)
+                Text($props.label).textStyle(body).fontWeight(medium).fg($props.tone).truncate(1)
             }
             .grow(1)
             .paddingTrailing(8)

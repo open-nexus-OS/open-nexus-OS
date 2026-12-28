@@ -232,7 +232,8 @@ fn respawn_pinched(
     let execd_pid = channels.iter().find(|c| c.svc_name == "execd").map(|c| c.pid);
     let chan = channels.iter_mut().find(|c| c.svc_name == "pinched")?;
 
-    let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, false).ok()?;
+    let birth = nexus_abi::Birth::service();
+    let pid = nexus_abi::exec_vmo(image, stack_pages, global_pointer, name, birth).ok()?;
     if !reattach_ctrl(pid, (chan.ctrl_req_parent_slot, chan.ctrl_rsp_parent_slot), ctx.stage_fence)
     {
         return None;

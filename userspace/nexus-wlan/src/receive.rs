@@ -105,6 +105,8 @@ pub struct Receive<T> {
     last: [Option<(u16, u8)>; FLOWS],
     /// The pair key at 0, the group keys at their index.
     packets: [Packets; 4],
+    /// Frames of an aggregate's order that were given up.
+    missing: u64,
 }
 
 impl<T> Default for Receive<T> {
@@ -120,7 +122,15 @@ impl<T> Receive<T> {
             orders: core::array::from_fn(|_| None),
             last: [None; FLOWS],
             packets: [[0; FLOWS]; 4],
+            missing: 0,
         }
+    }
+
+    /// Frames of an aggregate's order that did not come before their place was given up. With as
+    /// many late ones the wait is too short; late ones without them came a second time.
+    #[must_use]
+    pub fn missing(&self) -> u64 {
+        self.missing
     }
 
     /// A key was installed at `index` (0 = the pair key): only packet numbers above `packet` count.
@@ -184,9 +194,7 @@ impl<T> Receive<T> {
         if ahead >= order.size {
             // The sender moved its window: what is still missing below it never comes.
             let skip = ahead - order.size + 1;
-            for _ in 0..skip.min(WINDOW) {
-                step(order, &mut self.packets, out);
-            }
+            self.missing += skip_over(order, skip, &mut self.packets, out);
             order.head = arrival.sequence.wrapping_sub(order.size - 1) & 0xfff;
         }
         let place = usize::from(arrival.sequence % WINDOW);
@@ -211,9 +219,7 @@ impl<T> Receive<T> {
         if skip >= 2048 {
             return;
         }
-        for _ in 0..skip.min(WINDOW) {
-            step(order, &mut self.packets, out);
-        }
+        self.missing += skip_over(order, skip, &mut self.packets, out);
         order.head = start & 0xfff;
         run(order, &mut self.packets, out);
         order.until = now.saturating_add(WAIT);
@@ -237,6 +243,7 @@ impl<T> Receive<T> {
                     break;
                 }
                 order.head = order.head.wrapping_add(1) & 0xfff;
+                self.missing += 1;
             }
             run(order, &mut self.packets, out);
             order.until = now.saturating_add(WAIT);
@@ -250,7 +257,7 @@ impl<T> Receive<T> {
                 out(held.item, Fate::Drop(Drop::Reset));
             }
         }
-        *self = Receive::new();
+        *self = Receive { missing: self.missing, ..Receive::new() };
     }
 
     /// Hands out up to `count` places of a flow, missing ones or not.
@@ -261,6 +268,20 @@ impl<T> Receive<T> {
             }
         }
     }
+}
+
+/// Moves the head by `count` places and hands out what lies there. Returns how many were empty.
+fn skip_over<T>(
+    order: &mut Order<T>,
+    count: u16,
+    packets: &mut [Packets; 4],
+    out: &mut impl FnMut(T, Fate),
+) -> u64 {
+    let held = order.count;
+    for _ in 0..count.min(WINDOW) {
+        step(order, packets, out);
+    }
+    u64::from(count - (held - order.count))
 }
 
 /// Moves the head by one and hands out what lies there.

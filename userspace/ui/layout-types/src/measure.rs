@@ -9,8 +9,8 @@ use core::ops::Range;
 
 // ─── Prepared text handle ───
 
-/// Opaque handle to prepared (shaped, bidi-resolved) text.
-/// Backed by the paragraph/run cache in nexus-shape.
+/// Opaque handle to a prepared text: valid for one layout pass, meaningless in the next.
+/// What it names is the measure's own; the product's is `nexus_text_baked::PreparedTexts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PreparedTextHandle(pub usize);
 
@@ -26,7 +26,8 @@ pub struct LineLayout {
 /// Metrics for a single wrapped line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineMetrics {
-    /// Character range into the original text.
+    /// BYTE range into the original text: what the line draws, without the gap it broke at. The
+    /// end may lie past the text (`usize::MAX`) when the measure does not know its length.
     pub text_range: Range<usize>,
     /// Measured width of this line.
     pub width: FxPx,
@@ -40,25 +41,42 @@ pub struct LineMetrics {
 
 /// The layout engine calls this trait to measure text.
 ///
-/// Implementations live in the shaping crate (`nexus-shape`) or a host test
-/// harness. This trait is defined here (in `nexus-layout-types`) so the
+/// The product's implementation is the prepared-text store in `nexus-text-baked`; tests bring
+/// their own. This trait is defined here (in `nexus-layout-types`) so the
 /// layout engine crate (`nexus-layout`) can call it without depending on
-/// the shaping backend.
+/// the faces.
 pub trait MeasureText {
-    /// Prepare text for measurement (shaping, bidi).
+    /// Names `content` in `style`. A text the measure prepared before the pass is looked up.
     /// Returns an opaque handle valid for the lifetime of the layout pass.
     fn prepare(&self, content: &TextContent, style: &TextStyle) -> PreparedTextHandle;
 
     /// Measure the natural advance width of prepared text (no wrapping).
     fn measure_width(&self, handle: &PreparedTextHandle) -> FxPx;
 
-    /// Layout prepared text into lines for a given width.
+    /// Breaks prepared text into lines for a given width.
     ///
-    /// `max_lines`: if set, truncate after this many lines.
+    /// `max_lines`: if set, at most this many lines; when text remains, the last one runs to the
+    /// end of the text and the painter cuts it.
     fn layout_lines(
         &self,
         handle: &PreparedTextHandle,
         width: FxPx,
         max_lines: Option<u32>,
     ) -> LineLayout;
+
+    /// The size of the block [`Self::layout_lines`] would give: the widest line (`width` when
+    /// there is none) and the lines' heights together. The engine asks for nothing else, several
+    /// times for a text in one pass, so a measure that can answer without the list says so here.
+    fn lines_size(
+        &self,
+        handle: &PreparedTextHandle,
+        width: FxPx,
+        max_lines: Option<u32>,
+    ) -> (FxPx, FxPx) {
+        let laid = self.layout_lines(handle, width, max_lines);
+        (
+            laid.lines.iter().map(|line| line.width).max().unwrap_or(width),
+            laid.lines.iter().fold(FxPx::ZERO, |sum, line| sum + line.height),
+        )
+    }
 }

@@ -179,6 +179,11 @@ impl DisplayServerRuntime {
                 if app_idx.is_some() && !self.windows.is_fullscreen(wid) {
                     if let Some(edge) = frame.resize_edge_at(cursor_x, cursor_y) {
                         window_consumed_press = true;
+                        // The press trace below, for the edge: the injector reads it back.
+                        let _ = debug_println(&alloc::format!(
+                            "windowd: press app{} zone=edge at {cursor_x},{cursor_y}",
+                            app_idx.unwrap_or(0)
+                        ));
                         self.begin_window_resize(wid, edge, cursor_x, cursor_y);
                         break;
                     }

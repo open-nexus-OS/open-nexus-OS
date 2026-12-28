@@ -141,12 +141,12 @@ impl SubHeader {
 mod tests {
     use super::*;
     use nexus_layout::LayoutEngine;
-    use nexus_text_baked::measure_text::BakedTextMeasure;
+    use nexus_text_baked::PreparedTexts;
     use nexus_theme_tokens::BaseTokens;
 
     fn height(node: &LayoutNode) -> i32 {
-        let all =
-            LayoutEngine::new().layout(node, FxPx::new(360), &BakedTextMeasure).expect("layout");
+        let texts = PreparedTexts::of(node);
+        let all = LayoutEngine::new().layout(node, FxPx::new(360), &texts).expect("layout");
         all.boxes[0].rect.height.0
     }
 

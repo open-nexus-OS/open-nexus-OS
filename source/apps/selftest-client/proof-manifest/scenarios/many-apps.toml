@@ -642,3 +642,17 @@ name = "window 40 drawn"
 do = { wait = true }
 expect = ["apphost: ux launch "]
 timeout_s = 120
+
+# -- live resize over thirty-nine windows (TASK-0145B P2 / ADR-0119) --------------------------------
+# The launcher's sheet lies above every window: it goes first.
+[[step]]
+name = "close the launcher"
+settle_s = 1.5
+do = { click = "launcher_button" }
+
+[[step]]
+name = "pull the topmost window narrow"
+settle_s = 1.5
+do = { resize = ["fortieth_edge", "fortieth_edge_narrow"] }
+expect = ["windowd: live resize id=app", "apphost: resized"]
+timeout_s = 120

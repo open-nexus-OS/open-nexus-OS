@@ -45,17 +45,21 @@ impl DisplayServerRuntime {
     /// its owner is told). Identity is the kernel's sender id: a present naming another app's
     /// surface — a dead compositor's ids come back in its successor (RFC-0112) — is refused.
     pub(crate) fn presents_into(&self, id: u32, sender_sid: u64) -> bool {
-        let owner_sid = if self.desktop_surface_id == Some(id) {
-            self.desktop_owner_sid
+        self.surface_owner_sid(id).is_some_and(|owner_sid| owns(owner_sid, sender_sid))
+    }
+
+    /// The kernel id surface `id`'s owner had at its create — the desktop's or a window's, the
+    /// one a window is replacing included. `None`: no window holds such a surface.
+    pub(super) fn surface_owner_sid(&self, id: u32) -> Option<u64> {
+        if self.desktop_surface_id == Some(id) {
+            Some(self.desktop_owner_sid)
         } else if self.buffers.desktop_retiring == Some(id) {
-            self.buffers.desktop_retiring_owner
+            Some(self.buffers.desktop_retiring_owner)
         } else {
-            match self.apps.iter().find(|a| a.surface_id == Some(id) || a.retiring == Some(id)) {
-                Some(slot) => slot.owner_sid,
-                None => return false,
-            }
-        };
-        owns(owner_sid, sender_sid)
+            let mut slots = self.apps.iter();
+            let slot = slots.find(|a| a.surface_id == Some(id) || a.retiring == Some(id));
+            slot.map(|a| a.owner_sid)
+        }
     }
 
     fn surface_layers_mut(&mut self, owner: Owner) -> &mut SurfaceLayers {
@@ -66,13 +70,17 @@ impl DisplayServerRuntime {
     }
 
     /// `OP_SURFACE_TREE`: the surface's structure, kept for its next present when it fits the
-    /// surface (RFC-0109); refused whole otherwise — the last valid structure stays.
+    /// surface as that present leaves it (RFC-0109; another geometry may be staged, ADR-0119);
+    /// refused whole otherwise — the last valid structure stays.
     pub(crate) fn handle_surface_tree(&mut self, frame: &[u8], sender_sid: u64) {
         let mut tree = SurfaceTree::EMPTY;
         let Some(surface_id) = proto::decode_surface_tree(frame, &mut tree) else { return };
         let Some(owner) = self.layers_owner(surface_id, sender_sid) else { return };
-        let Some(s) = self.client_surfaces.get_by_id(surface_id).copied() else { return };
-        let checked = proto::validate_tree(&tree, s.width, s.height, s.rows, s.store_w);
+        let Some((width, height, rows, store_w)) = self.client_surfaces.tree_geometry(surface_id)
+        else {
+            return;
+        };
+        let checked = proto::validate_tree(&tree, width, height, rows, store_w);
         let layers = self.surface_layers_mut(owner);
         // A motion layer's curve is a curated token's (TASK-0354 P2): another is refused whole.
         if checked.is_ok() && !crate::motion_geometry::tokens_known(&tree) {
@@ -85,7 +93,10 @@ impl DisplayServerRuntime {
             return;
         }
         match checked {
-            Ok(()) => layers.stage(tree),
+            Ok(()) => {
+                layers.stage(tree);
+                self.client_surfaces.note_tree(surface_id);
+            }
             Err(why) => {
                 crate::compositor::frame_causes::layers_refused();
                 if layers.first_refusal() {

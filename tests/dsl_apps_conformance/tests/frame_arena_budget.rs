@@ -113,16 +113,19 @@ impl FrameScope for EmitScope {
 /// app-host's `relayout_in_generation`: the layout at the surface size, then the text runs
 /// (`collect_texts` clones every run's content; modelled by the scene's texts).
 fn layout_frame(view: &View, w: i32, h: i32) -> usize {
+    // The prepared texts are durable: synced before the generation opens, only read in it.
+    let prepared = nexus_text_baked::PreparedTexts::of(view.scene());
     begin(LAYOUT);
     let engine = nexus_layout::LayoutEngine::new();
     let layout = engine.layout_with_viewport(
         view.scene(),
         nexus_layout_types::FxPx::new(w),
         Some(nexus_layout_types::FxPx::new(h)),
-        &nexus_text_baked::measure_text::BakedTextMeasure,
+        &prepared,
     );
     let texts = common::scene_texts(view);
     let used = end(LAYOUT);
+    assert_eq!(prepared.take_counts().walked, 0, "the pass asked for a text no sync prepared");
     drop((layout, texts));
     used
 }
@@ -216,7 +219,7 @@ struct Frame {
 }
 
 /// One frame of `app` at `w × h`, after its initial effects and then `events` — window-store
-/// cases dispatched in order (`WinRight` opens a side pane) — as the user can drive it.
+/// cases dispatched in order (`WinRight` opens the inline side pane) — as the user can drive it.
 fn measure(app: &str, w: i32, h: i32, host: &mut dyn EffectHost, events: &[&str]) -> Frame {
     let nxir: &'static [u8] = Box::leak(common::compile(app).into_boxed_slice());
     let symbols = common::program_symbols(nxir);
@@ -242,7 +245,7 @@ fn measure(app: &str, w: i32, h: i32, host: &mut dyn EffectHost, events: &[&str]
             &keys,
             "WindowEvent",
             case,
-            Vec::new(),
+            vec![nexus_dsl_runtime::Value::Bool(true)],
         );
     }
     let emit = PEAK[EMIT].load(Ordering::Relaxed);
@@ -258,16 +261,18 @@ fn measure(app: &str, w: i32, h: i32, host: &mut dyn EffectHost, events: &[&str]
 const BUDGET: [(&str, usize, usize); 4] = [
     // chat re-measured 2026-11-10 (TASK-0353 P3: the design's main screen — rail, sidebar, list of
     // nine rows, thread with up to 64 resident messages, Chat-Info — 690 boxes instead of ~300):
-    // 517 000 / 921 696 B.
-    ("chat", 569_000, 1_014_000),
+    // 517 000 / 921 696 B. Layout re-measured 2026-12-28 for all four (TASK-0145B P1: the texts
+    // are prepared before the pass, and a text's size is added up without a list of its lines):
+    // chat 833 864 B with its messages wrapped, settings 382 880, stash 209 856, shell 105 120.
+    ("chat", 569_000, 917_000),
     // settings re-measured 2026-11-09 (TASK-0353 + TASK-0357: the sidebar on the kit's WinPane
     // with header and footer around a scrolling body, 263 boxes, laid out with the per-pass
     // measure cache; the kit's strip pair is the largest share, a window-kit gap): layout
     // 396 168 B.
-    ("settings", 0, 436_000),
+    ("settings", 0, 421_000),
     // stash re-measured 2026-11-09 (TASK-0353: the modular rebuild on the kit's WinPane, bare
     // sidebar and floating action bar — 206 boxes instead of 179): 140 592 / 218 632 B.
-    ("stash", 155_000, 240_000),
+    ("stash", 155_000, 231_000),
     // desktop-shell re-measured 2026-11-09 (TASK-0353: the bars and panels on the design
     // artifacts, with the per-pass measure cache): 92 216 / 105 408 B.
     ("desktop-shell", 102_000, 116_000),

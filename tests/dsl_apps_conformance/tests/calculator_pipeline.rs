@@ -110,7 +110,7 @@ fn the_whole_pipeline_from_tap_to_pixels() {
                 v.scene(),
                 nexus_layout_types::FxPx::new(w),
                 Some(nexus_layout_types::FxPx::new(h)),
-                &BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(v.scene()),
             )
             .expect("lays out")
     };

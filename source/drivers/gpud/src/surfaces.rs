@@ -22,10 +22,13 @@
 use alloc::vec::Vec;
 
 use nexus_display_proto::surface_alloc::{self as wire, AllocRequest};
-use nexus_gfx::command::buffer::Command;
+use nexus_gfx::command::buffer::{Command, LAYER_SOLID};
 use nexus_gfx::command::layer_wire::{
     layer_key_kind, layer_key_owner, layer_slot, LAYER_KIND_BODY,
 };
+
+mod sample;
+pub(crate) use sample::app_sample;
 
 /// Where the last present drew an object's body (RFC-0112 Phase 3): the ghost's place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,10 +233,8 @@ impl Surfaces {
                 flags,
                 dst_x,
                 dst_y,
-                width,
-                height,
-                content_w,
-                content_h,
+                width: w,
+                height: h,
                 key,
                 src_x,
                 src_row_abs,
@@ -246,14 +247,11 @@ impl Surfaces {
                 continue;
             }
             let Some(s) = self.live.iter_mut().find(|s| s.buffer == *source) else { continue };
-            let (w, h) = (
-                if *content_w > 0 { *content_w } else { *width },
-                if *content_h > 0 { *content_h } else { *height },
-            );
-            // The ghost draws the object from its origin (RFC-0112): a body drawn in pieces (the
-            // desktop's ink, RFC-0121) names the surface's origin (`dst - src`, slot-relative
-            // rows) and the extent of all its pieces — one body at its source's origin stays as
-            // it was.
+            let (w, h) = (*w, *h); // one to one: a body is as large as what it samples
+                                   // The ghost draws the object from its origin (RFC-0112): a body drawn in pieces (the
+                                   // desktop's ink, RFC-0121) names the surface's origin (`dst - src`, slot-relative
+                                   // rows) and the extent of all its pieces — one body at its source's origin stays as
+                                   // it was.
             let (sx, sy) = (*src_x, *src_row_abs);
             let (ox, oy, ex, ey) = if *dst_x >= sx && *dst_y >= sy {
                 (*dst_x - sx, *dst_y - sy, sx.saturating_add(w), sy.saturating_add(h))
@@ -330,9 +328,9 @@ impl Surfaces {
     }
 
     /// Whether every layer of a present that samples an object names a live one — not one being
-    /// freed, not an orphan the compositor has not adopted — and lies inside it (its sample and
-    /// its scroll band): the GPU never reads past an object, a layer never names another
-    /// context's id.
+    /// freed, not an orphan the compositor has not adopted —, lies inside it (its sample and its
+    /// scroll band) and draws it at its own size (`app_sample`): the GPU never reads past an
+    /// object, a layer never names another context's id, no app's picture is stretched.
     pub(crate) fn admits_commands(&self, cmds: &[Command]) -> bool {
         cmds.iter().all(|c| match c {
             Command::CompositeLayer {
@@ -352,10 +350,10 @@ impl Surfaces {
                 let Some(s) = self.get(*source).filter(live) else {
                     return false;
                 };
-                let (w, h) = (
-                    if *content_w > 0 { *content_w } else { *width },
-                    if *content_h > 0 { *content_h } else { *height },
-                );
+                let (size, content) = ((*width, *height), (*content_w, *content_h));
+                let Some((w, h)) = app_sample(size, content, *flags & LAYER_SOLID != 0) else {
+                    return false;
+                };
                 let slot = layer_slot(*flags);
                 let g = &s.geometry;
                 g.admits(slot, *src_x, *src_row_abs, w, h)
@@ -373,11 +371,11 @@ mod tests {
 
     const OWNER: u64 = 0xA11CE;
 
-    fn request(width: u16, rows: u16) -> AllocRequest {
+    pub(super) fn request(width: u16, rows: u16) -> AllocRequest {
         AllocRequest { cookie: 1, owner_sid: OWNER, width, rows, slots: 2, usage: 1 }
     }
 
-    fn layer(source: u32, slot: u8, (x, row, w, h): (u32, u32, u32, u32)) -> Command {
+    pub(super) fn layer(source: u32, slot: u8, (x, row, w, h): (u32, u32, u32, u32)) -> Command {
         body(source, slot, (x, row, w, h), (0, 0), 1)
     }
 
@@ -534,12 +532,8 @@ mod tests {
         let pd = t.get(desk).and_then(Surface::place).expect("desk placed");
         assert_eq!((pd.z, pd.window_key), (0, 0xFFFF));
         assert_eq!(t.get(b).and_then(Surface::place).map(|p| (p.z, p.window_key)), Some((2, 9)));
-        // b minimized: the next present draws a alone, spread over a wider frame.
-        let mut spread = body(a, 1, (0, 0, 640, 480), (100, 40), body_key(7));
-        if let Command::CompositeLayer { content_w, content_h, width, height, .. } = &mut spread {
-            (*content_w, *content_h, *width, *height) = (640, 480, 800, 600);
-        }
-        t.note_places(&[spread]);
+        // b minimized: the next present draws a alone.
+        t.note_places(&[body(a, 1, (0, 0, 640, 480), (100, 40), body_key(7))]);
         assert_eq!(t.get(b).and_then(Surface::place), None, "no body drew b");
         assert_eq!(t.get(a).and_then(Surface::place).map(|p| (p.w, p.h)), Some((640, 480)));
     }

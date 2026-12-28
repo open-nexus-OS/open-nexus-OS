@@ -95,7 +95,7 @@ start_after = "SELFTEST: input window open"   # the guest opens the input window
 
 [[step]]
 name = "the keyboard reaches the greeter"
-do = { key = "a" }                            # login | click | move | chord | key | type | drag | wait
+do = { key = "a" }                            # login | click | move | chord | key | type | drag | resize | wait
 expect = ["inputd: live keyboard route on"]   # new lines after the action, any order
 timeout_s = 10
 retry = 2
@@ -116,9 +116,11 @@ coordinates: for an app window the press's place on the screen is the compositor
 (`input tap miss at`) is retried, except a press on a modal's backdrop: it hits no handler and closes the modal, and
 `apphost: modal dismiss (reason=backdrop)` acknowledges it (pressing again would land under it).
 A launch step ends on the app's first frame, app-host's launch line (`apphost: ux launch `): a
-window has one surface, laid out for its store when it is created. A tile and its return
-re-create the surface, so their steps still `expect` `apphost: resized` and `then` the new
-surface's first present (`WINDOWD: surface presented id=`).
+window has one surface, laid out for its store when it is created. A tile and its return give the
+window another size, which the app answers inside its buffer or with a new surface (`apphost: resized`
+begins both lines): their steps `expect` it and `then` the size on the screen (`windowd: window sized id=`).
+A `resize` pulls a window's edge from one point to another. No app sees that press: windowd's
+`zone=edge` line acknowledges it, and `windowd: live resize id=` the release.
 Points and typed words come from `scenarios/targets.toml` (`[targets]`, `[words]`), the same file
 the shell conformance tests in `tests/dsl_apps_conformance/tests/` read. Every step logs its
 duration (`scenario step ok`). The contract is checked on the host:

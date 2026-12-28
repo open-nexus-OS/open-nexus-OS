@@ -56,6 +56,12 @@ sender and receiver changes in the same commit (no mixed-version peers exist). T
 drives the opening rect windowd answers; the create's minimum is what windowd keeps for every
 later resize, tile and restore.
 
+**The content rect** (`OP_SURFACE_RECT`, amended 2026-12-28, ADR-0119): `flags:u16, inset:u16,
+w:u16, h:u16`. `flags` stands where an unused `x` stood, always sent as 0. Bit 0, `RECT_REMAKE`:
+the app answers with a new surface even when its buffer holds the size. The other bits are 0. A live
+surface answers every rect once, with a resize in place (RFC-0114 §3) or a new surface. windowd has
+one rect per window under way; a size that comes meanwhile replaces the waiting one.
+
 **windowd** composes the size from the intent, clamped by the policy and the display:
 1. The window's minimum = the larger of the app's minimum and the window manager's own minimum,
    but never more than the work area (a minimum the display cannot hold is the work area).

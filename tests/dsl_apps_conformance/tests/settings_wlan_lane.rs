@@ -55,7 +55,7 @@ fn the_injectors_points_join_the_first_network() {
                 view.scene(),
                 FxPx::new(WINDOW.2),
                 Some(FxPx::new(WINDOW.3)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out")
             .boxes

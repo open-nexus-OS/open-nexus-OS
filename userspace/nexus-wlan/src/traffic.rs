@@ -188,6 +188,12 @@ impl Traffic {
         self.order.accept(arrival, held, now, &mut |held, fate| unwrap.done(held, fate, out));
     }
 
+    /// Gathered frames that did not come before their place was given up.
+    #[must_use]
+    pub fn missing(&self) -> u64 {
+        self.order.missing()
+    }
+
     /// When [`Traffic::tick`] is to be called.
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {

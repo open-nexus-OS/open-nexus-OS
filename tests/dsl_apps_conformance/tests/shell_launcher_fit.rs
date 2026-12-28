@@ -111,7 +111,7 @@ fn boxes_at(view: &View, (w, h): (i32, i32)) -> Vec<LayoutBox> {
             view.scene(),
             FxPx::new(w),
             Some(FxPx::new(h)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes

@@ -15,7 +15,9 @@
 //! - Drift-free periodic rearm: `next_deadline += interval_ns * (1 + missed)`, never
 //!   `now + interval` — a timer delivered late skips to its next slot ahead of `now`
 //! - Coalescing: at most one pending event per timer; `missed` counter for skipped ticks
-//! - Bounded state: fixed-size table (MAX_TIMERS = 64), O(log n) queue operations
+//! - The table grows with its timers (ADR-0093): the kernel heap bounds it, and one process has
+//!   at most `MAX_TIMERS_PER_OWNER`; past either → `ResourceExhausted`. O(log n) queue
+//!   operations; an expiry sets the gates exact with one walk of the table
 //! - Cap lifecycle: closing a timer cap removes it from all queues
 //! - The table is behind its own lock (class `ipc`, RFC-0102; TASK-0330 P4): a hart delivers
 //!   what fired under no kernel lock. The gates (`NEXT_CAP_NS`, each hart's floor) are lowered
@@ -36,12 +38,18 @@ use core::fmt;
 use crate::sync::lock_rank::Class;
 use crate::sync::ranked::RankedLock;
 
-/// Maximum number of concurrent timers per hart.
-pub(crate) const MAX_TIMERS: usize = 64;
+/// The timers one process may have at once: a valve against a runaway process, not the table's
+/// size. It was the whole system's bound until 2026-12-28 (board: with 25 timers of the system's
+/// own, the desktop's 40th app got none and its clock stood).
+pub(crate) const MAX_TIMERS_PER_OWNER: usize = 64;
 
-/// Timers one delivery pass fires: every timer once — a periodic one is re-armed ahead of the
-/// pass's `now`, so no pass needs more.
-const DELIVER_A_PASS: usize = MAX_TIMERS;
+/// Timers one delivery pass fires at most, so an interrupt's work has an end however many are
+/// due; the hart's timer is armed for the earliest of the rest.
+const DELIVER_A_PASS: usize = 64;
+
+/// What one timer more may cost the heap: a node of the table's map, one of the queue's, and the
+/// list of a deadline.
+const HEAP_BYTES: usize = 32 * core::mem::size_of::<TimerState>();
 
 /// The earliest armed timer-cap deadline (ns; `u64::MAX`: none) — a lower bound read without
 /// a lock by the idle hart deciding whether its delivery is due (TASK-0363 P6/P4).
@@ -61,7 +69,7 @@ pub(crate) struct TimerId(pub(crate) u32);
 /// Timer operation error codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerError {
-    /// No free timer slots.
+    /// The heap has no room for a timer, or the owner has its share.
     ResourceExhausted,
     /// Timer ID not found in table.
     InvalidHandle,
@@ -149,6 +157,10 @@ impl HartTimers {
         notify_ep: u32,
         interval_ns: u64,
     ) -> Result<TimerId, TimerError> {
+        // Asked before the table is held: the heap may grow for it.
+        if !crate::kheap::admits(HEAP_BYTES) {
+            return Err(TimerError::ResourceExhausted);
+        }
         let _op = Op::Alloc.tag();
         self.inner.lock().alloc(owner_pid, notify_ep, interval_ns)
     }
@@ -259,7 +271,8 @@ impl Timers {
         notify_ep: u32,
         interval_ns: u64,
     ) -> Result<TimerId, TimerError> {
-        if self.table.len() >= MAX_TIMERS {
+        let owned = self.table.values().filter(|t| t.owner_pid == owner_pid).count();
+        if owned >= MAX_TIMERS_PER_OWNER {
             return Err(TimerError::ResourceExhausted);
         }
         // Wrap-around collision handling: probe until we find a free ID.
@@ -401,7 +414,7 @@ impl Timers {
     }
 
     /// Every armed timer as `(cpu it was armed on, deadline)` — each hart's own floor
-    /// (TASK-0363 P8; at most [`MAX_TIMERS`]).
+    /// (TASK-0363 P8).
     pub fn armed(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
         self.table.values().filter(|t| t.armed).map(|t| (t.arm_cpu, t.deadline_ns))
     }
@@ -464,6 +477,47 @@ mod tests {
         let id1 = ht.alloc(1, 10, 0).unwrap();
         let id2 = ht.alloc(1, 10, 0).unwrap();
         assert_ne!(id1, id2);
+    }
+
+    #[test]
+    fn test_reject_a_timer_past_its_owners_share() {
+        let ht = new_timers();
+        let first = ht.alloc(1, 10, 0).unwrap();
+        for _ in 1..MAX_TIMERS_PER_OWNER {
+            ht.alloc(1, 10, 0).unwrap();
+        }
+        assert_eq!(ht.alloc(1, 10, 0), Err(TimerError::ResourceExhausted));
+        // The next process is not refused for it, and a freed one is given again.
+        assert!(ht.alloc(2, 10, 0).is_ok());
+        ht.free(first).unwrap();
+        assert!(ht.alloc(1, 10, 0).is_ok());
+        assert_eq!(ht.len(), MAX_TIMERS_PER_OWNER + 1);
+    }
+
+    #[test]
+    fn test_reject_a_timer_the_heap_has_no_room_for() {
+        let ht = new_timers();
+        let _pool = crate::kheap::refusal::PoolRefuses::new();
+        assert_eq!(ht.alloc(1, 10, 0), Err(TimerError::ResourceExhausted));
+        assert_eq!(ht.len(), 0);
+    }
+
+    /// A timer for each of 300 processes, all due at once: a pass ends after its share and says
+    /// so by what it leaves due, the next ones deliver the rest, each timer once.
+    #[test]
+    fn many_due_timers_are_delivered_in_passes() {
+        let ht = new_timers();
+        for pid in 0..300 {
+            let id = ht.alloc(pid, 10, 0).unwrap();
+            ht.arm(id, 100 + u64::from(pid), 0).unwrap();
+        }
+        let mut owners = Vec::new();
+        let mut passes = Vec::new();
+        while ht.earliest_deadline().is_some() {
+            passes.push(ht.deliver(1_000, |_, state| owners.push(state.owner_pid)));
+        }
+        assert_eq!(passes, [64, 64, 64, 64, 44]);
+        assert_eq!(owners, (0..300).collect::<Vec<u32>>(), "the earliest first");
     }
 
     #[test]

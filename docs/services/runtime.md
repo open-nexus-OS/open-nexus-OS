@@ -99,7 +99,18 @@ control block, closed at its end (`exchange::reply_of`; the decision alone is `r
 ## The heap
 
 Every service has one heap ([ADR-0065](../adr/0065-app-host-frame-phase-allocates-from-a-generation-arena.md)):
-size classes of 16 B to 2 KiB, a large list above, a bump below, and — opt-in — a frame arena.
+size classes of 16 B to 2 KiB, a large list above, growth extents below, and — opt-in — a frame
+arena. It is no fixed region ([ADR-0118](../adr/0118-a-process-pays-for-the-memory-objects-it-creates-an-apps-limit-is-a-fact-of-its-birth.md)):
+
+- It starts with 1 MiB of the image. A request that does not fit maps one more extent, and the heap
+  doubles; a step the kernel refuses is halved, down to what the request needs.
+- A request of 1 MiB or more is a mapping of its own. Its free gives it back to the kernel. Extents
+  stay: freed blocks serve the next requests.
+- What bounds it is the process's memory limit, given at its birth. An app gets a quarter of the
+  machine, at least 64 MiB; more when its manifest declares `memory_mib`. A service has none.
+- A refusal has a name: the kernel's `KINIT: mm limit (pid= sid= want= charged= limit= n=)` and the
+  heap's `alloc-fail svc= … why=limit|pool|table|slots …`. An allocation that cannot fail ends the
+  process with status -12.
 
 | Where a class block is | Who touches it | Lock |
 |---|---|---|
@@ -149,5 +160,6 @@ One pool per process, a worker per CPU the process may run on
 | a block is in exactly one place; double free across threads refused | `cargo test -p nexus-service-entry` (also under miri) |
 | arena placement from another thread refused | `scope_owner` tests |
 | the heap steady under threads that free each other's blocks | `SELFTEST: heap steady ok` |
+| the heap grows past 64 MiB and gives back; past the limit it is refused by name and serves on | `cargo test -p nexus-service-entry carve`; `SELFTEST: heap 32m ok`, `heap limit refuse ok`; on 1 GiB `heap grow 256m ok` |
 | `workers=1 ≡ workers=N`, the bounded contract | `cargo test -p nexus-workpool`; `SELFTEST: workpool determinism ok`, `bounded ok`, `sized ok` |
 | scaling (read on the board) | `SELFTEST: alloc scale (…)`, `SELFTEST: workpool scale (…)` |

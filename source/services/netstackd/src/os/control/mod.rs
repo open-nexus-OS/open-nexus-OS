@@ -5,7 +5,8 @@
 //! reply — and exactly one for every call that brings a reply inbox: a client waits for it
 //! without a clock, so what cannot be handed over is answered with a status ([`Stack::answer`]). The header names the op and the session number; the kernel names the sender. Every op
 //! but `OPEN` first resolves (sender, number) in the session table, and a handle then only in
-//! that session — there is no other way from a request to state. The driver's `ATTACH`
+//! that session — there is no other way from a request to state. On a status session
+//! (`state::Kind`) every op but `CLOSE_SESSION` answers `DENY` before the table. The driver's `ATTACH`
 //! frames (RFC-0105 §1, `DESK` among them) arrive on the same endpoint and go to `attach`.
 //!
 //! The request AND reply bodies are `nexus_net::wire`'s (the reply table lives in
@@ -13,7 +14,7 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable (RFC-0105 draft)
-//! TEST_COVERAGE: `tests/contract/{sessions,sockets,policy,attach,radio,undelivered}.rs`
+//! TEST_COVERAGE: `tests/contract/{sessions,sockets,policy,attach,radio,status,undelivered}.rs`
 
 mod attach;
 mod misc;
@@ -28,7 +29,8 @@ pub use nexus_net::wire::{
 use nexus_net_os::engine::{NicId, TcpRef};
 use nexus_net_os::udp::UdpId;
 
-use super::state::{Cap, Handed, SockHandle, Stack, Sys};
+use super::authz;
+use super::state::{Cap, Handed, Kind, SockHandle, Stack, Sys};
 
 /// The longest reply frame.
 pub const REPLY_MAX: usize = REPLY_HEADER_LEN + IF_INFO_REPLY_LEN;
@@ -194,6 +196,13 @@ impl<K: Sys> Stack<K> {
             return Outcome::reply(Reply::status(header.op, status::NOT_FOUND));
         };
         self.sessions[si].last_active = self.ops;
+        // A status session may end itself and nothing else: every other op — known or not — is
+        // refused here, before its body is read and before anything is asked on its behalf.
+        if self.sessions[si].kind() == Kind::Status && header.op != wire::OP_CLOSE_SESSION {
+            let Self { sys, counters, marks, .. } = self;
+            authz::refuse_session(sys, counters, marks, request.sender);
+            return Outcome::reply(Reply::status(header.op, status::DENY));
+        }
         Outcome::reply(match handler::<K>(header.op) {
             Some(run) => run(self, now, si, body),
             None => self.malformed(header.op, status::UNSUPPORTED),

@@ -1,9 +1,11 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Allocation/verbosity logging helpers of the OS service entry (bump-heap init,
-//! alloc events, failures, corruption, zeroed allocs) in their `alloc-log` / plain cfg pairs.
-//! Split out of `lib.rs` (module-size ratchet); behaviour unchanged.
+//! CONTEXT: Allocation/verbosity logging helpers of the OS service entry (heap init, carve
+//! events, refusals, corruption, zeroed allocs) in their `alloc-log` / plain cfg pairs.
+//! Split out of `lib.rs` (module-size ratchet). Every line here is written with the heap's
+//! lock given up (TASK-0111 P0): the refusal's line reads the process's figures from the
+//! kernel, and nothing of that kind happens under the lock.
 //! OWNERS: @runtime
 //! STATUS: Production
 //! API_STABILITY: Internal (`pub(super)`)
@@ -56,31 +58,41 @@ pub(super) fn log_alloc_event_debug(
     debug_write_byte(b'\n');
 }
 
-pub(super) fn log_alloc_failure(
-    site: &str,
-    size: usize,
-    align: usize,
-    heap_start: usize,
-    heap_end: usize,
-    cur_before: usize,
-    cur_after: usize,
-) {
+/// Allocations refused since boot — the line's rate.
+static ALLOC_FAILURES: AtomicUsize = AtomicUsize::new(0);
+
+/// An allocation the kernel (or the heap's own table) refused (ADR-0118 D6):
+/// `alloc-fail svc=<name> site=<alloc|alloc_zeroed> size=0x<hex> align=0x<hex>
+/// why=<limit|pool|table|slots> charged=<dec> limit=<dec> mapped=<dec>` — on the 1st, 2nd,
+/// 4th, 8th … refusal of the process, like the kernel's own `KINIT: mm limit`. `charged` and
+/// `limit` are the process's (`mm_stats`; `limit` is `u64::MAX` for a process without one),
+/// `mapped` what the heap holds.
+///
+/// NEVER under the heap's lock: it asks the kernel for the figures, takes the lock for
+/// `mapped`, and writes a line.
+pub(super) fn log_alloc_failure(site: &str, layout: Layout, refusal: crate::carve::Refusal) {
+    let nth = ALLOC_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+    if !nth.is_power_of_two() {
+        return;
+    }
+    let said = crate::carve::report(&global_alloc::Kernel, refusal);
+    let mapped = heap_stats().mapped;
     debug_write_bytes(b"alloc-fail svc=");
     debug_write_str(service_name());
     debug_write_bytes(b" site=");
     debug_write_str(site);
     debug_write_bytes(b" size=0x");
-    debug_write_hex(size);
+    debug_write_hex(layout.size());
     debug_write_bytes(b" align=0x");
-    debug_write_hex(align);
-    debug_write_bytes(b" heap_start=0x");
-    debug_write_hex(heap_start);
-    debug_write_bytes(b" heap_end=0x");
-    debug_write_hex(heap_end);
-    debug_write_bytes(b" cur_before=0x");
-    debug_write_hex(cur_before);
-    debug_write_bytes(b" cur_after=0x");
-    debug_write_hex(cur_after);
+    debug_write_hex(layout.align());
+    debug_write_bytes(b" why=");
+    debug_write_str(said.refusal.why.name());
+    debug_write_bytes(b" charged=");
+    debug_write_dec(said.charged);
+    debug_write_bytes(b" limit=");
+    debug_write_dec(said.limit);
+    debug_write_bytes(b" mapped=");
+    debug_write_dec(mapped as u64);
     debug_write_byte(b'\n');
     #[cfg(feature = "alloc-log")]
     {
@@ -90,17 +102,15 @@ pub(super) fn log_alloc_failure(
             line.text(" site=");
             line.text(site);
             line.text(" size=");
-            line.hex(size as u64);
+            line.hex(layout.size() as u64);
             line.text(" align=");
-            line.hex(align as u64);
-            line.text(" heap_start=");
-            line.hex(heap_start as u64);
-            line.text(" heap_end=");
-            line.hex(heap_end as u64);
-            line.text(" cur_before=");
-            line.hex(cur_before as u64);
-            line.text(" cur_after=");
-            line.hex(cur_after as u64);
+            line.hex(layout.align() as u64);
+            line.text(" why=");
+            line.text(said.refusal.why.name());
+            line.kv_dec(" want", said.refusal.want as u64);
+            line.kv_dec(" charged", said.charged);
+            line.kv_dec(" limit", said.limit);
+            line.kv_dec(" mapped", mapped as u64);
         });
     }
 }
@@ -122,11 +132,12 @@ pub(super) fn log_alloc_zero_debug(size: usize, align: usize, result: usize, pha
     debug_write_byte(b'\n');
 }
 
+/// A carve that lies in no ONE extent: `extents` are registered, the carver's `taken` moved
+/// from `cur_before` to `cur_after`.
 pub(super) fn log_alloc_corruption(
     addr: usize,
     size: usize,
-    heap_start: usize,
-    heap_end: usize,
+    extents: usize,
     cur_before: usize,
     cur_after: usize,
 ) {
@@ -134,10 +145,8 @@ pub(super) fn log_alloc_corruption(
     debug_write_hex(addr);
     debug_write_bytes(b" size=0x");
     debug_write_hex(size);
-    debug_write_bytes(b" heap_start=0x");
-    debug_write_hex(heap_start);
-    debug_write_bytes(b" heap_end=0x");
-    debug_write_hex(heap_end);
+    debug_write_bytes(b" extents=0x");
+    debug_write_hex(extents);
     debug_write_bytes(b" cur_before=0x");
     debug_write_hex(cur_before);
     debug_write_bytes(b" cur_after=0x");
@@ -150,10 +159,8 @@ pub(super) fn log_alloc_corruption(
             line.hex(addr as u64);
             line.text(" size=");
             line.hex(size as u64);
-            line.text(" heap_start=");
-            line.hex(heap_start as u64);
-            line.text(" heap_end=");
-            line.hex(heap_end as u64);
+            line.text(" extents=");
+            line.hex(extents as u64);
         });
     }
 }

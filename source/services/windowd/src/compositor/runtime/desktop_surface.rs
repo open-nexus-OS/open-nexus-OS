@@ -72,21 +72,9 @@ impl DisplayServerRuntime {
         let _ = debug_println(&alloc::format!(
             "WINDOWD: desktop surface created id={id} {width}x{height}"
         ));
-        // A desktop surface smaller than the display (its pre-create rect ask raced): push the
-        // full content rect so the app re-creates at display size — the base layer must cover
-        // the screen.
-        if u32::from(width) != self.mode.width || u32::from(height) != self.mode.height {
-            let rect = wire::encode_surface_rect(
-                0,
-                0,
-                self.mode.width.min(u32::from(u16::MAX)) as u16,
-                self.mode.height.min(u32::from(u16::MAX)) as u16,
-            );
-            if let Some(slot) = self.desktop_channel {
-                // The content rect is state: the newest wins while the client is behind.
-                let _ = self.client_send(slot, &rect, Delivery::Latest);
-            }
-        }
+        // A desktop surface smaller than the display (its pre-create rect ask raced) is asked for
+        // the display's size — the base layer must cover the screen.
+        self.want_desktop_rect();
         // The DSL shell is on — as an app-host-owned desktop surface (the in-process mount that
         // used to emit this is deleted, Umbau #17 2d).
         let _ = debug_println("systemui: dsl shell on");
@@ -99,6 +87,10 @@ impl DisplayServerRuntime {
     /// after login — is let go on purpose (RFC-0112): its app is told and ends, instead of
     /// lingering for the session and taking the desktop back after a compositor restart.
     fn take_desktop_channel(&mut self, channel: u32) {
+        if self.desktop_channel != Some(channel) {
+            // Another app: what was asked of the one before is nothing to it.
+            self.desktop_talk.reset();
+        }
         let replaced = self.desktop_channel.replace(channel).filter(|old| *old != channel);
         #[cfg(nexus_env = "os")]
         if let Some(old) = replaced {
@@ -121,9 +113,8 @@ impl DisplayServerRuntime {
     /// Complete a desktop bind that was deferred because the surface-create raced
     /// ahead of its event-channel attach (see `create_desktop_surface`). Called
     /// from `attach_app_event_channel` when the matching nonce lands: binds the
-    /// channel and pushes the full-screen content rect that the create path had
-    /// to skip, so the app re-creates the desktop at display size instead of
-    /// staying stuck at its pre-attach fallback surface.
+    /// channel and asks for the display's size where the create path could not,
+    /// so the app does not stay at its pre-attach fallback surface.
     #[cfg(nexus_env = "os")]
     pub(super) fn complete_deferred_desktop_bind(&mut self, nonce: u64, slot: u32) {
         if self.desktop_pending_nonce != Some(nonce) {
@@ -132,14 +123,7 @@ impl DisplayServerRuntime {
         self.take_desktop_channel(slot);
         self.presentation.note_bound(crate::presentation_state::DESKTOP);
         self.desktop_pending_nonce = None;
-        let rect = wire::encode_surface_rect(
-            0,
-            0,
-            self.mode.width.min(u32::from(u16::MAX)) as u16,
-            self.mode.height.min(u32::from(u16::MAX)) as u16,
-        );
-        // The content rect is state: the newest wins while the client is behind (ADR-0075).
-        let _ = self.client_send(slot, &rect, Delivery::Latest);
+        self.want_desktop_rect();
         // RFC-0086: same retained re-push as the non-deferred bind path.
         self.windows_feed.owed = true;
         let _ = debug_println("WINDOWD: desktop bind completed (late channel attach)");

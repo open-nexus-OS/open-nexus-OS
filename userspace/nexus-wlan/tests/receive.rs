@@ -134,6 +134,7 @@ fn a_missing_frame_is_waited_for_and_given_up() {
     assert_eq!(side.take(), [(1, Fate::Drop(Drop::Late))]);
     side.tick(side.receive.next_deadline().unwrap());
     assert_eq!(side.delivered(), [4]);
+    assert_eq!(side.receive.missing(), 2, "10 and 12; that 10 came late does not take it back");
 }
 
 #[test]
@@ -153,6 +154,7 @@ fn the_sender_may_move_its_window_or_say_what_it_gave_up() {
     side.receive.advance(0, 3, 0, &mut |item, fate| got.push((item, fate)));
     side.accept(frame(9, 4), 9, 0);
     assert_eq!(side.delivered(), [9]);
+    assert_eq!(side.receive.missing(), 6, "number 0, and 3 to 7");
 }
 
 #[test]

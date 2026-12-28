@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [tools/os2vm.sh, scripts/qemu-test.sh, scripts/board-test.sh, tests/remote_e2e, userspace/dsoftbus, source/services/dsoftbusd, tools/nx/src/lab_peer, tools/nx/src/lab_bulk.rs, tools/nx/src/net_perf.rs, tools/pcap_summary.py]
 contracts: [RFC-0007, RFC-0010, ADR-0025]
-verified: 2026-12-27
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -31,7 +31,7 @@ verified: 2026-12-27
 | QEMU 2-VM | discovery and admission (UDP group), the QUIC session over a lossy link, mux, remote packagefs/statefs, diag transfer, acl, trace, obs, perf budgets, soak | `just ci-os-os2vm` |
 | Board ↔ desk | discovery, admission, session, 256 KiB each way, ping, a traced resolve, a refused right, a stranger — over the desk's LAN | `just lab-peer run` + `scripts/board-test.sh` section 3e ([bus-real-link.md](../network/bus-real-link.md)) |
 
-`just ci-network` runs `ci-os-dhcp`, `ci-os-net-kill`, `ci-os-wlan-sim` and `ci-os-os2vm`. Neither `just test-all` nor CI runs it.
+`just ci-network` runs `ci-os-dhcp`, `ci-os-net-kill`, `ci-os-wlan-sim` and `ci-os-os2vm`. `just test-all` runs it; CI does not.
 
 ## Single-VM gates (`scripts/qemu-test.sh`)
 

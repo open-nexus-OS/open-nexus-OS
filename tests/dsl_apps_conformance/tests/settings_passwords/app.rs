@@ -9,7 +9,7 @@ use nexus_dsl_runtime::overlay::DismissReason;
 use nexus_dsl_runtime::{Answer, FixtureEnv, ResumeAnswer, Ticket, Value, View};
 use nexus_layout::LayoutBox;
 use nexus_layout_types::{FxPx, LayoutNode, MeasureText};
-use nexus_text_baked::measure_text::BakedTextMeasure;
+use nexus_text_baked::PreparedTexts;
 
 use super::common::vault::Vault;
 use super::common::{self, wlan};
@@ -153,7 +153,7 @@ impl App {
                 self.view.scene(),
                 FxPx::new(self.size.0),
                 Some(FxPx::new(self.size.1)),
-                &BakedTextMeasure,
+                &PreparedTexts::of(self.view.scene()),
             )
             .expect("lays out")
             .boxes
@@ -164,10 +164,10 @@ impl App {
     pub fn cut_texts(&self) -> Vec<String> {
         let boxes = self.boxes();
         let mut cut = Vec::new();
+        let texts = PreparedTexts::of(self.view.scene());
         for (at, node) in common::numbered(self.view.scene()).into_iter().enumerate() {
             let LayoutNode::Text(text, _) = node else { continue };
-            let wide = BakedTextMeasure
-                .measure_width(&BakedTextMeasure.prepare(&text.content, &text.style));
+            let wide = texts.measure_width(&texts.prepare(&text.content, &text.style));
             let end = |r: nexus_layout_types::Rect| r.x.as_i32() + r.width.as_i32();
             let past = |b: &LayoutBox| b.clip_rect.is_some_and(|clip| end(b.rect) > end(clip));
             let own = boxes.iter().find(|b| b.node_id == at + 1);

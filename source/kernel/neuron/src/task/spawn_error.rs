@@ -40,6 +40,10 @@ pub enum SpawnError {
     /// The kernel heap above its reserve cannot hold a new task — its record and its capability
     /// table (ADR-0091): `ENOMEM` to the caller, never an allocation panic.
     OutOfMemory,
+    /// The paying process is at its memory limit (ADR-0118): the image's own objects at an
+    /// exec, a thread's stack — and an object `vmo_create` was asked for, which answers with the
+    /// same error. `EDQUOT`; nothing was made and the charge is as it was.
+    OverLimit,
 }
 
 impl From<CapError> for SpawnError {

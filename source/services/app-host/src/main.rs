@@ -123,6 +123,9 @@ mod layout_diff;
 mod modal_edge;
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod press_kind;
+// How often a gesture's line is written: a rate, never a total. Same one-cfg shape.
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod line_rate;
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod store_alloc;
 // A motion layer's exit: its fate, its revival, its drop (TASK-0354 P9).
@@ -153,6 +156,9 @@ mod pass_plan;
 // spans. Same one-cfg shape as `band_math`: the mapping is in `probe/surface_mem.rs`.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod slot_math;
+// What the app answers to a size windowd asks for (ADR-0119): the pure part.
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod resize_answer;
 // The paged track's pure decisions (drag, rubber band, turn, glide, wheel — TASK-0354 P12) —
 // same one-cfg shape as `hover_wash`: `probe/scroll/paged.rs` runs them per frame, the decisions
 // live here where host tests reach them.

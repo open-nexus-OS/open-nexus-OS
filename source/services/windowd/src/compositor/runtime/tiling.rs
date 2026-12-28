@@ -57,7 +57,7 @@ impl DisplayServerRuntime {
         let (top, work_h) = self.tile_area(idx);
         let (x, y, w, h) = zones::zone_frame(zone, self.mode.width, work_h, top, self.tile_margin);
         self.apply_window_frame(id, x, y, w, h);
-        self.push_app_content_rect(idx);
+        self.want_content_rect(idx);
         self.apps[idx].zone = zone;
         let _ = debug_println(&crate::markers::wm_tile_marker(zone.name(), Self::window_name(id)));
         self.push_window_set();
@@ -81,7 +81,7 @@ impl DisplayServerRuntime {
         };
         self.apps[idx].zone = Zone::None;
         self.apply_window_frame(id, x, y, w, h);
-        self.push_app_content_rect(idx);
+        self.want_content_rect(idx);
         let _ = debug_println(&crate::markers::wm_return_marker(Self::window_name(id)));
         if !self.tile_proof_said {
             // A tile and its Return: the frame bookkeeping proved itself once.
@@ -290,7 +290,7 @@ impl DisplayServerRuntime {
             let (x, y, w, h) =
                 zones::zone_frame(zone, self.mode.width, work_h, top, self.tile_margin);
             self.apply_window_frame(WindowId::App(idx as u16), x, y, w, h);
-            self.push_app_content_rect(idx);
+            self.want_content_rect(idx);
         }
     }
 }

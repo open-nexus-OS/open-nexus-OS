@@ -202,7 +202,14 @@ impl Sys for System {
 
     fn spawn_worker(&mut self, index: usize) -> Option<WorkerIds> {
         let name = WORKER_NAMES.get(index)?;
-        let pid = nexus_abi::exec_vmo(own::WORKER_IMAGE, WORKER_STACK_PAGES, 0, name, true).ok()?;
+        // ADR-0118: a worker parses a client's untrusted input — killable (ADR-0082) and so
+        // limited, by the memory authority's rule for an app on this machine. A machine whose
+        // size cannot be read gives one page: the worker is not started, never unlimited.
+        let frame = nexus_abi::FRAME_BYTES;
+        let total = nexus_abi::mm_stats().map_or(0, |mm| mm.total.saturating_mul(frame));
+        let birth = nexus_abi::Birth::app(memd::limit::for_app(total, None));
+        let pid =
+            nexus_abi::exec_vmo(own::WORKER_IMAGE, WORKER_STACK_PAGES, 0, name, birth).ok()?;
         let made = (|| {
             let fence = nexus_abi::fence_create().ok()?;
             let Ok(control) = nexus_abi::vmo_create(4096) else {

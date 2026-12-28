@@ -35,7 +35,7 @@
 //!   `layout_diff`'s tests; the wire path by the usb-visible lane's selection drag
 //!   (`screencapd: saved (kind=area …)`)
 
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::pager_math::Press;
 use nexus_display_proto::client_surface as wire;
@@ -350,9 +350,9 @@ impl super::DslApp {
     /// `DragStart` (`None`: no box starts a drag there). Bounded like the tap trace; a plain
     /// tap (no drag) and the keyboard overlay say nothing.
     fn trace_drag(&self, drag: Drag, end: (i32, i32)) {
-        static DRAGS: AtomicU32 = AtomicU32::new(0);
+        static DRAGS: crate::line_rate::LineRate = crate::line_rate::LineRate::new();
         let Some(hit) = drag.taken else { return };
-        if self.taps_are_keystrokes || DRAGS.fetch_add(1, Ordering::Relaxed) >= 8 {
+        if self.taps_are_keystrokes || !DRAGS.admit(super::nsec_now(), 8) {
             return;
         }
         let (sx, sy) = drag.start;

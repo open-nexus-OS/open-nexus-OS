@@ -5,7 +5,7 @@ role: reference
 subsystem: app-platform
 sources: [tools/nexus-idl/schemas/manifest.capnp, tools/nxb-pack/src/main.rs, source/services/bundlemgrd/src/os_lite.rs, source/services/abilitymgr/build.rs]
 contracts: [ADR-0020, RFC-0073, RFC-0075]
-verified: 2026-12-18
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -31,9 +31,9 @@ verified: 2026-12-18
 | 3 | `driver` | no | none | — |
 | 4 | `framework` | no | none | — |
 | 5 | `shell` | no | `LAUNCH`, `ENUMERATE`, `SETTINGS`, `SCREENCAP`, `NETWORK` | `desktop-shell` |
-| 6 | `greeter` | no | `SESSION` | `greeter` |
-| 7 | `settings` | yes | `SETTINGS`, `SCREENCAP`, `UPDATES`, `NETWORK` | `settings` |
-| 8 | `filemanager` | yes | `FILES` | `stash` |
+| 6 | `greeter` | no | `SESSION`, `VAULT`, `NETWORK_STATUS` | `greeter` |
+| 7 | `settings` | yes | `SETTINGS`, `SCREENCAP`, `UPDATES`, `NETWORK`, `VAULT` | `settings` |
+| 8 | `filemanager` | yes | `FILES` | `stash`, `images` |
 | 9 | `ime` | no | `IME` | `ime-ui` |
 
 Permission names are `nexus.permission.<NAME>`. Any type may carry ordinary permissions
@@ -44,13 +44,13 @@ type.
 
 | reader | rule | where |
 |---|---|---|
-| `nxb-pack` | the privilege ceiling above; unknown type is a pack error | `tools/nxb-pack/src/main.rs` |
+| `nxb-pack` | the privilege ceiling above; unknown type is a pack error | `tools/nxb-pack/src/ceiling.rs`, `main.rs` |
 | bundlemgrd `OP_LIST_APPS` | lists only `app`, `settings`, `filemanager` (the launcher grid) | `source/services/bundlemgrd/src/os_lite.rs` (`is_launchable`) |
 | abilitymgr | `greeter` and `ime` may launch before a session; `shell`, `greeter`, `ime` are single-instance (a second launch answers the running one) | `source/services/abilitymgr/build.rs` (`APP_PRE_SESSION`, `APP_SINGLETON`) |
 | `nx app compile` | copies the type into `meta/app.properties` | `tools/nx/src/commands/app.rs` |
 
 ## Adding a type
 
-Append to `enum BundleType` in the schema, add the TOML mapping and its ceiling in
-`tools/nxb-pack/src/main.rs`, decide launchability in `is_launchable`, and add a
+Append to `enum BundleType` in the schema, add the TOML mapping in
+`tools/nxb-pack/src/main.rs` and its ceiling in `ceiling.rs`, decide launchability in `is_launchable`, and add a
 `test_reject_*` for a bundle that requests the new role's permission under a different type.

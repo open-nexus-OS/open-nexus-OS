@@ -34,7 +34,7 @@ fn compile_and_mount(app: &str) {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .unwrap_or_else(|e| panic!("{app} lays out: {e:?}"));
     let sized =
@@ -168,7 +168,7 @@ fn skeleton_clips_without_being_scrollable() {
             view.scene(),
             nexus_layout_types::FxPx::new(320),
             Some(nexus_layout_types::FxPx::new(240)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .unwrap();
     let has_clip = layout.boxes.iter().any(|b| b.clip_rect.is_some());

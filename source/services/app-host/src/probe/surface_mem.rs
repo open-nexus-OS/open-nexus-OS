@@ -72,6 +72,11 @@ impl SurfaceMem {
         self.map.len()
     }
 
+    /// The columns and rows a surface may take in this buffer.
+    pub(crate) fn room(&self) -> (u32, u32) {
+        (self.layout.width, self.layout.rows)
+    }
+
     /// A frame begins. Unless it draws everything again (`full`: the base repainted, every band
     /// invalidated), the last present's rects come forward from the slot shown — once per slot:
     /// the slot being drawn then holds the newest frame everywhere before this one draws over it.

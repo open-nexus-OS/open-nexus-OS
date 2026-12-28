@@ -55,7 +55,7 @@ fn tile_count(view: &View) -> usize {
             view.scene(),
             nexus_layout_types::FxPx::new(1280),
             Some(nexus_layout_types::FxPx::new(800)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes
@@ -145,7 +145,7 @@ fn workspace_tiles_keep_real_boxes_after_a_window_opens() {
                 view.scene(),
                 nexus_layout_types::FxPx::new(w),
                 Some(nexus_layout_types::FxPx::new(h)),
-                &nexus_text_baked::measure_text::BakedTextMeasure,
+                &nexus_text_baked::PreparedTexts::of(view.scene()),
             )
             .expect("lays out");
         layout

@@ -134,12 +134,13 @@ constraints and hand the client a capability to the memory.
     it shows (the slot it now reads was last uploaded two presents ago — a damage-only transfer
     would miss the rects copied forward into it), waited before the present's ack.
   - **CPU 2D** (QEMU mmio lanes): eager, mapped read-only into gpud once.
-- A resize is a destroy and a create (as before): a new object of the new size class, made at
-  creation — never per frame. The replaced surface keeps showing its last frame **with the
+- A size the object holds is a resize in place (§3, amended 2026-12-28, ADR-0119): the object's
+  stride, columns and rows stay, the surface's geometry inside it changes with a present. A size it
+  does not hold is a destroy and a create: a new object of the new size class, made at creation —
+  never per frame. The replaced surface keeps showing its last frame **with the
   layers it declared** until its successor presents (a resize never shows a half-drawn window),
-  then its object is freed. (Amended 2026-11-02: reusing a fitting object would need the app to
-  keep a mapping across a destroy whose answer it cannot know in advance; the size classes keep
-  gpud's allocator from fragmenting instead.)
+  then its object is freed. (The size classes keep gpud's allocator from fragmenting. While its edge is
+  dragged, a window's object is made with room up to the work area and given back at release.)
 
 ### 2. windowd ↔ gpud: allocation (normative)
 
@@ -171,6 +172,15 @@ constraints and hand the client a capability to the memory.
   of the surface is free — i.e. the app may draw `n+1`. An invalid present (bad seq, slot,
   rect) is NACKed at once. Flow control stays "one present in flight" (today's), now meaning
   "one slot ahead".
+- `OP_SURFACE_RESIZE = 42` (app → windowd, amended 2026-12-28, ADR-0119): `{surface_id u32, width
+  u16, height u16, rows u16, store_w u16}`, length-exact, the shape rules of the create. It names the
+  surface's next geometry inside its buffer. windowd stages it; a later one before the present
+  replaces it. A layer tree that arrives while one is staged is checked against it. The surface's
+  next accepted present commits both, damages the whole window and clears the layers when no tree
+  came after the resize. Taken: no ack. Refused, with nothing changed
+  (`encode_surface_ack(OP_SURFACE_RESIZE, status, surface_id)`): not the owner by the kernel's
+  sender id → `DENIED`; unknown, retiring or without a buffer → `BAD_SURFACE`; wider or with more
+  rows than the buffer, below the smallest surface or above the layout → `MALFORMED`.
 - `OP_SURFACE_CLOSED` (windowd → app, ordered before windowd drops the app's channel): a window
   closed on purpose. An EOF without it is the compositor's death (RFC-0112 amended).
 

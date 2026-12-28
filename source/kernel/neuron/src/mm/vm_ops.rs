@@ -21,7 +21,9 @@ use super::address_space::{AddressSpace, AddressSpaceManager};
 use super::page_table::{MapError, PageFlags, PAGE_SIZE};
 use super::space_regions::{self, RecordError};
 use super::vmo::mapping::MapRefusal;
+use crate::accounting::charge::{Account, Over};
 use crate::va_space::{map_step, superpage_plan, RegionKind, VaError, VaRegion, SUPERPAGE};
+use alloc::sync::Arc;
 
 /// Executor failure: either the policy refused (errno keeps VaError identity
 /// per ADR-0054) or the page table did (impossible for a kernel-chosen hole
@@ -249,16 +251,25 @@ pub fn map_lazy(
 /// one guard page at a kernel-chosen va, over a new object nothing names but the region — it
 /// goes with the region ([`release_stack`]) or with the space. Answers the region `(va, len)`:
 /// its lowest page is the guard (`VaRegion::guards`), its end the stack's top.
+///
+/// `payer` (ADR-0118) is the account of the thread's process: the stack and its guard are an
+/// object that process pays for, refused past its limit before anything exists. A stack that
+/// is not mapped after all goes back here, and its charge with it.
 pub fn map_stack(
     spaces: &AddressSpaceManager,
     handle: super::AsHandle,
     stack_len: usize,
-) -> Result<(usize, usize), VmOpError> {
+    payer: Option<&Arc<Account>>,
+) -> Result<(usize, usize), StackError> {
     let len = stack_len + crate::thread_rules::GUARD;
     let reach = crate::dma_reach::DmaReach::ALL;
     // Held by this call until the region names it; then by the region alone.
-    let (vmo, first) = super::vmo::create(len, super::vmo::VmoKind::Lazy, &reach)
-        .map_err(|_| VmOpError::Map(MapError::OutOfMemory))?;
+    let (vmo, first) = super::vmo::create(len, super::vmo::VmoKind::Lazy, &reach, payer).map_err(
+        |err| match err {
+            super::vmo::VmoError::OverLimit(over) => StackError::Over(over),
+            _ => StackError::Op(VmOpError::Map(MapError::OutOfMemory)),
+        },
+    )?;
     let flags = PageFlags::VALID | PageFlags::USER | PageFlags::READ | PageFlags::WRITE;
     let gone = |_| VmOpError::Va(VaError::NotFound);
     let mapped = spaces
@@ -269,7 +280,16 @@ pub fn map_stack(
     if mapped.is_err() {
         super::reclaim::orphans(&[vmo], "thread");
     }
-    mapped.map(|va| (va, len))
+    mapped.map(|va| (va, len)).map_err(StackError::Op)
+}
+
+/// Why a thread's stack was not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackError {
+    /// Its process is at its memory limit (ADR-0118): the figures of the refusal.
+    Over(Over),
+    /// No memory for it, or the space refused the region.
+    Op(VmOpError),
 }
 
 /// `sfence.vma` for one address space after its PTEs changed — invalid→valid included:

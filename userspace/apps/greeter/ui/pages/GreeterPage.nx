@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The lock screen (design artifacts: lock screen) — the greeter's one page: the status bar
-// (`LockBar`, a mockup without function, operator 2026-12-18) over the lock layer (`LockLayer`:
+// (`LockBar`: the network's glyph, a status and no control) over the lock layer (`LockLayer`:
 // the clock at the top, the selected user with the password capsule in the middle, the other
 // users and the power buttons at the bottom), both on the wallpaper's tint. The clock stays
 // where the artifact puts it — 6 % of the height between 28 and 64 from the screen's top: 64 on

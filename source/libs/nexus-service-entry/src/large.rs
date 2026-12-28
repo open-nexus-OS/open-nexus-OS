@@ -1,7 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: the base heap's freed LARGE blocks — the second half of the
+//! CONTEXT: the freed LARGE blocks of the heap's growth extents (below `grow::DIRECT_MIN`;
+//! a larger one has a mapping of its own and never comes here), and the tail an extent
+//! leaves when the heap grows past it (`crate::carve`) — the second half of the
 //! durable-state free lists (`crate::freelist` holds the small classes): the
 //! bounded large-block list TASK-0333 6a planned, pulled forward by TASK-0344.
 //!

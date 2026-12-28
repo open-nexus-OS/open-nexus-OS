@@ -54,6 +54,7 @@ fn run(content: &str, align: TextAlign) -> TextRun {
         tracking: BakedTextMeasure::tracking(&style),
         line: BakedTextMeasure::line_box(&style) as i32,
         align: style.text_align,
+        ends: Vec::new(),
     }
 }
 

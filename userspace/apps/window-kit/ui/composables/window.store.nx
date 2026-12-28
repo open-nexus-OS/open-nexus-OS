@@ -20,8 +20,9 @@ Store WindowStore {
     leftOpen: Int = 1,
     rightOpen: Int = 0,
     // The overlay twins (regular and compact tiers), CLOSED by default — a phone mount must not
-    // boot with a pane over the content. The same top-bar buttons toggle both senses; only the
-    // visible one matters per size class.
+    // boot with a pane over the content. A button toggles the one its size class shows
+    // (`WinLeft(inline)`): a window that gets narrower opens no pane over its content, and one
+    // that gets wider has its sidebar back.
     paneL: Int = 0,
     paneR: Int = 0,
     // Non-zero when a window-control forward was refused.
@@ -32,8 +33,8 @@ Event WindowEvent {
     WinMenu(Str),
     WinNoop,
     WinPaneClose,
-    WinLeft,
-    WinRight,
+    WinLeft(Bool),
+    WinRight(Bool),
     WinTool(Str),
     WinAct(Str),
     WinNav(Str),
@@ -57,28 +58,18 @@ reduce WindowEvent {
         state.paneL = 0;
         state.paneR = 0;
     },
-    WinLeft => {
-        if state.leftOpen == 1 {
-            state.leftOpen = 0;
+    WinLeft(inline) => {
+        if inline {
+            state.leftOpen = 1 - state.leftOpen;
         } else {
-            state.leftOpen = 1;
-        }
-        if state.paneL == 1 {
-            state.paneL = 0;
-        } else {
-            state.paneL = 1;
+            state.paneL = 1 - state.paneL;
         }
     },
-    WinRight => {
-        if state.rightOpen == 1 {
-            state.rightOpen = 0;
+    WinRight(inline) => {
+        if inline {
+            state.rightOpen = 1 - state.rightOpen;
         } else {
-            state.rightOpen = 1;
-        }
-        if state.paneR == 1 {
-            state.paneR = 0;
-        } else {
-            state.paneR = 1;
+            state.paneR = 1 - state.paneR;
         }
     },
     // A tool, a navigation step, a pick and a window control all close an open chrome menu;
@@ -86,7 +77,11 @@ reduce WindowEvent {
     WinTool(t) => state.menu = "",
     WinAct(a) => state.menu = "",
     WinNav(dir) => state.menu = "",
-    WinMenuPick(id) => state.menu = "",
+    // A place picked in the sidebar over the content: the sidebar has done its work.
+    WinMenuPick(id) => {
+        state.menu = "";
+        state.paneL = 0;
+    },
     WinActApplied(ok) => state.winError = 0,
     WinActFailed(code) => state.winError = code,
 }

@@ -79,7 +79,7 @@ Component TileSub {
     props: {
         text: Str,
     }
-    Text($props.text).textStyle(caption2).fontWeight(normal).fg(labelSecondary)
+    Text($props.text).textStyle(caption2).fontWeight(normal).fg(labelSecondary).truncate(1)
 }
 
 Component ToggleTile {

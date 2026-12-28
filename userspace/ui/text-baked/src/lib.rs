@@ -23,7 +23,7 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: `src/tests.rs` (drawing, fallback, atlas budget, frozen metrics, weights,
 //! tracking, the display face), `src/glow.rs` (the blurred shadow), `src/ladder.rs`,
-//! `src/metrics.rs`, `src/measure_text.rs`
+//! `src/metrics.rs`, `src/measure_text.rs`, `src/prepared_tests.rs` (prepared texts and lines)
 //!
 //! The API is ROW-BASED to match the surface renderers: every shell surface
 //! is painted one pixel row at a time, so [`draw_text_row`] blends exactly
@@ -35,10 +35,17 @@
 #[cfg(any(test, not(feature = "std"), feature = "layout"))]
 extern crate alloc;
 
+#[cfg(any(test, feature = "layout"))]
+mod breaks;
 /// Pixel-real [`MeasureText`](nexus_layout_types::MeasureText) over the
 /// baked atlases (feature `layout`).
-#[cfg(feature = "layout")]
+#[cfg(any(test, feature = "layout"))]
 pub mod measure_text;
+/// Texts prepared once and broken into lines for any width (feature `layout`).
+#[cfg(any(test, feature = "layout"))]
+pub mod prepared;
+#[cfg(any(test, feature = "layout"))]
+pub use prepared::PreparedTexts;
 
 mod glow;
 mod ladder;

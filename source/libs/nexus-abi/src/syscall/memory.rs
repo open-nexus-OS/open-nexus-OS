@@ -62,21 +62,59 @@ pub fn vmo_create_for_lazy(device: Cap, len: usize) -> Result<Handle> {
 }
 
 #[cfg(nexus_env = "os")]
-fn vmo_create_kind(_len: usize, _kind: usize, _device: usize) -> Result<Handle> {
+fn vmo_create_kind(len: usize, kind: usize, device: usize) -> Result<Handle> {
+    vmo_create_raw(len, kind, device).map_err(|_| IpcError::Unsupported)
+}
+
+/// `vmo_create` with the kernel's own error: `OverLimit` (ADR-0118: the caller's process is
+/// at its memory limit), `OutOfMemory` (the pool or the kernel heap), `InvalidArgument`.
+#[cfg(nexus_env = "os")]
+fn vmo_create_raw(_len: usize, _kind: usize, _device: usize) -> SysResult<Handle> {
     #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-    unsafe {
+    {
         const SYSCALL_VMO_CREATE: usize = 5;
-        let slot = usize::MAX;
-        let raw = ecall4(SYSCALL_VMO_CREATE, slot, _len, _kind, _device);
-        match decode_syscall(raw) {
-            Ok(slot) => Ok(slot as Handle),
-            Err(_) => Err(IpcError::Unsupported),
-        }
+        // SAFETY: a syscall with integer arguments; the kernel checks every one.
+        let raw = unsafe { ecall4(SYSCALL_VMO_CREATE, usize::MAX, _len, _kind, _device) };
+        decode_syscall(raw).map(|slot| slot as Handle)
     }
     #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
     {
-        Err(IpcError::Unsupported)
+        Err(AbiError::Unsupported)
     }
+}
+
+/// Anonymous memory for the caller (ADR-0118 D7): `len` bytes — a non-zero multiple of 4096,
+/// else `InvalidArgument` — at a kernel-chosen address, readable and writable, zero, each page
+/// committed when it is first touched. The caller's process pays for the whole length from
+/// this call to [`anon_unmap`]: `OverLimit` at its memory limit, `OutOfMemory` when the pool
+/// or the address window cannot hold it. One lazy object, mapped, its capability closed — the
+/// mapping alone keeps it alive. On any failure after the create the capability is closed
+/// before the error leaves (the object dies there and the charge is back); on success none is
+/// left either.
+#[cfg(nexus_env = "os")]
+pub fn anon_map(len: usize) -> SysResult<usize> {
+    if len == 0 || !len.is_multiple_of(4096) {
+        return Err(AbiError::InvalidArgument);
+    }
+    let object = vmo_create_raw(len, VMO_CREATE_LAZY, VMO_NO_DEVICE)?;
+    let mapped = vm_map(object, 0, len, page_flags::READ | page_flags::WRITE);
+    // Closed on both paths. A close the kernel refuses leaves a capability and its charge
+    // behind: the range is given back and the caller hears the refusal.
+    match (mapped, crate::cap_close(object)) {
+        (Ok(va), Ok(())) => Ok(va),
+        (Ok(va), Err(err)) => {
+            let _ = vm_unmap(va, len);
+            Err(err)
+        }
+        (Err(err), _) => Err(err),
+    }
+}
+
+/// Gives back a range [`anon_map`] answered — the whole range, as `vm_unmap`: the object dies
+/// at this, its last, unmap and the charge goes back. A second unmap is `NotFound`.
+#[cfg(nexus_env = "os")]
+pub fn anon_unmap(va: usize, len: usize) -> SysResult<()> {
+    vm_unmap(va, len)
 }
 
 /// Writes `bytes` into the VMO starting at `offset` bytes from the base.
@@ -308,6 +346,10 @@ pub struct MmStats {
     pub spaces: u64,
     /// Tasks born and not yet released — live, dying, or a zombie nobody has reaped (v7).
     pub tasks: u64,
+    /// The bytes of the memory objects the caller's process pays for (v8, ADR-0118).
+    pub own_charged_bytes: u64,
+    /// The limit of that charge (v8); `u64::MAX`: none.
+    pub own_limit_bytes: u64,
 }
 
 // The pressure levels, the kernel's frame and its decoder, and the purgeable lock/unlock live
@@ -333,10 +375,10 @@ impl MmStats {
 /// watermarks, the purged pages — ADR-0085; v5: the pages held compressed, their stores' bytes
 /// and frames, the pages brought back — ADR-0087; v6: the swapped pages, the page-ins, the
 /// parked threads, the swap key's presence — ADR-0088; v7: the address spaces alive and the
-/// tasks not yet released — TASK-0330 P10).
-pub const MM_STATS_VERSION: u32 = 7;
+/// tasks not yet released — TASK-0330 P10; v8: the caller's charge and its limit — ADR-0118).
+pub const MM_STATS_VERSION: u32 = 8;
 /// 64-bit fields after the 8-byte header.
-pub const MM_STATS_FIELDS: u32 = 37;
+pub const MM_STATS_FIELDS: u32 = 39;
 const _: () = assert!(core::mem::size_of::<MmStats>() == 8 + MM_STATS_FIELDS as usize * 8);
 
 /// Frame size of the pool (`MmStats::total` / `free` count these).
@@ -541,8 +583,10 @@ pub fn exec_image_once(
     service_name: &str,
 ) -> SysResult<super::types::Pid> {
     let image = sealed_image(bytes)?;
-    // A probe is its spawner's to wait for, never to kill (ADR-0082: not killable).
-    let spawned = super::task::exec_vmo(image, stack_pages, global_pointer, service_name, false);
+    // A probe is its spawner's to wait for, never to kill (ADR-0082: not killable), with an
+    // account of its own and no limit — or its limited spawner's (ADR-0118).
+    let birth = Birth::service();
+    let spawned = super::task::exec_vmo(image, stack_pages, global_pointer, service_name, birth);
     let _ = crate::cap_close(image);
     spawned
 }

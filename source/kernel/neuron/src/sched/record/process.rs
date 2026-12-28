@@ -10,10 +10,14 @@
 //! TEST_COVERAGE: the rule in `task::life` (host); every QEMU lane, the lock order on the
 //!   rank-check lanes
 //! INVARIANTS: two processes are held in ascending pid; whatever is given from outside is given
-//!   in a hold that reads `Live`; what a hold takes out (a table, a pin) is dropped after it
+//!   in a hold that reads `Live`; what a hold takes out (a table, a pin) is dropped after it;
+//!   a process's account (ADR-0118) is given once, at its birth by the one loader, and is
+//!   charged with this lock released — a hold only clones the reference
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::accounting::charge::{Account, NO_LIMIT};
 use crate::cap::{CapTable, PinnedEndpoint};
 use crate::image_allocs::ImageAllocs;
 use crate::mm::AsHandle;
@@ -32,6 +36,20 @@ pub struct Process {
 impl Process {
     pub(super) const fn new() -> Self {
         Self { caps: CapTable::empty(), life: Life::new(Estate::new()) }
+    }
+
+    /// The account the process pays its memory objects from (ADR-0118), for a caller that
+    /// charges it after this hold. `None`: the kernel's own task and what it starts itself —
+    /// nothing born through the loader.
+    pub fn account(&self) -> Option<Arc<Account>> {
+        self.life.estate.account.clone()
+    }
+
+    /// `(charged, limit)` of its account in bytes, read in this hold; `(0, NO_LIMIT)` without
+    /// one.
+    pub fn charge_figures(&self) -> (u64, u64) {
+        let account = self.life.estate.account.as_ref();
+        account.map_or((0, NO_LIMIT), |account| (account.charged(), account.limit()))
     }
 }
 
@@ -69,6 +87,11 @@ pub struct Estate {
     /// ADR-0082: when its parent froze it (`Thread::frozen` is the flag) — the proof line's
     /// clock.
     pub frozen_at: u64,
+    /// ADR-0118: what the process pays for and its limit — a leader's, given by `exec_vmo` at
+    /// the birth and never changed; a limited spawner's child holds the spawner's own. The
+    /// objects charged to it hold it too, so it lives as long as the last of them. `None` for
+    /// a thread (it pays from its process's) and for a task the loader did not make.
+    pub account: Option<Arc<Account>>,
 }
 
 impl Estate {
@@ -85,6 +108,7 @@ impl Estate {
             killable: false,
             threads_taken: 0,
             frozen_at: 0,
+            account: None,
         }
     }
 }

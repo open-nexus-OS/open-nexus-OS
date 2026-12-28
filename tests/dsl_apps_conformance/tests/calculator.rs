@@ -81,7 +81,7 @@ fn every_key_is_a_full_cell_and_tappable_to_its_edges() {
             view.scene(),
             nexus_layout_types::FxPx::new(392),
             Some(nexus_layout_types::FxPx::new(616)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes;
@@ -146,7 +146,7 @@ fn the_zero_key_spans_two_tracks() {
             view.scene(),
             nexus_layout_types::FxPx::new(392),
             Some(nexus_layout_types::FxPx::new(616)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes;
@@ -224,7 +224,7 @@ fn tapping_a_digit_key_shows_that_digit() {
             view.scene(),
             nexus_layout_types::FxPx::new(392),
             Some(nexus_layout_types::FxPx::new(616)),
-            &nexus_text_baked::measure_text::BakedTextMeasure,
+            &nexus_text_baked::PreparedTexts::of(view.scene()),
         )
         .expect("lays out")
         .boxes;

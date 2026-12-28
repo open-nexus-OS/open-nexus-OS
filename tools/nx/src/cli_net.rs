@@ -172,7 +172,7 @@ fn as_json(index: u8, iface: &Iface) -> Value {
 }
 
 /// The log's text (a console's stray byte is replaced, not refused) and its path.
-fn open_log(log: Option<PathBuf>) -> Result<(PathBuf, String), NxError> {
+pub(crate) fn open_log(log: Option<PathBuf>) -> Result<(PathBuf, String), NxError> {
     let log = log.unwrap_or_else(|| PathBuf::from(DEFAULT_LOG));
     let bytes = std::fs::read(&log).map_err(|e| {
         NxError::new(ExitClass::Usage, format!("cannot read {}: {e}", log.display()))
