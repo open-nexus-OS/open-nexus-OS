@@ -13,10 +13,12 @@ One page: `"/" -> GreeterPage` (`ui/pages/Routes.nx`, `ui/pages/GreeterPage.nx`)
 
 | Store (file) | State | Events |
 |---|---|---|
-| `SessionStore` (`ui/composables/session.store.nx`) | the users (`{id, label}` records from sessiond), the selected user's id, the typed secret, the phase (0 idle · 1 authenticating · 2 failed), the last error, the clock and the date | `SessionEvent`: `Load`, `UsersLoaded`, `UsersFailed`, `ActiveLoaded`, `Pick`, `Submit`, `LoginOk`, `LoginFailed` · `ClockEvent`: `Tick(time, date)` |
+| `SessionStore` (`ui/composables/session.store.nx`) | the users (`{id, label}` records from sessiond), the selected user's id, the typed secret, the phase (0 idle · 1 authenticating · 2 failed), the last error, what the vault says about the selected user (`hasSecret`, `wait` in seconds, `damaged`), the clock and the date | `SessionEvent`: `Load`, `UsersLoaded`, `UsersFailed`, `ActiveLoaded`, `Pick`, `VaultLoaded`, `VaultFailed`, `Submit`, `LoginOk`, `LoginFailed` · `VaultEvent`: `WaitOver` · `ClockEvent`: `Tick(time, date)` |
 
-`Load` is a root effect (nothing dispatches it), so it runs once at mount. The secret is cleared
-on every answer and on a user switch, and nothing logs it.
+`Load` is a root effect (nothing dispatches it), so it runs once at mount. The secret is bound by
+the secure field, cleared on every answer and on a user switch, never `@persist`, and nothing logs
+it (RFC-0138). No password: the arrow alone. A wait: the field disabled and one line with the time
+the vault named, not counted down. A damaged record: no field. No answer: "again", the field stays.
 
 ## Services
 
@@ -24,9 +26,11 @@ on every answer and on a user switch, and nothing logs it.
 |---|---|
 | `svc.session.users()` | at mount: the users to show |
 | `svc.session.active()` | at mount: which user is pre-selected (sessiond's answer, never "the first one") |
-| `svc.session.login(id, secret)` | on `Submit` |
+| `svc.session.login(id, secret)` | on `Submit`: the host proves the secret to the vault and hands sessiond the proof |
+| `svc.vault.state(id)` | when sessiond named the user, on every `Pick`, after every `LoginFailed`, on `VaultEvent::WaitOver` |
 
-The host ticks `ClockEvent::Tick` once a minute with the time-zone-converted wall time.
+The host ticks `ClockEvent::Tick` once a minute with the time-zone-converted wall time, and raises
+`VaultEvent::WaitOver` once when the wait of the last answer is over.
 
 ## Window
 

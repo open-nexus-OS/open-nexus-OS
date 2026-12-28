@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+pub mod vault;
 pub mod wlan;
 
 use nexus_dsl_runtime::{IdentityLocale, Value, View};
@@ -113,6 +114,18 @@ pub fn program_i18n_keys(nxir: &[u8]) -> Vec<u32> {
         .iter()
         .map(|k| k.get_key())
         .collect()
+}
+
+/// A desktop's window `w` pixels wide: the size class comes from the width, as on the device
+/// (app-host `probe/env.rs::size_class_for`). A window narrower than 1024 keeps its sidebar behind
+/// the top bar's button.
+pub fn window_device(w: i32) -> nexus_dsl_runtime::FixtureEnv {
+    let size_class = match w {
+        ..640 => "compact",
+        640..1024 => "regular",
+        _ => "wide",
+    };
+    nexus_dsl_runtime::FixtureEnv { size_class, ..nexus_dsl_runtime::FixtureEnv::desktop() }
 }
 
 /// The injector's display point `name` (TASK-0333 6f-3, ADR-0089) — ONE source,

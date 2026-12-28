@@ -52,6 +52,8 @@ nexus-widget-select = { path = "../../ui/widgets/select" }
 nexus-widget-breadcrumbs = { path = "../../ui/widgets/breadcrumbs" }
 nexus-theme-tokens = { path = "../../ui/theme-tokens" }
 animation = { path = "../../ui/animation" }
+# RFC-0138 part 2: what was typed into a secure field is overwritten before it is freed.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 nexus-dsl-core = { path = "../core" }

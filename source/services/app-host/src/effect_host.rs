@@ -10,7 +10,8 @@
 //! `child_slot`. This host derives `svc.<name>` → slot from that same SSOT and
 //! speaks the service wire directly:
 //!   - `bundlemgr.enumerate` → `OP_LIST_APPS` (reply via `@reply` CAP_MOVE),
-//!   - `session.users`/`session.login` → sessiond `OP_GET_STATE`/`OP_LOGIN`,
+//!   - `session.users`/`session.active` → sessiond `OP_GET_STATE` (`effect_session.rs`),
+//!   - `vault.*` and `session.login` → keystored, then sessiond (`effect_vault.rs`),
 //!   - `ability.launch` → abilitymgr `OP_LAUNCH` (fire-and-forget: the launch
 //!     outcome is abilitymgr's own marker chain — windowd's host records the
 //!     intent without awaiting a reply, same contract).
@@ -126,6 +127,8 @@ pub(crate) struct AppEffectHost {
     pub(crate) batch: crate::effect_file_batch::BatchSyms,
     /// `svc.shortcuts` row symbols (RFC-0113 §7, `effect_shortcuts.rs`).
     pub(crate) shortcuts: crate::effect_shortcuts::ShortcutSyms,
+    /// The vault's calls and the deadlines of `VaultEvent` (RFC-0138, `effect_vault/host.rs`).
+    pub(crate) vault: crate::effect_vault::Side,
 }
 
 use crate::effect_query::{QueryStore, SEED_MESSAGES};
@@ -169,6 +172,7 @@ impl AppEffectHost {
             screencap: crate::effect_screencap::CaptureSyms::new(symbols),
             batch: crate::effect_file_batch::BatchSyms::new(symbols),
             shortcuts: crate::effect_shortcuts::ShortcutSyms::new(symbols),
+            vault: crate::effect_vault::Side::new(symbols),
             surface_id: 0,
             replay: crate::effect_replay::Replay::new(),
         }
@@ -260,85 +264,6 @@ impl AppEffectHost {
             raw_marker(&alloc::format!("apphost: dsl svc bundlemgr.enumerate ok n={}", rows.len()));
         }
         Ok(Value::List(rows))
-    }
-
-    /// `svc.session.users()` → `List<Str>` of greeter user display names.
-    /// `svc.session.users()` → `List<SessionUser{ id, label }>`. Records, not
-    /// bare strings: `login` needs the user ID while the UI shows the display
-    /// name, and collapsing the two made the greeter render the id.
-    fn session_users(&self) -> Result<Value, u32> {
-        let (Some(id_sym), Some(label_sym)) = (self.id_sym, self.label_sym) else {
-            raw_marker("apphost: dsl svc session.users FAIL (no id/label symbol)");
-            return Err(ERR_SVC_SHAPE);
-        };
-        let send_slot = Self::svc_send_slot("session").ok_or(ERR_SVC_UNKNOWN)?;
-        let mut req = [0u8; 4];
-        nexus_abi::sessiond::encode_get_state(&mut req);
-        let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
-            raw_marker("apphost: dsl svc session.users FAIL (sessiond unreachable)");
-            return Err(ERR_SVC_UNAVAILABLE);
-        };
-        let rows: Vec<Value> = crate::effect_parse::parse_session_users(&resp[..len])
-            .into_iter()
-            .map(|(id, label)| {
-                // Records are FIELD-SORTED by symbol id (the `Value::Record`
-                // contract).
-                let mut fields =
-                    alloc::vec![(id_sym, Value::Str(id)), (label_sym, Value::Str(label))];
-                fields.sort_by_key(|(sym, _)| *sym);
-                Value::Record(fields)
-            })
-            .collect();
-        raw_marker("apphost: dsl svc session.users ok");
-        Ok(Value::List(rows))
-    }
-
-    /// `svc.session.active()` → `Str`: the user id sessiond would log in by
-    /// default. The AUTHORITY answers — the DSL cannot index a list, and a
-    /// client-side "just take the first one" would be exactly the kind of
-    /// local guess `docs/dev/ui/shell/session.md` forbids.
-    fn session_active(&self) -> Result<Value, u32> {
-        let send_slot = Self::svc_send_slot("session").ok_or(ERR_SVC_UNKNOWN)?;
-        let mut req = [0u8; 4];
-        nexus_abi::sessiond::encode_get_state(&mut req);
-        let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = self.call_reply(send_slot, &req, &mut resp)? else {
-            raw_marker("apphost: dsl svc session.active FAIL (sessiond unreachable)");
-            return Err(ERR_SVC_UNAVAILABLE);
-        };
-        let Some(active) = crate::effect_parse::parse_session_active(&resp[..len]) else {
-            // No users registered, or a malformed frame: an empty id is the
-            // honest answer ("nobody is the default"), never a fabricated one.
-            raw_marker("apphost: dsl svc session.active none");
-            return Ok(Value::Str(alloc::string::String::new()));
-        };
-        raw_marker("apphost: dsl svc session.active ok");
-        Ok(Value::Str(active))
-    }
-
-    /// `svc.session.login(user_id)` → `Bool` (whether sessiond accepted it).
-    fn session_login(&self, user: &str) -> Result<Value, u32> {
-        let send_slot = Self::svc_send_slot("session").ok_or(ERR_SVC_UNKNOWN)?;
-        let mut req = [0u8; 5 + 255];
-        let Some(n) = nexus_abi::sessiond::encode_login_req(user.as_bytes(), &mut req) else {
-            return Err(ERR_SVC_SHAPE);
-        };
-        let mut resp = [0u8; REPLY_BUF];
-        let Some(len) = self.call_reply(send_slot, &req[..n], &mut resp)? else {
-            raw_marker("apphost: dsl svc session.login FAIL (sessiond unreachable)");
-            return Err(ERR_SVC_UNAVAILABLE);
-        };
-        let ok = matches!(
-            nexus_abi::sessiond::decode_login_rsp(&resp[..len]),
-            Some((nexus_abi::sessiond::STATUS_OK, _))
-        );
-        raw_marker(if ok {
-            "apphost: dsl svc session.login ok"
-        } else {
-            "apphost: dsl svc session.login denied"
-        });
-        Ok(Value::Bool(ok))
     }
 
     /// `svc.ability.launch(app_id)` → `Bool` (accepted for dispatch). Wire:
@@ -604,6 +529,12 @@ impl EffectHost for AppEffectHost {
     }
 
     fn begin_call(&mut self, service: &str, method: &str, args: &[Value]) -> Answer<Value> {
+        // A call that proves a password is a chain of legs in the table, never replayed.
+        if crate::ui_wait::armed() {
+            if let Some(answer) = self.vault_begin(service, method, args) {
+                return answer;
+            }
+        }
         self.begin(service, method, args)
     }
 
@@ -612,6 +543,9 @@ impl EffectHost for AppEffectHost {
         // exchange ends with the reply or the service's death. The DSL's `timeoutMs:`
         // knob no longer means anything here; TASK-0077B retires it from the language
         // (NX0409 becomes the error that the argument is not accepted).
+        if let Some(method) = crate::effect_vault::Method::of(service, method) {
+            return self.vault_call(method, args); // effect_vault/host.rs
+        }
         match (service, method) {
             ("bundlemgr", "enumerate") => {
                 self.enumerate(args.first().and_then(str_of).unwrap_or(""))
@@ -627,11 +561,7 @@ impl EffectHost for AppEffectHost {
             }
             ("wlan", method) => self.wlan(method, args),
             ("session", "users") => self.session_users(),
-            ("session", "active") => self.session_active(),
-            ("session", "login") => {
-                let user = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
-                self.session_login(user)
-            }
+            ("session", "active") => self.session_active(), // effect_session.rs
             ("ability", "launch") => {
                 let id = args.first().and_then(str_of).ok_or(ERR_SVC_SHAPE)?;
                 self.ability_launch(id)

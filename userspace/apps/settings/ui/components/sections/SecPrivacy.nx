@@ -1,15 +1,27 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Datenschutz & Sicherheit. Demo data from the design's `_tree()`.
+// Datenschutz & Sicherheit. The first row is real: "Passwörter" opens the vault's page
+// (`passwords/PasswordsView.nx`, RFC-0138). It stands here, with what unlocks the device, and not
+// under the demo accounts: a login password protects this device and names no account.
 //
-// EVERY control here is visual. Biometrics, lock policy and diagnostics are
-// exactly the settings that must route through policyd before they mean
-// anything, and none of them has a key in settingsd's registry yet — so this
-// section shows the shape of the screen and changes nothing.
+// The rest is demo data from the design's `_tree()`. EVERY control of it is visual: biometrics,
+// lock policy and diagnostics are exactly the settings that must route through policyd before they
+// mean anything, and none of them has a key in settingsd's registry yet — so these groups show the
+// shape of the screen and change nothing.
 
 Component SecPrivacy {
     Stack {
+        SetGroup { label: "", note: "" } {
+            rows {
+                Stack {
+                    SetRow { title: @t("pw.title"), subtitle: @t("pw.sub"), icon: "lock", showChevron: true } {
+                        trailing { }
+                    }
+                }
+                on Tap -> dispatch(PwOpen)
+            }
+        }
         SetGroup { label: @t("prv.gUnlock"), note: "" } {
             rows {
                 SetRow { title: @t("prv.fingerprint"), subtitle: @t("prv.fingerprintSub"), icon: "key", showChevron: false } {

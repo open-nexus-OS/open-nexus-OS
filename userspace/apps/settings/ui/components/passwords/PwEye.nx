@@ -1,0 +1,58 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The eye of a kept secret, on the passwords page and on a network's page: it asks for the login
+// password (`PwAsk`), and while its secret is on screen it is lit and hides it. Beside it the two
+// lines that can stand under a row, at its text column (16 + 18 + 12, composed like `SetHairline`).
+
+Component PwEye {
+    props: {
+        id: Int,
+        kind: Str,
+        title: Str,
+        can: Bool,
+    }
+    if !$props.can {
+        WinButtonFace { symbol: "eye", size: 14, active: false, danger: false, disabled: true, large: false }
+    } else if $state.pwShown != "" && $state.pwShownItem == $props.id {
+        Stack {
+            WinButtonFace { symbol: "eye.slash", size: 14, active: true, danger: false, disabled: false, large: false }
+        }
+        .label(@t("pw.hide"))
+        on Tap -> dispatch(PwHide)
+    } else {
+        Stack {
+            WinButtonFace { symbol: "eye", size: 14, active: false, danger: false, disabled: false, large: false }
+        }
+        .label(@t("pw.show"))
+        on Tap -> dispatch(PwAsk("show", $props.id, $props.kind, $props.title))
+    }
+}
+
+// Not a row's subtitle: "Beschreibungen anzeigen" would hide it.
+Component PwShownLine {
+    Stack {
+        Stack { }
+            .width(6)
+        Text($state.pwShown).textStyle(body).fontWeight(medium).fg(label)
+    }
+    .direction(row)
+    .paddingLeading(40)
+    .paddingTrailing(16)
+    .paddingBottom(12)
+}
+
+Component PwNoteLine {
+    props: {
+        text: Str,
+    }
+    Stack {
+        Stack { }
+            .width(6)
+        Text($props.text).textStyle(footnote).fg(labelSecondary)
+    }
+    .direction(row)
+    .paddingLeading(40)
+    .paddingTrailing(16)
+    .paddingBottom(12)
+}

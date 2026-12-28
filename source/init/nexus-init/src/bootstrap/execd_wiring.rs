@@ -389,6 +389,24 @@ pub(crate) fn provision_execd_named_routes(
             }
         }
     }
+    // RFC-0138: the vault's request endpoint. execd never calls it — it clones the SEND into an app
+    // child that holds VAULT (the greeter, Settings): a typed password goes there and nowhere else.
+    if let Some((vault_req, _)) = eps.server_pair(ServiceId::Keystored) {
+        if let Some(s) = crate::bootstrap::declared_slots::pin_route_send(
+            pid,
+            ServiceId::Execd,
+            ServiceId::Keystored,
+            vault_req,
+        ) {
+            chan.set_send(ServiceId::Keystored, s);
+            chan.set_recv(ServiceId::Keystored, reply_recv_slot);
+            if iw(init_wire, init_fold, "init:execd") {
+                if crate::bootstrap::diag::raw_or_expanded("execd") {
+                    debug_write_bytes(b"init: execd route->keystored ok\n");
+                }
+            }
+        }
+    }
     // RFC-0122: the compute broker's request endpoint. execd never calls it — it clones the
     // SEND into every app child (`app_child::PINCHED`); the broker answers each client on the
     // endpoint that client names when it opens its session.

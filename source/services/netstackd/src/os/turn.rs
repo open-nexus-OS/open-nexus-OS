@@ -231,6 +231,18 @@ impl<K: Sys> Stack<K> {
         self.iface_gone(nic);
     }
 
+    /// Rings `nic`'s driver to learn whether it lives; `true` = there is none (its device is
+    /// dropped here if one was held).
+    pub(crate) fn probe_driver(&mut self, nic: NicId) -> bool {
+        match self.ports[nic.idx()].device.doorbell {
+            Some(doorbell) if self.sys.notify(doorbell) => false,
+            _ => {
+                self.driver_gone(nic);
+                true
+            }
+        }
+    }
+
     /// Closed sockets leave once their FIN or RST is out, or their linger is over. A socket
     /// reset here stays for one more turn: its RST leaves with that turn's poll.
     fn sweep_lingering(&mut self, now: u64) {

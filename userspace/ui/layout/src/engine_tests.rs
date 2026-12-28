@@ -8,7 +8,7 @@
 //! STATUS: Functional
 //! API_STABILITY: Unstable
 //! TEST_SCOPE: Layout engine (flex, grid, text, visual styles)
-//! TEST_SCENARIOS: 10 tests (empty, text, col, row, max_nodes, grid, grid_div0,
+//! TEST_SCENARIOS: 10 tests (empty, text, col, row, node count, depth, grid, grid_div0,
 //! visual_style_propagated, column_shrink_respects_zero_shrink_children,
 //! vertical_scroll_viewport_width_never_squeezes_siblings)
 //! ADR: docs/adr/0030-layout-engine-deterministic-pretext.md
@@ -157,14 +157,22 @@ mod tests {
         assert_eq!(r.boxes[2].rect.x, px(42));
     }
     #[test]
-    fn max_nodes() {
-        let e = LayoutEngine::with_limits(3, 64);
-        let r = e.layout(
-            &s_col(vec![txt("a"), txt("b"), txt("c"), txt("d")]),
+    fn a_scene_has_as_many_elements_as_memory_holds() {
+        let rows = (0..200).map(|_| s_col((0..100).map(|_| txt("a")).collect())).collect();
+        let r = LayoutEngine::new()
+            .layout(&s_col(rows), px(100), &MockMeasure { char_width: px(10) })
+            .unwrap();
+        assert_eq!(r.boxes.len(), 1 + 200 + 20_000);
+    }
+    #[test]
+    fn test_reject_a_scene_nested_deeper_than_the_stack_allows() {
+        let nested = (0..4).fold(txt("a"), |inner, _| s_col(vec![inner]));
+        let r = LayoutEngine::with_max_depth(3).layout(
+            &nested,
             px(100),
             &MockMeasure { char_width: px(10) },
         );
-        assert!(matches!(r, Err(LayoutError::TooManyNodes { .. })));
+        assert_eq!(r.err(), Some(LayoutError::TooDeep { max: 3, actual: 4 }));
     }
     #[test]
     fn grid() {

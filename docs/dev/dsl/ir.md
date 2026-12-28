@@ -217,4 +217,5 @@ silently change what an already compiled `.nxir` does.
 `WindowIntent.width`, `height`, `minWidth` and `minHeight` (RFC-0117) are additive;
 `lib.rs` lists no minor of their own for them, so the writer stays at 1.8. The list operations
 `without`, `mru` and `matches` (`ListOpKind` 12–14, RFC-0133) are additive in the same way, as
-`tail`, `skip` and `take` were: a program and its runtime ship in one image.
+`tail`, `skip` and `take` were: a program and its runtime ship in one image. A `List` writes its
+`handlers` like every other widget since it takes `on PageChange`, also when it has none.

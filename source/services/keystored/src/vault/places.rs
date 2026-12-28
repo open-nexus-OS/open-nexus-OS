@@ -20,7 +20,9 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// Everything of the vault lies under this.
+use super::credential::{Slot, UserId};
+
+/// Every item of the vault lies under this.
 pub const PREFIX: &str = "/state/keystore/vault/";
 /// The id counter's record.
 pub const NEXT_PATH: &str = "/state/keystore/vault/next";
@@ -30,6 +32,29 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// How many paths one question asks for: their answer is far below what the store's one can
 /// carry (512 bytes, an item's path and its length are 32).
 pub const ASKED: u16 = 8;
+
+/// Every user's records lie under this (RFC-0138 part 2), each user's in a folder of his own.
+pub const USER_PREFIX: &str = "/state/keystore/user/";
+
+/// One of a user's records: `<USER_PREFIX><32 hex digits of SHA-256(user)>/cred.a`, `cred.b`
+/// or `tries`. The name itself is in no path.
+#[must_use]
+pub fn user_path(user: &UserId, slot: Slot) -> String {
+    let name = match slot {
+        Slot::CredA => "/cred.a",
+        Slot::CredB => "/cred.b",
+        Slot::Tries => "/tries",
+    };
+    let folder = user.folder();
+    let mut path = String::with_capacity(USER_PREFIX.len() + 2 * folder.len() + name.len());
+    path.push_str(USER_PREFIX);
+    for byte in folder {
+        path.push(char::from(HEX[usize::from(byte >> 4)]));
+        path.push(char::from(HEX[usize::from(byte & 0xF)]));
+    }
+    path.push_str(name);
+    path
+}
 
 /// The record of item `id`: its number as 8 hex digits.
 #[must_use]
@@ -113,6 +138,19 @@ mod tests {
         for id in [0, 1, 0xFFFF_FFFF] {
             assert_eq!(item_of(&item_path(id)), Some(id));
         }
+    }
+
+    #[test]
+    fn a_users_records_lie_in_his_own_folder_and_are_no_item() {
+        let ada = UserId::of(b"synthetic-user");
+        let a = user_path(&ada, Slot::CredA);
+        assert_eq!(a.len(), USER_PREFIX.len() + 32 + "/cred.a".len());
+        assert!(a.starts_with("/state/keystore/user/") && a.ends_with("/cred.a"));
+        assert!(user_path(&ada, Slot::CredB).ends_with("/cred.b"));
+        assert!(user_path(&ada, Slot::Tries).ends_with("/tries"));
+        assert_eq!(a[..a.len() - 7], user_path(&ada, Slot::Tries)[..a.len() - 7]);
+        assert_ne!(a, user_path(&UserId::of(b"bob"), Slot::CredA));
+        assert!(!a.contains("synthetic") && item_of(&a).is_none() && !a.starts_with(PREFIX));
     }
 
     #[test]

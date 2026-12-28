@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/init/nexus-init, source/libs/nexus-service-topology, scripts/system-volume-services.txt]
 contracts: [ADR-0062, ADR-0060, ADR-0081, ADR-0057, RFC-0093, RFC-0087]
-verified: 2026-12-23
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -33,9 +33,9 @@ Non-goals: business logic of any service (belongs in `userspace/<crate>`), app s
 
 | Where | What |
 |---|---|
-| `src/*.rs` (top level) | Pure, host-tested decisions: `boot_graph.rs` (boot targets → resume sets), `stage.rs` (when a stage may be signalled), `ready_table.rs` (`@ready` bookkeeping), `route_table.rs` + `route_park.rs` (routes, stale marks, parked asks), `service_supervision.rs` + `supervision_engine.rs` (restart policy, backoff, crash-loop cap), `respawn_plan.rs` (what a respawn re-pins), `service_source.rs` (bootfs vs. system volume), `service_topology.rs` (re-export of `nexus-service-topology`), `affinity.rs` (CPU placement as a role — `placement_for` returns a `nexus_sched::Placement` that `bootstrap/resume.rs` resolves against the CPUs the kernel reports online, RFC-0118 — and, the same list, the soft-realtime chain init raises to `Interactive`, ADR-0096). |
+| `src/*.rs` (top level) | Pure, host-tested decisions: `boot_graph.rs` (boot targets → resume sets), `stage.rs` (when a stage may be signalled), `ready_table.rs` (`@ready` bookkeeping), `route_table.rs` + `route_park.rs` (routes, stale marks, parked asks), `service_supervision.rs` + `supervision_engine.rs` (restart policy, backoff, crash-loop cap), `respawn_plan.rs` (what a respawn re-pins), `page_group.rs` (one owner per register page, ADR-0114), `service_source.rs` (bootfs vs. system volume), `service_topology.rs` (re-export of `nexus-service-topology`), `affinity.rs` (CPU placement as a role — `placement_for` returns a `nexus_sched::Placement` that `bootstrap/resume.rs` resolves against the CPUs the kernel reports online, RFC-0118 — and, the same list, the soft-realtime chain init raises to `Interactive`, ADR-0096). |
 | `src/os_payload.rs` | Public types (`ServiceImage`, `InitError`) and thin wrappers. |
-| `src/bootstrap/` | The OS orchestration, one module per phase or plane: bootfs and device tree (`bootfs.rs`, `device_tree.rs`, `pci.rs`, `boot_disk.rs`), spawning (`spawn.rs`, `volume_spawn.rs`), planes and grants (`core_plane.rs`, `blk_plane.rs`, `device_planes.rs`, `soc_glue.rs`), wiring (`endpoints.rs`, `distribute.rs`, `declared_slots.rs`, `declared_routes.rs`, `wiring.rs`, `execd_wiring.rs`), resume and stages (`resume.rs`, `stage_signal.rs`, `handshake.rs`), the runtime loop (`responder.rs`, `route_reply.rs`, `policyd.rs`), supervision (`supervision.rs`, `respawn.rs`, `windowd_respawn.rs`, `persist.rs`). `orchestrator.rs` (`run_bootstrap`) sequences them. |
+| `src/bootstrap/` | The OS orchestration, one module per phase or plane: bootfs and device tree (`bootfs.rs`, `device_tree.rs`, `pci.rs`, `boot_disk.rs`), spawning (`spawn.rs`, `volume_spawn.rs`), planes and grants (`core_plane.rs`, `blk_plane.rs`, `device_planes.rs`, `soc_glue.rs`), wiring (`endpoints.rs`, `distribute.rs`, `declared_slots.rs`, `declared_routes.rs`, `wiring.rs`, `execd_wiring.rs`), resume and stages (`resume.rs`, `stage_signal.rs`, `handshake.rs`), the runtime loop (`responder.rs`, `route_reply.rs`, `policyd.rs`), supervision (`supervision.rs`, `respawn.rs`, `respawn_legs.rs`, `windowd_respawn.rs`, `plane_respawn.rs`, `persist.rs`). `orchestrator.rs` (`run_bootstrap`) sequences them. |
 
 The module split follows [RFC-0061](../rfcs/RFC-0061-selftest-observer-init-refactoring.md);
 every file stays under the structure ratchet.
@@ -64,9 +64,9 @@ every file stays under the structure ratchet.
    a device plane the tree lacks (`nexus_service_topology::PLANE_NEEDS`) stays suspended
    (`init: withheld svc=<n> (no <plane> plane)`); a service that runs finds its window granted
    and reads it once — no service probes for its device. The device planes (`device_planes.rs`:
-   the net MAC to virtionetd or emacd, the I2C controller to i2cd, the entropy window to rngd)
+   the net MAC to virtionetd or emacd, the SDIO host's page to sdhostd, the I2C controller to i2cd, the entropy window to rngd)
    are granted into their still-suspended owners BEFORE the core resume, so no owner ever waits
-   for its grant; a plane whose driver the image lacks prints `init: <svc> not in the image`.
+   for its grant; a plane whose driver the image lacks prints `init: <svc> not in the image`. wifid holds no window (it asks sdhostd); wlansimd, the simulated radio, runs only where the loader's profile asks.
 6. **Stages** — init owns the one kernel timeline fence per boot and signals
    `platform` → `display-ready` → `session-start` → `shell-visible` (`stage: <name>`) when each
    stage's members announced `@ready`. Children hold a WAIT-only copy.

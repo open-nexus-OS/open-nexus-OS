@@ -8,12 +8,14 @@ use nexus_driverkit::netring::{object_bytes, StackSide, LINK_UP};
 use nexus_driverkit::shared_ring::HostMem;
 use nexus_wire::settingsd::networks::{self, Entry, Which, KEY_JOIN, KEY_NETWORKS};
 use nexus_wire::{settingsd as settings, vault};
-use nexus_wlan::record::{Radio, State};
-use nexus_wlan_model::net::{ARP, ROUTER};
+use nexus_wlan::record::{security_number, Radio, State};
+use nexus_wlan::scan::Security;
+use nexus_wlan::secret::{Use, USE_MAX};
+use nexus_wlan_model::net::{ARP, IPV4, ROUTER, ROUTER_MAC, SWITCH};
 use wlan_driver::asks::{Ask, Peer, REQUEST_MAX};
 use wlan_driver::port::BUFFERS;
 use wlansimd::card::Card;
-use wlansimd::networks::{HOME, NEWER, OPEN, OTHER, PASSPHRASE};
+use wlansimd::networks::{HOME, NEWER, NEWER_PASSPHRASE, OPEN, OTHER, PASSPHRASE};
 
 use std::rc::Rc;
 
@@ -26,6 +28,9 @@ struct Machine {
     stack: StackSide<Rc<HostMem>>,
     now: u64,
     wakes: usize,
+    /// The one network the settings name: its kind of security, its name, and what the vault's
+    /// item 7 gives a driver of it.
+    known: (u8, &'static str, Vec<u8>),
 }
 
 impl Machine {
@@ -34,7 +39,19 @@ impl Machine {
         let card = Card::new(mem.clone(), "wlansimd", BOOT).unwrap();
         let mut stack = StackSide::attach(mem).unwrap();
         stack.rx_fill(32).unwrap();
-        Machine { card, stack, now: BOOT, wakes: 0 }
+        // Saved before this version knew WPA3: the key alone.
+        let key = nexus_wlan::secret::derive(PASSPHRASE.as_bytes(), HOME.as_bytes()).unwrap();
+        let known = (2, HOME, key.expose().to_vec());
+        Machine { card, stack, now: BOOT, wakes: 0, known }
+    }
+
+    /// The settings name `name` instead, saved as `security` with `passphrase` by this version.
+    fn saved(mut self, security: Security, name: &'static str, passphrase: &str) -> Machine {
+        let used = Use::derive(passphrase.as_bytes(), name.as_bytes(), security).unwrap();
+        let mut bytes = [0; USE_MAX];
+        let len = used.write(&mut bytes);
+        self.known = (security_number(security), name, bytes[..len].to_vec());
+        self
     }
 
     /// The process's loop: wakes for the card's deadline, `late` milliseconds after it.
@@ -76,17 +93,16 @@ impl Machine {
             let mut out = vec![0; 2048];
             let len = match ask {
                 Ask::Networks => {
-                    let which = Which { security: 2, name: HOME.as_bytes() };
+                    let which = Which { security: self.known.0, name: self.known.1.as_bytes() };
                     let address = [6, 0, 0, 0, 0, 0x21];
                     let home = Entry { id: 3, which, auto: true, kept: true, address, item: 7 };
                     networks::encode_list(settings::STATUS_OK, [home].into_iter(), &mut out)
                 }
                 Ask::Key(item) => {
                     assert_eq!(item, 7);
-                    let key = nexus_wlan::secret::derive(PASSPHRASE.as_bytes(), HOME.as_bytes());
-                    let mut value = [0; 64];
+                    let mut value = [0; vault::USE_VALUE_MAX_LEN];
                     let kind = vault::KIND_NETWORK_KEY;
-                    let n = vault::encode_use_value(kind, key.unwrap().expose(), &mut value);
+                    let n = vault::encode_use_value(kind, &self.known.2, &mut value);
                     let value = &value[..n.unwrap()];
                     vault::encode_rsp(vault::OP_ITEM_USE, vault::STATUS_OK, value, &mut out)
                 }
@@ -184,4 +200,105 @@ fn a_known_network_carries_the_stacks_frames() {
     machine.answers();
     machine.reaches(State::Joined);
     assert_ne!(machine.stack.link(), link);
+}
+
+/// Joins the one known network and gives the lines the driver said on the way.
+fn joined(mut machine: Machine) -> (Machine, Vec<String>) {
+    machine.knows_home();
+    machine.switch(true);
+    machine.answers();
+    machine.reaches(State::Joined);
+    assert_eq!(machine.stack.link() & LINK_UP, LINK_UP);
+    let lines = machine.card.desk().take_lines();
+    (machine, lines)
+}
+
+#[test]
+fn a_wpa3_network_is_joined_and_carries_the_stacks_frames() {
+    let (mut machine, lines) = joined(Machine::new().saved(Security::Sae, NEWER, NEWER_PASSPHRASE));
+    // The line the lane looks for: the way in, never the network.
+    assert!(lines.iter().any(|line| line == "wlansimd: join (sec=sae band=2 dfs=0)"), "{lines:?}");
+    let own = machine.stack.mac_now().unwrap();
+    let mut asked = [&[0xff; 6][..], &own, &ARP.to_be_bytes(), &[0, 1, 8, 0, 6, 4, 0, 1]].concat();
+    asked.extend_from_slice(&own);
+    asked.extend_from_slice(&[10, 77, 0, 20, 0, 0, 0, 0, 0, 0]);
+    asked.extend_from_slice(&ROUTER);
+    assert_eq!(machine.stack.tx_send(&asked).unwrap(), Some(true));
+    machine.run(200, 30);
+    let answer = machine.frame().expect("the router answers");
+    assert_eq!((&answer[..6], answer[28..32] == ROUTER), (&own[..], true));
+    let said = lines.join("\n").to_lowercase();
+    for secret in [NEWER, NEWER_PASSPHRASE, HOME, PASSPHRASE] {
+        assert!(!said.contains(&secret.to_lowercase()), "a line names a network or a passphrase");
+    }
+}
+
+#[test]
+fn the_home_network_is_entered_by_what_the_vault_holds_for_it() {
+    // The access point tried first is the one on 5 GHz, which offers WPA3 beside WPA2.
+    // Saved before this version knew WPA3: the key alone, so WPA2 there.
+    let (_, lines) = joined(Machine::new());
+    assert!(lines.iter().any(|line| line == "wlansimd: join (sec=wpa2 band=5 dfs=0)"), "{lines:?}");
+    // Saved by this version: the key and the point, so WPA3 where it is offered.
+    let (_, lines) = joined(Machine::new().saved(Security::Passphrase, HOME, PASSPHRASE));
+    assert!(lines.iter().any(|line| line == "wlansimd: join (sec=sae band=5 dfs=0)"), "{lines:?}");
+    assert!(lines.iter().all(|line| !line.contains("sec=wpa2")), "{lines:?}");
+}
+
+/// The word over the network itself: the home network falls silent for twenty seconds and returns,
+/// and the driver is on it again within four seconds of the return.
+#[test]
+fn the_home_network_falls_silent_on_the_word_and_is_joined_again_when_it_returns() {
+    let (mut machine, _) = joined(Machine::new());
+    let own = machine.stack.mac_now().unwrap();
+    let mut echo = [&ROUTER_MAC[..], &own, &IPV4.to_be_bytes()].concat();
+    echo.extend_from_slice(&[0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0, 10, 77, 0, 20]);
+    echo.extend_from_slice(&SWITCH);
+    echo.extend_from_slice(&[8, 0, 0, 0, 0, 1, 0, 1]);
+    assert_eq!(machine.stack.tx_send(&echo).unwrap(), Some(true));
+    machine.run(200, 0);
+    let answer = machine.frame().expect("the echo comes back");
+    assert_eq!((&answer[26..30], answer[34]), (&SWITCH[..], 0), "from where it was sent to");
+    let mut said = machine.card.said();
+    assert_eq!(said, ["sim ap silent (in_ms=2000 for_ms=20000)"]);
+    let (word, mut back, mut down) = (machine.now, None, None);
+    while machine.now < word + 40_000 * MS {
+        machine.run(50, 0);
+        machine.answers();
+        said.extend(machine.card.said());
+        let up = machine.stack.link() & LINK_UP != 0;
+        if !up && down.is_none() {
+            down = Some(machine.now);
+        }
+        if said.contains(&"sim ap back") && back.is_none() {
+            back = Some(machine.now);
+        }
+        if up && back.is_some() {
+            break;
+        }
+        assert!(!up || back.is_none() || down.is_none(), "up while the network is silent");
+    }
+    let (down, back) = (down.expect("the link fell"), back.expect("it returned"));
+    assert!(down - word < 6_000 * MS, "the loss was seen after {} ms", (down - word) / MS);
+    // Two seconds and twenty after the word, which came up to 200 ms before `word`.
+    assert!((21_800 * MS..22_100 * MS).contains(&(back - word)), "{}", (back - word) / MS);
+    assert!(machine.now - back <= 4_000 * MS, "joined {} ms after", (machine.now - back) / MS);
+    assert_eq!(said.iter().filter(|line| **line == "sim ap back").count(), 1);
+    let lines = machine.card.desk().take_lines().join("\n");
+    for word in ["link down (reason=silent)", "look (stops=2)", "look heard (after_ms="] {
+        assert_eq!(lines.matches(word).count(), 1, "{word}: {lines}");
+    }
+}
+
+#[test]
+fn test_reject_wrong_password_of_the_wpa3_network() {
+    let mut machine = Machine::new().saved(Security::Sae, NEWER, "not the lanterns");
+    machine.knows_home();
+    machine.switch(true);
+    machine.answers();
+    machine.reaches(State::Failed);
+    assert_eq!(machine.card.desk().record().error, nexus_wlan::record::Failure::WrongKey);
+    assert_eq!(machine.stack.link() & LINK_UP, 0);
+    let lines = machine.card.desk().take_lines();
+    assert!(lines.iter().any(|line| line.ends_with("join failed (reason=wrong-key)")), "{lines:?}");
 }

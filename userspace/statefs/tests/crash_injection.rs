@@ -16,65 +16,24 @@ use statefs::journal_v2::{
     encode_commit, encode_payload, encode_prepare, encode_record, JournalOpCode, MAX_OPEN_TXNS,
     MAX_TXN_CHUNK, MAX_TXN_KEYS,
 };
-use statefs::{CompactionConfig, JournalEngine, StatefsError};
+use statefs::{CompactionConfig, HealOutcome, JournalEngine, StatefsError, StoreLayout};
 use storage::{BlockDevice, BlockError, MemBlockDevice};
+
+#[path = "common/devices.rs"]
+mod devices;
+#[path = "common/legacy.rs"]
+mod legacy;
+#[path = "common/raw.rs"]
+mod raw;
+
+use devices::{copy_of as snapshot, state_of as fingerprint, SpyDevice};
+use raw::append_raw;
 
 const BLOCK_SIZE: usize = 512;
 const BLOCKS: u64 = 64;
 
-/// Records every write in order so tests can replay arbitrary prefixes onto
-/// a snapshot (block-granular crash simulation).
-struct SpyDevice {
-    inner: MemBlockDevice,
-    log: Vec<(u64, Vec<u8>)>,
-}
-
-impl SpyDevice {
-    fn new(inner: MemBlockDevice) -> Self {
-        Self { inner, log: Vec::new() }
-    }
-}
-
-impl BlockDevice for SpyDevice {
-    fn block_size(&self) -> usize {
-        self.inner.block_size()
-    }
-    fn block_count(&self) -> u64 {
-        self.inner.block_count()
-    }
-    fn read_block(&self, block_idx: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.inner.read_block(block_idx, buf)
-    }
-    fn write_block(&mut self, block_idx: u64, buf: &[u8]) -> Result<(), BlockError> {
-        self.log.push((block_idx, buf.to_vec()));
-        self.inner.write_block(block_idx, buf)
-    }
-    fn sync(&mut self) -> Result<(), BlockError> {
-        self.inner.sync()
-    }
-}
-
-fn snapshot(device: &MemBlockDevice) -> MemBlockDevice {
-    let mut copy = MemBlockDevice::new(device.block_size(), device.block_count());
-    let mut buf = vec![0u8; device.block_size()];
-    for idx in 0..device.block_count() {
-        device.read_block(idx, &mut buf).expect("read");
-        copy.write_block(idx, &buf).expect("write");
-    }
-    copy
-}
-
-/// Full observable state fingerprint: every key with its value.
-fn fingerprint(device: MemBlockDevice) -> (Vec<(String, Vec<u8>)>, MemBlockDevice) {
-    let engine = JournalEngine::open(device).expect("open");
-    let mut out = Vec::new();
-    for key in engine.list("/state/", 1024).expect("list") {
-        out.push((key.clone(), engine.get(&key).expect("get")));
-    }
-    (out, engine.into_device())
-}
-
-/// Base image: a legacy v1 journal with pre-existing committed state.
+/// Base image: a container v3 store (formatted by its first write) with
+/// pre-existing committed state in the journal behind an empty snapshot.
 fn base_image() -> MemBlockDevice {
     let device = MemBlockDevice::new(BLOCK_SIZE, BLOCKS);
     let mut engine = JournalEngine::open(device).expect("open");
@@ -82,21 +41,6 @@ fn base_image() -> MemBlockDevice {
     engine.put("/state/boot/slot", b"A").expect("put");
     engine.sync().expect("sync");
     engine.into_device()
-}
-
-/// Append raw record bytes at the write head of a legacy-layout device
-/// (fixture injection for records the engine API refuses to write).
-fn append_raw(device: &mut MemBlockDevice, head: usize, bytes: &[u8]) -> usize {
-    let block_size = device.block_size();
-    let mut buf = vec![0u8; block_size];
-    for (i, &byte) in bytes.iter().enumerate() {
-        let pos = head + i;
-        let block = (pos / block_size) as u64;
-        device.read_block(block, &mut buf).expect("read");
-        buf[pos % block_size] = byte;
-        device.write_block(block, &buf).expect("write");
-    }
-    head + bytes.len()
 }
 
 // ============================================================================
@@ -170,19 +114,70 @@ fn multi_key_txn_both_or_neither_at_every_cut() {
     engine.txn_commit(txn).expect("commit");
     engine.sync_barrier().expect("sync");
     let spy = engine.into_device();
-    let log = spy.log;
-    let (post_state, _) = fingerprint(spy.inner);
+    let (post_state, _) = fingerprint(snapshot(&spy.inner));
 
     assert_ne!(pre_state, post_state);
-    for cut in 0..=log.len() {
-        let mut image = snapshot(&base);
-        for (idx, data) in &log[..cut] {
-            image.write_block(*idx, data).expect("replay write");
-        }
-        let (state, _) = fingerprint(image);
+    for cut in 0..=spy.log.len() {
+        let (state, _) = fingerprint(spy.image_at(&base, cut));
         let is_pre = state == pre_state;
         let is_post = state == post_state;
-        assert!(is_pre || is_post, "cut={cut}/{}: torn state visible: {state:?}", log.len());
+        assert!(is_pre || is_post, "cut={cut}/{}: torn state visible: {state:?}", spy.log.len());
+    }
+}
+
+/// RFC-0139: a put that spans several blocks is old or new at every cut,
+/// and so is the store after the next write on top of the cut image.
+#[test]
+fn multi_block_put_is_old_or_new_at_every_cut() {
+    let base = base_image();
+    let (pre_state, base) = fingerprint(base);
+    let mut engine = JournalEngine::open(SpyDevice::new(snapshot(&base))).expect("open spy");
+    engine.put("/state/test/wide", &[0x5Au8; 3000]).expect("put");
+    engine.sync().expect("sync");
+    let spy = engine.into_device();
+    let (post_state, _) = fingerprint(snapshot(&spy.inner));
+    assert!(spy.log.len() >= 6, "the record spans several blocks");
+    for cut in 0..=spy.log.len() {
+        let (state, image) = fingerprint(spy.image_at(&base, cut));
+        assert!(state == pre_state || state == post_state, "cut={cut}: torn state visible");
+        // The store takes the next write whatever the cut left behind.
+        let mut engine = JournalEngine::open(image).expect("open");
+        engine.put("/state/test/next", b"after the cut").expect("put");
+        let engine = JournalEngine::open(engine.into_device()).expect("reopen");
+        assert_eq!(engine.get("/state/test/next").expect("get"), b"after the cut");
+        assert_eq!(engine.get("/state/test/keep").expect("get"), b"stable content");
+        assert!(!engine.mount_report().damaged(), "cut={cut}: a cut is not damage");
+    }
+}
+
+/// RFC-0139: at every write prefix of a compaction a valid superblock copy
+/// describes a complete region — the state is the same before, during and
+/// after, and the cut image mounts without damage.
+#[test]
+fn compaction_keeps_the_state_at_every_cut() {
+    let mut engine = JournalEngine::open(base_image()).expect("open");
+    for round in 0..3u8 {
+        engine.put("/state/test/churn", &[round; 700]).expect("put");
+        engine.compact_now().expect("compact");
+    }
+    engine.put("/state/test/tail", b"appended behind the snapshot").expect("put");
+    let (state, base) = fingerprint(engine.into_device());
+
+    let mut engine = JournalEngine::open(SpyDevice::new(snapshot(&base))).expect("open spy");
+    let stats = engine.compact_now().expect("compact");
+    assert!(engine.verify_last_compaction(&stats));
+    let spy = engine.into_device();
+    // Snapshot blocks, then the far copy, then the near copy.
+    let n = spy.log.len();
+    assert_eq!(spy.log[n - 2].0, BLOCKS - 1, "the far superblock copy is written first");
+    assert_eq!(spy.log[n - 1].0, 0, "the near copy is the last write");
+    for cut in 0..=n {
+        let engine = JournalEngine::open(spy.image_at(&base, cut)).expect("open");
+        assert!(!engine.mount_report().damaged(), "cut={cut}: a cut is not damage");
+        let expected_gen = if cut + 1 >= n { stats.generation } else { stats.generation - 1 };
+        assert_eq!(engine.generation(), expected_gen, "cut={cut}");
+        let (cut_state, _) = fingerprint(engine.into_device());
+        assert_eq!(cut_state, state, "cut={cut}");
     }
 }
 
@@ -215,28 +210,46 @@ fn replay_is_idempotent() {
 // ============================================================================
 
 #[test]
-fn v1_journal_upgrade_compact_state_identical() {
-    // A legacy engine writes plain v1 records (byte-identical journal).
-    let (pre_state, device) = fingerprint(base_image());
+fn legacy_journal_upgrade_compact_state_identical() {
+    let entries: [(&str, &[u8]); 2] =
+        [("/state/boot/slot", b"A"), ("/state/test/keep", b"stable content")];
+    let images = [
+        (legacy::legacy_v1_image(BLOCK_SIZE, BLOCKS, &entries), StoreLayout::LegacyV1, 0u32, 1u8),
+        (legacy::legacy_v2_image(BLOCK_SIZE, BLOCKS, 1, 6, &entries), StoreLayout::LegacyV2, 6, 2),
+    ];
+    for (image, layout, generation, version) in images {
+        // The stores that exist today are read as they are.
+        let (pre_state, device) = fingerprint(image);
+        assert_eq!(pre_state.len(), 2);
+        let mut engine = JournalEngine::open(device).expect("open legacy");
+        assert_eq!(engine.layout(), layout);
+        assert_eq!(engine.generation(), generation);
 
-    let mut engine = JournalEngine::open(device).expect("open v1");
-    assert_eq!(engine.generation(), 0, "legacy journal is generation 0");
-    let stats = engine.compact_now().expect("compact");
-    assert_eq!(stats.generation, 1, "first compaction writes a v2-generation journal");
-    assert_eq!(stats.entries, pre_state.len());
+        // The first mutation migrates: nothing is appended to a legacy layout.
+        let healed = engine.heal_now().expect("migrate");
+        let HealOutcome::Migrated { from, stats } = healed else {
+            panic!("expected a migration, got {healed:?}");
+        };
+        assert_eq!(from, version);
+        assert_eq!(stats.generation, generation + 1);
+        assert_eq!(stats.entries, pre_state.len());
+        assert_eq!(engine.layout(), StoreLayout::V3);
+        assert!(engine.verify_last_compaction(&stats));
 
-    // State identical right away and across a fresh replay.
-    let (post_compact, device) = fingerprint(engine.into_device());
-    assert_eq!(post_compact, pre_state);
-    let engine = JournalEngine::open(device).expect("open v2");
-    assert_eq!(engine.generation(), 1);
+        // State identical right away and across a fresh replay.
+        let (post_compact, device) = fingerprint(engine.into_device());
+        assert_eq!(post_compact, pre_state);
+        let mut engine = JournalEngine::open(device).expect("open v3");
+        assert_eq!(engine.layout(), StoreLayout::V3);
+        assert_eq!(engine.generation(), generation + 1);
+        assert_eq!(engine.heal_now().expect("heal"), HealOutcome::Clean);
 
-    // The rotated journal keeps accepting writes and replaying clean.
-    let mut engine = engine;
-    engine.put("/state/test/after", b"post-compact write").expect("put");
-    let reopened = JournalEngine::open(engine.into_device()).expect("reopen");
-    assert_eq!(reopened.get("/state/test/after").expect("get"), b"post-compact write");
-    assert_eq!(reopened.get("/state/test/keep").expect("get"), b"stable content");
+        // The migrated store keeps accepting writes and replaying clean.
+        engine.put("/state/test/after", b"post-compact write").expect("put");
+        let reopened = JournalEngine::open(engine.into_device()).expect("reopen");
+        assert_eq!(reopened.get("/state/test/after").expect("get"), b"post-compact write");
+        assert_eq!(reopened.get("/state/test/keep").expect("get"), b"stable content");
+    }
 }
 
 #[test]
@@ -246,6 +259,7 @@ fn compaction_threshold_triggers_snapshot_rotate() {
         min_journal_bytes: 512,
         ratio: 2,
         max_entries_per_cycle: 64,
+        ..CompactionConfig::default()
     });
     // Below threshold: no cycle runs.
     engine.put("/state/test/hot", b"v0").expect("put");
@@ -281,6 +295,7 @@ fn compaction_defers_while_txn_open() {
         min_journal_bytes: 1,
         ratio: 0,
         max_entries_per_cycle: 64,
+        ..CompactionConfig::default()
     });
     let txn = engine.txn_begin().expect("begin");
     assert_eq!(engine.maybe_compact().expect("maybe"), None, "deferred: open txn");
@@ -491,6 +506,7 @@ fn test_reject_compaction_verify_detects_tampered_readback() {
         min_journal_bytes: 1024,
         ratio: 2,
         max_entries_per_cycle: 128,
+        ..CompactionConfig::default()
     });
     for round in 0..50u8 {
         engine.put("/state/test/churn", &[round; 64]).expect("churn put");
@@ -502,13 +518,17 @@ fn test_reject_compaction_verify_detects_tampered_readback() {
     let mut wrong = stats;
     wrong.entries += 1;
     assert!(!engine.verify_last_compaction(&wrong));
-    // Tampered snapshot readback (first block of the fresh region, i.e.
-    // region B after the first compaction on a 64-block device): the done
-    // marker must be withheld.
+    // Tampered snapshot readback (first block of the fresh region: the
+    // first write formatted region A, so this cycle went into region B,
+    // which opens at block 32 of a 64-block device): the done marker must
+    // be withheld.
+    assert_eq!(stats.generation, 2);
     tamper.set(Some(BLOCKS / 2));
     assert!(!engine.verify_last_compaction(&stats));
-    // And a tampered superblock readback fails as well.
+    // And a tampered readback of either superblock copy fails as well.
     tamper.set(Some(0));
+    assert!(!engine.verify_last_compaction(&stats));
+    tamper.set(Some(BLOCKS - 1));
     assert!(!engine.verify_last_compaction(&stats));
     tamper.set(None);
     assert!(engine.verify_last_compaction(&stats));

@@ -5,7 +5,7 @@ role: reference
 subsystem: devx
 sources: [source/apps/selftest-client/proof-manifest, source/libs/nexus-proof-manifest, source/apps/selftest-client/build.rs, source/apps/selftest-client/src/os_lite/profile.rs, tools/qmp_scenario.py]
 contracts: [RFC-0038, RFC-0014, ADR-0027, ADR-0089]
-verified: 2026-12-23
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -25,7 +25,7 @@ verified: 2026-12-23
 source/apps/selftest-client/proof-manifest/
   manifest.toml        [meta] + [include] (schema v2 root)
   phases.toml          [phase.<name>] order = 1..12
-  markers/<phase>.toml [marker."<literal>"] — one file per phase, plus board.toml, ui.toml, usb.toml
+  markers/<phase>.toml [marker."<literal>"] — one file per phase, plus board, ui, usb, wlan, login
   profiles/harness.toml  [profile.<name>] runner/extends/env — lanes
   profiles/runtime.toml  [profile.<name>] runtime_only/phases — in-guest phase subsets
   scenarios/<name>.toml  injector choreography per lane; scenarios/targets.toml points + words

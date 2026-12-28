@@ -4,8 +4,10 @@
 //! What a WiFi driver asks of other services, as frames: the known networks (settingsd), a
 //! network's key (the vault), entropy for the key handshake (rngd). One exchange is out at a time.
 //!
-//! INVARIANT: a key is in the answer's frame, which the service loop wipes, and in a
-//! [`NetworkKey`], which wipes itself.
+//! INVARIANT: what a network is joined with (the key of WPA2, the point of WPA3, or both) is in
+//! the answer's frame, which the service loop wipes, and in a [`Use`], whose parts wipe
+//! themselves. A part of a length that is none of the three, or a point that is not on the curve,
+//! is no answer: the join ends as one without its secret, never with a part of it.
 
 use alloc::vec::Vec;
 
@@ -17,7 +19,7 @@ use nexus_wlan::addr::{Addr, Name};
 use nexus_wlan::control::{Profile, KNOWN_MAX};
 use nexus_wlan::crypto::Secret;
 use nexus_wlan::record::security_of;
-use nexus_wlan::secret::NetworkKey;
+use nexus_wlan::secret::Use;
 
 /// One question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +44,7 @@ pub enum Peer {
 #[derive(Debug)]
 pub enum Answer {
     Networks(Option<Vec<Profile>>),
-    Key(Option<NetworkKey>),
+    Key(Option<Use>),
     Seed(Option<Secret<32>>),
 }
 
@@ -78,12 +80,12 @@ impl Ask {
             }
             Self::Key(_) => {
                 let (status, value) = vault::decode_rsp(vault::OP_ITEM_USE, frame)?;
-                let key = vault::decode_use_value(value)
+                let used = vault::decode_use_value(value)
                     .filter(|(kind, _)| {
                         status == vault::STATUS_OK && *kind == vault::KIND_NETWORK_KEY
                     })
-                    .and_then(|(_, key)| <[u8; 32]>::try_from(key).ok());
-                Some(Answer::Key(key.map(|mut key| NetworkKey::take(&mut key))))
+                    .and_then(|(_, used)| Use::read(used));
+                Some(Answer::Key(used))
             }
             Self::Seed => {
                 let mut seed = [0u8; 32];

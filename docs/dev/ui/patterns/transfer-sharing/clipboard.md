@@ -14,6 +14,15 @@ client — no surface keeps its own copy.
   kernel id and its origin device (0 = this device — the field a later sync fills).
 - Ephemeral: nothing persists across a reboot or a restart of the service.
 
+## A secret
+
+A copied password is not an item. It has one slot of its own beside the history
+(`clipboardd/src/secret.rs`): no list, no preview and no copy-back knows it. Pasting the newest
+returns it while it lives; reading it by its `seq` is empty. It ends after 60 s, and before that by
+the next copy, copy-back or clear; its bytes are overwritten then. The end is checked at every
+request too, so a late timer gives nothing away. The log says only that one is held and why it ended
+(`time`, `replaced`, `cleared`).
+
 ## Who may do what
 
 | Action | Who |

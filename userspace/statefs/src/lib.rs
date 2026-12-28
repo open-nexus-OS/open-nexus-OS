@@ -11,6 +11,10 @@
 //!   - JournalEngine: Journaled KV store with Put/Get/Delete/List/Sync, plus
 //!     journal v2 (TASK-0026): txn_begin/append/commit/abort, sync_barrier,
 //!     maybe_compact/compact_now (see journal_v2.rs / compact.rs)
+//!   - container v3 (RFC-0139): framed regions (frame.rs), twin superblock
+//!     (superblock.rs), one walker (scan.rs), mount + report (mount.rs),
+//!     repair from the previous generation (repair.rs), the write path
+//!     (append.rs), the layouts before it read-only (legacy.rs)
 //!   - fsck: offline validate/repair core for tools/fsck-statefs (fsck.rs)
 //!   - protocol: IPC framing helpers for statefsd
 //!   - client: IPC client wrapper (feature = "ipc-client")
@@ -31,8 +35,8 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Bound;
 
 use storage::BlockDevice;
 
@@ -87,6 +91,10 @@ pub enum StatefsError {
     /// The store is quiesced (fsck in progress, TASK-0051): transient, retry
     /// after a yield — never a corruption verdict.
     Busy,
+    /// The store that could know has not answered (RFC-0139): not the same as `NotFound`.
+    Unavailable,
+    /// The key may have been in a block that is gone (RFC-0139): not the same as `NotFound`.
+    Damaged,
 }
 
 impl StatefsError {
@@ -107,6 +115,8 @@ impl StatefsError {
             Self::RollbackDetected => "RollbackDetected",
             Self::QuotaExceeded => "QuotaExceeded",
             Self::Busy => "Busy",
+            Self::Unavailable => "Unavailable",
+            Self::Damaged => "Damaged",
         }
     }
 }
@@ -117,24 +127,37 @@ impl StatefsError {
 
 pub mod protocol;
 
+mod append;
 #[cfg(all(feature = "ipc-client", nexus_env = "os"))]
 pub mod client;
 pub mod compact;
 pub mod derive;
 pub mod enc;
 pub mod envelope;
+pub mod frame;
 pub mod fsck;
+mod fsck_v3;
 mod fsck_window;
 pub mod journal_v2;
+mod legacy;
+pub mod locate;
+pub mod mount;
 pub mod quota;
 pub mod record;
+pub mod repair;
+pub mod scan;
+pub mod superblock;
 pub mod writer;
 
+pub use append::HealOutcome;
 pub use compact::{CompactionConfig, CompactionStats};
 pub use fsck::{
     fsck, fsck_with_enc, FsckFault, FsckOutcome, FsckReport, JournalLayout, FSCK_BLOCK_SIZE,
 };
 pub use journal_v2::JournalOpCode;
+pub use locate::{locate, Location};
+pub use mount::{MountReport, StoreLayout, SuperblockState};
+pub use repair::{LostInterval, LostIntervals};
 
 use journal_v2::TxnTable;
 
@@ -142,20 +165,49 @@ use journal_v2::TxnTable;
 // Journal Record Format (byte layouts: journal_v2.rs; framing is frozen v1)
 // ============================================================================
 
+/// Incremental CRC32-C (Castagnoli): the snapshot checksum of RFC-0139 is
+/// fed record by record, so no store-sized buffer is needed to prove it.
+#[derive(Debug, Clone, Copy)]
+pub struct Crc32c(u32);
+
+impl Default for Crc32c {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Crc32c {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(0xFFFF_FFFF)
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        let mut crc = self.0;
+        for &byte in data {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0x82F63B78 & mask);
+            }
+        }
+        self.0 = crc;
+    }
+
+    #[must_use]
+    pub const fn finish(&self) -> u32 {
+        !self.0
+    }
+}
+
 /// Compute CRC32-C (Castagnoli) over data. Public for offline tooling and
 /// adversarial tests (a disk attacker can recompute record CRCs — CRC is
 /// framing integrity, never a security boundary; that is what the TASK-0025
 /// envelopes and TASK-0027 AEAD are for).
 pub fn crc32c(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &byte in data {
-        crc ^= byte as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0x82F63B78 & mask);
-        }
-    }
-    !crc
+    let mut crc = Crc32c::new();
+    crc.update(data);
+    crc.finish()
 }
 
 // ============================================================================
@@ -164,15 +216,17 @@ pub fn crc32c(data: &[u8]) -> u32 {
 
 /// Journaled key-value store engine.
 ///
-/// Layout on the device (detected at open, see `compact::detect_layout`):
-/// - legacy v1: records from block 0 over the whole device (generation 0);
-/// - v2 (post-compaction): block 0 = `NXS2` superblock, records in the
-///   active half of an A/B region split (generation >= 1).
+/// Layout on the device (detected at open, see `legacy::detect`):
+/// - container v3 (RFC-0139): superblock in block 0 and block n-1, two
+///   regions of framed blocks, generation >= 1 — the only layout written;
+/// - legacy v1 / v2: read at the mount, migrated by the first mutation;
+/// - blank: formatted as container v3 by the first mutation.
 pub struct JournalEngine<B: BlockDevice> {
     device: B,
     /// In-memory key-value map (populated from journal replay)
     kv: BTreeMap<String, Vec<u8>>,
-    /// Current write position, in bytes RELATIVE to the region start
+    /// Current write position: STREAM bytes of the active region (v3), raw
+    /// region bytes for a legacy layout
     write_pos: usize,
     /// Number of records replayed/appended (for bounded replay check)
     record_count: usize,
@@ -180,14 +234,45 @@ pub struct JournalEngine<B: BlockDevice> {
     replayed_count: usize,
     /// Anomalies (orphaned txn records) seen by the most recent replay
     replay_orphans: usize,
-    /// First device block of the live journal region (0 = legacy layout)
+    /// What the device held at the mount (v3 after the first mutation)
+    layout: StoreLayout,
+    /// Container v3 geometry; `None` = the device cannot hold it
+    geometry: Option<frame::Geometry>,
+    /// First device block of the live journal region
     region_first_block: u64,
     /// Number of blocks in the live journal region
     region_block_count: u64,
-    /// Journal generation (0 until the first compaction)
+    /// Journal generation (0 = blank or legacy v1)
     generation: u32,
-    /// Next transaction id (max id ever seen + 1; ids are never reused)
+    /// The superblock both copies are meant to hold (v3)
+    sb: Option<superblock::Superblock>,
+    /// The pair must be rewritten before the next append
+    sb_pair_dirty: bool,
+    /// A block that answered at the mount (tells a bad block from a dead
+    /// transport, see `scan::read_checked`)
+    probe_block: u64,
+    /// Stream length of the active region's snapshot
+    snapshot_bytes: usize,
+    /// Damage is known (or the layout is not v3): the next mutation rotates
+    /// into the other region before it appends anything
+    needs_rotation: bool,
+    /// A superblock flip failed half-way: mutations fail until `reopen`
+    frozen: bool,
+    /// Blocks of the active region below this index (and behind the head)
+    /// are known not to be live residue (`append::scrub_window`)
+    scrub_clear_to: u64,
+    /// A block of an older generation at this index ends that check
+    scrub_shield: Option<u64>,
+    /// What the most recent mount found
+    report: MountReport,
+    /// Key ranges the most recent mount could not restore
+    lost: LostIntervals,
+    /// After a failed compaction: retry only above this journal size
+    compact_retry_at: usize,
+    /// Next transaction id; ids are never reused (RFC-0139 reservation)
     next_txn: u64,
+    /// Every id handed out is below this; both superblock copies carry it
+    txn_limit: u64,
     /// Open (prepared, uncommitted) transactions — bounded, see journal_v2
     txns: TxnTable,
     /// Compaction thresholds and per-cycle work bounds
@@ -220,10 +305,24 @@ impl<B: BlockDevice> JournalEngine<B> {
             record_count: 0,
             replayed_count: 0,
             replay_orphans: 0,
+            layout: StoreLayout::Blank,
+            geometry: None,
             region_first_block: 0,
             region_block_count: 0,
             generation: 0,
+            sb: None,
+            sb_pair_dirty: false,
+            probe_block: 0,
+            snapshot_bytes: 0,
+            needs_rotation: true,
+            frozen: false,
+            scrub_clear_to: 0,
+            scrub_shield: None,
+            report: MountReport::default(),
+            lost: LostIntervals::default(),
+            compact_retry_at: 0,
             next_txn: 1,
+            txn_limit: 0,
             txns: TxnTable::new(),
             compaction: CompactionConfig::default(),
             compact_scratch: Vec::new(),
@@ -233,152 +332,15 @@ impl<B: BlockDevice> JournalEngine<B> {
             seal_scratch: Vec::new(),
             replay_enc_rejects: 0,
         };
-        engine.detect_layout()?;
-        engine.replay()?;
+        engine.mount()?;
         Ok(engine)
     }
 
-    /// Replay the live journal region into the in-memory KV map.
-    /// Committed-only 2PC semantics live in `journal_v2::Replayer`; this
-    /// loop only streams region blocks and frames records.
-    fn replay(&mut self) -> Result<(), StatefsError> {
-        let block_size = self.device.block_size();
-        let block_count = self.region_block_count;
-
-        // Stream journal replay to avoid large allocations in os-lite builds.
-        let mut block_buf = vec![0u8; block_size];
-        let mut buf = vec![0u8; block_size.saturating_mul(2)];
-        let mut buf_len = 0usize;
-        let mut file_pos = 0usize;
-        let mut done = false;
-        let mut replayer = journal_v2::Replayer::new();
-        self.replay_enc_rejects = 0;
-
-        for block_idx in 0..block_count {
-            self.device
-                .read_block(self.region_first_block + block_idx, &mut block_buf)
-                .map_err(|_| StatefsError::IoError)?;
-
-            if buf_len + block_size > buf.len() {
-                buf.resize(buf_len + block_size, 0);
-            }
-            buf[buf_len..buf_len + block_size].copy_from_slice(&block_buf);
-            buf_len += block_size;
-
-            let mut pos = 0usize;
-            while pos < buf_len && self.record_count < MAX_REPLAY_RECORDS {
-                let remaining = buf_len - pos;
-                if remaining < RECORD_HEADER_SIZE {
-                    break;
-                }
-                // If we have magic but not enough bytes for a full record yet, wait for more data.
-                if buf[pos..pos + 4] == JOURNAL_MAGIC.to_le_bytes() {
-                    let key_len = u16::from_le_bytes([buf[pos + 5], buf[pos + 6]]) as usize;
-                    let value_len = u32::from_le_bytes([
-                        buf[pos + 7],
-                        buf[pos + 8],
-                        buf[pos + 9],
-                        buf[pos + 10],
-                    ]) as usize;
-                    let total_len = RECORD_HEADER_SIZE + key_len + value_len;
-                    if remaining < total_len {
-                        break;
-                    }
-                }
-                match journal_v2::parse_record(&buf[pos..buf_len]) {
-                    Ok(Some((record, consumed))) => {
-                        // TASK-0027: with the enc context present, sealed
-                        // values are AEAD-verified BEFORE application — a
-                        // tampered plain Put is skipped (counted), a
-                        // tampered txn chunk poisons its whole transaction.
-                        if self.enc_replay_rejects(&mut replayer, &record) {
-                            self.replay_enc_rejects += 1;
-                        } else {
-                            replayer.apply(&mut self.kv, record);
-                        }
-                        pos += consumed;
-                        file_pos = file_pos.saturating_add(consumed);
-                        self.record_count += 1;
-                    }
-                    Ok(None) => {
-                        // End of valid journal (magic mismatch or truncated tail).
-                        done = true;
-                        break;
-                    }
-                    Err(StatefsError::Corrupted) => {
-                        // Stop at first corruption for safety.
-                        done = true;
-                        break;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-
-            if pos > 0 {
-                buf.copy_within(pos..buf_len, 0);
-                buf_len -= pos;
-            }
-            if done {
-                break;
-            }
-        }
-
-        if self.record_count >= MAX_REPLAY_RECORDS {
-            return Err(StatefsError::ReplayLimitExceeded);
-        }
-
-        // Prepared-without-commit tails are discarded here; discarded txn
-        // ids stay burned (never reused).
-        let outcome = replayer.finish();
-        self.next_txn = core::cmp::max(self.next_txn, outcome.next_txn);
-        // Superblock generation is the SSOT; the checkpoint record inside
-        // the region carries the same number (fsck cross-check).
-        self.generation = core::cmp::max(self.generation, outcome.generation);
-        self.replay_orphans = outcome.orphans;
-        self.replayed_count = self.record_count;
-        self.write_pos = file_pos;
-        // TASK-0027 nonce safety: sealed values consumed ids from the txn
-        // counter; re-seed it ABOVE every id any surviving sealed header
-        // carries (compaction snapshots keep the headers, so this holds
-        // across rotations — an id, hence a nonce, is never reused).
-        let mut max_sealed = 0u64;
-        for value in self.kv.values() {
-            if let Some(id) = enc::sealed_txn_id(value) {
-                max_sealed = core::cmp::max(max_sealed, id);
-            }
-        }
-        self.next_txn = core::cmp::max(self.next_txn, max_sealed.saturating_add(1));
-        Ok(())
-    }
-
-    /// TASK-0027 replay-side verify (only with the enc context present):
-    /// returns true when `record` carries a sealed value that fails its
-    /// AEAD open — the caller skips it; a failing txn chunk additionally
-    /// poisons the whole transaction (both-or-neither). Legacy plaintext
-    /// under enrolled prefixes replays untouched (pre-enable migration).
-    fn enc_replay_rejects(
-        &self,
-        replayer: &mut journal_v2::Replayer,
-        record: &journal_v2::JournalRecord,
-    ) -> bool {
-        let Some(ctx) = &self.enc else { return false };
-        match record.op {
-            JournalOpCode::Put => {
-                enc::is_sealed(&record.value) && !enc::verify(ctx, &record.key, &record.value)
-            }
-            JournalOpCode::TxnPayload if record.value.len() >= 8 => {
-                let chunk = &record.value[8..];
-                if enc::is_sealed(chunk) && !enc::verify(ctx, &record.key, chunk) {
-                    let mut id = [0u8; 8];
-                    id.copy_from_slice(&record.value[..8]);
-                    replayer.poison(u64::from_le_bytes(id));
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
+    /// The device the engine stands on (statefsd reads its backing from
+    /// here, never from a flag that can drift — RFC-0139).
+    #[must_use]
+    pub fn device(&self) -> &B {
+        &self.device
     }
 
     /// Install the record-encryption context (TASK-0027). Takes effect for
@@ -425,78 +387,6 @@ impl<B: BlockDevice> JournalEngine<B> {
         Ok(())
     }
 
-    /// Write a serialized record to the journal (region-relative append).
-    ///
-    /// Zeroed-tail invariant: the bytes past the new write head, through the
-    /// end of the FOLLOWING block, are always zero — so replay stops exactly
-    /// at the head and stale records from an earlier generation of a reused
-    /// region can never be resurrected. Bounded: at most one extra block
-    /// write per append (only when a record ends exactly on a block edge).
-    pub(crate) fn append_bytes(&mut self, record_bytes: &[u8]) -> Result<(), StatefsError> {
-        let block_size = self.device.block_size();
-
-        // Calculate which region blocks to write
-        let start_block = self.write_pos / block_size;
-        let end_byte = self.write_pos + record_bytes.len();
-        let end_block = end_byte.div_ceil(block_size);
-
-        // Check if we have space in the live region
-        if end_block as u64 > self.region_block_count {
-            return Err(StatefsError::IoError);
-        }
-
-        // Read-modify-write for blocks that span the write. The one-block
-        // buffer is the engine's persistent scratch — appends are the
-        // hottest path, so none allocates: no fresh Vec per append
-        // (an error `?` below drops the buffer; the next append
-        // re-allocates it once).
-        let mut buf = core::mem::take(&mut self.block_scratch);
-        buf.clear();
-        buf.resize(block_size, 0);
-        let mut record_offset = 0;
-
-        for block_idx in start_block..end_block {
-            let device_block = self.region_first_block + block_idx as u64;
-            // Read existing block
-            self.device.read_block(device_block, &mut buf).map_err(|_| StatefsError::IoError)?;
-
-            // Calculate what portion of the record goes in this block
-            let block_start_byte = block_idx * block_size;
-            let block_end_byte = block_start_byte + block_size;
-
-            let write_start = self.write_pos.saturating_sub(block_start_byte);
-            let write_end =
-                if end_byte < block_end_byte { end_byte - block_start_byte } else { block_size };
-
-            let record_chunk_len = write_end - write_start;
-            buf[write_start..write_end]
-                .copy_from_slice(&record_bytes[record_offset..record_offset + record_chunk_len]);
-            record_offset += record_chunk_len;
-
-            // Zeroed-tail: scrub stale bytes after the record in its last block.
-            if block_idx + 1 == end_block && write_end < block_size {
-                buf[write_end..].fill(0);
-            }
-
-            // Write block back
-            self.device.write_block(device_block, &buf).map_err(|_| StatefsError::IoError)?;
-        }
-
-        // Record ends exactly on a block edge: zero the next block so the
-        // head is always followed by non-record bytes.
-        if end_byte.is_multiple_of(block_size) && (end_block as u64) < self.region_block_count {
-            buf.fill(0);
-            self.device
-                .write_block(self.region_first_block + end_block as u64, &buf)
-                .map_err(|_| StatefsError::IoError)?;
-        }
-
-        self.write_pos = end_byte;
-        self.record_count += 1;
-        self.block_scratch = buf;
-        Ok(())
-    }
-
     /// Serialize and append one record (persistent encoding scratch — no
     /// per-record allocation on the hot path).
     fn append_record(
@@ -526,8 +416,7 @@ impl<B: BlockDevice> JournalEngine<B> {
             if value.len().saturating_add(enc::SEALED_OVERHEAD) > MAX_VALUE_SIZE {
                 return Err(StatefsError::ValueTooLarge);
             }
-            let id = self.next_txn;
-            self.next_txn = self.next_txn.saturating_add(1);
+            let id = self.alloc_txn_id()?;
             let mut sealed = core::mem::take(&mut self.seal_scratch);
             let result = match self.enc.as_ref() {
                 Some(ctx) => enc::seal_into(ctx, class, key, id, 0, value, &mut sealed),
@@ -603,14 +492,30 @@ impl<B: BlockDevice> JournalEngine<B> {
 
     /// List keys matching a prefix.
     pub fn list(&self, prefix: &str, limit: usize) -> Result<Vec<String>, StatefsError> {
+        self.list_after(prefix, "", limit).map(|(keys, _more)| keys)
+    }
+
+    /// Keys with `prefix` that are greater than `after`, in key order, at
+    /// most `limit`. The flag says that more such keys exist (RFC-0139
+    /// `LIST_FROM`: a cut is never silent).
+    pub fn list_after(
+        &self,
+        prefix: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<(Vec<String>, bool), StatefsError> {
         if !prefix.starts_with("/state/") && prefix != "/state" {
             return Err(StatefsError::InvalidKey);
         }
-
-        let keys: Vec<String> =
-            self.kv.keys().filter(|k| k.starts_with(prefix)).take(limit).cloned().collect();
-
-        Ok(keys)
+        let lower = if after >= prefix { Bound::Excluded(after) } else { Bound::Included(prefix) };
+        let mut matching = self
+            .kv
+            .range::<str, _>((lower, Bound::Unbounded))
+            .map(|(key, _)| key)
+            .take_while(|key| key.starts_with(prefix));
+        let keys: Vec<String> = matching.by_ref().take(limit).cloned().collect();
+        let more = matching.next().is_some();
+        Ok((keys, more))
     }
 
     /// Sync all pending writes to durable storage.
@@ -621,14 +526,7 @@ impl<B: BlockDevice> JournalEngine<B> {
     /// Reopen the journal by replaying from the current device.
     /// Open transactions are discarded (crash-equivalent restart).
     pub fn reopen(&mut self) -> Result<(), StatefsError> {
-        self.kv.clear();
-        self.write_pos = 0;
-        self.record_count = 0;
-        self.replayed_count = 0;
-        self.replay_orphans = 0;
-        self.txns.clear();
-        self.detect_layout()?;
-        self.replay()
+        self.mount()
     }
 
     /// Consume the engine and return the underlying device (test harnesses,
@@ -735,13 +633,17 @@ mod tests {
         engine.sync().unwrap();
         let mut device = engine.device;
 
-        // Corrupt a byte in the key area
-        device.raw_block_mut((0) as u64).unwrap()[11] ^= 0xFF;
+        // Corrupt a byte in the record's key area: region A opens at block
+        // 1, its 20-byte header and the 23-byte checkpoint lie before the
+        // record, the key starts 11 bytes into it.
+        device.raw_block_mut(1).unwrap()[20 + 23 + 11] ^= 0xFF;
 
-        // Reopen should stop at corrupted record
+        // The record at the head fails its CRC and nothing lies behind it:
+        // a cut tail, not damage.
         let engine = JournalEngine::open(device).unwrap();
-        // Data should not be present (corruption detected)
         assert_eq!(engine.get("/state/test/key"), Err(StatefsError::NotFound));
+        assert!(engine.mount_report().torn_tail);
+        assert!(!engine.mount_report().damaged());
     }
 
     #[test]

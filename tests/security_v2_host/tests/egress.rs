@@ -127,10 +127,16 @@ fn test_reject_echo_needs_an_explicit_rule() {
     assert_eq!(eval_status(&ingressd, [127, 0, 0, 1], 0), STATUS_DENY);
     let p = shipped_profile("selftest-client");
     assert_eq!(eval_status(&p, [10, 0, 2, 2], 0), STATUS_ALLOW, "the gateway's echo");
-    // The /24 rules on numeric ports never reach port 0.
-    assert_eq!(eval_status(&p, [10, 0, 2, 3], 0), STATUS_DENY);
-    assert_eq!(eval_status(&p, [192, 168, 1, 1], 0), STATUS_DENY);
-    assert!(!seam_admits(p.subject_service_id(), Some(eval_status(&p, [10, 0, 2, 3], 0))));
+    // The speed probe names `echo` for the private ranges its peer may be in (TASK-0249 P0);
+    // nothing names it for a public address.
+    assert_eq!(eval_status(&p, [192, 168, 1, 1], 0), STATUS_ALLOW, "the lab peer's echo");
+    assert_eq!(eval_status(&p, [1, 1, 1, 1], 0), STATUS_DENY);
+    assert!(!seam_admits(p.subject_service_id(), Some(eval_status(&p, [1, 1, 1, 1], 0))));
+    // Rules on numeric ports never reach port 0, on the same ranges.
+    let bus = shipped_profile("dsoftbusd");
+    assert_eq!(eval_status(&bus, [192, 168, 1, 20], 50_000), STATUS_ALLOW);
+    assert_eq!(eval_status(&bus, [192, 168, 1, 20], 0), STATUS_DENY);
+    assert_eq!(eval_status(&bus, [10, 0, 2, 3], 0), STATUS_DENY);
 }
 
 #[test]

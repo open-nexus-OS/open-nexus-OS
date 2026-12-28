@@ -4,7 +4,12 @@
   "greeter.login": "로그인",
   "greeter.authenticating": "확인 중…",
   "greeter.failed": "로그인 실패",
+  "greeter.again": "다시 입력해 주세요",
+  "greeter.damaged": "로그인 암호가 손상되었습니다 — 로그인할 수 없습니다",
+  "greeter.waitSeconds": "{0}초 후에 다시 시도하세요",
+  "greeter.waitMinutes": "{0}분 후에 다시 시도하세요",
   "greeter.hint": "화살표를 눌러 로그인",
+  "greeter.tap": "화살표를 눌러 로그인",
   "greeter.sleep": "절전",
   "greeter.restart": "다시 시작",
   "greeter.shutdown": "종료"

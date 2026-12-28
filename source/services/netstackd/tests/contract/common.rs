@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use netstackd::{Cap, Incoming, Moved, Stack, Sys, CABLE};
+use netstackd::{Cap, Handed, Incoming, Moved, Stack, Sys, CABLE};
 use nexus_abi::policyd::{STATUS_ALLOW, STATUS_DENY, STATUS_UNSUPPORTED};
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::netring::control::{OP_ATTACH, OP_NOTIFY, OP_RING};
@@ -54,6 +54,12 @@ pub struct FakeSys {
     pub mapped: Vec<Cap>,
     /// `OPEN` answers: the endpoint, the frame, the session object's client view.
     pub answers: Vec<(Cap, Vec<u8>, Option<ObjectMem>)>,
+    /// Answers as they left on a reply inbox: the inbox, the frame, whether something went along.
+    pub replies: Vec<(Cap, Vec<u8>, bool)>,
+    /// Endpoints the kernel moves for nobody: they died with their owner.
+    pub unmovable: Vec<Cap>,
+    /// No room for a clone.
+    pub no_clone: bool,
     pub asked: Vec<Asked>,
     /// Questions policyd refuses; everything else is allowed.
     pub deny: Vec<Asked>,
@@ -97,6 +103,18 @@ impl Sys for FakeSys {
     fn open_answer(&mut self, endpoint: Cap, answer: &[u8], object: Option<&SharedObject>) -> bool {
         self.answers.push((endpoint, answer.to_vec(), object.map(SharedObject::peer_view)));
         true
+    }
+
+    fn answer(&mut self, inbox: Cap, frame: &[u8], with: Handed<'_>) -> bool {
+        let refused = match with {
+            Handed::Nothing => false,
+            Handed::Endpoint(cap) => self.no_clone || self.unmovable.contains(&cap),
+            Handed::Stream(_) | Handed::Datagrams(_) | Handed::DeviceNotify => self.no_clone,
+        };
+        if !refused {
+            self.replies.push((inbox, frame.to_vec(), !matches!(with, Handed::Nothing)));
+        }
+        !refused
     }
 
     fn policy(

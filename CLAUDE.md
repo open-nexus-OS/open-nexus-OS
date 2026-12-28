@@ -132,7 +132,11 @@ the file and never re-spawns for a result that exists, and a follow-up continues
 agent. Hook caps per 5 h: 12 legwork (3 per 10 min), 3 architect and 3 critical-writer on fable
 (one fable agent per 10 min); once those are used (or fable's account limit is hit), 3 more
 architects on opus max and 4 more critical-writers on opus high/xhigh; any other
-strong-model agent asks the user. Architecture, security and hard
+strong-model agent asks the user. Through 2027-01-04 (operator 2026-12-27, double use; the hook
+goes back by itself): two writing agents at once, three on 2026-12-27, each in its own checkout
+(`git worktree add --detach`, no branch) with files no other writer has, plus three reading ones,
+and twice the caps; lanes, images and the merge stay with the main session, one at a time.
+Architecture, security and hard
 bugs go to the architect, never to sonnet; protection-zone code is written by the main session
 or the critical-writer. Model use follows the Model protocol.
 </critical>

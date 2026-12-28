@@ -39,6 +39,14 @@ impl DslApp {
         let mut ended: Vec<Ended<crate::effect_replay::Job>> = Vec::new();
         let mut buf = alloc::vec![0u8; FILES_REPLY_BUF];
         while let Some((n, sid)) = crate::svc_call::recv_reply(&mut buf) {
+            // A chain's leg first (RFC-0138): its next leg stands in line only while its plan
+            // still waits, and its reply — a grant, a secret — is overwritten here.
+            let view = &self.view;
+            let waits = |ticket| view.waits_on(Ticket(ticket));
+            if self.host.replay.calls.borrow_mut().chain_answer(sid, &buf[..n], waits) {
+                zeroize::Zeroize::zeroize(&mut buf[..n]);
+                continue;
+            }
             match self.host.replay.calls.borrow_mut().answer(sid, &buf[..n]) {
                 Some(e) => ended.push(e),
                 None => {
@@ -51,23 +59,48 @@ impl DslApp {
         self.note_table();
         // The replies are read and nothing is sent yet: the one moment the table can be idle.
         let mut changed = self.owed_run();
+        for (ticket, result) in self.host.vault_parked() {
+            changed |= self.resumed(ticket, result);
+        }
+        // Before the first pump: a chain's last step may be a waiting exchange of its own.
+        changed |= self.chains_over();
         loop {
             self.host.replay.calls.borrow_mut().pump(crate::svc_call::send_call, &mut ended);
             self.note_table();
-            if ended.is_empty() {
+            let chains = self.chains_over();
+            changed |= chains;
+            if ended.is_empty() && !chains && !self.calls_owed() {
                 break;
             }
             for e in core::mem::take(&mut ended) {
                 if let Some((ticket, result)) = self.host.advance(e) {
-                    changed |= self.dispatched(|app| {
-                        let damage = app.resume(ticket, result);
-                        app.settle(damage)
-                    });
+                    changed |= self.resumed(ticket, result);
                 }
             }
         }
         crate::ui_wait::note_pending(self.view.pending_plans());
         changed
+    }
+
+    /// The chains that came to their end resume their plans (`effect_vault/host.rs`). `true`
+    /// when the model changed.
+    fn chains_over(&mut self) -> bool {
+        let over = self.host.replay.calls.borrow_mut().chains_over();
+        let mut changed = false;
+        for (ticket, chain) in over {
+            if let Some(result) = self.host.vault_over(ticket, chain) {
+                changed |= self.resumed(ticket, result);
+            }
+        }
+        changed
+    }
+
+    /// Resumes the plan waiting on `ticket` and settles its damage like a dispatch's.
+    fn resumed(&mut self, ticket: u64, result: Result<Value, u32>) -> bool {
+        self.dispatched(|app| {
+            let damage = app.resume(ticket, result);
+            app.settle(damage)
+        })
     }
 
     /// Mirrors whether a call is in flight for the waiting exchange's gate (`svc_call.rs`).

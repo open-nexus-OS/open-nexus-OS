@@ -51,6 +51,7 @@ impl Driver {
                 Command::RadioOn => {}
                 Command::RadioOff | Command::Leave => self.world.say(Event::Leave),
                 Command::Scan => self.world.say(Event::Scan),
+                Command::Look => self.world.say(Event::Look),
                 Command::AskSecret(id) => {
                     self.asked.push(id);
                     let mut out = Vec::new();
@@ -65,6 +66,7 @@ impl Driver {
                         name: profile.name,
                         security: profile.security,
                         key: Some(key),
+                        point: None,
                         address: profile.address,
                         seed: Secret::new([self.asked.len() as u8; 32]),
                     }));
@@ -92,7 +94,9 @@ impl Driver {
                     }
                     Outcome::Joined { band, signal } => control::Outcome::Joined { band, signal },
                     Outcome::Failed(failure) => control::Outcome::Failed(failure),
-                    Outcome::Lost(_) => control::Outcome::Lost,
+                    Outcome::Lost(_) => {
+                        control::Outcome::Lost { look: self.world.radio.station.watches() }
+                    }
                 };
                 self.control.outcome(outcome, now, &mut out);
             }
@@ -118,14 +122,19 @@ fn it_joins_by_itself_and_comes_back_by_itself() {
     // The access point restarts: ten seconds away, then back.
     driver.world.points[0].off = true;
     driver.world.points[0].forget();
-    // It was heard a moment ago, so it is tried once more; then it is gone.
-    driver.reaches(State::Failed, 12_000);
-    assert_eq!(driver.control.record().error, Failure::Timeout);
+    // Its row still stands in the table, but neither the look nor the scan after the loss hears
+    // it: it is not tried, no key is fetched, nothing failed.
+    driver.reaches(State::Idle, 12_000);
+    assert_eq!(driver.control.record().error, Failure::None);
+    assert_eq!(driver.asked.len(), 1);
+    driver.world.run(10_000);
     driver.world.points[0].off = false;
+    let back = driver.world.now;
     driver.reaches(State::Joined, 30_000);
+    assert!(driver.world.now - back < 4_000_000_000, "the next look hears it");
     driver.world.run(20);
     works(&mut driver.world);
-    assert!(driver.asked.len() >= 3, "the key is asked for each time and kept by nobody");
+    assert_eq!(driver.asked.len(), 2, "the key is asked for each time and kept by nobody");
 }
 
 #[test]

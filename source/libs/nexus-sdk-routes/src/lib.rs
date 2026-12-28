@@ -182,6 +182,16 @@ pub const SERVICE_ROUTES: &[ServiceRoute] = &[
             nexus_service_topology::slots::app_child::RADIO,
         ],
     },
+    // The vault (RFC-0138): a typed password goes from the app's process to keystored and nowhere
+    // else. What a holder may ask is gated INSIDE keystored, per op (`vault.prove`, `vault.list`,
+    // …); VAULT is ceiling-gated to the `greeter` and `settings` bundle types at pack time.
+    ServiceRoute {
+        svc: "vault",
+        route: "keystored",
+        permission: "nexus.permission.VAULT",
+        child_slot: 34,
+        events: &[],
+    },
 ];
 
 /// The route for a DSL service namespace, if the platform backs it.

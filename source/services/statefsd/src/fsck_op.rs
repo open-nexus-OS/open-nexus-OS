@@ -16,7 +16,8 @@
 //! Wire report v1 (fixed 34 bytes, response payload of
 //! `OP_FSCK_CHECK`/`OP_FSCK_REPAIR`):
 //! `[0] ver=1 | [1] outcome (0 clean, 1 repaired, 2 unrecoverable)
-//!  | [2] layout (1/2) | [3] repaired flag | [4..8] generation u32le
+//!  | [2] layout (1, 2; 3 = container v3, RFC-0139: the same 34 bytes, one
+//!  more value) | [3] repaired flag | [4..8] generation u32le
 //!  | [8..12] records u32le | [12..16] entries u32le | [16] orphan_count
 //!  | [17] anomalies (saturated) | [18] tail_dirty | [19] enc_failures
 //!  (saturated) | [20..24] enc_records u32le | [24] fault flag
@@ -71,6 +72,7 @@ pub fn encode_report(report: &FsckReport) -> [u8; FSCK_REPORT_WIRE_LEN] {
     out[2] = match report.layout {
         JournalLayout::V1 => 1,
         JournalLayout::V2 => 2,
+        JournalLayout::V3 => 3,
     };
     out[3] = u8::from(report.repaired);
     out[4..8].copy_from_slice(&report.generation.to_le_bytes());
@@ -110,7 +112,7 @@ pub fn decode_report(payload: &[u8]) -> Option<WireFsckReport> {
     if payload.len() != FSCK_REPORT_WIRE_LEN || payload[0] != FSCK_REPORT_VERSION {
         return None;
     }
-    if payload[1] > 2 || !(1..=2).contains(&payload[2]) {
+    if payload[1] > 2 || !(1..=3).contains(&payload[2]) {
         return None;
     }
     Some(WireFsckReport {

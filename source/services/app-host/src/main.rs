@@ -182,7 +182,15 @@ mod svc_call;
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
 mod svc_calls;
 #[cfg(test)]
+mod svc_calls_chain_tests;
+#[cfg(test)]
 mod svc_calls_tests;
+// `svc.vault.*` and `svc.session.login` (RFC-0138) — the same one-cfg shape: the calls are chains
+// of legs in the table above, the codes, lines and `VaultEvent` deadlines are tested on the host.
+#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+mod effect_session;
+#[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]
+mod effect_vault;
 // The network interface as an app's `NetEvent::Changed` record (ADR-0111) — the same one-cfg
 // shape: `probe/net.rs` holds the session, the record is tested on the host.
 #[cfg(any(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"), test))]

@@ -40,6 +40,8 @@ Component SectionView {
         SecGeneral { }
     } else if $state.section == "accounts" {
         SecAccounts { }
+    } else if $state.section == "privacy" && $state.subPage == "passwords" {
+        PasswordsView { }
     } else if $state.section == "privacy" {
         SecPrivacy { }
     } else if $state.section == "power" {

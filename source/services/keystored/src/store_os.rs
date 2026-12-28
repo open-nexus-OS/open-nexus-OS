@@ -1,13 +1,14 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: keystored (os-lite) persistence backends — statefsd-backed store
-//!   with Integrity envelopes (TASK-0025 step 4) and the memory fallback
+//! CONTEXT: keystored (os-lite) persistence — the statefsd-backed store with Integrity
+//!   envelopes (TASK-0025 step 4). There is no memory fallback (RFC-0139): what an answer of
+//!   the store means is `crate::store`'s, this file is the store itself
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable (service-internal; moved out of os_stub.rs)
-//! TEST_COVERAGE: Codec proofs in tests/state_record_contract.rs (host);
-//!   end-to-end via QEMU device-key persist ladder
+//! TEST_COVERAGE: The rules in tests/store_contract.rs, codec proofs in
+//!   tests/state_record_contract.rs (host); end-to-end via QEMU device-key persist ladder
 //!
 //! WRITE PATH (Integrity floor, `/state/keystore/*`): every put is a
 //! read-modify-write — read the stored record, learn its seq (legacy raw or
@@ -22,6 +23,7 @@
 //!
 //! ADR: docs/adr/0017-service-architecture.md
 
+#[cfg(test)]
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -33,144 +35,103 @@ use statefs::StatefsError;
 use crate::os_stub::emit_line;
 use crate::protocol::MAX_KEY_LEN;
 use crate::state_record;
+use crate::store::Backend;
 
 const STATEFS_KEY_PREFIX: &str = "/state/keystore/";
 
-pub(crate) enum KeyStoreBackend {
+/// What keystored's store stands on: statefsd. A map only in this crate's own unit tests.
+pub(crate) enum OsBackend {
     Statefs(StatefsStore),
+    #[cfg(test)]
     Memory(BTreeMap<(u64, Vec<u8>), Vec<u8>>),
 }
 
-pub(crate) struct KeyStore {
-    backend: KeyStoreBackend,
-    device_key_bytes: Option<[u8; 32]>,
+/// keystored's store on the OS.
+pub(crate) type KeyStore = crate::store::KeyStore<OsBackend>;
+
+/// Opens the store. Without a route to statefsd there is none, and every op says so; a first
+/// look for the device key that failed is said, and is not "no key".
+pub(crate) fn open() -> KeyStore {
+    let backend = StatefsStore::new().map(OsBackend::Statefs);
+    if backend.is_some() {
+        emit_line("keystored: statefs backend ok");
+    } else {
+        emit_line("keystored: no state store (every op unavailable)");
+    }
+    let (store, failed) = KeyStore::open(backend);
+    if let Some(err) = failed {
+        emit_step_fail("keystored: device key not read err=", err);
+    }
+    store
 }
 
-impl KeyStore {
-    pub(crate) fn new() -> Self {
-        if let Some(mut store) = StatefsStore::new() {
-            emit_line("keystored: statefs backend ok");
-            let device_key_bytes = store.load_device_key().ok().flatten();
-            return Self { backend: KeyStoreBackend::Statefs(store), device_key_bytes };
-        }
-        emit_line("keystored: memory backend fallback");
-        Self { backend: KeyStoreBackend::Memory(BTreeMap::new()), device_key_bytes: None }
-    }
+/// A store over a map, for this crate's unit tests.
+#[cfg(test)]
+pub(crate) fn open_memory() -> KeyStore {
+    KeyStore::open(Some(OsBackend::Memory(BTreeMap::new()))).0
+}
 
-    #[cfg(test)]
-    pub(crate) fn new_memory() -> Self {
-        Self { backend: KeyStoreBackend::Memory(BTreeMap::new()), device_key_bytes: None }
-    }
+/// Reads the device key from statefsd again (the persistence proof after a reboot, and the
+/// look of an op that needs a key keystored's first look came too early for).
+pub(crate) fn reload_device_key(store: &mut KeyStore) -> Result<Option<[u8; 32]>, StatefsError> {
+    let reloaded = store.reload_device_key();
+    emit_line(match reloaded {
+        Ok(Some(_)) => "keystored: reload from statefs ok",
+        Ok(None) => "keystored: reload from statefs (not found)",
+        Err(_) => "keystored: reload from statefs err",
+    });
+    reloaded
+}
 
-    pub(crate) fn get(
-        &mut self,
-        sender_service_id: u64,
-        key: &[u8],
-    ) -> Result<Option<Vec<u8>>, StatefsError> {
-        match &mut self.backend {
-            KeyStoreBackend::Statefs(store) => match store.get(sender_service_id, key) {
-                Ok(value) => Ok(value),
-                Err(StatefsError::AccessDenied) => {
-                    self.fallback_to_memory_backend();
-                    self.get(sender_service_id, key)
-                }
-                Err(err) => Err(err),
-            },
-            KeyStoreBackend::Memory(map) => {
-                Ok(map.get(&(sender_service_id, key.to_vec())).cloned())
-            }
+impl Backend for OsBackend {
+    fn get(&mut self, sender: u64, key: &[u8]) -> Result<Option<Vec<u8>>, StatefsError> {
+        match self {
+            Self::Statefs(store) => store.get(sender, key),
+            #[cfg(test)]
+            Self::Memory(map) => Ok(map.get(&(sender, key.to_vec())).cloned()),
         }
     }
 
-    pub(crate) fn put(
-        &mut self,
-        sender_service_id: u64,
-        key: &[u8],
-        value: &[u8],
-    ) -> Result<(), StatefsError> {
-        match &mut self.backend {
-            KeyStoreBackend::Statefs(store) => match store.put(sender_service_id, key, value) {
-                Ok(()) => Ok(()),
-                Err(StatefsError::AccessDenied) => {
-                    self.fallback_to_memory_backend();
-                    self.put(sender_service_id, key, value)
-                }
-                Err(err) => Err(err),
-            },
-            KeyStoreBackend::Memory(map) => {
-                map.insert((sender_service_id, key.to_vec()), value.to_vec());
+    fn put(&mut self, sender: u64, key: &[u8], value: &[u8]) -> Result<(), StatefsError> {
+        match self {
+            Self::Statefs(store) => store.put(sender, key, value),
+            #[cfg(test)]
+            Self::Memory(map) => {
+                map.insert((sender, key.to_vec()), value.to_vec());
                 Ok(())
             }
         }
     }
 
-    pub(crate) fn delete(
-        &mut self,
-        sender_service_id: u64,
-        key: &[u8],
-    ) -> Result<bool, StatefsError> {
-        match &mut self.backend {
-            KeyStoreBackend::Statefs(store) => match store.delete(sender_service_id, key) {
-                Ok(deleted) => Ok(deleted),
-                Err(StatefsError::AccessDenied) => {
-                    self.fallback_to_memory_backend();
-                    self.delete(sender_service_id, key)
-                }
-                Err(err) => Err(err),
-            },
-            KeyStoreBackend::Memory(map) => {
-                Ok(map.remove(&(sender_service_id, key.to_vec())).is_some())
-            }
+    fn delete(&mut self, sender: u64, key: &[u8]) -> Result<bool, StatefsError> {
+        match self {
+            Self::Statefs(store) => store.delete(sender, key),
+            #[cfg(test)]
+            Self::Memory(map) => Ok(map.remove(&(sender, key.to_vec())).is_some()),
         }
     }
 
-    pub(crate) fn device_key_bytes(&self) -> Option<[u8; 32]> {
-        self.device_key_bytes
-    }
-
-    /// Reload device key from statefsd (for persistence proof after reboot).
-    pub(crate) fn reload_device_key(&mut self) -> Result<Option<[u8; 32]>, StatefsError> {
-        match &mut self.backend {
-            KeyStoreBackend::Statefs(store) => match store.load_device_key() {
-                Ok(Some(bytes)) => {
-                    emit_line("keystored: reload from statefs ok");
-                    self.device_key_bytes = Some(bytes);
-                    Ok(Some(bytes))
-                }
-                Ok(None) => {
-                    emit_line("keystored: reload from statefs (not found)");
-                    Ok(None)
-                }
-                Err(err) => {
-                    emit_line("keystored: reload from statefs err");
-                    Err(err)
-                }
-            },
-            KeyStoreBackend::Memory(_) => {
-                emit_line("keystored: reload from memory backend");
-                Ok(self.device_key_bytes)
-            }
+    fn load_device_key(&mut self) -> Result<Option<[u8; 32]>, StatefsError> {
+        match self {
+            Self::Statefs(store) => store.load_device_key(),
+            #[cfg(test)]
+            Self::Memory(_) => Ok(None),
         }
     }
 
-    pub(crate) fn set_device_key_bytes(&mut self, bytes: [u8; 32]) -> Result<(), StatefsError> {
-        if let KeyStoreBackend::Statefs(store) = &mut self.backend {
-            if let Err(err) = store.store_device_key(&bytes) {
-                if err == StatefsError::AccessDenied {
-                    self.fallback_to_memory_backend();
-                } else {
-                    return Err(err);
-                }
-            }
+    fn store_device_key(&mut self, seed: &[u8; 32]) -> Result<(), StatefsError> {
+        match self {
+            Self::Statefs(store) => store.store_device_key(seed),
+            #[cfg(test)]
+            Self::Memory(_) => Ok(()),
         }
-        self.device_key_bytes = Some(bytes);
-        Ok(())
     }
 
-    fn fallback_to_memory_backend(&mut self) {
-        if !matches!(self.backend, KeyStoreBackend::Memory(_)) {
-            emit_line("keystored: statefs access denied fallback");
-            self.backend = KeyStoreBackend::Memory(BTreeMap::new());
+    fn checkpoint(&mut self) -> Result<(), StatefsError> {
+        match self {
+            Self::Statefs(store) => store.checkpoint(),
+            #[cfg(test)]
+            Self::Memory(_) => Ok(()),
         }
     }
 }
@@ -246,6 +207,16 @@ impl StatefsStore {
         self.client.list(prefix, limit)
     }
 
+    /// Puts every record into both regions of the disk (RFC-0139): `Ok` only after the store
+    /// compacted and verified. A store that runs in memory refuses.
+    pub(crate) fn checkpoint(&mut self) -> Result<(), StatefsError> {
+        let done = self.client.checkpoint();
+        if let Err(err) = done {
+            emit_persist_step_fail("checkpoint", err);
+        }
+        done
+    }
+
     fn load_device_key(&mut self) -> Result<Option<[u8; 32]>, StatefsError> {
         match self.client.get(state_record::DEVICE_KEY_PATH) {
             Ok(bytes) => {
@@ -285,7 +256,9 @@ impl StatefsStore {
                         return Err(err);
                     }
                 },
-                Err(StatefsError::NotFound) => None,
+                // `Damaged`: the store knows that it lost this record (RFC-0139). A read must
+                // say so; a write is what replaces it, and there is no stored seq to go on from.
+                Err(StatefsError::NotFound | StatefsError::Damaged) => None,
                 Err(err) => {
                     emit_persist_step_fail("get", err);
                     return Err(err);
@@ -375,14 +348,23 @@ fn emit_persist_put_status(status: u8) {
 /// with the stable error label — a `keygen status=<n>` alone hid WHICH leg
 /// of the persist failed for weeks.
 fn emit_persist_step_fail(step: &str, err: StatefsError) {
-    let mut buf = [0u8; 96];
-    let mut len = 0usize;
-    for part in [
-        b"keystored: persist FAIL step=".as_slice(),
+    emit_parts(&[
+        b"keystored: persist FAIL step=",
         step.as_bytes(),
         b" err=",
         err.label().as_bytes(),
-    ] {
+    ]);
+}
+
+/// `what` and the error's stable label, as one line.
+fn emit_step_fail(what: &str, err: StatefsError) {
+    emit_parts(&[what.as_bytes(), err.label().as_bytes()]);
+}
+
+fn emit_parts(parts: &[&[u8]]) {
+    let mut buf = [0u8; 96];
+    let mut len = 0usize;
+    for part in parts {
         let n = part.len().min(buf.len() - len);
         buf[len..len + n].copy_from_slice(&part[..n]);
         len += n;

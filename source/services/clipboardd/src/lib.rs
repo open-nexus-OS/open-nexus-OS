@@ -20,14 +20,19 @@
 //! - FOCUS: windowd alone, by kernel sender id. Until its first push every
 //!   read is denied (fail-closed).
 //!
+//! A SECRET (the vault's copy, [`secret`]) is one slot beside the history: a
+//! READ of the newest gives it, LIST and RESTORE cannot see it, and it ends
+//! after a minute, by the next write or restore, and by CLEAR.
+//!
 //! Identity is always the kernel's `sender_service_id`, never a payload byte.
-//! Contents never reach a marker or a log line — only sequence numbers and
-//! lengths do.
+//! Contents never reach a marker or a log line, and neither does a length —
+//! only sequence numbers, counts and reasons do.
 //! OWNERS: @ui @runtime
 //! STATUS: Functional (v1: text)
 //! API_STABILITY: Internal (the wire is `nexus_wire::clipboardd`)
 //! TEST_COVERAGE: tests/contract.rs — history order/eviction/dedupe, the gate
-//!   matrix (`test_reject_*`), the query filter, malformed frames, markers
+//!   matrix (`test_reject_*`), the query filter, malformed frames, markers;
+//!   tests/secret.rs — the secret's whole life
 //! RFC: docs/rfcs/RFC-0094-content-transfer-v1-clipboardd.md
 
 #![cfg_attr(not(any(test, nexus_env = "host")), no_std)]
@@ -36,6 +41,7 @@
 pub mod answer;
 pub mod gate;
 pub mod history;
+pub mod secret;
 
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 pub mod os_lite;

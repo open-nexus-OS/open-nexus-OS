@@ -73,11 +73,102 @@ fn a_network_is_never_shown_as_more_open_than_it_is() {
     let old = [221, 6, 0, 0x50, 0xf2, 1, 1, 0];
     assert_eq!(security(OPEN, &[&old]), Security::Unsupported);
     assert_eq!(security(OPEN, &[&[48, 3, 1, 0, 9]]), Security::Unsupported, "unreadable");
-    assert_eq!(security(PRIVATE, &[&with(19, 8)]), Security::Sae);
+    assert_eq!(security(PRIVATE, &[&with(19, 8)]), Security::Unsupported, "WPA3 as we cannot");
     assert_eq!(security(PRIVATE, &[&with(19, 1)]), Security::Unsupported, "enterprise");
     // TKIP, for the group or for one station.
     assert_eq!(security(PRIVATE, &[&with(7, 2)]), Security::Unsupported);
     assert_eq!(security(PRIVATE, &[&with(13, 2)]), Security::Unsupported);
+}
+
+/// A security element with these key managements and these capability bits.
+fn rsn(managements: &[u8], bits: u8) -> Vec<u8> {
+    let mut element = vec![48, 0, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4];
+    element.extend_from_slice(&[managements.len() as u8, 0]);
+    managements.iter().for_each(|kind| element.extend_from_slice(&[0, 0x0f, 0xac, *kind]));
+    element.extend_from_slice(&[bits, 0]);
+    element[1] = element.len() as u8 - 2;
+    element
+}
+
+const HASHES: &[u8] = &[244, 1, 0x20];
+const CAPABLE: u8 = 0x80;
+const REQUIRED: u8 = 0xc0;
+
+fn heard(last: u16, elements: &[&[u8]]) -> Row {
+    Row::read(addr(last), &beacon(PRIVATE, b"home", elements), channel(6), -50, 0).unwrap()
+}
+
+#[test]
+fn wpa3_is_a_kind_where_it_is_offered_the_way_this_station_joins_it() {
+    let alone = heard(1, &[&rsn(&[8], REQUIRED), HASHES]);
+    assert!(alone.sae && alone.security == Security::Sae);
+    assert_eq!(alone.extension, HASHES);
+    // Beside WPA2 the network stays the kind the user knows, and says that it offers more.
+    let mixed = heard(2, &[&rsn(&[2, 8], CAPABLE), HASHES]);
+    assert!(mixed.sae && mixed.security == Security::Passphrase);
+    // An extension element that says other things too, and a longer one.
+    assert!(heard(3, &[&rsn(&[8], REQUIRED), &[244, 1, 0x31]]).sae);
+    assert!(heard(3, &[&rsn(&[8], REQUIRED), &[244, 2, 0x21, 0x01]]).sae);
+    let plain = heard(4, &[RSN_PASSPHRASE]);
+    assert!(!plain.sae && plain.extension.is_empty());
+}
+
+#[test]
+fn test_reject_sae_without_hash_to_element() {
+    for extension in [&[][..], &[244, 1, 0x00], &[244, 1, 0xdf], &[244, 0], &[243, 1, 0x20]] {
+        let alone = heard(1, &[&rsn(&[8], REQUIRED), extension]);
+        assert!(!alone.sae && alone.security == Security::Unsupported, "{extension:?}");
+        let mixed = heard(2, &[&rsn(&[2, 8], CAPABLE), extension]);
+        assert!(!mixed.sae && mixed.security == Security::Passphrase, "{extension:?}");
+    }
+}
+
+#[test]
+fn test_reject_sae_without_protected_management_frames() {
+    let alone = heard(1, &[&rsn(&[8], 0), HASHES]);
+    assert!(!alone.sae && alone.security == Security::Unsupported);
+    let mixed = heard(2, &[&rsn(&[2, 8], 0), HASHES]);
+    assert!(!mixed.sae && mixed.security == Security::Passphrase);
+    // Nor over a cipher this station does not use.
+    let mut tkip = rsn(&[8], REQUIRED);
+    tkip[13] = 2;
+    assert!(!heard(3, &[&tkip, HASHES]).sae);
+}
+
+#[test]
+fn a_saved_network_is_the_heard_one_by_a_relation_not_by_equality() {
+    let mut table = Table::new();
+    table.insert(heard(1, &[RSN_PASSPHRASE]), None);
+    table.insert(heard(2, &[&rsn(&[2, 8], CAPABLE), HASHES]), None);
+    table.insert(heard(3, &[&rsn(&[8], REQUIRED), HASHES]), None);
+    table.insert(heard(4, &[&rsn(&[8], REQUIRED)]), None);
+    table
+        .insert(Row::read(addr(5), &beacon(OPEN, b"home", &[]), channel(6), -50, 0).unwrap(), None);
+    let name = Name::new(b"home").unwrap();
+    let of = |saved| {
+        let mut found: Vec<_> =
+            table.candidates(&name, saved).iter().map(|row| row.addr.0[5]).collect();
+        found.sort_unstable();
+        found
+    };
+    // Saved as WPA2: every access point that offers WPA2 or WPA3. Saved as WPA3: only where
+    // WPA3 is offered, alone or beside WPA2. What nobody can join is nobody's candidate.
+    assert_eq!(of(Security::Passphrase), [1, 2, 3]);
+    assert_eq!(of(Security::Sae), [2, 3]);
+    assert_eq!(of(Security::Open), [5]);
+    assert_eq!(of(Security::Unsupported), [0u8; 0]);
+
+    let networks = table.networks();
+    let fits = |saved| -> Vec<_> {
+        let fitting = networks.iter().filter(|network| network.fits(saved));
+        fitting.map(|network| (network.security, network.sae)).collect()
+    };
+    assert_eq!(fits(Security::Passphrase), [(Security::Passphrase, true), (Security::Sae, true)]);
+    assert_eq!(fits(Security::Sae), [(Security::Passphrase, true), (Security::Sae, true)]);
+    assert_eq!(fits(Security::Open), [(Security::Open, false)]);
+    // A network that offers WPA2 alone is not the one saved as WPA3.
+    assert!(!Security::Sae.fits(Security::Passphrase, false));
+    assert!(!Security::Open.fits(Security::Passphrase, true));
 }
 
 #[test]

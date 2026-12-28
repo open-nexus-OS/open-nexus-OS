@@ -1,0 +1,103 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The one sheet of the login password (kit `WinModal`): set the first one, change it, remove it.
+// The current one is asked when there is one; a new one is typed twice. The button is off until
+// everything is there and says what is missing — there is no Enter here, so that nothing but the
+// button can send two passwords that differ. The bounds are the vault's (6 to 128 bytes); the page
+// counts characters, and one the vault finds too long is refused in words.
+
+Component PwLoginSheet {
+    if $state.loginSheet == "set" {
+        WinModal { id: "pw-login", title: @t("pw.set"), noFooter: false, closeLabel: @t("win.close") } {
+            body {
+                Text(@t("pw.protects")).textStyle(footnote).fg(labelSecondary)
+                PwNewFields { }
+                PwSheetSaid { code: $state.loginError }
+            }
+            footer {
+                PwCancel { }
+                PwSaveButton { asksOld: false }
+            }
+        }
+    } else if $state.loginSheet == "change" {
+        WinModal { id: "pw-login", title: @t("pw.change"), noFooter: false, closeLabel: @t("win.close") } {
+            body {
+                PwOldField { }
+                PwNewFields { }
+                PwSheetSaid { code: $state.loginError }
+            }
+            footer {
+                PwCancel { }
+                PwSaveButton { asksOld: true }
+            }
+        }
+    } else {
+        WinModal { id: "pw-login", title: @t("pw.remove"), noFooter: false, closeLabel: @t("win.close") } {
+            body {
+                Text(@t("pw.removeText")).textStyle(footnote).fg(labelSecondary)
+                PwOldField { }
+                PwSheetSaid { code: $state.loginError }
+            }
+            footer {
+                PwCancel { }
+                if $state.loginOld == "" {
+                    Button { label: @t("pw.needOld"), variant: "prominent" }
+                        .disabled(true)
+                } else {
+                    Stack {
+                        Button { label: @t("pw.removeGo"), variant: "destructive" }
+                            .disabled($state.vaultWait > 0 || $state.loginBusy)
+                        on Tap -> dispatch(LoginRemove)
+                    }
+                }
+            }
+        }
+    }
+}
+
+Component PwOldField {
+    TextField { placeholder: @t("pw.old"), value: $state.loginOld, secure: true, size: "lg" }
+        .autofocus(true)
+        .label(@t("pw.old"))
+        .disabled($state.vaultWait > 0 || $state.loginBusy)
+}
+
+// The first field of a sheet takes the keyboard: beside the current one that is the current one.
+Component PwNewFields {
+    Stack {
+        TextField { placeholder: @t("pw.new"), value: $state.loginNew, secure: true, size: "lg" }
+            .autofocus(true)
+            .label(@t("pw.new"))
+            .disabled($state.vaultWait > 0 || $state.loginBusy)
+        TextField { placeholder: @t("pw.again"), value: $state.loginAgain, secure: true, size: "lg" }
+            .label(@t("pw.again"))
+            .disabled($state.vaultWait > 0 || $state.loginBusy)
+    }
+    .gap(8)
+}
+
+Component PwSaveButton {
+    props: {
+        asksOld: Bool,
+    }
+    if $props.asksOld && $state.loginOld == "" {
+        Button { label: @t("pw.needOld"), variant: "prominent" }
+            .disabled(true)
+    } else if len($state.loginNew) < 6 {
+        Button { label: @t("pw.needMore"), variant: "prominent" }
+            .disabled(true)
+    } else if len($state.loginNew) > 128 {
+        Button { label: @t("pw.needLess"), variant: "prominent" }
+            .disabled(true)
+    } else if $state.loginNew != $state.loginAgain {
+        Button { label: @t("pw.needSame"), variant: "prominent" }
+            .disabled(true)
+    } else {
+        Stack {
+            Button { label: @t("pw.save"), variant: "prominent" }
+                .disabled($state.vaultWait > 0 || $state.loginBusy)
+            on Tap -> dispatch(LoginSave)
+        }
+    }
+}

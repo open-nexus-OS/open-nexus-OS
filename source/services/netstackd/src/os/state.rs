@@ -25,7 +25,7 @@ use nexus_net::layout::{
 };
 use nexus_net::wire::WireAddr;
 use nexus_net_os::engine::{Engine, EngineEvent, NicId, TcpRef, Which};
-use nexus_net_os::store::SharedObject;
+use nexus_net_os::store::{SharedObject, TcpObject};
 use nexus_net_os::tcp::TcpOptions;
 use nexus_net_os::udp::{UdpId, UdpKind, MAX_GROUPS};
 use nexus_net_os::TcpState;
@@ -72,6 +72,10 @@ pub trait Sys {
     /// Sends the `OPEN` answer on the client's event endpoint, moving a clone of `object`'s
     /// capability when there is one. `false` = not delivered.
     fn open_answer(&mut self, endpoint: Cap, answer: &[u8], object: Option<&SharedObject>) -> bool;
+    /// Sends the answer to a request on its reply inbox, with a clone of what `with` names.
+    /// `false` = not delivered, and nothing is left behind: the inbox is full or gone, there is
+    /// no room for a clone, or the endpoint that was to move is dead.
+    fn answer(&mut self, inbox: Cap, frame: &[u8], with: Handed<'_>) -> bool;
     /// Asks policyd (`OP_ABI_EVAL`) for `subject`; `None` = policyd could not be reached.
     fn policy(
         &mut self,
@@ -86,6 +90,19 @@ pub trait Sys {
     fn may(&mut self, subject: u64, cap: &str) -> bool;
     /// The network is up for the first time: the boot's bring-up lines are complete.
     fn settled(&mut self) {}
+}
+
+/// What an answer hands over besides its bytes: a clone of it, the stack's own stays.
+#[derive(Clone, Copy)]
+pub enum Handed<'a> {
+    Nothing,
+    /// A TCP socket's object.
+    Stream(&'a TcpObject),
+    /// A UDP socket's object.
+    Datagrams(&'a SharedObject),
+    Endpoint(Cap),
+    /// The endpoint a driver rings the stack on.
+    DeviceNotify,
 }
 
 /// A socket of one session: its place in the session's table and that place's generation.

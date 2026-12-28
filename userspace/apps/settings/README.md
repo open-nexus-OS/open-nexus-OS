@@ -34,6 +34,14 @@ it yet, and the app says so by construction:
 | Ethernet | `net.ethernet` | Verbindungen › Ethernet |
 | WLAN | `net.wlan` | Verbindungen, Verbindungen › WLAN |
 | the networks the machine keeps | `svc.wlan.*` | Verbindungen › WLAN › a network |
+| the login password (set, change, remove) | `svc.vault.setPassword` | Datenschutz & Sicherheit › Passwörter |
+| what the vault keeps (show, copy, delete) | `svc.vault.*` | Datenschutz & Sicherheit › Passwörter; show also on a network's page |
+
+The passwords page decides nothing: it draws what the vault said (`VaultState`, each item's
+`canShow`), a control that cannot work now is off, and a refusal is said in words. A typed password
+and a shown secret leave the store in every arm — answered, refused, closed, left — and an answer that
+comes after the sheet was closed is dropped. A copied secret never reaches the page: the vault hands it
+to the clipboard, where it lives for a minute ([clipboard](../../../docs/dev/ui/patterns/transfer-sharing/clipboard.md)).
 
 Read from a system, not written: **Allgemeine Verwaltung › Tastaturkurzbefehle** opens a
 window (app-modal, over the settings window) that lists the shortcut registry
@@ -43,8 +51,8 @@ disabled: rebinding is a later phase.
 
 Pushed by the system, never asked for: the interfaces (`NetEvent`) and the radio with the networks in
 reach (`WlanEvent`). A machine without the device shows no row. What a network's page draws but
-nothing acts on yet (router page, showing a kept passphrase, QR code, share, IP by hand, proxy,
-metered, another hardware address, device name) is disabled and names no value.
+nothing acts on yet (router page, QR code, share, IP by hand, proxy, metered, another hardware
+address, device name) is disabled and names no value.
 
 Everything else is the design's demo data. The ~34 switches live in
 `demo.store.nx` and reach no service — moving one out of that store is the
@@ -69,6 +77,9 @@ sidebar pick reaches `NavStore` as `NavPick`).
 | `TilingStore` (`tiling.store.nx`) | the three tiling keys | `SetTileEdges`, `SetTileMargin`, `SetTileChords` |
 | `NetworkStore` (`network.store.nx`) | the interfaces as the stack reports them, a refused switch | `NetEvent` (host) · `EthEvent`: `SetEthernet`, results |
 | `WlanStore` (`wlan.store.nx`) | the radio, the networks in reach, the open network, the passphrase while it is typed | `WlanEvent` (host) · `WlanWishEvent`: `WlanOpen`, `WlanShow`, `WlanToggle`, `WlanScan`, `WlanJoin`, `WlanSave`, `WlanAuto`, `WlanForget`, … |
+| `VaultStore` (`vault.store.nx`) | what the vault said: password set, damaged, the wait, the kept items (no secret) | `VaultSaysEvent`: `VaultLoad`, `VaultCheck` and their results |
+| `PasswordsStore` (`passwords.store.nx`) | the ask sheet, the typed password, the shown secret | `VaultEvent` (host) · `PasswordsEvent`: `PwOpen`, `PwAsk`, `PwReveal`, `PwCopy`, `PwHide`, `PwLeave`, … |
+| `LoginStore` (`login.store.nx`) | the login password's sheet and its three fields | `LoginAsk`, `LoginSave`, `LoginRemove`, `LoginClose`, results |
 | `ShortcutsStore` (`shortcuts.store.nx`) | the shortcuts window and its registry list | `ScOpen`, `ScClose`, `ScPick`, `ScListed`, `ScFailed` |
 | `UpdatesStore` (`updates.store.nx`) | slot, trial, feed, staged build | `UpdRefresh`, `UpdStage`, `UpdSwitch`, `UpdRollback` and their `Upd*` results |
 | `ViewStore` (`view.store.nx`) | `showSubtitles`, `sidebarDesc`, `advanced` — the ⋮ menu's "Ansicht" options (`@persist`) | `ToggleSubtitles`, `ToggleSidebarDesc`, `ToggleAdvanced` (each closes the open menu through an effect) |
@@ -79,7 +90,8 @@ sidebar pick reaches `NavStore` as `NavPick`).
 
 `svc.settings.get/set` (theme, accent, `ui.material`, locale, region, keymap, zone, hour format,
 tiling keys, IME personalisation, window controls), `svc.shortcuts.list` (the registry,
-RFC-0113 section 7), `svc.wlan.scan/join/save/auto/forget` (RFC-0136), `svc.updates.status/check/feed/stage/switch/rollback` (the update engine's
+RFC-0113 section 7), `svc.wlan.scan/join/save/auto/forget` (RFC-0136),
+`svc.vault.state/list/reveal/copy/remove/setPassword` (RFC-0138), `svc.updates.status/check/feed/stage/switch/rollback` (the update engine's
 slot truth). Everything else is demo data.
 
 ## Window
@@ -110,8 +122,11 @@ ui/components/
   sections/                SectionView + Sec* (one per section) · PerLook (the Erscheinungsbild
                            row's live subtitle) · UpdatesView
   wlan/                    WlanView (the switch and the list) · WlanNetRow · WlanNetView (one network)
-                           with WlanSecretRows · WlanMore · WlanActions (the action bar) ·
-                           WlanSwitchRow · WlanSaid (every refusal in words)
+                           with WlanSecretRows · WlanKeptSecret (the eye) · WlanMore · WlanActions
+                           (the action bar) · WlanSwitchRow · WlanSaid (every refusal in words)
+  passwords/               PasswordsView = PwLoginGroup and the kept items (PwKeptRow, PwEye) ·
+                           PasswordLayers (one open sheet: PwAskSheet or PwLoginSheet, the delete
+                           question) · PwSaid (every refusal and the wait in words)
   shortcuts/               ShortcutsWindow · ScCategory · ScRow · ScKeys · ScName
 ui/composables/            the stores above
 ```
@@ -121,7 +136,8 @@ ui/composables/            the stores above
 `tests/dsl_apps_conformance/tests/`: `settings.rs` (navigation, appearance writes, all nine
 accents, region and updates truth, the view options, the state-dependent subtitles, the tiling
 toggle and select rows), `network_events.rs` (Ethernet), `wlan_events.rs` (WiFi, with the shell's
-surfaces), `settings_tiling_menu.rs`, plus the shared `app_structure`,
+surfaces), `settings_passwords.rs` (the passwords page and a network's eye against a fake vault; it
+prints the lane's points with `--nocapture`), `settings_tiling_menu.rs`, plus the shared `app_structure`,
 `shell_panels`, `window_menu_global`, `long_session`, `budget_probe`, `arena_invariant` and
 `frame_arena_budget` (settings layout budget). `nexus-dsl-runtime`'s `layout_viewport.rs` mounts
 the app. Run `cargo test -p dsl_apps_conformance --test settings`.

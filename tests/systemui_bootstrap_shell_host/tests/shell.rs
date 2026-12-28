@@ -182,12 +182,21 @@ fn greeter_login_success_and_failure_drive_the_contract_states() {
         };
         format!("Record{{{},{}}}", field(lo), field(hi))
     };
+    // The vault says whether the selected user has a password (RFC-0138): asked when sessiond
+    // named the user, on the pick, and after the failure.
+    let mut state = [("set", "Bool(true)"), ("wait", "Int(0)"), ("damaged", "Bool(false)")]
+        .map(|(name, value)| (mounted.sym(name), value));
+    state.sort_unstable();
+    let state = state.map(|(sym, value)| format!("{sym}:{value}")).join(",");
+    let vault = format!("call vault.state(Str(\"admin\")) -> Ok(Record{{{state}}})\n");
     let transcript = format!(
         "# nx-transcript v1\n\
          call session.users() -> Ok(List[{},{}])\n\
          call session.active() -> Ok(Str(\"admin\"))\n\
+         {vault}{vault}\
          call session.login(Str(\"admin\"),Str(\"secret\")) -> Ok(Bool(true))\n\
-         call session.login(Str(\"admin\"),Str(\"wrong\")) -> Err(7)\n",
+         call session.login(Str(\"admin\"),Str(\"wrong\")) -> Err(1)\n\
+         {vault}",
         row("admin", "Admin"),
         row("guest", "Gast"),
     );
@@ -221,7 +230,7 @@ fn greeter_login_success_and_failure_drive_the_contract_states() {
     assert_eq!(mounted.view.runtime.field("SessionStore", "phase"), Some(&Value::Int(0)));
     assert_eq!(mounted.view.runtime.field("SessionStore", "secret"), Some(&Value::Str("".into())));
 
-    // Failure: sessiond says no → phase 2, the failure banner renders, the
+    // Failure: the vault says "wrong" (1) → phase 2, the failure banner renders, the
     // secret never survives a failed attempt.
     mounted
         .view
@@ -235,7 +244,7 @@ fn greeter_login_success_and_failure_drive_the_contract_states() {
         .expect("writes");
     mounted.dispatch(&mut host, "SessionEvent", "Submit", vec![]);
     assert_eq!(mounted.view.runtime.field("SessionStore", "phase"), Some(&Value::Int(2)));
-    assert_eq!(mounted.view.runtime.field("SessionStore", "lastError"), Some(&Value::Int(7)));
+    assert_eq!(mounted.view.runtime.field("SessionStore", "lastError"), Some(&Value::Int(1)));
     assert!(texts(mounted.view.scene()).contains(&"Wrong password — please try again".to_string()));
     assert!(host.is_clean(), "misses: {:?}", host.misses);
 }

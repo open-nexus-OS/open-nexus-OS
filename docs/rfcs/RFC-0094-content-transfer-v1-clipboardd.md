@@ -91,6 +91,7 @@ Envelope `'C','B'`, version 1. Replies set `op | 0x80`.
 | `OP_RESTORE = 4` | `seq:u64` | `status, new_seq:u64` | History |
 | `OP_CLEAR = 5` | `reserved:u8` | `status` | History |
 | `OP_FOCUS = 6` | `focused:u64, desktop:u64, ime:u64` | none | windowd only |
+| `OP_WRITE_SECRET = 7` | `text_len:u8, text` | `status, seq:u64` | Write |
 
 A packed list entry is `seq:u64, writer_sid:u64, device:u64, len:u8, preview` — newest first,
 filtered AT the service (`query` = ASCII-case-insensitive substring, "" = all; other bytes
@@ -111,6 +112,15 @@ compare exactly). Status: `OK 0, MALFORMED 1, DENIED 2, EMPTY 3, UNSUPPORTED 4`.
 **The history**: writing a text already present moves it to the top under a new `seq` (one
 copy); a full history drops its oldest item; restore re-stamps (newest = largest `seq` always);
 a `seq` is never reused, also across `clear`.
+
+**A secret** (amendment 2026-12-27, RFC-0138 part 2): `OP_WRITE_SECRET` fills ONE slot beside the
+history. `LIST` and `RESTORE` never see it; `READ` of the newest (`seq = 0`) by the focused window
+returns it while it lives, `READ` by its `seq` is `EMPTY`. It ends 60 s after its write by a
+declared deadline of the loop (and is checked again at the read), by any other write, by `RESTORE`
+and by `CLEAR`; its bytes are overwritten then. Its `device` is 0 for good: a later sync never
+carries it. The history is as it was. Only the vault's copy (`svc.vault.copy`) writes it — no app
+has a call for it. Lines: `clipboardd: secret held`,
+`clipboardd: secret ended (why=time|replaced|cleared)`.
 
 **Focus truth** (windowd → clipboardd): windowd computes `(focused owner, desktop owner, IME
 overlay owner)` on its frame pass — the focused window (or the topmost before any raise), the

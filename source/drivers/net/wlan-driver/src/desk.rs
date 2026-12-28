@@ -23,7 +23,7 @@ use nexus_wlan::crypto::Secret;
 use nexus_wlan::record::{Failure, Record};
 use nexus_wlan::regulatory::{Band, Gate};
 use nexus_wlan::scan::Security;
-use nexus_wlan::secret::NetworkKey;
+use nexus_wlan::secret::Use;
 use nexus_wlan::station::{Action, Event, Join, Loss, Mind, Outcome, Station};
 
 use crate::asks::{Answer, Ask};
@@ -33,7 +33,8 @@ const MILLISECOND: u64 = 1_000_000;
 /// A network about to be joined, while what the join needs is fetched.
 struct Fetching {
     profile: Profile,
-    key: Option<NetworkKey>,
+    /// What the vault holds for it: the key of WPA2, the point of WPA3, or both.
+    key: Option<Use>,
     seed: Option<Secret<32>>,
 }
 
@@ -48,6 +49,15 @@ struct Attempt {
 struct Scan {
     began: u64,
     stops: usize,
+    /// It is a look for the network that was lost.
+    look: bool,
+}
+
+/// The way back to a network that was lost (RFC-0136, "The look"), for its lines.
+struct Lost {
+    at: u64,
+    /// Its first look was said.
+    said: bool,
 }
 
 /// See the module.
@@ -74,6 +84,11 @@ pub struct Desk {
     lines: Vec<String>,
     attempt: Option<Attempt>,
     scan: Option<Scan>,
+    lost: Option<Lost>,
+    /// The station is asked for a look: the scan it begins is one.
+    looking: bool,
+    /// The scan that just ended by itself was a look.
+    looked: bool,
     /// The rules in force, for the lines.
     gate: Option<Gate>,
     /// The first address of a profile was set.
@@ -103,6 +118,9 @@ impl Desk {
             lines: Vec::new(),
             attempt: None,
             scan: None,
+            lost: None,
+            looking: false,
+            looked: false,
             gate: None,
             addressed: false,
             stale: true,
@@ -248,6 +266,10 @@ impl Desk {
         for command in out {
             self.command(command, now);
         }
+        if self.control.looks_over() {
+            self.lost = None;
+            self.say(format_args!("looks over"));
+        }
         // Given up meanwhile: its key is not kept.
         let awaited = self.control.awaits();
         self.fetching = self.fetching.take().filter(|own| awaited == Some(own.profile.id));
@@ -262,6 +284,11 @@ impl Desk {
                 self.tell(Event::Leave, now);
             }
             Command::Scan => self.tell(Event::Scan, now),
+            Command::Look => {
+                self.looking = true;
+                self.tell(Event::Look, now);
+                self.looking = false;
+            }
             Command::AskSecret(id) => {
                 let profiles = self.control.profiles();
                 let Some(profile) = profiles.iter().find(|profile| profile.id == id).copied()
@@ -277,7 +304,11 @@ impl Desk {
             }
             Command::Join(profile) => {
                 let fetched = self.fetching.take().filter(|own| own.profile == profile);
-                let (key, seed) = fetched.map_or((None, None), |own| (own.key, own.seed));
+                let (used, seed) = fetched.map_or((None, None), |own| (own.key, own.seed));
+                // No secret goes to the station without the entropy of this join: WPA3's scalars
+                // and the handshake's nonces come from the seed, and a seed of zeros is known.
+                let held = used.filter(|_| seed.is_some());
+                let Use { key, point } = held.unwrap_or(Use { key: None, point: None });
                 if self.attempt.is_none() || profile.security == Security::Open {
                     self.attempt =
                         Some(Attempt { began: now, security: profile.security, said: false });
@@ -286,6 +317,7 @@ impl Desk {
                     name: profile.name,
                     security: profile.security,
                     key,
+                    point,
                     address: profile.address,
                     // An open network has no handshake to make nonces for.
                     seed: seed.unwrap_or(Secret::new([0; 32])),
@@ -308,7 +340,7 @@ impl Desk {
                     continue;
                 }
                 Action::Rules(gate) => self.gate = Some(*gate),
-                Action::Scan(stops) => self.scan = Some(Scan { began: now, stops: stops.len() }),
+                Action::Scan(stops) => self.say_look(stops.len(), now),
                 Action::Tune { span, .. } => self.say_join(span.primary().band(), *span),
                 Action::Address(_) if !core::mem::replace(&mut self.addressed, true) => {
                     self.say(format_args!("address from profile"));
@@ -326,9 +358,17 @@ impl Desk {
         let outcome = match outcome {
             Outcome::Scanned => {
                 let networks = self.station.table().networks();
-                return self.control(now, |control, out| control.scanned(networks, now, out));
+                let look = core::mem::take(&mut self.looked) && self.attempt.is_none();
+                self.control(now, |control, out| control.scanned(networks, now, out));
+                // The look heard the network: the control began to join it.
+                let heard = self.lost.as_ref().filter(|_| look && self.attempt.is_some());
+                if let Some(after) = heard.map(|lost| now.saturating_sub(lost.at) / MILLISECOND) {
+                    self.say(format_args!("look heard (after_ms={after})"));
+                }
+                return;
             }
             Outcome::Joined { band, signal } => {
+                self.lost = None;
                 let began = self.attempt.take().map_or(now, |attempt| attempt.began);
                 let ms = now.saturating_sub(began) / MILLISECOND;
                 self.say(format_args!("joined (ms={ms})"));
@@ -347,7 +387,8 @@ impl Desk {
                     Loss::Silent => self.say(format_args!("link down (reason=silent)")),
                     Loss::Moved => self.say(format_args!("link down (reason=moved)")),
                 }
-                control::Outcome::Lost
+                self.lost = Some(Lost { at: now, said: false });
+                control::Outcome::Lost { look: self.station.watches() }
             }
         };
         self.control(now, |control, out| control.outcome(outcome, now, out));
@@ -357,10 +398,12 @@ impl Desk {
     pub fn scan_over(&mut self, stops: usize, well: bool, now: u64) {
         if let Some(scan) = self.scan.take() {
             let ms = now.saturating_sub(scan.began) / MILLISECOND;
-            if well {
-                self.say_scan(scan.began, stops, ms);
-            } else {
+            self.looked = scan.look && well;
+            if !well {
                 self.say(format_args!("scan failed (stops={stops} ms={ms})"));
+            } else if !scan.look {
+                // A look comes every few seconds: only what it heard is worth a line.
+                self.say_scan(scan.began, stops, ms);
             }
         }
         self.tell(Event::ScanDone, now);
@@ -411,11 +454,25 @@ impl Desk {
         self.lines.push(format!("{}: {what}", self.name));
     }
 
+    /// A scan begins on `stops` channels. The first look of a loss is said, the others are not.
+    fn say_look(&mut self, stops: usize, now: u64) {
+        let look = self.looking;
+        self.scan = Some(Scan { began: now, stops, look });
+        self.looked = false;
+        let first = self.lost.as_mut().filter(|lost| look && !lost.said);
+        if let Some(lost) = first {
+            lost.said = true;
+            self.say(format_args!("look (stops={stops})"));
+        }
+    }
+
     /// Once an attempt, at its first access point.
     fn say_join(&mut self, band: Band, span: nexus_wlan::regulatory::Span) {
         let Some(attempt) = self.attempt.as_mut().filter(|attempt| !attempt.said) else { return };
         attempt.said = true;
-        let security = match attempt.security {
+        // The way this access point is entered: a network saved with WPA2 is entered with WPA3
+        // where that is offered. Before the station chose, the kind the network was saved as.
+        let security = match self.station.enters().unwrap_or(attempt.security) {
             Security::Open => "open",
             Security::Passphrase => "wpa2",
             Security::Sae => "sae",

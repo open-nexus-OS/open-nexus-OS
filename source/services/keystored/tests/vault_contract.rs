@@ -180,7 +180,7 @@ fn an_item_is_put_and_its_use_part_goes_to_a_named_reader() {
         let part = opened(vault.use_part(&mut host, &mut shelf, reader, id));
         assert_eq!((part.kind(), part.bytes()), (1, USE));
     }
-    assert_eq!(vault.counters(), Counters { used: 2, refused: 0, unreadable: 0 });
+    assert_eq!(vault.counters(), Counters { used: 2, ..Counters::default() });
     // The record on the shelf carries no byte run of either part.
     let bytes = &shelf.records[&id];
     assert!(bytes.len() <= record::MAX_RECORD_LEN);
@@ -517,9 +517,8 @@ fn the_reveal_part_leaves_by_no_function() {
         let err = refusal(vault.use_part(&mut host, &mut shelf, reader, id));
         assert_eq!(err, VaultError::NotFound);
     }
-    assert_eq!(vault.counters(), Counters { used: 0, refused: 0, unreadable: 0 });
-    // The op that will reveal is reserved: the dispatch answers it UNSUPPORTED.
-    assert!(wire::is_reserved_op(wire::OP_ITEM_REVEAL));
+    // What reveals is its own op, for a grant (tests/vault_user_contract.rs): nothing was.
+    assert_eq!(vault.counters(), Counters::default());
 }
 
 #[test]

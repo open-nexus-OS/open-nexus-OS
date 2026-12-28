@@ -5,9 +5,12 @@
 //! images in host workflows (TASK-0026; byte contract docs/storage/
 //! statefs.md §Journal v2). Thin shell over `statefs::fsck` (the core lives
 //! in the engine crate, mirroring fsck-nxfs). Deterministic report, stable
-//! exit codes: 0 clean / 1 repaired-or-orphan / 2 unrecoverable. Repair is
-//! append-only (`TXN_ABORT` per orphan) and never rewrites committed data;
-//! `--dry-run` reports what a repair would append without writing.
+//! exit codes: 0 clean / 1 repaired-or-orphan-or-damage / 2 unrecoverable.
+//! Repair is the engine's heal (RFC-0139): an undamaged container v3 store
+//! gets one `TXN_ABORT` per orphan appended; a damaged region or a legacy
+//! v1/v2 layout is rewritten into the other region (which leaves orphans
+//! behind) and the superblock pair made whole. `--dry-run` reports what a
+//! repair would do without writing.
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! TEST_COVERAGE: tests/cli.rs (exit-code + output contract) +
@@ -16,7 +19,7 @@
 use std::process::ExitCode;
 
 use statefs::enc::{EncContext, RecordKey, SALT_LEN};
-use statefs::{fsck_with_enc, FsckOutcome, JournalLayout, FSCK_BLOCK_SIZE};
+use statefs::{fsck_with_enc, FsckOutcome, JournalLayout, SuperblockState, FSCK_BLOCK_SIZE};
 use storage::{BlockDevice, MemBlockDevice};
 
 fn usage() -> ExitCode {
@@ -127,7 +130,11 @@ fn main() -> ExitCode {
     let layout = match report.layout {
         JournalLayout::V1 => "v1",
         JournalLayout::V2 => "v2",
+        JournalLayout::V3 => "v3",
     };
+    // A legacy layout or a damaged region is repaired by a rewrite into
+    // the other region; only an undamaged v3 store is repaired in place.
+    let rewrite = report.layout != JournalLayout::V3 || report.mount.region_damaged();
     println!(
         "fsck-statefs: {path}: layout={layout} generation={} records={} entries={} orphans={} anomalies={} tail_dirty={} outcome={:?}",
         report.generation,
@@ -151,12 +158,42 @@ fn main() -> ExitCode {
             );
         }
     }
+    let mount = report.mount;
+    if mount.damaged() {
+        let sb = match mount.superblock {
+            SuperblockState::Ok => "ok",
+            SuperblockState::PrimaryBad => "primary",
+            SuperblockState::SecondaryBad => "secondary",
+        };
+        println!(
+            "fsck-statefs: {path}: damage: bad={} gaps={} lost={} repaired={} exact={} sb={sb}",
+            mount.bad_blocks,
+            mount.gaps,
+            mount.lost_bytes,
+            mount.repaired_keys,
+            u8::from(mount.exact)
+        );
+    }
+    if report.outcome == FsckOutcome::Repaired && (rewrite || mount.damaged()) {
+        let what =
+            if rewrite { "rewrite into the other region" } else { "rewrite the superblock pair" };
+        if report.repaired {
+            println!("fsck-statefs: {path}: repaired: {what}");
+        } else {
+            println!("fsck-statefs: {path}: would repair: {what}");
+        }
+    }
     for id in &report.orphan_txns {
         println!("fsck-statefs: {path}: orphan txn {id} (PREPARE/PAYLOAD without COMMIT/ABORT)");
-        if report.repaired {
-            println!("fsck-statefs: {path}: repaired: appended TXN_ABORT for txn {id}");
-        } else {
-            println!("fsck-statefs: {path}: would repair: append TXN_ABORT for txn {id}");
+        match (report.repaired, rewrite) {
+            (true, false) => {
+                println!("fsck-statefs: {path}: repaired: appended TXN_ABORT for txn {id}")
+            }
+            (false, false) => {
+                println!("fsck-statefs: {path}: would repair: append TXN_ABORT for txn {id}")
+            }
+            (true, true) => println!("fsck-statefs: {path}: repaired: txn {id} left behind"),
+            (false, true) => println!("fsck-statefs: {path}: would repair: leave txn {id} behind"),
         }
     }
     if let Some(fault) = report.fault {

@@ -4,41 +4,41 @@
 //! CONTEXT: the station: one attempt to join one network, and the connection that comes of it. It
 //! takes events and pushes actions; the driver carries them out in their order. It keeps what the
 //! radio heard, asks the rules before every frame, and holds one network's key while it needs it.
-//! `station/event.rs` is what goes in and comes out; `station/link.rs` is the joined half: what the
-//! access point says once the keys are in place.
+//! `station/event.rs` is what goes in and comes out; `station/enter.rs` is the way in: which way
+//! an access point is entered, the authentication (WPA3's exchange is one) and the association;
+//! `station/link.rs` is the joined half: what the access point says once the keys are in place;
+//! `station/survey.rs` is the ear: the scan, the look, and what a join may choose from.
 //! OWNERS: @runtime @security
-//! STATUS: Experimental (TASK-0249 P1)
+//! STATUS: Experimental (TASK-0249 P1, P4, P6)
 //! TEST_COVERAGE: model/tests/*.rs (against the model access point)
 
+mod enter;
 mod event;
 mod link;
+mod survey;
 
 use alloc::vec::Vec;
 
 use crate::addr::Addr;
 use crate::crypto::kdf_sha256;
-use crate::frame::{self, AssociationResponse, Authentication, Beacon, Header, Kind, Subtype};
-use crate::ie::{find, Choice, KeyManagement};
+use crate::frame::{self, Beacon, Header, Kind, Subtype};
+use crate::ie::Choice;
 use crate::rates::Capabilities;
 use crate::record::Failure;
 use crate::regulatory::{Band, Channel, Country, Gate, Span};
-use crate::rsn::{Handshake, Setup};
-use crate::scan::{plan, Row, Security, Table};
+use crate::rsn::Handshake;
+use crate::sae::Exchange;
+use crate::scan::{Row, Table};
 
 pub use event::{Action, Direction, Event, Join, Loss, Mind, Outcome, Partner, Radio, Slot};
 use link::Link;
+use survey::Scanning;
+pub use survey::LOOK_STOPS;
 
 const MILLISECOND: u64 = 1_000_000;
 /// An access point answers an authentication or association frame within a few milliseconds.
 const ANSWER_WAIT: u64 = 200 * MILLISECOND;
 const TRIES: u8 = 3;
-/// The whole key handshake: an access point repeats its message once a second, four times.
-const KEYS_WAIT: u64 = 5_000 * MILLISECOND;
-/// The longest an access point may ask to come back later.
-const COME_BACK_MAX: u64 = 2_000 * MILLISECOND;
-/// Status "refused for now, come back".
-const STATUS_COME_BACK: u16 = 30;
-const TIMEOUT_ELEMENT: u8 = 56;
 /// Reason "the station leaves".
 pub(crate) const REASON_LEAVING: u16 = 3;
 
@@ -60,23 +60,14 @@ struct Attempt {
     choice: Option<Choice>,
     /// Our security element, as sent.
     element: Vec<u8>,
+    /// WPA3's exchange with this access point. With one, the key of the key handshake is the
+    /// exchange's and never the join's.
+    sae: Option<Exchange>,
     handshake: Option<Handshake>,
     common: Capabilities,
     span: Span,
     phase: Phase,
     link: Link,
-}
-
-/// The scan of the chip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scanning {
-    No,
-    Runs,
-    /// It was told to end.
-    Stopping {
-        /// Another one is wanted behind it.
-        again: bool,
-    },
 }
 
 pub struct Station {
@@ -85,12 +76,18 @@ pub struct Station {
     region: Option<Country>,
     table: Table,
     scan: Scanning,
+    /// A join chooses among the access points heard from here on (`survey.rs`).
+    since: u64,
+    /// The channels the lost network stood on: where a look listens.
+    watched: Vec<Channel>,
     /// The network to join once the scan that was stopped for it is over: a chip is on one
     /// channel at a time.
     held: Option<Join>,
     attempt: Option<Attempt>,
     /// Nonces made from the join's seed.
     nonces: u64,
+    /// Scalars of WPA3's exchange drawn from a join's seed: every exchange takes the next.
+    commits: u64,
 }
 
 impl Station {
@@ -103,9 +100,12 @@ impl Station {
             region: None,
             table: Table::new(),
             scan: Scanning::No,
+            since: 0,
+            watched: Vec::new(),
             held: None,
             attempt: None,
             nonces: 0,
+            commits: 0,
         }
     }
 
@@ -134,6 +134,7 @@ impl Station {
             }
             Event::Key { frame, protected } => self.key(frame, protected, now, out),
             Event::Scan => self.scan(now, out),
+            Event::Look => self.look(now, out),
             Event::ScanDone => self.scanned(now, out),
             Event::BeaconsLost => self.beacons_lost(now, out),
             Event::Join(join) => self.join(join, now, out),
@@ -150,47 +151,6 @@ impl Station {
                 }
             }
             Event::Deadline => self.deadline(now, out),
-        }
-    }
-
-    fn scan(&mut self, now: u64, out: &mut Vec<Action>) {
-        match self.scan {
-            Scanning::No => {}
-            // The one that runs is the answer.
-            Scanning::Runs => return,
-            Scanning::Stopping { .. } => {
-                self.scan = Scanning::Stopping { again: true };
-                return;
-            }
-        }
-        let joined = self.attempt.as_ref();
-        self.gate.begin_scan(joined.map(|attempt| attempt.span));
-        let keep = joined.map(|attempt| attempt.row.addr);
-        // What the last two scans did not hear is gone.
-        self.table.expire(now.saturating_sub(SCAN_MEMORY), keep);
-        self.scan = Scanning::Runs;
-        out.push(Action::Rules(self.gate));
-        out.push(Action::Scan(plan(&self.gate, self.radio.asks)));
-    }
-
-    fn stop_scan(&mut self, out: &mut Vec<Action>) {
-        if self.scan != Scanning::No {
-            if self.scan == Scanning::Runs {
-                out.push(Action::StopScan);
-            }
-            self.scan = Scanning::Stopping { again: false };
-        }
-    }
-
-    fn scanned(&mut self, now: u64, out: &mut Vec<Action>) {
-        let was = core::mem::replace(&mut self.scan, Scanning::No);
-        match was {
-            Scanning::No => {}
-            Scanning::Stopping { again: true } => self.scan(now, out),
-            _ => out.push(Action::Outcome(Outcome::Scanned)),
-        }
-        if let Some(join) = self.held.take() {
-            self.begin(join, now, out);
         }
     }
 
@@ -219,13 +179,13 @@ impl Station {
     }
 
     fn begin(&mut self, join: Join, now: u64, out: &mut Vec<Action>) {
-        let keyed = join.security == Security::Passphrase && join.key.is_some();
-        if !keyed && join.security != Security::Open {
+        if !enter::holds_what_it_needs(&join) {
             out.push(Action::Outcome(Outcome::Failed(Failure::Unsupported)));
             return;
         }
+        let found = self.table.candidates(&join.name, join.security);
         let mut others: Vec<Addr> =
-            self.table.candidates(&join.name, join.security).iter().map(|row| row.addr).collect();
+            found.iter().filter(|row| self.is_fresh(row)).map(|row| row.addr).collect();
         others.reverse();
         self.next_candidate(join, others, Failure::NotInReach, now, out);
     }
@@ -241,17 +201,13 @@ impl Station {
     ) {
         while let Some(addr) = others.pop() {
             let Some(row) = self.table.row(addr).cloned() else { continue };
-            let choice = match row.rsn {
-                Some(rsn) if join.security == Security::Passphrase => Some(Choice {
-                    // The older hash only where the network offers nothing newer.
-                    management: if rsn.passphrase_sha256 {
-                        KeyManagement::PassphraseSha256
-                    } else {
-                        KeyManagement::Passphrase
-                    },
-                    protection: rsn.protection_capable,
-                }),
-                _ => None,
+            // One way in for each access point, chosen here and kept for the attempt.
+            let choice = match enter::choice(&join, &row) {
+                Ok(choice) => choice,
+                Err(unfit) => {
+                    failure = unfit;
+                    continue;
+                }
             };
             self.gate.set_country(row.country.or(self.region));
             let common = self.radio.capabilities.common(&row.capabilities);
@@ -265,6 +221,10 @@ impl Station {
                 (Some(choice), Some(rsn)) => choice.element(&rsn),
                 _ => Vec::new(),
             };
+            let Ok(sae) = enter::exchange(&join, choice, addr, &mut self.commits) else {
+                failure = Failure::Unsupported;
+                continue;
+            };
             out.push(Action::Rules(self.gate));
             out.push(Action::Address(join.address));
             out.push(Action::Tune { span, limit });
@@ -275,20 +235,20 @@ impl Station {
                 common,
                 encrypted: choice.is_some(),
             })));
-            let until = now + ANSWER_WAIT;
+            let (request, wait) = enter::first_frame(&join, sae.as_ref(), addr);
             let attempt = Attempt {
                 join,
                 row,
                 others,
                 choice,
                 element,
+                sae,
                 handshake: None,
                 common,
                 span,
-                phase: Phase::Authenticating { tries: TRIES, until },
+                phase: Phase::Authenticating { tries: TRIES, until: now + wait },
                 link: Link::default(),
             };
-            let request = frame::authentication_request(attempt.join.address, addr);
             self.attempt = Some(attempt);
             self.send(request, false, out);
             return;
@@ -354,93 +314,6 @@ impl Station {
         }
     }
 
-    fn authenticated(&mut self, body: &[u8], now: u64, out: &mut Vec<Action>) {
-        let Some(attempt) = &mut self.attempt else { return };
-        let Phase::Authenticating { .. } = attempt.phase else { return };
-        let Some(answer) = Authentication::parse(body) else { return };
-        if (answer.algorithm, answer.step) != (0, 2) {
-            return;
-        }
-        if answer.status != 0 {
-            return self.failed(Failure::Refused, now, out);
-        }
-        attempt.phase = Phase::Associating { tries: TRIES, until: now + ANSWER_WAIT };
-        self.ask_association(out);
-    }
-
-    fn ask_association(&self, out: &mut Vec<Action>) {
-        let Some(attempt) = &self.attempt else { return };
-        let band = attempt.span.primary().band();
-        let mut extra = attempt.element.clone();
-        extra.extend_from_slice(match band {
-            Band::Two => &self.radio.two,
-            Band::Five => &self.radio.five,
-        });
-        // "Infrastructure", short slots, and "encrypts" when the network does.
-        let mut capability = 0x0001 | attempt.row.capability & 0x0420;
-        if attempt.choice.is_some() {
-            capability |= Beacon::PRIVACY;
-        }
-        let request = frame::association_request(
-            attempt.join.address,
-            attempt.row.addr,
-            capability,
-            &attempt.join.name,
-            &self.radio.capabilities.legacy_rates(band),
-            &extra,
-        );
-        self.send(request, false, out);
-    }
-
-    fn associated(&mut self, body: &[u8], now: u64, out: &mut Vec<Action>) {
-        let radio = self.radio.capabilities;
-        let Some(attempt) = &mut self.attempt else { return };
-        let Phase::Associating { tries, .. } = attempt.phase else { return };
-        let Some(answer) = AssociationResponse::parse(body) else { return };
-        if answer.status == STATUS_COME_BACK && tries > 1 {
-            // It still holds our keys from before and is asking whether they are in use.
-            let wait = find(answer.elements, TIMEOUT_ELEMENT, 5..=5)
-                .filter(|element| element.data[0] == 3)
-                .and_then(|element| element.data[1..].first_chunk().copied())
-                .map_or(ANSWER_WAIT, |units| {
-                    u64::from(u32::from_le_bytes(units)).saturating_mul(1_024_000)
-                });
-            let until = now + wait.min(COME_BACK_MAX);
-            attempt.phase = Phase::Associating { tries: tries - 1, until };
-            return;
-        }
-        if answer.status != 0 || answer.number == 0 {
-            return self.failed(Failure::Refused, now, out);
-        }
-        let told = Capabilities::read(answer.elements);
-        if told != Capabilities::default() {
-            attempt.common = radio.common(&told);
-        }
-        out.push(Action::Partner(Some(Partner {
-            addr: attempt.row.addr,
-            number: answer.number,
-            interval: attempt.row.interval,
-            common: attempt.common,
-            encrypted: attempt.choice.is_some(),
-        })));
-        let (Some(choice), Some(key)) = (attempt.choice, attempt.join.key.clone()) else {
-            return self.joined(out);
-        };
-        attempt.handshake = Handshake::new(Setup {
-            key,
-            management: choice.management,
-            protection: choice.protection,
-            access_point: attempt.row.addr,
-            station: attempt.join.address,
-            our_element: &attempt.element,
-            their_element: &attempt.row.rsn_element,
-        });
-        attempt.phase = Phase::Keys { until: now + KEYS_WAIT };
-        if attempt.handshake.is_none() {
-            self.failed(Failure::Unsupported, now, out);
-        }
-    }
-
     fn key(&mut self, frame: &[u8], protected: bool, now: u64, out: &mut Vec<Action>) {
         let count = self.nonces;
         self.nonces += 1;
@@ -493,13 +366,7 @@ impl Station {
         let Some(attempt) = &mut self.attempt else { return };
         match attempt.phase {
             Phase::Authenticating { tries, until } if until <= now => {
-                if tries <= 1 {
-                    return self.failed(Failure::Timeout, now, out);
-                }
-                let until = now + ANSWER_WAIT;
-                attempt.phase = Phase::Authenticating { tries: tries - 1, until };
-                let request = frame::authentication_request(attempt.join.address, attempt.row.addr);
-                self.send(request, false, out);
+                self.authentication_deadline(tries, now, out);
             }
             Phase::Associating { tries, until } if until <= now => {
                 if tries <= 1 {
@@ -537,10 +404,11 @@ impl Station {
     }
 
     /// The connection ended without our doing.
-    fn lost(&mut self, loss: Loss, out: &mut Vec<Action>) {
+    fn lost(&mut self, loss: Loss, now: u64, out: &mut Vec<Action>) {
         let Some(attempt) = self.attempt.take() else { return };
         self.drop_partner(&attempt, false, out);
         self.idle(out);
+        self.watch(&attempt.join.name, attempt.span.primary(), now);
         out.push(Action::Outcome(Outcome::Lost(loss)));
     }
 
@@ -585,9 +453,6 @@ impl Mind for Station {
         Station::probe(self, address, band)
     }
 }
-
-/// Rows older than this are dropped at the next scan.
-const SCAN_MEMORY: u64 = 30_000 * MILLISECOND;
 
 impl Attempt {
     /// Management frames of this connection are protected from here on.

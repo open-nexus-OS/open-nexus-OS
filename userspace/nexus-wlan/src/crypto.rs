@@ -96,7 +96,7 @@ pub struct PairKeys {
 
 /// A keyed hash. The key is at most a hash block long, where padding with zeros and the hash's
 /// own handling of a short key are the same thing, so no error can arise.
-fn keyed<M: KeyInit>(key: &[u8]) -> M {
+pub(crate) fn keyed<M: KeyInit>(key: &[u8]) -> M {
     let mut block = hmac::digest::Key::<M>::default();
     for (to, from) in block.iter_mut().zip(key) {
         *to = *from;

@@ -12,6 +12,7 @@
 
 mod common;
 
+use common::vault::Vault;
 use common::wlan::{self, Net, Radio, ABSENT, HARBOUR, IDLE, JOINED, OFF, STREET};
 use nexus_dsl_runtime::{FixtureEnv, IdentityLocale, Value, View};
 use nexus_layout_types::{FxPx, LayoutNode};
@@ -20,14 +21,20 @@ const ADDRESS: &str = "198.51.100.20/24";
 /// Eight characters, the fewest a passphrase has.
 const PASSPHRASE: &str = "seagulls";
 
-/// Notes every wish and answers it with `answer`; the shell's root effects get an empty list.
+/// Notes every wish and answers it with `answer`; a network's page asks the vault for its item; the
+/// shell's root effects get an empty list.
 struct Host {
     wishes: Vec<String>,
     answer: Result<bool, u32>,
+    vault: Vault,
+    symbols: Vec<String>,
 }
 
 impl nexus_dsl_runtime::EffectHost for Host {
     fn call(&mut self, svc: &str, method: &str, args: &[Value]) -> Result<Value, u32> {
+        if let Some(answer) = self.vault.answer(&self.symbols, svc, method, args) {
+            return answer;
+        }
         let wish = svc == "wlan" || (svc == "settings" && args[0] == Value::Str("net.wlan".into()));
         if !wish {
             return Ok(Value::List(Vec::new()));
@@ -57,7 +64,13 @@ impl App {
         let locale = IdentityLocale { symbols: &symbols, keys: &keys };
         let view = View::mount(nxir, &nexus_theme_tokens::BaseTokens, &device, &locale)
             .unwrap_or_else(|e| panic!("{app} mounts: {e:?}"));
-        Self { view, device, symbols, keys, host: Host { wishes: Vec::new(), answer: Ok(true) } }
+        let host = Host {
+            wishes: Vec::new(),
+            answer: Ok(true),
+            vault: Vault::new(),
+            symbols: symbols.clone(),
+        };
+        Self { view, device, symbols, keys, host }
     }
 
     fn settings() -> Self {

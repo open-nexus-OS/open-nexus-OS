@@ -13,6 +13,8 @@
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
 
+#[path = "through/kill.rs"]
+mod kill;
 #[path = "through/link.rs"]
 mod link;
 #[path = "through/net.rs"]

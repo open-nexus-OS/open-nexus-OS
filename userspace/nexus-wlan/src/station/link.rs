@@ -133,7 +133,7 @@ impl Station {
             return;
         }
         match attempt.phase {
-            Phase::Joined => self.lost(Loss::Told(reason), out),
+            Phase::Joined => self.lost(Loss::Told(reason), now, out),
             Phase::Keys { .. } => {
                 let failure = match self.keys_failure() {
                     Failure::WrongKey => Failure::WrongKey,
@@ -263,7 +263,7 @@ impl Station {
             .is_some_and(|switch| switch.changed && switch.to == channel);
         if arrived {
             attempt.link.switch = None;
-            self.arrived(out);
+            self.arrived(now, out);
         } else if let Some(switch) = channel_switch(elements) {
             self.switch_announced(switch, now, out);
         }
@@ -276,7 +276,7 @@ impl Station {
         }
         let known = Channel::from_number(switch.channel);
         let Some(to) = known.filter(|to| self.gate.listen(Span::narrow(*to))) else {
-            return self.lost(Loss::Moved, out);
+            return self.lost(Loss::Moved, now, out);
         };
         if to == attempt.span.primary() {
             return;
@@ -304,12 +304,12 @@ impl Station {
     }
 
     /// The access point is heard on its new channel, so it checked it: go on as wide as before.
-    fn arrived(&mut self, out: &mut Vec<Action>) {
+    fn arrived(&mut self, now: u64, out: &mut Vec<Action>) {
         let Some(attempt) = &mut self.attempt else { return };
         self.gate.reopen();
         let row = self.table.row(attempt.row.addr);
         let span = row.map_or(attempt.span, |row| row.operation.span(&attempt.common, &self.gate));
-        let Ok(permit) = self.gate.transmit(span) else { return self.lost(Loss::Moved, out) };
+        let Ok(permit) = self.gate.transmit(span) else { return self.lost(Loss::Moved, now, out) };
         attempt.span = span;
         let limit = row.and_then(|row| row.limit).map_or(permit.limit, |l| l.min(permit.limit));
         out.push(Action::Rules(self.gate));
@@ -322,20 +322,20 @@ impl Station {
         let link = &mut attempt.link;
         if let Some(switch) = link.switch.take_if(|switch| switch.until <= now) {
             if switch.changed {
-                return self.lost(Loss::Moved, out);
+                return self.lost(Loss::Moved, now, out);
             }
             return self.change(switch.to, now, out);
         }
         let over = |repeat: &Repeat| repeat.until <= now;
         if let Some((first, repeat)) = link.query.take_if(|(_, repeat)| over(repeat)) {
             if repeat.left <= 1 {
-                return self.lost(Loss::Silent, out);
+                return self.lost(Loss::Silent, now, out);
             }
             return self.query(Some(first), repeat.left - 1, now, out);
         }
         if let Some(repeat) = link.silence.take_if(|repeat| over(repeat)) {
             if repeat.left <= 1 {
-                return self.lost(Loss::Silent, out);
+                return self.lost(Loss::Silent, now, out);
             }
             self.call(repeat.left - 1, now, out);
         }

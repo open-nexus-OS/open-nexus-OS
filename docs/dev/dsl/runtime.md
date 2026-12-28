@@ -115,7 +115,8 @@ environment: store state survives, and `@effect on Load` does not re-run. For ap
   snapshot generation is a dedupe token, not a protocol you see.
 
 An event that carries an `@effect` and that nothing dispatches is a **root**: the runtime
-fires it once at mount, in declaration order ([state.md](state.md)).
+fires it once at mount, in declaration order ([state.md](state.md)). A case only the host raises
+is one too: its effect runs at mount as well, without a payload, and has to be right there.
 
 ## Host-raised events
 
@@ -133,6 +134,7 @@ dispatch, no relayout).
 | `MemoryPressure` | `Normal`, `Warn`, `Critical`, `Emergency` — no payload | the memory authority's level reached the window (RFC-0100 §3) |
 | `NetEvent` | `Changed(rows)` — a `List<NetIface>`, one record per interface that is there | the network stack's link or lease changed what a screen shows, and once at start (ADR-0111) |
 | `WlanEvent` | `RadioChanged(radio, status, error, name, icon, nets)` — five `Str`s and a `List<WlanNet>` | the radio's state or the networks in reach changed what a screen shows (RFC-0136) |
+| `VaultEvent` | `WaitOver`, `ShownExpired` — no payload | the wait after wrong passwords is over (ask `svc.vault.state` again); 30 s after `svc.vault.reveal` gave a secret (drop it) |
 
 `MemoryPressure` comes from the kernel through memd and the compositor on the window's own
 event channel. At `Warn` a program drops what it can rebuild (a decoded image, a long
@@ -164,6 +166,10 @@ network's. A `WlanNet` is `id` (its stable key, and what [`svc.wlan`](services.m
 `security` (`"open"`, `"wpa2"`, `"wpa3"`, `""` = we cannot join it), `icon`, `band`, `known`,
 `joined` and `auto`. The joined network is first, then the known ones, then by strength. The
 address the radio got is the `NetIface` whose `medium` is `"wlan"`.
+
+`VaultEvent` follows from the app's own `svc.vault.*` calls ([services.md](services.md)) and needs
+their permission. The host arms one deadline per case, from the answer's seconds; a newer answer
+replaces it, so an app never counts or polls.
 
 `CalendarEvent` comes with the clock's tick and needs no permission: the months are computed
 by the host from the zone's civil date, so an app writes no date down and does no date

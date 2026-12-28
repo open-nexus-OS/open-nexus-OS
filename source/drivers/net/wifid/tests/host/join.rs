@@ -10,6 +10,7 @@ use nexus_wlan::frame::{Header, Kind, Subtype};
 use nexus_wlan::record::{Failure, State};
 use nexus_wlan_model::access_point::{AccessPoint, Config, Protection};
 use nexus_wlan_model::net::{Net, ARP, ROUTER, ROUTER_MAC};
+use wifid::driver::Stop;
 use wlan_chip::model::Heard;
 
 use crate::bench::{started, Bench, Known, ADDRESS};
@@ -123,6 +124,44 @@ fn a_network_is_joined_and_carries_the_stacks_frames() {
         assert!(lines.iter().any(|line| line.starts_with("wifid: joined (ms=")), "{lines:?}");
         assert!(lines.iter().all(|line| !line.contains(HOME.name)));
     }
+}
+
+/// The access point lets the station in with the handshake's last message, before the chip has the
+/// keys in place: a frame the stack sends in between would be lost without a word.
+#[test]
+fn the_stack_is_let_in_when_the_chip_says_that_the_keys_are_in_place() {
+    let mut bench = near(home(Protection::Required));
+    bench.bus.borrow_mut().card.keys_take_long = true;
+    bench.reaches(State::Joined);
+    assert!(bench.point().in_use());
+    assert_eq!(bench.stack.link(), 0);
+    let packets = |bench: &Bench| {
+        let heads = bench.sent.iter().filter_map(|frame| Header::parse(frame));
+        heads.filter(|header| header.kind == Kind::Data && header.protected).count()
+    };
+    assert_eq!(packets(&bench), 0);
+
+    bench.bus.borrow_mut().card.keys_done();
+    bench.run(1).unwrap();
+    assert_eq!(bench.stack.link() & LINK_UP, LINK_UP);
+    bench.crosses();
+    assert_eq!(packets(&bench), 1);
+    // New keys later close nothing: the old ones are there until the chip has them.
+    bench.bus.borrow_mut().card.keys_take_long = true;
+    let now = bench.now.get();
+    bench.point().rekey_group(now);
+    bench.settle().unwrap();
+    assert_eq!(bench.stack.link() & LINK_UP, LINK_UP);
+}
+
+/// A chip that never says it has no network either.
+#[test]
+fn test_reject_a_network_whose_keys_the_chip_never_confirms() {
+    let mut bench = near(home(Protection::Off));
+    bench.bus.borrow_mut().card.keys_take_long = true;
+    let why = bench.run(5_000).unwrap_err();
+    assert!(matches!(why, Stop::NoAnswer(_)), "{why:?}");
+    assert_eq!(bench.stack.link(), 0);
 }
 
 /// Offers in both directions: the chip gets the row for what comes in, and is told how much of the

@@ -270,6 +270,21 @@ Page P {
 }
 
 #[test]
+fn reject_a_handler_on_a_component_reference() {
+    // Rule 10 — the third silent drop: a handler written after a component belongs to it, not to
+    // the `Stack` around it. Nothing dispatched `Go` then, so its effect was a root and ran by
+    // itself at mount.
+    let page = |body: &str| {
+        format!(
+            "Store S {{ n: Int = 0, }}\nEvent E {{ Go, Done(Int), }}\nreduce E {{ Go => state.n = 1, Done(v) => state.n = v, }}\n@effect on Go {{\n    dispatch(Done(2));\n}}\nComponent Leaf {{\n    Text(\"x\")\n}}\nPage P {{\n{body}\n}}\n"
+        )
+    };
+    let dropped = page("    Stack {\n        Leaf { }\n        on Tap -> dispatch(Go)\n    }");
+    assert!(check_codes(&dropped).contains(&DiagCode::SlotShape));
+    assert_clean(&page("    Stack {\n        Leaf { }\n    }\n    on Tap -> dispatch(Go)"));
+}
+
+#[test]
 fn forwarding_a_declared_slot_checks_clean() {
     // Rule 11 as amended (RFC-0084, slot forwarding): a slot body may place a slot the
     // enclosing component declares — the frames chain, the caller's content lands in `Inner`.

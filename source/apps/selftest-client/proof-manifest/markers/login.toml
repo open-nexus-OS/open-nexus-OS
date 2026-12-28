@@ -1,0 +1,47 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CONTEXT: The login password and what it opens (TASK-0107, TASK-0108, RFC-0138 part 2). A line
+#          names a method and a class, a count or milliseconds: never who, what was typed or what
+#          was shown. The lanes `wlan-sim` (set, and a passphrase shown) and `wlan-sim-again` (the
+#          login of the next boot) say them.
+# OWNERS: @runtime @security
+# STATUS: Functional
+# API_STABILITY: Unstable
+
+[marker."keystored: user password set ("]
+phase = "end"
+proves = "the vault derived the password's key and kept its credential in both regions of the store"
+emit_when = { profile = "wlan-sim" }
+
+[marker."apphost: dsl svc vault.list ok (n="]
+phase = "end"
+proves = "the page that holds nexus.permission.VAULT was told the kept items; the count only"
+
+[marker."apphost: dsl svc vault.setPassword ok"]
+phase = "end"
+proves = "a password typed on the page reached the vault and is set; the page's copies are overwritten"
+emit_when = { profile = "wlan-sim" }
+
+[marker."apphost: dsl svc vault.reveal wrong"]
+phase = "end"
+proves = "a wrong password gave no grant: nothing was shown"
+emit_when = { profile = "wlan-sim" }
+
+[marker."apphost: dsl svc vault.reveal ok"]
+phase = "end"
+proves = "the right password gave a grant for one use, and the item's text reached the page that asked"
+emit_when = { profile = "wlan-sim" }
+
+[marker."apphost: dsl svc session.login wrong"]
+phase = "end"
+proves = "a wrong password at the greeter: the vault gave no grant and the session service was not asked (on the board: the operator mistyped)"
+emit_when = { profile = ["wlan-sim-again", "board-headless", "board-visible"] }
+
+[marker."sessiond: session start ("]
+phase = "end"
+proves = "a session began: the vault said OK to the login's grant (`LOGIN_CHECK`), or the build logs its one user in (`auto_login`)"
+
+[marker."sessiond: login refused (why="]
+phase = "end"
+proves = "a login reached the session service and the vault did not take its grant (proof), did not answer (vault), found the credential damaged (damaged), or no login was due (state)"

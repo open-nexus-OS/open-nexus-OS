@@ -5,8 +5,11 @@
 //! reach become commands to the radio, and what became of them becomes the state record the
 //! surfaces read. Every WiFi driver links this part, one whose chip joins by itself links only
 //! this. No secret passes through here: the driver hands a network's key straight to the join.
+//! After a loss it looks for the network where it stood, every few seconds for a bounded time,
+//! beside the scan of everything at its growing gap ("The look"). Only a network heard in the scan
+//! or look that just ended is chosen.
 //! OWNERS: @runtime
-//! STATUS: Experimental (TASK-0249 P1)
+//! STATUS: Experimental (TASK-0249 P1, P4)
 //! TEST_COVERAGE: tests/control.rs
 
 use alloc::vec::Vec;
@@ -23,6 +26,9 @@ const SECOND: u64 = 1_000_000_000;
 /// The gap between two scans of its own while nothing is joined: doubled up to the longest.
 const GAP_FIRST: u64 = 5 * SECOND;
 const GAP_LONGEST: u64 = 80 * SECOND;
+/// After a loss: the gap between two looks, and how long they go on.
+const LOOK_GAP: u64 = 3 * SECOND;
+const LOOK_FOR: u64 = 600 * SECOND;
 /// The least time between two scans the user asks for.
 const USER_GAP: u64 = 5 * SECOND;
 /// How long the vault may take to hand out a key.
@@ -61,6 +67,8 @@ pub enum Command {
     /// Leave, wipe every key, stop the radio.
     RadioOff,
     Scan,
+    /// Listen where the network that was lost stood; its end is said as a scan's.
+    Look,
     /// Ask the vault for this network's key, then say [`Control::secret`].
     AskSecret(u8),
     /// Join it, with the key just received.
@@ -76,8 +84,10 @@ pub enum Outcome {
         signal: i8,
     },
     Failed(Failure),
-    /// It was joined and is no more.
-    Lost,
+    /// It was joined and is no more. `look`: the radio knows a channel it stood on.
+    Lost {
+        look: bool,
+    },
 }
 
 /// A scan was refused: one runs, or the last one was a moment ago.
@@ -87,11 +97,36 @@ pub struct Busy;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Off,
-    Idle { scan_at: u64 },
+    Idle {
+        scan_at: u64,
+    },
+    /// A look runs. `scan_at`: when the scan of everything is due, which a look does not move;
+    /// `None` = the first look of a loss, the scan follows it at once.
+    Looking {
+        scan_at: Option<u64>,
+    },
     Scanning,
-    Secret { id: u8, until: u64 },
-    Joining { id: u8 },
-    Joined { id: u8, band: Band, scanning: bool },
+    Secret {
+        id: u8,
+        until: u64,
+    },
+    Joining {
+        id: u8,
+    },
+    Joined {
+        id: u8,
+        band: Band,
+        scanning: bool,
+    },
+}
+
+/// The looks for a network that was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Looks {
+    id: u8,
+    /// No look begins after this.
+    until: u64,
+    next: u64,
 }
 
 /// The one mind about the radio.
@@ -101,6 +136,12 @@ pub struct Control {
     profiles: Vec<Profile>,
     want: Want,
     networks: Vec<Network>,
+    /// When the scan or look that last ended began, or the connection was lost: what was last
+    /// heard before is in the list and is not chosen.
+    since: u64,
+    looks: Option<Looks>,
+    /// The looks ran out of time and nobody was told yet.
+    over: bool,
     /// Networks whose key was wrong: not tried again until the user changes something.
     refused: Vec<u8>,
     /// Networks that failed since the last scan.
@@ -126,6 +167,9 @@ impl Control {
             profiles: Vec::new(),
             want: Want::Auto,
             networks: Vec::new(),
+            since: 0,
+            looks: None,
+            over: false,
             refused: Vec::new(),
             failed: Vec::new(),
             failure: Failure::None,
@@ -154,6 +198,10 @@ impl Control {
         });
         let wished = want != self.want;
         self.want = want;
+        // Another wish, or the lost network changed or forgotten: nothing is looked for any more.
+        let find = |list: &[Profile], id| list.iter().find(|profile| profile.id == id).copied();
+        let kept = |looks: &Looks| find(&old, looks.id) == find(&self.profiles, looks.id);
+        self.looks = self.looks.filter(|looks| radio && !wished && kept(looks));
         match (radio, self.phase) {
             (false, Phase::Off) => {}
             (false, _) => {
@@ -166,7 +214,7 @@ impl Control {
             (true, Phase::Off) => {
                 out.push(Command::RadioOn);
                 self.gap = GAP_FIRST;
-                self.scan(out);
+                self.scan(now, out);
             }
             (true, phase) => {
                 if let Some(id) = self.current() {
@@ -177,7 +225,7 @@ impl Control {
                         out.push(Command::Leave);
                         self.look_again(now, out);
                     }
-                } else if matches!(phase, Phase::Idle { .. }) {
+                } else if matches!(phase, Phase::Idle { .. } | Phase::Looking { .. }) {
                     self.look_again(now, out);
                 }
             }
@@ -194,7 +242,9 @@ impl Control {
                 out.push(Command::Leave);
                 self.look_again(now, out);
             }
-            (None, _) if matches!(self.phase, Phase::Idle { .. }) => self.look_again(now, out),
+            (None, _) if matches!(self.phase, Phase::Idle { .. } | Phase::Looking { .. }) => {
+                self.look_again(now, out);
+            }
             _ => {}
         }
     }
@@ -205,9 +255,11 @@ impl Control {
             return Err(Busy);
         }
         match &mut self.phase {
-            Phase::Idle { .. } => self.scan(out),
+            // A look gives way to the scan of everything.
+            Phase::Idle { .. } | Phase::Looking { .. } => self.scan(now, out),
             Phase::Joined { scanning, .. } if !*scanning => {
                 *scanning = true;
+                self.since = now;
                 out.push(Command::Scan);
             }
             _ => return Err(Busy),
@@ -217,15 +269,23 @@ impl Control {
         Ok(())
     }
 
-    /// A scan is over.
+    /// A scan or a look is over. `networks`: everything the radio still has in its table.
     pub fn scanned(&mut self, networks: Vec<Network>, now: u64, out: &mut Vec<Command>) {
         if self.phase == Phase::Off {
             // The end of a scan that was stopped with the radio.
             return;
         }
         self.networks = networks;
-        match &mut self.phase {
-            Phase::Joined { scanning, .. } => *scanning = false,
+        match self.phase {
+            Phase::Joined { id, band, .. } => {
+                self.phase = Phase::Joined { id, band, scanning: false };
+            }
+            // Nothing is judged anew: a network that failed since the last scan stays passed over.
+            Phase::Looking { scan_at } => match (self.pick(), scan_at) {
+                (Some(profile), _) => self.begin(profile, now, out),
+                (None, None) => self.scan(now, out),
+                (None, Some(scan_at)) => self.idle(scan_at, now),
+            },
             Phase::Scanning => {
                 self.failed.clear();
                 // A wrong key stays wrong; every other failure is judged anew from this scan.
@@ -260,6 +320,7 @@ impl Control {
             Outcome::Joined { band, signal } => {
                 self.phase = Phase::Joined { id, band, scanning: false };
                 self.signal = signal;
+                self.looks = None;
                 // Back on another network the failure of the one the user asked for stays said.
                 if self.want == Want::Auto || self.want == Want::Network(id) {
                     self.failure = Failure::None;
@@ -267,9 +328,15 @@ impl Control {
                 self.gap = GAP_FIRST;
             }
             Outcome::Failed(failure) => self.give_up(id, failure, now, out),
-            Outcome::Lost => {
+            Outcome::Lost { look } => {
                 self.gap = GAP_FIRST;
-                self.scan(out);
+                self.since = now;
+                if !look {
+                    return self.scan(now, out);
+                }
+                let until = now.saturating_add(LOOK_FOR);
+                self.looks = Some(Looks { id, until, next: now });
+                self.look(None, now, out);
             }
         }
     }
@@ -298,10 +365,17 @@ impl Control {
         &self.profiles
     }
 
+    /// Once after the looks for a lost network ran out of time.
+    pub fn looks_over(&mut self) -> bool {
+        core::mem::take(&mut self.over)
+    }
+
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
         match self.phase {
-            Phase::Idle { scan_at } => Some(scan_at),
+            Phase::Idle { scan_at } => {
+                Some(self.looks.map_or(scan_at, |looks| scan_at.min(looks.next)))
+            }
             Phase::Secret { until, .. } => Some(until),
             _ => None,
         }
@@ -309,7 +383,10 @@ impl Control {
 
     pub fn tick(&mut self, now: u64, out: &mut Vec<Command>) {
         match self.phase {
-            Phase::Idle { scan_at } if scan_at <= now => self.scan(out),
+            Phase::Idle { scan_at } if scan_at <= now => self.scan(now, out),
+            Phase::Idle { scan_at } if self.looks.is_some_and(|looks| looks.next <= now) => {
+                self.look(Some(scan_at), now, out);
+            }
             Phase::Secret { id, until } if until <= now => {
                 self.give_up(id, Failure::Timeout, now, out);
             }
@@ -327,8 +404,11 @@ impl Control {
             radio: if self.phase == Phase::Off { Radio::Off } else { Radio::On },
             state: match self.phase {
                 Phase::Off => State::Idle,
-                Phase::Idle { .. } if self.failure != Failure::None => State::Failed,
-                Phase::Idle { .. } => State::Idle,
+                // A look every few seconds does not move the record.
+                Phase::Idle { .. } | Phase::Looking { .. } => match self.failure {
+                    Failure::None => State::Idle,
+                    _ => State::Failed,
+                },
                 Phase::Scanning => State::Scanning,
                 Phase::Secret { .. } | Phase::Joining { .. } => State::Joining,
                 Phase::Joined { .. } => State::Joined,
@@ -378,9 +458,27 @@ impl Control {
         self.profiles.iter().find(|profile| profile.id == id).copied()
     }
 
-    fn scan(&mut self, out: &mut Vec<Command>) {
+    fn scan(&mut self, now: u64, out: &mut Vec<Command>) {
         self.phase = Phase::Scanning;
+        self.since = now;
         out.push(Command::Scan);
+    }
+
+    fn look(&mut self, scan_at: Option<u64>, now: u64, out: &mut Vec<Command>) {
+        self.phase = Phase::Looking { scan_at };
+        self.since = now;
+        out.push(Command::Look);
+    }
+
+    /// Nothing to join: the scan of everything at `scan_at`, and the next look if there are any.
+    fn idle(&mut self, scan_at: u64, now: u64) {
+        self.phase = Phase::Idle { scan_at };
+        let Some(looks) = &mut self.looks else { return };
+        looks.next = now.saturating_add(LOOK_GAP);
+        if looks.next > looks.until {
+            self.looks = None;
+            self.over = true;
+        }
     }
 
     /// The wish changed: what the last scan heard is tried first, then a new scan.
@@ -390,7 +488,7 @@ impl Control {
         self.failure = Failure::None;
         self.choose(now, out);
         if let Phase::Idle { .. } = self.phase {
-            self.scan(out);
+            self.scan(now, out);
         }
     }
 
@@ -403,17 +501,20 @@ impl Control {
         self.choose(now, out);
     }
 
-    /// The next network to try, or none: then the next scan is set.
-    fn choose(&mut self, now: u64, out: &mut Vec<Command>) {
+    /// What was heard of a saved network in the scan or look that just ended.
+    fn heard(&self, profile: &Profile) -> Option<i8> {
+        let fresh = |network: &&Network| network.heard >= self.since;
+        let mut heard = self.networks.iter().filter(fresh);
+        heard.find(|network| same_network(profile, network)).map(|network| network.signal)
+    }
+
+    /// The network to try next: the wished one, else the strongest that joins by itself.
+    fn pick(&self) -> Option<Profile> {
         let open = |profile: &&Profile| {
             !self.refused.contains(&profile.id) && !self.failed.contains(&profile.id)
         };
-        let signal = |profile: &Profile| {
-            let heard = self.networks.iter().find(|network| same_network(profile, network));
-            heard.map(|network| network.signal)
-        };
         let wished = match self.want {
-            Want::Network(id) => self.profile(id).filter(|p| open(&p) && signal(p).is_some()),
+            Want::Network(id) => self.profile(id).filter(|p| open(&p) && self.heard(p).is_some()),
             Want::Auto => None,
         };
         let strongest = || {
@@ -422,34 +523,37 @@ impl Control {
                 .filter(open)
                 // An open network is joined only when the user names it.
                 .filter(|profile| profile.auto && profile.security != Security::Open)
-                .filter_map(|profile| signal(profile).map(|signal| (signal, *profile)))
+                .filter_map(|profile| self.heard(profile).map(|signal| (signal, *profile)))
                 .max_by_key(|(signal, _)| *signal)
                 .map(|(_, profile)| profile)
         };
-        match wished.or_else(strongest) {
-            Some(profile) if profile.security == Security::Open => {
-                self.phase = Phase::Joining { id: profile.id };
-                out.push(Command::Join(profile));
-            }
-            Some(profile) => {
-                self.phase =
-                    Phase::Secret { id: profile.id, until: now.saturating_add(SECRET_WAIT) };
-                out.push(Command::AskSecret(profile.id));
-            }
-            None => {
-                let missing = |id| self.profile(id).is_some_and(|p| signal(&p).is_none());
-                if self.failure == Failure::None
-                    && matches!(self.want, Want::Network(id) if missing(id))
-                {
-                    self.failure = Failure::NotInReach;
-                }
-                self.phase = Phase::Idle { scan_at: now.saturating_add(self.gap) };
-                self.gap = (self.gap * 2).min(GAP_LONGEST);
-            }
+        wished.or_else(strongest)
+    }
+
+    fn begin(&mut self, profile: Profile, now: u64, out: &mut Vec<Command>) {
+        if profile.security == Security::Open {
+            self.phase = Phase::Joining { id: profile.id };
+            out.push(Command::Join(profile));
+        } else {
+            self.phase = Phase::Secret { id: profile.id, until: now.saturating_add(SECRET_WAIT) };
+            out.push(Command::AskSecret(profile.id));
         }
+    }
+
+    /// The next network to try, or none: then the next scan is set.
+    fn choose(&mut self, now: u64, out: &mut Vec<Command>) {
+        if let Some(profile) = self.pick() {
+            return self.begin(profile, now, out);
+        }
+        let missing = |id| self.profile(id).is_some_and(|p| self.heard(&p).is_none());
+        if self.failure == Failure::None && matches!(self.want, Want::Network(id) if missing(id)) {
+            self.failure = Failure::NotInReach;
+        }
+        self.idle(now.saturating_add(self.gap), now);
+        self.gap = (self.gap * 2).min(GAP_LONGEST);
     }
 }
 
 fn same_network(profile: &Profile, network: &Network) -> bool {
-    profile.name == network.name && profile.security == network.security
+    profile.name == network.name && network.fits(profile.security)
 }

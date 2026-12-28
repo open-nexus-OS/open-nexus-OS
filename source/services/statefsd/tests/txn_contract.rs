@@ -156,6 +156,7 @@ fn test_compaction_tick_threshold_stats_and_readback_verify() {
         min_journal_bytes: 1024,
         ratio: 2,
         max_entries_per_cycle: 128,
+        ..CompactionConfig::default()
     });
     // Below threshold: idle.
     engine.put(KEY_A, b"seed").expect("put");
@@ -168,13 +169,15 @@ fn test_compaction_tick_threshold_stats_and_readback_verify() {
         CompactionTick::Done(stats) => stats,
         other => panic!("expected Done, got {other:?}"),
     };
-    assert_eq!(stats.generation, 1);
+    // The first write formatted the store as generation 1 (RFC-0139); the
+    // first cycle is generation 2.
+    assert_eq!(stats.generation, 2);
     assert_eq!(stats.entries, 1);
     // The tick verified the cycle via bounded device readback — NOT via a
     // reopen (a reopen per cycle materializes a second engine state: a second
     // copy of the store in a fixed-size heap): the engine reports the new
     // generation and intact state without a re-replay.
-    assert_eq!(engine.generation(), 1);
+    assert_eq!(engine.generation(), 2);
     assert_eq!(engine.get(KEY_A).expect("a"), [49u8; 64]);
     // Incremental replay stays provable via an explicit reopen: it scans
     // only the snapshot (+ nothing appended since).
@@ -191,6 +194,7 @@ fn test_compaction_defers_while_txn_open_then_runs() {
         min_journal_bytes: 1024,
         ratio: 2,
         max_entries_per_cycle: 128,
+        ..CompactionConfig::default()
     });
     for round in 0..50u8 {
         engine.put(KEY_A, &[round; 64]).expect("churn put");

@@ -118,6 +118,7 @@ Page SettingsPage {
             Stack { }
         }
         PickerLayers { }
+        PasswordLayers { }
     }
     .grow(1)
 }

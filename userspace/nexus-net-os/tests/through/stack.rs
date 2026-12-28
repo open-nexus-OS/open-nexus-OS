@@ -29,22 +29,22 @@ fn byte(i: u64) -> u8 {
 }
 
 /// A TCP client over its object's client view.
-struct Client {
+pub(super) struct Client {
     view: ObjectMem,
     win: ClientWindow,
-    sent: u64,
-    got: u64,
+    pub(super) sent: u64,
+    pub(super) got: u64,
 }
 
 impl Client {
-    fn of(engine: &Engine, sock: TcpRef) -> Self {
+    pub(super) fn of(engine: &Engine, sock: TcpRef) -> Self {
         let obj = engine.tcp_object(sock).expect("object");
         let win = ClientWindow::new(obj.rx_log2(), obj.tx_log2()).expect("sizes");
         Self { view: obj.client_view(), win, sent: 0, got: 0 }
     }
 
     /// Writes the next stream bytes up to `total` and commits.
-    fn write_stream(&mut self, total: u64) {
+    pub(super) fn write_stream(&mut self, total: u64) {
         let Some(room) = self.win.lease(&self.view) else { return };
         let n = room.min((total - self.sent) as usize).min(16 * 1024);
         if n == 0 {
@@ -57,7 +57,7 @@ impl Client {
     }
 
     /// Reads and checks the stream.
-    fn read_stream(&mut self) {
+    pub(super) fn read_stream(&mut self) {
         let n = self.win.readable(&self.view);
         if n == 0 {
             return;
@@ -72,7 +72,7 @@ impl Client {
     }
 
     /// Echo: what was read is written back (only as much as the lease takes).
-    fn echo(&mut self) {
+    pub(super) fn echo(&mut self) {
         let Some(room) = self.win.lease(&self.view) else { return };
         let n = self.win.readable(&self.view).min(room);
         if n == 0 {

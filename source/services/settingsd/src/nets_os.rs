@@ -6,8 +6,9 @@
 //! OWNERS: @runtime @security
 //! STATUS: Functional
 //! API_STABILITY: Internal; the wire is `nexus_wire::settingsd::networks`
-//! TEST_COVERAGE: the ops in tests/networks.rs, the gate in `gate.rs`; QEMU `SELFTEST: net config
-//!   denied ok` (all five ops), `SELFTEST: wlan sim join ok`
+//! TEST_COVERAGE: the ops in tests/networks.rs, who may ask in tests/networks/wpa3.rs, the gate in
+//!   `gate.rs`; QEMU `SELFTEST: net config denied ok` (the five ops of RFC-0136), `SELFTEST: wlan
+//!   sim join ok`
 //!
 //! INVARIANTS:
 //! - A line carries the op, a class and a count; never a name, a passphrase or an address.
@@ -19,15 +20,10 @@ use nexus_wire::settingsd as keys;
 use nexus_wire::settingsd::networks::{self as wire, Request};
 
 use crate::desk_os::Desk;
-use crate::nets::No;
+use crate::nets::{self, No};
 use crate::persist::Blob;
 use crate::registry::{KEY_WLAN_JOIN, KEY_WLAN_NETWORKS};
 use crate::world_os::OsWorld;
-
-/// What changing a known network, or wanting one, needs.
-const CAP_CONFIGURE: &str = "net.configure";
-/// What the drivers hold to read the records.
-const CAP_STATION: &str = "net.station";
 
 /// Answers one of the networks' ops into `out` (at least `wire::LIST_MAX_LEN` bytes); its length.
 pub(crate) fn handle(desk: &mut Desk, sender: u64, op: u8, frame: &[u8], out: &mut [u8]) -> usize {
@@ -58,12 +54,9 @@ pub(crate) fn handle(desk: &mut Desk, sender: u64, op: u8, frame: &[u8], out: &m
     }
 }
 
-/// The drivers read the records; whoever may change them reads them too.
+/// Whether policyd lets the kernel's `sender` ask for `op`: the rule is `nets::admit`.
 fn admit(desk: &mut Desk, sender: u64, op: u8) -> Result<(), crate::gate::Refusal> {
-    if op == wire::OP_NET_LIST && desk.may(Some(CAP_STATION), sender).is_ok() {
-        return Ok(());
-    }
-    desk.may(Some(CAP_CONFIGURE), sender)
+    nets::admit(op, |cap| desk.may(Some(cap), sender))
 }
 
 /// Does what the request asks. Whether the network outlives this start.
@@ -81,10 +74,13 @@ fn change(desk: &mut Desk, request: &Request<'_>) -> Result<bool, No> {
         Request::Auto(which, auto) => {
             desk.networks.set_auto(which, *auto).map(|moved| (moved, None, true))
         }
-        Request::Forget(which) => desk.networks.forget(which, &mut world).map(|id| {
-            let wanted = desk.registry.get(KEY_WLAN_JOIN) == Some(format!("{id}").as_str());
-            (true, wanted.then(|| "auto".into()), true)
-        }),
+        Request::Forget(which) => {
+            desk.networks.forget(which, &mut world).map(|id| (true, unwished(desk, Some(id)), true))
+        }
+        Request::ForgetItem(item) => desk
+            .networks
+            .forget_item(*item, &mut world)
+            .map(|forgotten| (forgotten.moved, unwished(desk, forgotten.network), true)),
         Request::List => Ok((false, None, true)),
     };
     // The vault's exchanges share the inbox with a PUT's answer.
@@ -106,6 +102,14 @@ fn change(desk: &mut Desk, request: &Request<'_>) -> Result<bool, No> {
     Ok(kept)
 }
 
+/// The wish after the network `forgotten` went: back to "whichever is known" when it was the one
+/// wanted, as before otherwise.
+fn unwished(desk: &Desk, forgotten: Option<u8>) -> Option<alloc::string::String> {
+    let id = forgotten?;
+    let wanted = desk.registry.get(KEY_WLAN_JOIN) == Some(format!("{id}").as_str());
+    wanted.then(|| "auto".into())
+}
+
 fn short(op: u8, status: u8, kept: bool, out: &mut [u8]) -> usize {
     // The list's answer without an entry has the same six bytes.
     let rsp = wire::encode_rsp(op, status, kept);
@@ -119,6 +123,7 @@ const fn word(op: u8) -> &'static str {
         wire::OP_NET_JOIN => "join",
         wire::OP_NET_AUTO => "auto",
         wire::OP_NET_FORGET => "forget",
+        wire::OP_NET_FORGET_ITEM => "forget-item",
         _ => "list",
     }
 }

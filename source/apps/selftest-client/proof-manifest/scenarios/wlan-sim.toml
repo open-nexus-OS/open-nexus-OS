@@ -5,7 +5,9 @@
 # opens the WLAN page, presses the first network, types its passphrase and presses Enter. The rest is
 # the machine's: the key derived and kept, the join, the lease on the second interface; then the
 # harness ends the cable's driver and the radio's (`os_lite::net::radio_join`), and both apps show
-# the new driver's record without having been restarted.
+# the new driver's record without having been restarted; the network's access points fall silent and
+# return. Then the user sets a login password (TASK-0107) and looks at the passphrase: refused for a
+# wrong password, shown for the right one (TASK-0108).
 # OWNERS: @ui @runtime @drivers
 # STATUS: Functional
 # API_STABILITY: Unstable
@@ -91,3 +93,99 @@ name = "the drivers end and come back"
 do = { wait = true }
 expect = ["SELFTEST: wlan sim default ok", "SELFTEST: wlan sim restart ok"]
 timeout_s = 180
+
+[[step]]
+name = "the access points fall silent and return"
+do = { wait = true }
+expect = [
+    "wlansimd: sim ap silent",
+    "wlansimd: link down (reason=silent)",
+    "wlansimd: look (stops=",
+    "wlansimd: sim ap back",
+    "wlansimd: look heard (after_ms=",
+    "SELFTEST: wlan sim back ok",
+]
+timeout_s = 90
+
+# The network's page is still open. The window is narrow, so the sidebar lies over the page.
+[[step]]
+name = "open the sidebar"
+do = { click = "settings_sidebar" }
+
+[[step]]
+name = "open privacy and security"
+settle_s = 1.0
+do = { click = "settings_privacy" }
+
+[[step]]
+name = "put the sidebar away"
+settle_s = 1.0
+do = { click = "settings_page" }
+
+[[step]]
+name = "open the passwords page"
+settle_s = 1.0
+do = { click = "settings_passwords_row" }
+expect = ["apphost: dsl svc vault.list ok (n=1)"]
+timeout_s = 30
+
+[[step]]
+name = "open the sheet for a login password"
+settle_s = 1.0
+do = { click = "settings_password_set" }
+
+[[step]]
+name = "type a login password"
+settle_s = 1.0
+do = { type = "login_password" }
+acked_by = "save the login password"
+
+[[step]]
+name = "go to the second field"
+settle_s = 0.5
+do = { click = "settings_password_again" }
+
+[[step]]
+name = "type it again"
+settle_s = 0.5
+do = { type = "login_password" }
+acked_by = "save the login password"
+
+# The derivation takes its time on an emulator.
+[[step]]
+name = "save the login password"
+settle_s = 0.5
+do = { click = "settings_password_save" }
+expect = ["keystored: user password set (", "apphost: dsl svc vault.setPassword ok"]
+timeout_s = 90
+
+[[step]]
+name = "ask for the passphrase"
+settle_s = 1.5
+do = { click = "settings_password_eye" }
+
+[[step]]
+name = "type a wrong password"
+settle_s = 1.0
+do = { type = "login_wrong" }
+acked_by = "the wrong password shows nothing"
+
+[[step]]
+name = "the wrong password shows nothing"
+settle_s = 0.5
+do = { key = "ret" }
+expect = ["apphost: dsl svc vault.reveal wrong"]
+timeout_s = 60
+
+[[step]]
+name = "type the right one"
+settle_s = 1.0
+do = { type = "login_password" }
+acked_by = "the right password shows the passphrase"
+
+[[step]]
+name = "the right password shows the passphrase"
+settle_s = 0.5
+do = { key = "ret" }
+expect = ["apphost: dsl svc vault.reveal ok"]
+timeout_s = 60

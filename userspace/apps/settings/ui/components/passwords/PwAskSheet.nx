@@ -1,0 +1,71 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The one ask sheet (kit `WinModal`): the login password, for showing or copying ONE kept secret —
+// from its row on the passwords page or from a network's page. A wrong password is said in the
+// sheet and the field is empty again; while the vault takes no attempt the field and the button are
+// off and the line says how long. Enter is the button. Every way out (the glyph, ESC, a tap beside
+// it, "Abbrechen") is `ModalClose`, and it takes the typed password along.
+
+Component PwAskSheet {
+    if $state.pwSheet == "copy" {
+        WinModal { id: "pw-ask", title: @t("pw.copyTitle"), noFooter: false, closeLabel: @t("win.close") } {
+            body {
+                Stack {
+                    PwAskField { }
+                }
+                .gap(0)
+                on Submit -> dispatch(PwCopy)
+            }
+            footer {
+                PwCancel { }
+                Stack {
+                    Button { label: @t("pw.copyGo"), variant: "prominent" }
+                        .disabled($state.pwSecret == "" || $state.vaultWait > 0 || $state.pwBusy)
+                    on Tap -> dispatch(PwCopy)
+                }
+            }
+        }
+    } else {
+        WinModal { id: "pw-ask", title: @t("pw.showTitle"), noFooter: false, closeLabel: @t("win.close") } {
+            body {
+                Stack {
+                    PwAskField { }
+                }
+                .gap(0)
+                on Submit -> dispatch(PwReveal)
+            }
+            footer {
+                PwCancel { }
+                Stack {
+                    Button { label: @t("pw.showGo"), variant: "prominent" }
+                        .disabled($state.pwSecret == "" || $state.vaultWait > 0 || $state.pwBusy)
+                    on Tap -> dispatch(PwReveal)
+                }
+            }
+        }
+    }
+}
+
+Component PwAskField {
+    Stack {
+        Text($state.pwLabel).textStyle(body).fontWeight(medium).fg(label)
+        Text(@t("pw.askText")).textStyle(footnote).fg(labelSecondary)
+        Stack {
+            TextField { placeholder: @t("pw.login"), value: $state.pwSecret, secure: true, size: "lg" }
+                .autofocus(true)
+                .label(@t("pw.login"))
+                .disabled($state.vaultWait > 0 || $state.pwBusy)
+        }
+        .paddingTop(12)
+        PwSheetSaid { code: $state.pwError }
+    }
+    .gap(0)
+}
+
+Component PwCancel {
+    Stack {
+        Button { label: @t("search.cancel"), variant: "secondary" }
+        on Tap -> dispatch(ModalClose("pw"))
+    }
+}

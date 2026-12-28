@@ -109,6 +109,7 @@ impl DslApp {
                 Some(nexus_layout_types::FxPx::new(h as i32)),
                 &nexus_text_baked::measure_text::BakedTextMeasure,
             )
+            .map_err(|why| raw_marker(&alloc::format!("apphost: FAIL layout ({why})")))
             .ok()?;
         let mut texts = alloc::vec::Vec::new();
         collect_texts(view.scene(), &mut 0, &mut texts);

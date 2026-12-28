@@ -14,7 +14,8 @@
 //! INVARIANTS:
 //! - Every send of the stack is non-blocking: a client or driver that does not read loses its
 //!   own frame, never the stack's turn.
-//! - A reply that hands out a socket and cannot be delivered closes that socket.
+//! - A reply that hands out a socket and cannot be delivered closes that socket, and a call with
+//!   an inbox is always answered: its client waits without a clock.
 //! - The moved capability of a request is answered on, kept by the stack, or closed — exactly
 //!   one of the three.
 //! - A reply's capability is a CLONE (a socket object, `DEVICE_NOTIFY`, the radio's desk),
@@ -33,9 +34,9 @@ use nexus_net_os::engine::NicId;
 use nexus_net_os::store::SharedObject;
 use nexus_service_topology::slots;
 
-use super::control::{Incoming, Moved, Reply};
+use super::control::Incoming;
 use super::ifaces::SWITCH_KEYS;
-use super::state::{Cap, Stack, Sys};
+use super::state::{Cap, Handed, Stack, Sys};
 use super::turn;
 
 /// The kernel's tag of a memory object capability (`CapQuery::kind_tag`).
@@ -98,6 +99,22 @@ impl Sys for Os {
         sent
     }
 
+    fn answer(&mut self, inbox: Cap, frame: &[u8], with: Handed<'_>) -> bool {
+        let own = match with {
+            Handed::Nothing => return exchange::send_nonblocking(inbox, frame).is_ok(),
+            Handed::Stream(object) => object.handle(),
+            Handed::Datagrams(object) => object.handle(),
+            Handed::Endpoint(own) => own,
+            Handed::DeviceNotify => slots::netstackd::DEVICE_NOTIFY.send,
+        };
+        let Ok(clone) = nexus_abi::cap_clone(own) else { return false };
+        let sent = exchange::send_with_cap_nonblocking(inbox, frame, clone).is_ok();
+        if !sent {
+            let _ = nexus_abi::cap_close(clone);
+        }
+        sent
+    }
+
     fn policy(
         &mut self,
         subject: u64,
@@ -142,27 +159,6 @@ fn clock(state: &mut Stack<Os>) -> u64 {
     now
 }
 
-/// Sends `reply` on the requester's inbox, with a clone of the object it hands out. `false` =
-/// the requester did not get it.
-fn deliver(state: &Stack<Os>, inbox: &ReplyCap, reply: &Reply) -> bool {
-    let object = match reply.moved {
-        Moved::None => {
-            return exchange::send_nonblocking(inbox.slot(), reply.bytes()).is_ok();
-        }
-        Moved::Tcp(r) => state.engine().tcp_object(r).map(|o| o.handle()),
-        Moved::Udp(id) => state.engine().udp_object(id).map(|o| o.handle()),
-        Moved::DeviceNotify => Some(slots::netstackd::DEVICE_NOTIFY.send),
-        // The held desk is cloned like the others; the stack's own stays in its slot.
-        Moved::Desk(nic) => state.desk(nic).map(|(_, held)| held),
-    };
-    let Some(Ok(clone)) = object.map(nexus_abi::cap_clone) else { return false };
-    let sent = exchange::send_with_cap_nonblocking(inbox.slot(), reply.bytes(), clone).is_ok();
-    if !sent {
-        let _ = nexus_abi::cap_close(clone);
-    }
-    sent
-}
-
 fn on_request(state: &mut Stack<Os>, request: &Request<'_>, responder: &mut Responder<'_>) {
     let now = clock(state);
     let cap = responder.take_cap();
@@ -177,15 +173,11 @@ fn on_request(state: &mut Stack<Os>, request: &Request<'_>, responder: &mut Resp
         Some(_) if outcome.cap_taken => None,
         other => other,
     };
-    let delivered = match (&inbox, &outcome.reply) {
-        (Some(inbox), Some(reply)) => deliver(state, inbox, reply),
-        _ => false,
-    };
+    if let Some(reply) = &outcome.reply {
+        state.answer(now, inbox.as_ref().map(ReplyCap::slot), reply);
+    }
     if let Some(inbox) = inbox {
         inbox.close();
-    }
-    if let (false, Some(reply)) = (delivered, &outcome.reply) {
-        state.reply_lost(now, reply);
     }
 }
 

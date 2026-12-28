@@ -92,10 +92,13 @@ nexus-text-baked = { path = "../../../userspace/ui/text-baked", default-features
 # RFC-0133: the host tests of `file_filter` (the kind class) and `file_batch` (the vfs bounds).
 nexus-mime-icons = { path = "../../../userspace/ui/mime-icons", default-features = false }
 nexus-vfs-types = { path = "../../../userspace/vfs-types" }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [build-dependencies]
 
 [target.'cfg(nexus_env = "os")'.dependencies]
+# RFC-0138 part 2: a typed password, a grant and a shown secret are overwritten after use.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 nexus-layout-types = { path = "../../../userspace/ui/layout-types" }
 nexus-theme-tokens = { path = "../../../userspace/ui/theme-tokens" }
 nexus-service-topology = { path = "../../libs/nexus-service-topology" }

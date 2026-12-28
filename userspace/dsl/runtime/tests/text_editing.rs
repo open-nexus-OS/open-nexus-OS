@@ -198,6 +198,20 @@ fn test_reject_copy_and_cut_out_of_a_password_field() {
     });
 }
 
+/// RFC-0138: a secure field's binding has no history — a typed password is in no undo step.
+#[test]
+fn test_reject_undo_in_a_secure_field() {
+    with_focus(1, |f| {
+        f.type_text("geheim");
+        f.paste("mehr");
+        f.cmd(EditCommand::Backspace);
+        assert_eq!(f.field("secret"), Value::Str("geheimmeh".into()));
+        assert_eq!(f.undo(true), EditResult::None, "nothing was recorded");
+        assert_eq!(f.undo(false), EditResult::None, "nothing to bring back");
+        assert_eq!(f.field("secret"), Value::Str("geheimmeh".into()), "the value stays");
+    });
+}
+
 #[test]
 fn undo_takes_back_a_typed_run_then_a_paste_and_redo_brings_them_back() {
     with_focus(0, |f| {

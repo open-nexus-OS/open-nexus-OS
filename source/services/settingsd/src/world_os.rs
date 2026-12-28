@@ -16,7 +16,6 @@ use nexus_ipc::{entropy, exchange};
 use nexus_service_topology::slots::settingsd as slots;
 use nexus_service_topology::{net_drivers, NetMedium};
 use nexus_wire::vault;
-use nexus_wlan::secret::NetworkKey;
 use zeroize::Zeroizing;
 
 use crate::nets::{Item, No, World};
@@ -59,12 +58,12 @@ impl World for OsWorld {
         })
     }
 
-    fn put_item(&mut self, label: &[u8], key: &NetworkKey, passphrase: &[u8]) -> Result<Item, No> {
+    fn put_item(&mut self, label: &[u8], use_part: &[u8], passphrase: &[u8]) -> Result<Item, No> {
         let item = vault::ItemPut {
             kind: vault::KIND_NETWORK_KEY,
             readers: wlan_drivers().ok_or(No::Unavailable)?,
             label,
-            use_part: key.expose(),
+            use_part,
             reveal: passphrase,
         };
         let mut req = Zeroizing::new([0u8; vault::ITEM_PUT_MAX_LEN]);
@@ -79,11 +78,14 @@ impl World for OsWorld {
     }
 
     fn delete_item(&mut self, id: u32) -> Result<(), No> {
-        let gone = |status, _: &[u8]| matches!(status, vault::STATUS_OK | vault::STATUS_NOT_FOUND);
-        match self.vault(vault::OP_ITEM_DEL, &vault::encode_item_del(id), gone) {
-            Some(true) => Ok(()),
+        // The vault deletes for the item's owner alone: its refusal is "not one of ours".
+        let gone = |status, _: &[u8]| match status {
+            vault::STATUS_OK | vault::STATUS_NOT_FOUND => Ok(()),
+            vault::STATUS_DENY => Err(No::NotKnown),
             _ => Err(No::Unavailable),
-        }
+        };
+        let answer = self.vault(vault::OP_ITEM_DEL, &vault::encode_item_del(id), gone);
+        answer.unwrap_or(Err(No::Unavailable))
     }
 }
 

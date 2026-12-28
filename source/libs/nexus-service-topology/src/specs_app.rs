@@ -128,6 +128,12 @@ pub(crate) const EXECD: ServiceSpec = ServiceSpec {
             kind: RouteKind::ReplyInbox,
             slots: slots::execd::NETSTACKD,
         },
+        // RFC-0138: delegated to an app child that holds VAULT, never called by execd itself.
+        Route {
+            to: ServiceId::Keystored,
+            kind: RouteKind::ReplyInbox,
+            slots: slots::execd::KEYSTORED,
+        },
     ],
     announce: true,
     server_slots: slots::execd::SERVER,
@@ -188,17 +194,22 @@ pub(crate) const SAMGRD: ServiceSpec = ServiceSpec {
 // Batch S (RFC-0069 §4): the session manager — a NEW service that is
 // nothing but this manifest entry on the init side (the whole point of the
 // declarative arm). Owns the `session-start` stage; today it auto-starts
-// the default session. The greeter/login docks onto its server endpoint.
+// the default session. The greeter/login docks onto its server endpoint. It asks the
+// vault whether a login's grant is that user's (RFC-0138), and nobody else anything.
 /// The declaration of `sessiond`.
 pub(crate) const SESSIOND: ServiceSpec = ServiceSpec {
     id: ServiceId::Sessiond,
     stage: Stage::SessionStart,
     exposes_server: true,
-    reply_inbox: false,
-    routes_to: &[],
+    reply_inbox: true,
+    routes_to: &[Route {
+        to: ServiceId::Keystored,
+        kind: RouteKind::ReplyInbox,
+        slots: slots::sessiond::KEYSTORED,
+    }],
     announce: true,
     server_slots: slots::sessiond::SERVER,
-    reply_slots: SlotPair::UNDECLARED,
+    reply_slots: slots::sessiond::REPLY,
     extra_slots: &[],
 };
 
@@ -215,7 +226,11 @@ pub(crate) const CLIPBOARDD: ServiceSpec = ServiceSpec {
     announce: false,
     server_slots: slots::clipboardd::SERVER,
     reply_slots: SlotPair::UNDECLARED,
-    extra_slots: &[],
+    extra_slots: &[
+        // RFC-0094 amendment: a secret ends 60 s after its write (one kernel one-shot).
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::clipboardd::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::clipboardd::TIMER.send },
+    ],
 };
 
 // TASK-0068 (RFC-0095): the screen-capture facade. The shell's `svc.screencap` children and

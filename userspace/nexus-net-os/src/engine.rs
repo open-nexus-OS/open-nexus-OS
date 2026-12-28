@@ -360,6 +360,11 @@ impl Engine {
         for set in &mut self.sets {
             set.before_poll();
         }
+        for (port, set) in self.ports.iter_mut().zip(&mut self.sets) {
+            if let Some(Nic { iface, .. }) = &port.nic {
+                port.dhcp.before_poll(set, iface, now_ns);
+            }
+        }
         let map = self.route_map();
         let mut udp_edge = |sock, edges| emit(EngineEvent::Udp { sock, edges });
         let mut records =

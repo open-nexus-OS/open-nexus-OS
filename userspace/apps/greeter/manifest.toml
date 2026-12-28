@@ -18,6 +18,6 @@ min_sdk = "1.0.0"
 bundle_type = "greeter"
 payload_kind = "ui-program"
 abilities = ["greeter.GreeterAbility"]
-caps = ["nexus.permission.WINDOW", "nexus.permission.SESSION", "nexus.permission.TIME"]
+caps = ["nexus.permission.WINDOW", "nexus.permission.SESSION", "nexus.permission.TIME", "nexus.permission.VAULT"]
 provides = []
 resources = []

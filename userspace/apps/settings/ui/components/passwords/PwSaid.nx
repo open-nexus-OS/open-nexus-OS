@@ -1,0 +1,93 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Why the vault did not do it — the ONE place the codes of `svc.vault` (docs/dev/dsl/services.md)
+// become localized text; nothing at all (no gap either) for 0. Beside it the two other lines this
+// domain says: the wait after wrong passwords, once and not counted down (`VaultEvent::WaitOver`
+// ends it), and what to do when there is no login password to ask for.
+
+Component PwSaid {
+    props: {
+        code: Int,
+    }
+    if $props.code == 0 {
+        Stack { }
+    } else if $props.code == 1 {
+        PwBad { text: @t("pw.errWrong") }
+    } else if $props.code == 2 {
+        PwBad { text: @t("pw.errWait") }
+    } else if $props.code == 3 {
+        PwBad { text: @t("pw.errNone") }
+    } else if $props.code == 4 {
+        PwBad { text: @t("pw.errDamaged") }
+    } else if $props.code == 5 {
+        PwBad { text: @t("pw.errGone") }
+    } else if $props.code == 6 {
+        PwBad { text: @t("pw.errDenied") }
+    } else if $props.code == 7 {
+        PwBad { text: @t("pw.errLength") }
+    } else {
+        PwBad { text: @t("pw.errOther") }
+    }
+}
+
+// In a sheet: the wait while there is one, else the refusal.
+Component PwSheetSaid {
+    props: {
+        code: Int,
+    }
+    if $state.vaultWait >= 120 {
+        PwBad { text: @t("pw.waitMinutes", ($state.vaultWait + 59) / 60) }
+    } else if $state.vaultWait > 0 {
+        PwBad { text: @t("pw.waitSeconds", $state.vaultWait) }
+    } else {
+        PwSaid { code: $props.code }
+    }
+}
+
+Component PwBad {
+    props: {
+        text: Str,
+    }
+    Stack {
+        Text($props.text).textStyle(caption).fg(danger)
+    }
+    .paddingX(16)
+    .paddingTop(8)
+}
+
+// "Zum Anzeigen ein Anmeldekennwort festlegen", only when the vault said that there is none. On the
+// passwords page the button is the group's own "Festlegen"; `away` = on another page, where it
+// leads there.
+Component PwSetHint {
+    props: {
+        away: Bool,
+    }
+    if $state.vaultStateError != 0 || $state.vaultSet || $state.vaultDamaged {
+        Stack { }
+    } else {
+        Stack {
+            Stack {
+                Text(@t("pw.setFirst")).textStyle(footnote).fg(labelSecondary)
+            }
+            .grow(1)
+            .shrink(1)
+            if $props.away {
+                Stack {
+                    Button { label: @t("pw.toPage"), variant: "glass", size: "sm" }
+                    on Tap -> dispatch(PwOpen)
+                }
+            } else {
+                Stack {
+                    Button { label: @t("pw.setShort"), variant: "glass", size: "sm" }
+                    on Tap -> dispatch(LoginAsk("set"))
+                }
+            }
+        }
+        .direction(row)
+        .align(center)
+        .gap(12)
+        .paddingX(16)
+        .paddingY(8)
+    }
+}

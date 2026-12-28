@@ -12,8 +12,6 @@ use core::fmt;
 /// Errors that can occur during layout computation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayoutError {
-    /// The layout tree exceeds the maximum allowed node count.
-    TooManyNodes { max: usize, actual: usize },
     /// The layout tree exceeds the maximum nesting depth.
     TooDeep { max: usize, actual: usize },
     /// Text measurement failed.
@@ -25,9 +23,6 @@ pub enum LayoutError {
 impl fmt::Display for LayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooManyNodes { max, actual } => {
-                write!(f, "too many layout nodes: max {max}, got {actual}")
-            }
             Self::TooDeep { max, actual } => {
                 write!(f, "layout tree too deep: max depth {max}, got {actual}")
             }

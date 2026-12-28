@@ -6,14 +6,19 @@
 //! joins nothing and may not know the radio's driver (`radio deny`): on the `wlan-sim` lanes it
 //! waits until the radio's interface has an address — a user joined on Settings' page, or the
 //! machine knew the network from the boot before —, sends an echo through it to its router, ends
-//! the cable's driver (the default way moves to the radio and back) and ends the radio's (it comes
-//! back joined, without a user). Every wait ends by the stack's event or the FAIL witness.
+//! the cable's driver (the default way moves to the radio and back), ends the radio's and in the
+//! same moment the cable's (the apps ask the stack for a driver that is dead before the stack
+//! knows; the radio comes back joined, without a user) and has the network's access points fall silent for a while (it
+//! joins again once they return). Every wait ends by the stack's event or the FAIL witness.
 //! OWNERS: @runtime @drivers
 //! STATUS: Functional
 //! API_STABILITY: Internal (binary crate)
 //! TEST_COVERAGE: the QEMU lanes `just ci-os-wlan-sim`, whose checker
 //!   (`scripts/check-wlan-sim.sh`) judges the services' own lines in order
 
+extern crate alloc;
+
+use alloc::format;
 use nexus_driverkit::netring::control;
 use nexus_net::client::CallError;
 use nexus_net::layout::{event, Event, SESSION_SOCK};
@@ -24,6 +29,7 @@ use super::icmp_ping::icmp_ping_probe;
 use super::Net;
 use crate::markers::{self as m, emit_line};
 use crate::os_lite::probes::pinched_restart::restart_count;
+use crate::os_lite::probes::wlan_restart::died;
 
 const CABLE: u8 = 0;
 const RADIO: u8 = 1;
@@ -34,6 +40,11 @@ const EDGE_MS: u64 = 60_000;
 /// The echo that rings a dead driver's bell: its number, and when the stack forgets it.
 const RING: u32 = 0x5249;
 const RING_MS: u32 = 500;
+/// The address behind the simulated access point whose echo is the word for its silence: the
+/// router's network, host 2 (`nexus_wlan_model::net::SWITCH`). The silence starts two seconds
+/// after the word and lasts twenty (`wlansimd`'s `card::{SILENT_IN, SILENT_FOR}`).
+const SWITCH_HOST: u8 = 2;
+const SILENCE_OVER_MS: u64 = 22_000;
 
 /// The harness holds no `net.survey`: the stack does not tell it who drives the radio.
 pub(crate) fn deny_proof(net: &mut Net) {
@@ -63,6 +74,10 @@ pub(crate) fn radio_proofs() {
     } else {
         m::M_SELFTEST_WLAN_SIM_RESTART_FAIL
     });
+    match radio_heals(net) {
+        Some(ms) => emit_line(&format!("{} (after_ms={ms})", m::M_SELFTEST_WLAN_SIM_BACK_OK)),
+        None => emit_line(m::M_SELFTEST_WLAN_SIM_BACK_FAIL),
+    }
 }
 
 /// The radio's interface has an address and its router answers through it; the cable still leads.
@@ -80,12 +95,40 @@ fn default_moves(net: &mut Net) -> bool {
 }
 
 /// The radio's driver ends: init starts one other, which joins the known network by itself.
+///
+/// Nobody tells the stack of the end. The cable's driver ends behind it, and that the stack hears
+/// at once: every app reads the network's level and asks who drives the radio, while its driver is
+/// dead and still held. An app that holds another one's number must hear that there is none; on
+/// the board (2026-12-28) it heard nothing and the desktop stood still.
 fn radio_returns(net: &mut Net) -> bool {
     let before = restart_count("wlansimd");
-    let gone = ends(net, WLANSIMD.send, RADIO);
+    let crash = control::request(control::OP_SELFTEST_CRASH);
+    let gone = nexus_ipc::exchange::send_request(WLANSIMD.send, &crash).is_ok()
+        && died(WLANSIMD.send)
+        && ends(net, VIRTIONETD.send, CABLE)
+        && level(net, RADIO, |info| !bound(info), EDGE_MS).is_some();
     let back = level(net, RADIO, bound, EDGE_MS);
+    let cable = level(net, CABLE, bound, EDGE_MS);
     gone && back.is_some_and(|radio| answers(net, &radio))
+        && cable.is_some_and(|cable| answers(net, &cable))
         && restart_count("wlansimd") == before + 1
+}
+
+/// The network falls silent: the address goes with it. Its access points return: the radio joins
+/// again and has its lease. The time from their return to the lease, in milliseconds.
+fn radio_heals(net: &mut Net) -> Option<u64> {
+    let mut switch = net.session.if_info_of(RADIO).ok().filter(bound)?;
+    switch.gateway[3] = SWITCH_HOST;
+    if !answers(net, &switch) {
+        return None;
+    }
+    let word = nexus_abi::nsec().ok()?;
+    level(net, RADIO, |info| !bound(info), EDGE_MS)?;
+    let back = level(net, RADIO, bound, EDGE_MS)?;
+    let ms = nexus_abi::nsec().ok()?.saturating_sub(word) / 1_000_000;
+    // An address before the silence was over is not this network's return.
+    let after = ms.checked_sub(SILENCE_OVER_MS)?;
+    (answers(net, &back) && leads(net, CABLE)).then_some(after)
 }
 
 /// Asks the driver of `index` to end and waits until the stack knows. It learns of an end when it

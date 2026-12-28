@@ -85,10 +85,45 @@ forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }
 
 [marker."SELFTEST: wlan sim restart ok"]
 phase = "net"
-proves = "the radio's driver ended and init started exactly one other, which joined the known network by itself and got its lease confirmed"
+proves = "the radio's driver ended, the cable's right behind it, and init started exactly one other radio driver, which joined the known network by itself and got its lease confirmed; the cable is back too"
 emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
 
 [marker."SELFTEST: wlan sim restart FAIL"]
 phase = "net"
 proves = "the radio did not come back joined, or init did not record exactly one restart"
 forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim back ok"]
+phase = "net"
+proves = "the network's access points fell silent, the stack lost the address over the radio, and had it again after they returned; the number is the time since their return"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim back FAIL"]
+phase = "net"
+proves = "the radio did not come back to its network after the silence"
+forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: sim ap silent"]
+phase = "net"
+proves = "the harness gave the model's air the word (an echo to an address behind it): the network's access points fall silent"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: sim ap back"]
+phase = "net"
+proves = "the silent access points are on the air again and know no station"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: link down (reason="]
+phase = "net"
+proves = "the station gave up its access point: silent for longer than the bound, told to leave, or moved"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: look (stops="]
+phase = "net"
+proves = "after a loss the station listens only on the channels its network was heard on, four at most"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."wlansimd: look heard (after_ms="]
+phase = "net"
+proves = "a look heard the lost network and the station joins it; the number is the time since the loss"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }

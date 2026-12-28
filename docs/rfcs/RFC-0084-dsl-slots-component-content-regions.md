@@ -312,7 +312,7 @@ code + span + message, and individually tested.
 | 7 | `slot x` declared twice |
 | 8 | slot name collides with a prop or state field name |
 | 9 | plain children on a component reference — *closes the silent drop* |
-| 10 | modifiers on a component reference — *closes the silent drop* |
+| 10 | modifiers or handlers on a component reference — *closes the silent drop* |
 | 11 | `Slot` inside a callsite slot body that names no slot of the enclosing component, or any in a page's body (forwarding a declared slot is allowed: 2026-11-10 amendment) |
 | 12 | two `Slot x` as **siblings under the same parent** |
 | 13 | `$props.<n>` in a slot body where `<n>` is not a prop of the enclosing component |

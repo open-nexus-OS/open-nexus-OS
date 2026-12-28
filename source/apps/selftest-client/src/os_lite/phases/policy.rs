@@ -187,6 +187,22 @@ pub(crate) fn run(_ctx: &mut PhaseCtx) -> core::result::Result<(), ()> {
     } else {
         crate::markers::M_SELFTEST_VAULT_USE_DENIED_FAIL
     });
+    // RFC-0138 part 2: the harness holds none of the rights around the login password.
+    emit_line(if services::vault::reveal_denied(&keystored) {
+        crate::markers::M_SELFTEST_VAULT_REVEAL_DENIED_OK
+    } else {
+        crate::markers::M_SELFTEST_VAULT_REVEAL_DENIED_FAIL
+    });
+    emit_line(if services::vault::prove_denied(&keystored) {
+        crate::markers::M_SELFTEST_VAULT_PROVE_DENIED_OK
+    } else {
+        crate::markers::M_SELFTEST_VAULT_PROVE_DENIED_FAIL
+    });
+    emit_line(if services::vault::login_check_denied(&keystored) {
+        crate::markers::M_SELFTEST_VAULT_LOGIN_CHECK_DENIED_OK
+    } else {
+        crate::markers::M_SELFTEST_VAULT_LOGIN_CHECK_DENIED_FAIL
+    });
     if services::policyd::policyd_requester_spoof_denied(&policyd).is_ok() {
         emit_line(crate::markers::M_SELFTEST_POLICYD_REQUESTER_SPOOF_DENIED_OK);
     } else {

@@ -160,8 +160,7 @@ fn with_listed_stash(f: impl FnOnce(&mut Stash<'_>)) {
     let bytes = common::compile("stash");
     let symbols = common::program_symbols(&bytes);
     let keys = common::program_i18n_keys(&bytes);
-    let mut device = FixtureEnv::desktop();
-    device.size_class = "regular";
+    let device = common::window_device(WINDOW.2);
     let tokens = nexus_theme_tokens::BaseTokens;
     let locale = IdentityLocale { symbols: &symbols, keys: &keys };
     let view = View::mount(&bytes, &tokens, &device, &locale).expect("stash mounts");

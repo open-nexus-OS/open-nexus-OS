@@ -123,6 +123,23 @@ fn validate_shape(op: JournalOpCode, key_len: usize, value_len: usize) -> Result
     }
 }
 
+/// Total wire length of the record whose header starts `data`, with every
+/// cap and the per-opcode shape checked BEFORE any byte behind the header
+/// is waited for. `None` = not a record header replay accepts.
+pub(crate) fn checked_record_len(data: &[u8]) -> Option<usize> {
+    if data.len() < 11 || data[..4] != crate::JOURNAL_MAGIC.to_le_bytes() {
+        return None;
+    }
+    let op = JournalOpCode::from_u8(data[4])?;
+    let key_len = u16::from_le_bytes([data[5], data[6]]) as usize;
+    let value_len = u32::from_le_bytes([data[7], data[8], data[9], data[10]]) as usize;
+    if key_len > MAX_KEY_LEN || value_len > MAX_VALUE_SIZE {
+        return None;
+    }
+    validate_shape(op, key_len, value_len).ok()?;
+    Some(RECORD_HEADER_SIZE + key_len + value_len)
+}
+
 /// Try to parse a journal record from a byte slice.
 /// `Ok(None)` = end of journal (magic mismatch / truncated tail);
 /// `Err(Corrupted)` = structurally invalid record (replay stops).
@@ -419,6 +436,33 @@ impl Replayer {
         self.orphans += 1;
     }
 
+    /// RFC-0139: records were lost between the last record and the next.
+    /// Every transaction open here is poisoned — a `PAYLOAD` may have been
+    /// in the gap, so a later intact `COMMIT` must not apply the rest.
+    pub(crate) fn on_gap(&mut self) {
+        for txn in &mut self.txns.txns {
+            if !txn.poisoned {
+                txn.entries.clear();
+                self.txns.total_bytes = self.txns.total_bytes.saturating_sub(txn.bytes);
+                txn.bytes = 0;
+                txn.poisoned = true;
+                self.orphans += 1;
+            }
+        }
+    }
+
+    /// Count a record replay ignores (a `CHECKPOINT` behind the region's
+    /// first record in container v3).
+    pub(crate) fn note_ignored(&mut self) {
+        self.orphans += 1;
+    }
+
+    /// Record a transaction id seen outside a transaction record (the id a
+    /// sealed value consumed), so it is never handed out again.
+    pub(crate) fn note_id(&mut self, id: u64) {
+        self.note_txn(id);
+    }
+
     /// End of scan: any still-open transaction is discarded wholesale.
     pub(crate) fn finish(self) -> ReplayOutcome {
         let dropped = self.txns.open_count();
@@ -455,9 +499,10 @@ impl<B: BlockDevice> JournalEngine<B> {
         if self.txns.open_count() >= MAX_OPEN_TXNS {
             return Err(StatefsError::IoError);
         }
-        let id = self.next_txn;
+        // RFC-0139: one allocator; an id that was handed out stays burned
+        // even when its PREPARE does not land.
+        let id = self.alloc_txn_id()?;
         self.append_bytes(&encode_prepare(id))?;
-        self.next_txn = self.next_txn.saturating_add(1);
         self.txns.begin(id)?;
         Ok(id)
     }
@@ -524,7 +569,12 @@ impl<B: BlockDevice> JournalEngine<B> {
         if !self.txns.contains(txn_id) {
             return Err(StatefsError::NotFound);
         }
-        self.append_bytes(&encode_abort(txn_id))?;
+        // RFC-0139: with a rotation pending the region is left behind; its
+        // PREPARE without COMMIT is dropped by any replay, so the buffer is
+        // released without a record (the rotation itself waits for this).
+        if !self.needs_rotation {
+            self.append_bytes(&encode_abort(txn_id))?;
+        }
         let _ = self.txns.take(txn_id);
         Ok(())
     }
@@ -542,51 +592,4 @@ impl<B: BlockDevice> JournalEngine<B> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn v2_record_shapes_roundtrip() {
-        for bytes in [
-            encode_prepare(7),
-            encode_payload(7, "/state/test/a", b"chunk").expect("payload"),
-            encode_commit(7),
-            encode_abort(7),
-            encode_sync_barrier(),
-            encode_checkpoint(3, 42),
-        ] {
-            let (record, consumed) = parse_record(&bytes).expect("parse").expect("record");
-            assert_eq!(consumed, bytes.len());
-            // Ids survive the trip.
-            let id_bearing = matches!(
-                record.op,
-                JournalOpCode::TxnPrepare | JournalOpCode::TxnCommit | JournalOpCode::TxnAbort
-            );
-            assert!(!id_bearing || read_u64(&record.value) == 7);
-        }
-    }
-
-    #[test]
-    fn test_reject_bad_shape_is_corrupted() {
-        // PREPARE with a 4-byte value: valid CRC, invalid shape.
-        let bytes = encode_record(JournalOpCode::TxnPrepare, "", &[1, 2, 3, 4]);
-        assert!(matches!(parse_record(&bytes), Err(StatefsError::Corrupted)));
-    }
-
-    #[test]
-    fn txn_table_caps_are_hard() {
-        let mut table = TxnTable::new();
-        for id in 0..MAX_OPEN_TXNS as u64 {
-            table.begin(id).expect("begin");
-        }
-        assert_eq!(table.begin(99), Err(StatefsError::IoError));
-        // Per-txn key cap.
-        for i in 0..MAX_TXN_KEYS {
-            let key = alloc::format!("/state/t/{i}");
-            table.append(0, &key, b"x").expect("append");
-        }
-        assert_eq!(table.append(0, "/state/t/overflow", b"x"), Err(StatefsError::ValueTooLarge));
-        // Same-key chunks concatenate without a new key slot.
-        table.append(0, "/state/t/0", b"y").expect("append same key");
-    }
-}
+mod tests;

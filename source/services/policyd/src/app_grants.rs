@@ -67,6 +67,9 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
     // The network stack's link and lease events (TASK-0139, ADR-0111): shell- and
     // settings-type only (nxb-pack).
     "nexus.permission.NETWORK",
+    // The vault behind a password prompt (RFC-0138): greeter- and settings-type only (nxb-pack);
+    // what its holder may ask is keystored's decision, op by op.
+    "nexus.permission.VAULT",
     // Not frozen for being hidden (RFC-0111 §4): `background = [...]` in the manifest.
     BACKGROUND,
 ];

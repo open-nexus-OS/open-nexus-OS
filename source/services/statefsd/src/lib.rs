@@ -42,6 +42,16 @@ pub use os_lite::*;
 pub mod hardening;
 pub mod upgrade_window;
 
+// RFC-0139: what a read may answer and what follows a mount — cfg-free
+// decisions and lines, shared by the OS serve loop (`read_os`) and the
+// host contract tests.
+#[cfg(any(feature = "std", all(feature = "os-lite", nexus_env = "os")))]
+pub mod after_mount;
+#[cfg(any(feature = "std", all(feature = "os-lite", nexus_env = "os")))]
+pub mod read_gate;
+#[cfg(all(feature = "os-lite", nexus_env = "os"))]
+mod read_os;
+
 // Transaction + compaction core (TASK-0026 step 4): cfg-free wire-status
 // mapping / cap table / compaction tick shared by the OS serve loop and the
 // host contract tests (mirrors the `hardening` split).

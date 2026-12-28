@@ -4,7 +4,12 @@
   "greeter.login": "登录",
   "greeter.authenticating": "正在验证…",
   "greeter.failed": "登录失败",
+  "greeter.again": "请重新输入",
+  "greeter.damaged": "登录密码已损坏 — 无法登录",
+  "greeter.waitSeconds": "{0} 秒后重试",
+  "greeter.waitMinutes": "{0} 分钟后重试",
   "greeter.hint": "点按箭头登录",
+  "greeter.tap": "点按箭头登录",
   "greeter.sleep": "睡眠",
   "greeter.restart": "重新启动",
   "greeter.shutdown": "关机"

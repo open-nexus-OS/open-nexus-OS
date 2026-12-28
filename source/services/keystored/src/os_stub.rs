@@ -1,8 +1,9 @@
 // Copyright 2024 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Keystored (os-lite) — the service loop and the dispatch of its wire: the key-value ops
-//!   (`shim_os`), the device key (`device_key_os`), the vault (`vault_os`), verify and sign
+//! CONTEXT: Keystored (os-lite) — the service loop (requests, sessiond's pushes, the grants'
+//!   deadline) and the dispatch of its wire: the key-value ops (`shim_os`), the device key
+//!   (`device_key_os`), the vault (`vault_os`), verify and sign
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
@@ -22,10 +23,11 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 
-use nexus_ipc::service_loop::{NotifySource, Request, Responder, ServiceLoop};
+use nexus_ipc::service_loop::{
+    DeadlineKind, DeadlineSource, NotifySource, Request, Responder, ServiceLoop,
+};
 use nexus_ipc::{KernelServer, Server as _, Wait};
 use nexus_service_topology::slots::keystored as topo;
-use statefs::StatefsError;
 use zeroize::Zeroizing;
 
 use crate::device_key_os::{self as device_key, DeviceKeyPair};
@@ -142,7 +144,7 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     //
     // NOTE: this is not a full policy model; it is a safety floor until policyd-mediated access
     // control is wired for the keystore protocol.
-    let store = KeyStore::new();
+    let store = crate::store_os::open();
     // Device identity keypair (OS-lite bring-up).
     let mut device_keypair = DeviceKeyPair::new();
     if let Some(bytes) = store.device_key_bytes() {
@@ -158,12 +160,24 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     };
     vault_os::watch_session();
     // The loop's ONE request buffer is the transport cap (`MAX_REQUEST_FRAME` is that cap):
-    // no request is cut. A request can hold a secret (the vault's put): none stays behind.
+    // no request is cut. A request can hold a secret (the vault's put, a login password): none
+    // stays behind.
     ServiceLoop::new("keystored", topo::SERVER, on_request)
         .with_notifies([NotifySource {
             recv_slot: topo::SESSION_WATCH.recv,
             on_frame: |state: &mut State, _hdr, frame| state.vault.on_session(frame),
         }])
+        .with_deadlines(
+            topo::TIMER,
+            // The protocol fixes it (RFC-0138 part 2): a grant ends 30 seconds after its proof,
+            // by this deadline and not by the next look at it. Armed only while a grant lives.
+            [DeadlineSource {
+                kind: DeadlineKind::Protocol,
+                slack_ns: 0,
+                next: |state: &State| state.vault.grant_deadline(),
+                run: |state: &mut State, now_ns| state.vault.on_grant_deadline(now_ns),
+            }],
+        )
         .wiping_frames()
         .run(&mut state)
 }
@@ -237,7 +251,7 @@ fn handle_frame(state: &mut State, sender: u64, frame: &[u8]) -> Zeroizing<Vec<u
         return rsp(op, STATUS_UNSUPPORTED, &[]).into();
     }
     let answer = match op {
-        nexus_wire::vault::OP_ITEM_PUT..=nexus_wire::vault::OP_LOGIN_CHECK => {
+        nexus_wire::vault::OP_ITEM_PUT..=nexus_wire::vault::OP_ITEM_LIST => {
             return vault.handle(pair, store, sender, op, frame);
         }
         OP_VERIFY => handle_verify(frame),
@@ -311,21 +325,7 @@ pub(crate) fn rsp(op: u8, status: u8, value: &[u8]) -> Vec<u8> {
     encode_response(op, status, value)
 }
 
-pub(crate) fn status_from_statefs_error(err: StatefsError) -> u8 {
-    match err {
-        StatefsError::NotFound => STATUS_NOT_FOUND,
-        StatefsError::AccessDenied => STATUS_DENY,
-        StatefsError::ValueTooLarge | StatefsError::KeyTooLong => STATUS_TOO_LARGE,
-        StatefsError::InvalidKey | StatefsError::Corrupted => STATUS_MALFORMED,
-        StatefsError::IoError | StatefsError::ReplayLimitExceeded => STATUS_UNSUPPORTED,
-        // TASK-0025 envelope refusals (integrity/anti-rollback) => deny.
-        StatefsError::IntegrityViolation | StatefsError::RollbackDetected => STATUS_DENY,
-        // RFC-0072 EDQUOTA: the store is full for this subject — a size-class refusal.
-        StatefsError::QuotaExceeded => STATUS_TOO_LARGE,
-        // Transient quiesce that outlived the client's retry budget.
-        StatefsError::Busy => STATUS_UNSUPPORTED,
-    }
-}
+pub(crate) use crate::store::status_from_statefs_error;
 
 /// Touches schema types to keep host parity; no-op in the stub.
 pub fn touch_schemas() {}

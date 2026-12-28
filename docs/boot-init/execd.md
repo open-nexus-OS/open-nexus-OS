@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/services/execd, source/kernel/neuron/src/syscall/api/exec.rs, source/libs/nexus-wire/src/execd.rs]
 contracts: [ADR-0080, ADR-0081, ADR-0091, ADR-0073, RFC-0081, RFC-0111]
-verified: 2026-12-25
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -64,10 +64,11 @@ broker's events and a loaded file's bytes arrive there (RFC-0122, RFC-0123 §4).
 pair is not fatal — `execd: FAIL apphost pinched route grant` / `FAIL app jobs channel …`, and
 the app's pictures show their refusal.
 
-A granted route whose `nexus-sdk-routes` row names an `events` pair gets that pair too, minted
-the same way (`execd: app events pair granted svc=net`): the stack's link and lease events
-reach an app with `nexus.permission.NETWORK` on `app_child::NET` (ADR-0111). Without the pair
-the app shows no network row — `execd: FAIL app events pair mint|grant svc=<svc>`.
+A granted route whose `nexus-sdk-routes` row names `events` pairs gets them too, each minted
+the same way (`execd: app events pair granted svc=net`). The `net` row
+(`nexus.permission.NETWORK`) names two: the stack's link and lease events on `app_child::NET`
+(ADR-0111), and the WiFi driver's on `app_child::RADIO` (RFC-0136). Without its pair the app
+shows nothing from that side — `execd: FAIL app events pair mint|grant svc=<svc>`.
 
 ## Wire (`[E, X, ver, op, …]`)
 

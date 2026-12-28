@@ -26,11 +26,15 @@ enforces the checkable part:
   * any other agent on a model that is not sonnet/haiku ASKS the user — never silent.
   * the caps count per user across sessions (the quota is per account, not per session).
     A follow-up to a living agent (SendMessage) is not a spawn and is not counted.
+- Until RELAXED_UNTIL (operator 2026-12-27: the account has double use until then) the caps per
+  TOTAL_WINDOW are doubled and several strong agents may start together; afterwards the numbers
+  below hold again by themselves.
 - NEXUS_AGENT_BUDGET=off disables the hook (the user's escape, set in the shell that starts claude).
 - NEXUS_AGENT_BUDGET_STATE=<dir> moves the spawn record (the hook's own tests use it).
 
 Fail-open on a hook bug, like protect-zones.py: a broken hook must never block normal work.
 """
+import datetime
 import json
 import os
 import re
@@ -69,6 +73,12 @@ STRONG_TYPES = {
         "opus_efforts": ("high", "xhigh", "max"),
     },
 }
+# Operator 2026-12-27: two writing agents (three on the day itself) and three reading ones at once,
+# and twice the caps, through the last day named here. Nobody has to turn it back.
+RELAXED_UNTIL = datetime.date(2027, 1, 4)
+THREE_WRITERS_ON = datetime.date(2026, 12, 27)
+RELAXED_FACTOR = 2
+RELAXED_STRONG_BURST = 5                  # two writers and three architects
 BRIEF_EXEMPT_TYPES = ("web-fetch", "claude-code-guide", "statusline-setup")
 
 REPO_PATH = re.compile(
@@ -76,6 +86,20 @@ REPO_PATH = re.compile(
     r'config|recipes|\.claude)/[\w./@-]+|/home/[\w./@-]+'
 )
 RESULT_FILE = re.compile(r'/(?:home|tmp)/[\w./@-]+\.(?:md|json|txt)\b')
+
+
+def relaxed(now):
+    return datetime.date.fromtimestamp(now) <= RELAXED_UNTIL
+
+
+def cap(total, now):
+    return total * RELAXED_FACTOR if relaxed(now) else total
+
+
+def strong_burst(now):
+    if not relaxed(now):
+        return STRONG_BURST
+    return RELAXED_STRONG_BURST + (datetime.date.fromtimestamp(now) == THREE_WRITERS_ON)
 
 
 def decide(decision, reason):
@@ -127,7 +151,7 @@ def rate_check(kind, now, model=None):
         # The opus pool: its own cap, no fable burst rule (it spends no fable quota).
         pool = f"{kind}@opus"
         mine = spawns.get(pool, [])
-        total = STRONG_TYPES[kind]["opus_total"]
+        total = cap(STRONG_TYPES[kind]["opus_total"], now)
         if len(mine) >= total:
             return (f"agent budget: {total} `{kind}` agents on opus already started in this "
                     f"{TOTAL_WINDOW // 3600}-hour window (~{wait_minutes(TOTAL_WINDOW, mine, now)} min "
@@ -143,25 +167,27 @@ def rate_check(kind, now, model=None):
                     f"{BURST_WINDOW // 60} min. Do the work yourself now, or wait "
                     f"~{wait_minutes(BURST_WINDOW, recent, now)} min. Check the previous agents' result "
                     f"files before starting another.")
-        if len(mine) >= LEGWORK_TOTAL:
-            return (f"agent budget: {LEGWORK_TOTAL} legwork agents already started in this "
+        total = cap(LEGWORK_TOTAL, now)
+        if len(mine) >= total:
+            return (f"agent budget: {total} legwork agents already started in this "
                     f"{TOTAL_WINDOW // 3600}-hour window. No more until "
                     f"~{wait_minutes(TOTAL_WINDOW, mine, now)} min from now: finish sequentially in the "
                     f"main session.")
     else:
         strong = [t for k in STRONG_TYPES for t in spawns.get(k, [])]
         recent = [t for t in strong if now - t < BURST_WINDOW]
-        if len(recent) >= STRONG_BURST:
-            return (f"agent budget: a fable agent was started in the last {BURST_WINDOW // 60} min. "
-                    f"Continue it with SendMessage (its context is intact) instead of starting another, "
+        burst = strong_burst(now)
+        if len(recent) >= burst:
+            return (f"agent budget: {burst} fable agent(s) started in the last {BURST_WINDOW // 60} min. "
+                    f"Continue one with SendMessage (its context is intact) instead of starting another, "
                     f"or wait ~{wait_minutes(BURST_WINDOW, recent, now)} min.")
-        total = STRONG_TYPES[kind]["total"]
+        total = cap(STRONG_TYPES[kind]["total"], now)
         if len(mine) >= total:
             fallback = ""
             if STRONG_TYPES[kind].get("opus_total"):
                 efforts = "|".join(STRONG_TYPES[kind]["opus_efforts"])
                 fallback = (f" The fable pool is used: run it with `model: opus`, `effort: {efforts}` "
-                            f"(its own pool of {STRONG_TYPES[kind]['opus_total']}),")
+                            f"(its own pool of {cap(STRONG_TYPES[kind]['opus_total'], now)}),")
             return (f"agent budget: {total} `{kind}` agents on fable already started in this "
                     f"{TOTAL_WINDOW // 3600}-hour window (~{wait_minutes(TOTAL_WINDOW, mine, now)} min "
                     f"until the next).{fallback} or decide in the main session.")

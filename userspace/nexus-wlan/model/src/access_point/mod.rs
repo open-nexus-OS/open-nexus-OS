@@ -22,8 +22,10 @@ use crate::net::{Net, ROUTER_MAC};
 
 mod config;
 mod keys;
+mod sae;
+mod script;
 
-pub use config::{Config, Protection};
+pub use config::{Config, Protection, Sae};
 
 /// Where the station stands with this access point.
 #[derive(Default)]
@@ -32,6 +34,9 @@ struct Guest {
     associated: bool,
     element: Vec<u8>,
     protected: bool,
+    /// WPA3's exchange with it, and the key its key handshake proves (WPA2's, or the exchange's).
+    sae: Option<sae::Entered>,
+    key: Option<Secret<32>>,
     nonce: [u8; 32],
     /// The keys of the handshake that runs, and the ones in use.
     candidate: Option<PairKeys>,
@@ -70,6 +75,8 @@ pub struct Counts {
     pub handshakes: u32,
     pub rekeys: u32,
     pub wrong_checks: u32,
+    /// Exchanges of WPA3 in which the station proved the password.
+    pub exchanges: u32,
     pub goodbyes: u32,
     pub query_answers: u32,
     pub probes: u32,
@@ -84,6 +91,7 @@ pub struct AccessPoint {
     pub refuse: Option<u16>,
     /// It never sends message 3 a second time, or any other repeat.
     guest: Guest,
+    sae: sae::Side,
     counter: u64,
     group: [Secret<16>; 2],
     group_index: u8,
@@ -92,6 +100,7 @@ pub struct AccessPoint {
     management_sent: u64,
     next_beacon: u64,
     switch: Option<(u8, u8, bool)>,
+    script: script::Script,
     entropy: u64,
     pub out: Vec<Vec<u8>>,
     /// Every frame for the station or to all but beacons, as somebody listening keeps it.
@@ -120,6 +129,7 @@ impl AccessPoint {
             off: false,
             refuse: None,
             guest: Guest::default(),
+            sae: sae::Side::default(),
             counter: 0,
             group: [Secret::new([0; 16]), Secret::new([0; 16])],
             group_index: 1,
@@ -128,6 +138,7 @@ impl AccessPoint {
             management_sent: 0x10,
             next_beacon: 0,
             switch: None,
+            script: script::Script::default(),
             entropy,
             out: Vec::new(),
             recorded: Vec::new(),
@@ -327,7 +338,7 @@ impl AccessPoint {
     }
 
     fn seal_and_send(&mut self, mut frame: Vec<u8>, mut body: Vec<u8>, all: bool) {
-        let (key, index, packet) = if all && self.config.key.is_some() {
+        let (key, index, packet) = if all && self.config.encrypted() {
             self.group_sent += 1;
             let at = usize::from(self.group_index - 1);
             (Some(self.group[at].clone()), self.group_index, self.group_sent)
@@ -351,7 +362,7 @@ impl AccessPoint {
         let mut frame = self.management(subtype, to);
         frame.extend_from_slice(&[0; 8]);
         frame.extend_from_slice(&100u16.to_le_bytes());
-        let private = if self.config.key.is_some() { 0x10 } else { 0 };
+        let private = if self.config.encrypted() { 0x10 } else { 0 };
         frame.extend_from_slice(&(0x0001u16 | private).to_le_bytes());
         frame.extend_from_slice(&[0, self.config.name.len() as u8]);
         frame.extend_from_slice(&self.config.name);
@@ -364,6 +375,7 @@ impl AccessPoint {
             frame.extend_from_slice(&[self.config.channel, 1, 20]);
         }
         frame.extend_from_slice(&self.config.security_element());
+        frame.extend_from_slice(&self.config.extension_element());
         if let Some((channel, left, quiet)) = self.switch {
             frame.extend_from_slice(&[37, 3, u8::from(quiet), channel, left]);
         }
@@ -373,6 +385,7 @@ impl AccessPoint {
 
     /// Time passes: beacons and repeats.
     pub fn tick(&mut self, now: u64) {
+        self.run_script(now);
         if self.off {
             return;
         }
@@ -405,10 +418,10 @@ impl AccessPoint {
     #[must_use]
     pub fn next(&self) -> u64 {
         if self.off {
-            return u64::MAX;
+            return self.script_next();
         }
         let repeat = self.guest.repeat.as_ref().map_or(u64::MAX, |repeat| repeat.at);
-        self.next_beacon.min(repeat)
+        self.next_beacon.min(repeat).min(self.script_next())
     }
 
     /// A frame of the station arrived.
@@ -465,6 +478,7 @@ impl AccessPoint {
                     self.transmit(answer);
                 }
             }
+            Subtype::Authentication if body.starts_with(&[3, 0]) => self.sae(from, body),
             Subtype::Authentication => {
                 let keep = known && self.guest.protected && self.guest.keys.is_some();
                 if known && self.guest.associated && !keep {
@@ -515,12 +529,15 @@ impl AccessPoint {
     fn associate(&mut self, from: Addr, body: &[u8], now: u64) {
         let mut answer = self.management(Subtype::AssociationResponse, from);
         let element = find(&body[4..], id::RSN, 2..=255).map(|element| element.whole.to_vec());
-        let fits = self.config.key.is_none() == element.is_none();
+        let fits = self.config.encrypted() == element.is_some();
         let status = match self.refuse {
             Some(status) => status,
             None if self.guest.protected && self.guest.keys.is_some() => 30,
             None if !fits => 40,
-            None => 0,
+            None => match self.way_in(element.as_deref()) {
+                Some(status) => status,
+                None => return,
+            },
         };
         answer.extend_from_slice(&[1, 0]);
         answer.extend_from_slice(&status.to_le_bytes());
@@ -532,7 +549,8 @@ impl AccessPoint {
             answer.extend_from_slice(&[56, 5, 3]);
             answer.extend_from_slice(&300u32.to_le_bytes());
             self.transmit(answer);
-            self.guest = Guest { addr: from, ..Guest::default() };
+            // What it proved in WPA3's exchange stands when it comes back.
+            self.guest = Guest { addr: from, sae: self.guest.sae.take(), ..Guest::default() };
             return;
         }
         self.transmit(answer);
@@ -541,9 +559,13 @@ impl AccessPoint {
         }
         self.counts.associations += 1;
         self.guest.associated = true;
+        // Its security element and, behind it, its extension element: its second key message
+        // must carry the same.
         self.guest.element = element.unwrap_or_default();
+        let extension = find(&body[4..], id::RSN_MORE, 1..=255);
+        self.guest.element.extend_from_slice(extension.map_or(&[], |element| element.whole));
         self.guest.protected = self.guest.element.get(20).is_some_and(|bits| bits & 0x80 != 0);
-        if self.config.key.is_some() {
+        if self.config.encrypted() {
             self.begin_keys(now);
         } else {
             self.guest.step = Step::Done;
@@ -557,7 +579,7 @@ impl AccessPoint {
         let kind = u16::from_be_bytes([body[6], body[7]]);
         if kind == 0x888e {
             self.key_message(&body[8..], now);
-        } else if self.guest.step == Step::Done && (header.protected || self.config.key.is_none()) {
+        } else if self.guest.step == Step::Done && (header.protected || !self.config.encrypted()) {
             match self.behind.as_mut().and_then(|net| net.receive(kind, &body[8..])) {
                 Some(answer) => self.send_data(answer.kind, &answer.payload, answer.all),
                 None => self.delivered.push(body[8..].to_vec()),

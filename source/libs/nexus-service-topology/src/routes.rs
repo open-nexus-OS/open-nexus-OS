@@ -43,6 +43,9 @@ pub const REQUIRED_ROUTES: &[(ServiceId, ServiceId)] = &[
     (ServiceId::Execd, ServiceId::Pinched),
     // ADR-0111: delegated to an app child that holds NETWORK — its app-host watches the level.
     (ServiceId::Execd, ServiceId::Netstackd),
+    // RFC-0138: delegated to an app child that holds VAULT — a password goes to the vault alone.
+    (ServiceId::Execd, ServiceId::Keystored),
+    (ServiceId::Sessiond, ServiceId::Keystored), // whether a login's grant is this user's
     (ServiceId::Windowd, ServiceId::Bundlemgrd), // dynamic Apps menu (OP_LIST_APPS)
     (ServiceId::Windowd, ServiceId::Sessiond),   // greeter/login relay (TASK-0065B)
     (ServiceId::Windowd, ServiceId::Settingsd),  // theme GET/SET persistence (TASK-0072 P10)

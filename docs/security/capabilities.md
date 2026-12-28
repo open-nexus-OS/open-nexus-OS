@@ -131,6 +131,11 @@ Generated from `policies/base.toml [allow]`.
 | `time.set` | time-syncd |
 | `updates.manage` | selftest-client |
 | `usb.hid` | hidrawd |
+| `vault.credential` | app:settings |
+| `vault.list` | app:settings |
+| `vault.login` | sessiond |
+| `vault.prove` | app:greeter, app:settings |
+| `vault.reveal` | app:settings |
 | `vault.store` | selftest-client, settingsd |
 | `vault.use` | selftest-client, wifid, wlansimd |
 <!-- /gen:capabilities -->

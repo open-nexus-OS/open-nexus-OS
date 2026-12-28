@@ -1,8 +1,9 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: The vault's probe (RFC-0138 part 1): an item that names this process gives it its
-//!   `use` part, one that names another does not, and nothing gives a `reveal` part.
+//! CONTEXT: The vault's probe (RFC-0138): an item that names this process gives it its `use`
+//!   part, one that names another does not; and who holds none of the rights around the login
+//!   password gets no list, no `reveal` part, no grant and no word about a login.
 //! OWNERS: @runtime
 //! STATUS: Functional
 //! API_STABILITY: Unstable
@@ -17,7 +18,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use nexus_ipc::{exchange, KernelClient};
-use nexus_wire::vault as wire;
+use nexus_wire::vault::{self as wire, user};
 
 const KIND: u8 = 0xFE;
 const LABEL: &[u8] = b"selftest";
@@ -77,16 +78,51 @@ pub(crate) fn item_use(client: &KernelClient) -> bool {
 }
 
 /// An item of this process that names another service: this one stored it, holds the capability,
-/// and gets nothing. The op that will show a `reveal` part to a person does not exist yet.
+/// and gets nothing.
 pub(crate) fn use_denied(client: &KernelClient) -> bool {
     let Ok(id) = put(client, nexus_abi::service_id_from_name(b"demo.testsvc")) else {
         return false;
     };
-    let denied = about(client, wire::OP_ITEM_USE, id)
-        .is_ok_and(|(status, value)| status == wire::STATUS_DENY && value.is_empty());
-    let mut reveal = [wire::MAGIC0, wire::MAGIC1, wire::VERSION, wire::OP_ITEM_REVEAL, 0, 0, 0, 0];
-    reveal[4..].copy_from_slice(&id.to_le_bytes());
-    let no_reveal = ask(client, wire::OP_ITEM_REVEAL, &reveal)
-        .is_ok_and(|(status, value)| status == wire::STATUS_UNSUPPORTED && value.is_empty());
-    deleted(client, id) && denied && no_reveal
+    let denied = refused(client, wire::OP_ITEM_USE, &wire::encode_item_use(id));
+    deleted(client, id) && denied
+}
+
+/// Neither the names of what is saved nor a saved secret, its own item's included: showing one
+/// is Settings' right, for a person who proved the password.
+pub(crate) fn reveal_denied(client: &KernelClient) -> bool {
+    let own = nexus_abi::service_id_from_name(b"selftest-client");
+    let Ok(id) = put(client, own) else { return false };
+    let mut req = [0u8; wire::RSP_MAX_LEN];
+    let reveal = user::encode_item_reveal(id, &user::Grant::NONE, &mut req)
+        .is_some_and(|len| refused(client, wire::OP_ITEM_REVEAL, &req[..len]));
+    let list = refused(client, wire::OP_ITEM_LIST, &user::encode_item_list(0));
+    deleted(client, id) && reveal && list
+}
+
+/// No password is tried or set from here: neither is counted, and none is asked for.
+pub(crate) fn prove_denied(client: &KernelClient) -> bool {
+    let mut req = [0u8; wire::RSP_MAX_LEN];
+    let prove =
+        user::Prove { purpose: user::Purpose::Reveal, user: b"", password: b"made up as well" };
+    let proved = user::encode_prove(&prove, &mut req)
+        .is_some_and(|len| refused(client, wire::OP_PROVE, &req[..len]));
+    let set = user::UserSet { grant: user::Grant::NONE, new: b"made up as well" };
+    let kept = user::encode_user_set(&set, &mut req)
+        .is_some_and(|len| refused(client, wire::OP_USER_SET, &req[..len]));
+    proved && kept
+}
+
+/// Whether a login is one is told to the session's owner alone.
+pub(crate) fn login_check_denied(client: &KernelClient) -> bool {
+    let prover = nexus_abi::service_id_from_name(b"selftest-client");
+    let check = user::LoginCheck { prover, user: b"nobody", grant: user::Grant::NONE };
+    let mut req = [0u8; wire::RSP_MAX_LEN];
+    user::encode_login_check(&check, &mut req)
+        .is_some_and(|len| refused(client, wire::OP_LOGIN_CHECK, &req[..len]))
+}
+
+/// The vault says no, and nothing else.
+fn refused(client: &KernelClient, op: u8, req: &[u8]) -> bool {
+    ask(client, op, req)
+        .is_ok_and(|(status, value)| status == wire::STATUS_DENY && value.is_empty())
 }

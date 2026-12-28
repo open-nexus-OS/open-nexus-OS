@@ -139,6 +139,7 @@ help:
     @echo "  just ci-os-sdhci         # the SDHCI lane: boot + every store over QEMU's sdhci-pci + emmc, no virtio disk"
     @echo "  just ci-os-usb           # the USB lane: QEMU's xHCI, a hub, a boot keyboard + mouse — xhcid enumerates them"
     @echo "  just ci-os-usb-visible   # the desktop driven over USB alone: injected input via xhcid + hidrawd's USB source"
+    @echo "  just ci-os-statefs-damage # two damaged blocks of the state store: found, healed, nothing lost"
     @echo "  just ci-os-lowmem        # real memory pressure: the kernel's own critical level squeezes, swaps out and kills a frozen app"
     @echo "  just ci-os-many-windows  # twelve windows from the launcher in one frame, then the compositor's restart: all twelve back"
     @echo "  just ci-os-many-apps     # forty launches from the launcher: the apps' number is bounded by memory, not a table (ADR-0093)"
@@ -452,6 +453,16 @@ ci-os-visible-fhd:
 ci-os-visible-2d:
     RUN_UNTIL_MARKER=1 RUN_TIMEOUT=${RUN_TIMEOUT:-240s} just test-os visible-2d
 
+# RFC-0139 (TASK-0134): a damaged block of the state store. The first boot seeds the store; then
+# the first superblock copy and one snapshot block are overwritten in the image; the second boot
+# must find both, prove that nothing is missing, heal, and still hold what the first one wrote.
+# Two damaged blocks of the state store: found, healed, nothing lost.
+ci-os-statefs-damage:
+    env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo +{{toolchain}} build -q -p nx
+    RUN_UNTIL_MARKER=1 just test-os
+    target/debug/nx image damage --image build/nexus.img --part state --statefs sb0 --statefs snapshot
+    RUN_UNTIL_MARKER=1 just test-os statefs-damage
+
 # TASK-0050: real system-reset lane — the guest SBI-reboots mid-run and the
 # harness proves BOTH boots in one uart stream (profile owns the topology;
 # timeout widening lives in qemu-test.sh's reset arm).
@@ -550,12 +561,14 @@ ci-os-net-kill:
 
 # TASK-0249 P3, TASK-0378 (`[profile.wlan-sim]`, `[profile.wlan-sim-again]`): WiFi without a chip —
 # a network joined on Settings' page with its passphrase, a lease on the second interface, the
-# default way to the radio and back, the radio's driver ended and back; then the same machine boots
-# again without a user and joins the network it knows.
-# A simulated WiFi: joined from Settings, joined again at the next boot.
+# default way to the radio and back, the radio's driver ended and back, its access points silent and
+# back; a login password set and a passphrase shown for it (TASK-0107/0108). Then the same machine
+# boots again: it joins the network it knows before anyone logs in, and the greeter asks for the
+# password.
+# A simulated WiFi: joined from Settings, joined again at the next boot; the login password.
 ci-os-wlan-sim:
-    RUN_UNTIL_MARKER=1 RUN_TIMEOUT=${RUN_TIMEOUT:-700s} just test-os wlan-sim
-    RUN_UNTIL_MARKER=1 RUN_TIMEOUT=${RUN_TIMEOUT:-420s} just test-os wlan-sim-again
+    RUN_UNTIL_MARKER=1 RUN_TIMEOUT=${RUN_TIMEOUT:-840s} just test-os wlan-sim
+    RUN_UNTIL_MARKER=1 RUN_TIMEOUT=${RUN_TIMEOUT:-720s} just test-os wlan-sim-again
 
 # 2-VM DSoftBus lane: `test-os` runs the profile's declared runner (tools/os2vm.sh) and checks
 # the os2vm marker group. The single-VM `quic-required` lane is folded in here (TASK-0331 P0):
@@ -940,6 +953,7 @@ test-all:
     just ci-os-visible-fhd
     just ci-os-visible-2d
     just input-flood
+    just ci-os-statefs-damage
     just ci-os-reset
     just ci-os-ota
     just ci-os-ota-bundle

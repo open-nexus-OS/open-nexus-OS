@@ -54,6 +54,12 @@ fn asked(send: u32, frame: &[u8]) -> Heard {
     heard
 }
 
+/// Whether the instance behind `send` is gone: it was asked to end, and what is asked behind that
+/// dies with it. The wait is its last.
+pub(crate) fn died(send: u32) -> bool {
+    matches!(asked(send, &net::request(net::OP_STATS)), Heard::Death)
+}
+
 fn listen(recv: u32) -> Heard {
     let Ok(mut timer) = probe_timer() else {
         return Heard::Nothing;

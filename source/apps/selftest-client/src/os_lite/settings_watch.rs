@@ -58,6 +58,7 @@ pub(crate) fn net_config_denied_probe() -> Result<(), ()> {
         networks::Request::Join(which),
         networks::Request::Auto(which, false),
         networks::Request::Forget(which),
+        networks::Request::ForgetItem(u32::MAX),
         networks::Request::List,
     ] {
         let n = request.encode(&mut req).ok_or(())?;

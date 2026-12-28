@@ -1,0 +1,89 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// VAULT domain (RFC-0138 part 2) — what the vault SAID, and nothing of our own: whether a login
+// password is set, how long an attempt has to wait, and the list of what the device keeps. No
+// secret is here; the page's rows (`components/passwords/`) and a network's eye
+// (`wlan/WlanSecretRows.nx`) draw it, the typed and the shown ones are `passwords.store.nx`'s.
+//
+// It is asked at the start (the app may come back on the page, `NavStore` is `@persist`), when a
+// page that shows it opens, and after everything that may have changed it. "Not answered yet" and
+// a failure are kept apart from an empty list: the page never says "nothing kept" on a guess.
+
+Store VaultStore {
+    // -1 = not answered yet, 0 = as below, else the code of `svc.vault` (docs/dev/dsl/services.md).
+    vaultStateError: Int = -1,
+    vaultListError: Int = -1,
+    vaultSet: Bool = false,
+    vaultDamaged: Bool = false,
+    // Seconds until the next attempt is taken, as the vault said it; it is not counted down —
+    // `VaultEvent::WaitOver` says when to ask again.
+    vaultWait: Int = 0,
+    vaultItems: List<VaultItem> = [],
+}
+
+Event VaultSaysEvent {
+    VaultStart,
+    VaultCheck,
+    VaultLoad,
+    VaultStateIs(Bool, Int, Bool),
+    VaultStateFailed(Int),
+    VaultListed(List<VaultItem>),
+    VaultListFailed(Int),
+}
+
+reduce VaultSaysEvent {
+    VaultStart => state.vaultStateError = -1,
+    VaultCheck => state.vaultStateError = state.vaultStateError,
+    VaultLoad => state.vaultListError = state.vaultListError,
+    VaultStateIs(set, wait, damaged) => {
+        state.vaultStateError = 0;
+        state.vaultSet = set;
+        state.vaultWait = wait;
+        state.vaultDamaged = damaged;
+    },
+    // Nothing is known then: every control that needs the password is off.
+    VaultStateFailed(code) => {
+        state.vaultStateError = code;
+        state.vaultSet = false;
+        state.vaultWait = 0;
+        state.vaultDamaged = false;
+    },
+    VaultListed(items) => {
+        state.vaultListError = 0;
+        state.vaultItems = items;
+    },
+    VaultListFailed(code) => {
+        state.vaultListError = code;
+        state.vaultItems = [];
+    },
+}
+
+// Nothing dispatches it: it runs once, at the start.
+@effect on VaultStart {
+    dispatch(VaultLoad);
+}
+
+@effect on VaultCheck {
+    match svc.vault.state("") {
+        Ok(now) => dispatch(VaultStateIs(now.set, now.wait, now.damaged)),
+        Err(e) => dispatch(VaultStateFailed(e)),
+    }
+}
+
+@effect on VaultLoad {
+    dispatch(VaultCheck);
+    match svc.vault.list() {
+        Ok(items) => dispatch(VaultListed(items)),
+        Err(e) => dispatch(VaultListFailed(e)),
+    }
+}
+
+// A network was kept, changed or forgotten (`svc.wlan.*` answers when the vault has done its part).
+@effect on WlanTaken(kept) {
+    dispatch(VaultLoad);
+}
+
+@effect on WlanShow(id, title) {
+    dispatch(VaultLoad);
+}

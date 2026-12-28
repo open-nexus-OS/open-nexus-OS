@@ -5,7 +5,7 @@ title: "The web engine as an isolated component: a provider, Context/Frame/Navig
 status: draft
 owner: ["@ui"]
 created: 2025-12-23
-updated: 2026-12-08
+updated: 2026-12-27
 subsystem: security
 tracks: [TRACK-DSL-V1-DEVX, TRACK-ADS-SAFETY-FAMILYMODE]
 links:
@@ -25,6 +25,11 @@ links:
     target: tasks/TASK-0054-ui-v1a-cpu-renderer-host-snapshots.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P0
+    story: "an app's memory and a window's elements grow with their use: the heap is no fixed region any more and its limit is memd's (from the machine's RAM, more when the manifest declares it and policyd grants it); the layout's elements grow with the scene"
+    state: planned
+    gate: "host: a heap that grows past 64 MiB and gives back, a scene of 20,000 elements laid out, test_reject_* for growth past the limit (the refusal names app, figure and limit); QEMU: an app that declares the need allocates and touches 256 MiB, one that does not is refused at its limit; the idle memory of the desktop not above today's, best effort"
 ---
 
 ## Context

@@ -12,7 +12,8 @@
 //!   (the data path over `lo`), `contract/multicast.rs` (`UDP_JOIN`: admission, refcount, bound),
 //!   `contract/resolve.rs` (`RESOLVE`: bounds, authority, the table, the event),
 //!   `contract/link.rs` (the configuration role: flaps, expiry, NAK, the driver's restart),
-//!   `contract/radio.rs` (the radio driver's desk: custody, `RADIO`, the `net.survey` gate)
+//!   `contract/radio.rs` (the radio driver's desk: custody, `RADIO`, the `net.survey` gate),
+//!   `contract/undelivered.rs` (an answer that cannot be handed over is answered all the same)
 
 #[path = "contract/attach.rs"]
 mod attach;
@@ -36,3 +37,5 @@ mod sessions;
 mod sockets;
 #[path = "contract/two_ifaces.rs"]
 mod two_ifaces;
+#[path = "contract/undelivered.rs"]
+mod undelivered;

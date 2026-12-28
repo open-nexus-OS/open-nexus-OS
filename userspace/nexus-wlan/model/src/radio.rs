@@ -67,6 +67,8 @@ pub struct Radio<S = Station> {
     pub installed: Vec<(Slot, Secret<16>)>,
     /// What the station did that it must not do.
     pub broken: Vec<String>,
+    /// The stops of the scan begun last.
+    pub stops: Vec<Stop>,
     pub out: Vec<Sent>,
 }
 
@@ -95,6 +97,7 @@ impl<S: Mind> Radio<S> {
             refused: Vec::new(),
             installed: Vec::new(),
             broken: Vec::new(),
+            stops: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -147,6 +150,7 @@ impl<S: Mind> Radio<S> {
                 if self.scan.is_some() {
                     self.broken.push("a scan while one runs".into());
                 }
+                self.stops.clone_from(&stops);
                 self.scan = Some(Scan { stops, at: 0, until: now });
                 self.stop(now);
             }

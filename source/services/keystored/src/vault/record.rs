@@ -19,7 +19,9 @@
 //!    readers: count:u8 (0..=2), u64 each | label: len:u8 (1..=64), bytes | part use |
 //!    part reveal`
 //!   a part: `seal:u8 | nonce[24] | len:u16 | ciphertext[len] | tag[16]`; the absent part is
-//!   the one byte `seal = 0`. `len` is 1..=64 for use, 1..=256 for reveal. One part at least.
+//!   the one byte `seal = 0`. `len` is 1..=128 for use, 1..=256 for reveal. One part at least.
+//!   `seal` is 1 (the device key) or, for a reveal part after its user proved the login
+//!   password, 3 (the user's vault key).
 //!
 //! INVARIANTS:
 //!   - `decode` is total: every length is checked against its bound and against the bytes
@@ -129,8 +131,8 @@ pub fn encode_header(header: &Header<'_>, out: &mut Vec<u8>) -> Option<()> {
     Some(())
 }
 
-/// Appends one part: a sealed one, or the absent part for `None`. `None` (nothing appended)
-/// for a ciphertext that is empty or longer than `max_len`.
+/// Appends one part with its seal number: a sealed one, or the absent part for `None`. `None`
+/// (nothing appended) for a ciphertext that is empty or longer than `max_len`.
 #[must_use]
 pub fn encode_part(part: Option<&Sealed>, max_len: usize, out: &mut Vec<u8>) -> Option<()> {
     let Some(part) = part else {
@@ -142,7 +144,7 @@ pub fn encode_part(part: Option<&Sealed>, max_len: usize, out: &mut Vec<u8>) -> 
         return None;
     }
     let len = u16::try_from(len).ok()?;
-    out.push(seal::SEAL_DEVICE_SOFTWARE);
+    out.push(part.seal);
     out.extend_from_slice(&part.nonce);
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(&part.ciphertext);
@@ -203,7 +205,8 @@ mod tests {
     use super::*;
 
     fn sealed(len: usize) -> Sealed {
-        Sealed { nonce: [0x11; NONCE_LEN], ciphertext: vec![0x22; len], tag: [0x33; TAG_LEN] }
+        let (nonce, tag) = ([0x11; NONCE_LEN], [0x33; TAG_LEN]);
+        Sealed { seal: seal::SEAL_DEVICE_SOFTWARE, nonce, ciphertext: vec![0x22; len], tag }
     }
 
     fn header() -> Header<'static> {

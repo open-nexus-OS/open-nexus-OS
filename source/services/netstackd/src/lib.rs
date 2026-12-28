@@ -23,5 +23,5 @@ pub mod os;
 pub use os::address::{Admin, IfaceState};
 pub use os::control::{Incoming, Moved, Outcome, Reply};
 pub use os::ifaces::{CABLE, RADIO};
-pub use os::state::{Cap, Counters, SockHandle, Stack, Sys};
+pub use os::state::{Cap, Counters, Handed, SockHandle, Stack, Sys};
 pub use os::turn::drained;

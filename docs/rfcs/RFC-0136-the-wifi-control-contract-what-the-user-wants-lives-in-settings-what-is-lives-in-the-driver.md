@@ -94,6 +94,15 @@ app-facing wire, the rules of the radio, the lines. Not: enterprise networks, an
   5. The table is data generated from the public regulatory database, with its provenance row.
 - *Scan*: not joined, the driver scans by itself with a growing gap; joined, only on `SCAN`, one in
   flight, at least 5 s apart, else `BUSY`.
+- *The look* (amendment 2026-12-27): after a loss the driver scans at once only the channels on which
+  the lost network's access points stood (at most 4 stops, by the same radio rules), then
+  everything once, then looks again every 3 s for 10 minutes, beside the full scan at its growing
+  gap, which a look does not move. A join after a loss takes only an access point heard in the scan
+  or look that just ended. A look takes no network off the list. Lines: `<driver>: look (stops=)`
+  for the first of a loss, `<driver>: look heard (after_ms=)`, `<driver>: looks over`.
+- *Forgetting by item* (`NET_FORGET_ITEM{item}`, op 10, `net.configure`): the network whose record
+  names this item of the vault is forgotten as `NET_FORGET` does; an item no record names is
+  deleted alone. The passwords page knows items, not networks.
 - *Security kinds joined*: WPA2 with CCMP, with protected management frames when offered; SAE (P6).
   Open networks only by the user's explicit choice, never `auto`. TKIP and WEP: listed, not joined.
 - *Lines*, classes and counts only: `wifid: scan done (n= bands= ms= points= radar= stops=)`,

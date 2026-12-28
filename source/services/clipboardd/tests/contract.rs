@@ -16,11 +16,13 @@ const KEYBOARD: u64 = 0x4b42;
 const APP: u64 = 0xA9;
 const OTHER_APP: u64 = 0xB7;
 const HARNESS: u64 = 0x5345;
+/// Only a secret has a time (`tests/secret.rs`).
+const NOW: u64 = 1;
 
 fn focus(c: &mut Clipboard, focused: u64) {
     let frame = wire::encode_focus(focused, SHELL, KEYBOARD);
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (n, outcome) = c.answer(&frame, WINDOWD, &mut out);
+    let (n, outcome) = c.answer(&frame, WINDOWD, NOW, &mut out);
     assert_eq!(n, 0, "a focus push is never answered");
     assert!(matches!(outcome, Outcome::Focus { .. }));
 }
@@ -29,13 +31,13 @@ fn write(c: &mut Clipboard, sender: u64, text: &str) -> (u8, u64) {
     let mut req = [0u8; wire::REQUEST_MAX_BYTES];
     let n = wire::encode_write(text, &mut req).expect("encodes");
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (m, _) = c.answer(&req[..n], sender, &mut out);
+    let (m, _) = c.answer(&req[..n], sender, NOW, &mut out);
     wire::decode_seq_reply(wire::OP_WRITE, &out[..m]).expect("seq reply")
 }
 
 fn read(c: &mut Clipboard, sender: u64, seq: u64) -> (u8, u64, String) {
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (m, _) = c.answer(&wire::encode_read(seq), sender, &mut out);
+    let (m, _) = c.answer(&wire::encode_read(seq), sender, NOW, &mut out);
     let (s, q, t) = wire::decode_read_reply(wire::OP_READ, &out[..m]).expect("read reply");
     (s, q, t.to_string())
 }
@@ -44,7 +46,7 @@ fn list(c: &mut Clipboard, sender: u64, query: &str) -> (u8, Vec<(u64, String)>)
     let mut req = [0u8; wire::REQUEST_MAX_BYTES];
     let n = wire::encode_list(query, &mut req).expect("encodes");
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (m, _) = c.answer(&req[..n], sender, &mut out);
+    let (m, _) = c.answer(&req[..n], sender, NOW, &mut out);
     let (status, count, packed) =
         wire::decode_list_reply(wire::OP_LIST, &out[..m]).expect("list reply");
     let entries: Vec<_> =
@@ -55,7 +57,7 @@ fn list(c: &mut Clipboard, sender: u64, query: &str) -> (u8, Vec<(u64, String)>)
 
 fn restore(c: &mut Clipboard, sender: u64, seq: u64) -> ((u8, u64), Outcome) {
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (m, outcome) = c.answer(&wire::encode_restore(seq), sender, &mut out);
+    let (m, outcome) = c.answer(&wire::encode_restore(seq), sender, NOW, &mut out);
     (wire::decode_seq_reply(wire::OP_RESTORE, &out[..m]).expect("seq reply"), outcome)
 }
 
@@ -155,7 +157,7 @@ fn test_reject_history_for_a_focused_app() {
     let seq = c.history().newest().map(|i| i.seq).expect("stored");
     assert_eq!(restore(&mut c, APP, seq).0 .0, wire::STATUS_DENIED);
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (m, outcome) = c.answer(&wire::encode_clear(), APP, &mut out);
+    let (m, outcome) = c.answer(&wire::encode_clear(), APP, NOW, &mut out);
     assert_eq!(wire::decode_status(wire::OP_CLEAR, &out[..m]), Some(wire::STATUS_DENIED));
     assert_eq!(outcome, Outcome::Denied { op: "clear" });
     assert_eq!(c.history().len(), 1, "nothing changed");
@@ -166,7 +168,7 @@ fn test_reject_focus_push_from_anyone_but_windowd() {
     let mut c = Clipboard::new(WINDOWD);
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
     let forged = wire::encode_focus(APP, APP, APP);
-    let (n, outcome) = c.answer(&forged, APP, &mut out);
+    let (n, outcome) = c.answer(&forged, APP, NOW, &mut out);
     assert_eq!((n, outcome), (0, Outcome::FocusRejected));
     assert_eq!(c.truth().focused, 0, "the truth did not move");
     write(&mut c, OTHER_APP, "x");
@@ -179,14 +181,14 @@ fn test_reject_sender_zero_and_malformed_frames() {
     focus(&mut c, APP);
     assert_eq!(write(&mut c, 0, "nobody").0, wire::STATUS_DENIED, "sid 0 is nobody");
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (_, outcome) = c.answer(&[b'C', b'B', 1], APP, &mut out);
+    let (_, outcome) = c.answer(&[b'C', b'B', 1], APP, NOW, &mut out);
     assert_eq!(outcome, Outcome::Malformed, "short header");
-    let (_, outcome) = c.answer(&[b'C', b'B', 1, 0x7F], APP, &mut out);
+    let (_, outcome) = c.answer(&[b'C', b'B', 1, 0x7F], APP, NOW, &mut out);
     assert_eq!(outcome, Outcome::Unsupported, "unknown op");
     let mut lie = [0u8; 8];
     lie[..4].copy_from_slice(&[b'C', b'B', 1, wire::OP_WRITE]);
     lie[4] = 200;
-    let (_, outcome) = c.answer(&lie, APP, &mut out);
+    let (_, outcome) = c.answer(&lie, APP, NOW, &mut out);
     assert_eq!(outcome, Outcome::Malformed, "a lying length");
     assert!(c.history().is_empty());
 }
@@ -206,11 +208,11 @@ fn markers_name_numbers_never_contents() {
     let mut req = [0u8; wire::REQUEST_MAX_BYTES];
     let n = wire::encode_write("do-not-log-me", &mut req).expect("encodes");
     let mut out = [0u8; wire::REPLY_MAX_BYTES];
-    let (_, outcome) = c.answer(&req[..n], APP, &mut out);
+    let (_, outcome) = c.answer(&req[..n], APP, NOW, &mut out);
     let mut line = Line::new();
     assert!(marker(&outcome, &mut line));
     assert_eq!(line.as_str(), "clipboardd: write ok (seq=1)", "no content, no length");
-    let (_, outcome) = c.answer(&wire::encode_read(0), APP, &mut out);
+    let (_, outcome) = c.answer(&wire::encode_read(0), APP, NOW, &mut out);
     let mut line = Line::new();
     assert!(marker(&outcome, &mut line));
     assert_eq!(line.as_str(), "clipboardd: read deny (reason=clipboard-focus)");

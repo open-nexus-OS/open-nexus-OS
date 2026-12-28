@@ -346,6 +346,21 @@ impl<'p> Runtime<'p> {
         Ok(core::mem::take(&mut self.changed))
     }
 
+    /// Marks a binding secret for the life of the mount (a `secure` text field bound it,
+    /// RFC-0138): every later write overwrites the value it replaces. `true` when it was not
+    /// marked before.
+    pub(crate) fn mark_secret(&mut self, store: u32, instance: u64, path: &[u32]) -> bool {
+        self.stores
+            .get_mut(store as usize)
+            .is_some_and(|slot| slot.state_mut(instance).mark_secret(path))
+    }
+
+    /// Whether a binding was marked secret.
+    #[must_use]
+    pub fn is_secret(&self, store: u32, instance: u64, path: &[u32]) -> bool {
+        self.stores.get(store as usize).is_some_and(|slot| slot.state(instance).is_secret(path))
+    }
+
     /// Reads a bound field's current value (for flip-style interactions).
     #[must_use]
     pub fn read_binding(&self, store: u32, instance: u64, path: &[u32]) -> Option<&Value> {

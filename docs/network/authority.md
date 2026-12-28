@@ -55,6 +55,6 @@ The network services stand on the network plane (`nexus_service_topology::planes
 |---|---|---|---|
 | single-VM smoke | `just test-os headless` | `headless` | `net: smoltcp iface up …` is the default "interface configured" proof; the address comes from DHCP, or on the 2-VM nodes from the declared MAC-to-address table; there is no fallback by deadline |
 | DHCP | `just ci-os-dhcp` / `just ci-os-dhcp-strict` | `dhcp` / `dhcp-strict` | DHCP lease + dependent L3/L4 proofs; `REQUIRE_QEMU_DHCP_STRICT=1` enforces them; icount off (real host I/O) |
-| WiFi without a chip | `just ci-os-wlan-sim` | `wlan-sim`, then `wlan-sim-again` | joined from Settings, a lease on the second interface, the default's move both ways, both drivers back after a kill, joined at the next boot |
+| WiFi without a chip | `just ci-os-wlan-sim` | `wlan-sim`, then `wlan-sim-again` | joined from Settings, a second lease, the default's move both ways, drivers killed and access points silent and back, joined at the next boot |
 | 2-VM | `just ci-os-os2vm` | `os2vm` (runner `tools/os2vm.sh`) | both nodes' bus ladders over the lossy relay: discovery, sessions, remote packagefs + statefs; QUIC only, never slirp DHCP |
 | all | `just ci-network` | — | dhcp, net-kill, wlan-sim, os2vm |

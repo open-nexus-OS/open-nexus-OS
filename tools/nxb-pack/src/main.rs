@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 mod background;
+mod ceiling;
 mod restorable;
 
 use exec_payloads::{HELLO_ELF, HELLO_MANIFEST_NXB};
@@ -359,59 +360,8 @@ fn compile_toml_to_manifest_nxb(input: &str) -> Result<Vec<u8>, Box<dyn std::err
         other => return Err(format!("manifest.toml unknown bundle_type: {other}").into()),
     };
 
-    // Privilege ceiling (TASK-0080C): a permission gated on a system role is
-    // only grantable to a bundle of that role's type. This is the security
-    // boundary — a plain `app` cannot ship `SESSION`/`LAUNCH`/`ENUMERATE`, so a
-    // rogue app can never drive login or launch/enumerate apps. Fail-closed at
-    // PACK time (the earliest point), before a bundle can ever ship. The
-    // product manifest still ASSIGNS which bundle plays the role.
-    for cap in &capabilities {
-        let required = match cap.as_str() {
-            "nexus.permission.SESSION" => Some(("greeter", mf::BundleType::Greeter)),
-            "nexus.permission.LAUNCH" | "nexus.permission.ENUMERATE" => {
-                Some(("shell", mf::BundleType::Shell))
-            }
-            // SETTINGS: the settings app AND the shell (RFC-0083: the control
-            // center writes ui.theme.*/ui.shell.mode through settingsd — the
-            // single authority — instead of a windowd side door every
-            // windowed app used to hold). SCREENCAP (TASK-0068, RFC-0095): the
-            // shell's screenshot UI and settings. NETWORK (ADR-0111): the level names the MAC.
-            "nexus.permission.SETTINGS"
-            | "nexus.permission.SCREENCAP"
-            | "nexus.permission.NETWORK" => {
-                if bundle_type != mf::BundleType::Settings && bundle_type != mf::BundleType::Shell {
-                    return Err(format!(
-                        "manifest.toml capability `{cap}` requires bundle_type = \"settings\" \
-                         or \"shell\" (a normal app may not hold a system-role permission)"
-                    )
-                    .into());
-                }
-                None
-            }
-            "nexus.permission.FILES" => Some(("filemanager", mf::BundleType::Filemanager)),
-            "nexus.permission.IME" => Some(("ime", mf::BundleType::Ime)),
-            // UPDATES (TASK-0140): the Settings Updates page reads OTA truth
-            // through `updated`; settings-type only — and mutation stays
-            // policy-gated inside updated even for the holder.
-            "nexus.permission.UPDATES" => Some(("settings", mf::BundleType::Settings)),
-            // INPUT_STREAM (RFC-0113 §8): every pointer sample at the device's rate — declared,
-            // granted to no bundle type until its phase lands (all get the `frame` class).
-            "nexus.permission.INPUT_STREAM" => {
-                let why = "the `stream` input class (RFC-0113 §8) is declared, not grantable yet";
-                return Err(format!("manifest.toml capability `{cap}`: {why}").into());
-            }
-            _ => None,
-        };
-        if let Some((role, needed)) = required {
-            if bundle_type != needed {
-                return Err(format!(
-                    "manifest.toml capability `{cap}` requires bundle_type = \"{role}\" \
-                     (a normal app may not hold a system-role permission)"
-                )
-                .into());
-            }
-        }
-    }
+    // The privilege ceiling (TASK-0080C): what a bundle of this type may ask for at all.
+    ceiling::validate(&capabilities, bundle_type)?;
 
     // v2.0: dependencies
     let deps_toml = opt_str_array(table, "dependencies")?;

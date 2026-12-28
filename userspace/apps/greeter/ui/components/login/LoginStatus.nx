@@ -1,16 +1,31 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The line under the password field: the hint at rest, "authenticating" while sessiond decides
-// (phase 1), the failure in `danger` (phase 2).
+// The line under the password field. What the vault says about the selected user comes first
+// (RFC-0138): a damaged record, then a wait — its time as the vault named it, in seconds or
+// from two minutes on in minutes, never counted down. Else the hint at rest, "authenticating"
+// while the vault and sessiond decide (phase 1), the failure in `danger` (phase 2): a wrong
+// password, or "again" for anything that was not the password's fault.
 Component LoginStatus {
-    if $state.phase == 1 {
+    if $state.damaged {
+        Text(@t("greeter.damaged")).textStyle(footnote).textAlign(center).fg(danger).shadow(halo)
+    } else if $state.wait > 0 {
+        if $state.waitMinutes >= 2 {
+            Text(@t("greeter.waitMinutes", $state.waitMinutes)).textStyle(footnote).textAlign(center).fg(labelSecondary).shadow(halo)
+        } else {
+            Text(@t("greeter.waitSeconds", $state.wait)).textStyle(footnote).textAlign(center).fg(labelSecondary).shadow(halo)
+        }
+    } else if $state.phase == 1 {
         Text(@t("greeter.authenticating")).textStyle(footnote).textAlign(center).fg(labelSecondary).shadow(halo)
-    } else {
-        if $state.phase == 2 {
+    } else if $state.phase == 2 {
+        if $state.lastError == 1 {
             Text(@t("greeter.failed")).textStyle(footnote).textAlign(center).fg(danger).shadow(halo)
         } else {
-            Text(@t("greeter.hint")).textStyle(footnote).textAlign(center).fg(labelSecondary).shadow(halo)
+            Text(@t("greeter.again")).textStyle(footnote).textAlign(center).fg(danger).shadow(halo)
         }
+    } else if !$state.hasSecret {
+        Text(@t("greeter.tap")).textStyle(footnote).textAlign(center).fg(labelSecondary).shadow(halo)
+    } else {
+        Text(@t("greeter.hint")).textStyle(footnote).textAlign(center).fg(labelSecondary).shadow(halo)
     }
 }

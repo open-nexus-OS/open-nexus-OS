@@ -4,7 +4,12 @@
   "greeter.login": "Log in",
   "greeter.authenticating": "Checking…",
   "greeter.failed": "Wrong password — please try again",
+  "greeter.again": "Please enter it again",
+  "greeter.damaged": "The login password is damaged — signing in is not possible",
+  "greeter.waitSeconds": "Try again in {0} seconds",
+  "greeter.waitMinutes": "Try again in {0} minutes",
   "greeter.hint": "Press Enter to sign in",
+  "greeter.tap": "Tap the arrow to sign in",
   "greeter.sleep": "Sleep",
   "greeter.restart": "Restart",
   "greeter.shutdown": "Shut down"

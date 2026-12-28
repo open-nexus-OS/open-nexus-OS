@@ -8,7 +8,7 @@ use nexus_wlan::addr::{Addr, Name};
 use nexus_wlan::crypto::Secret;
 use nexus_wlan::regulatory::Country;
 use nexus_wlan::scan::Security;
-use nexus_wlan::secret::derive;
+use nexus_wlan::secret::{derive, Use};
 use nexus_wlan::station::{Event, Join, Outcome, Radio, Station};
 use nexus_wlan_model::access_point::{AccessPoint, Config, Protection};
 use nexus_wlan_model::air::World;
@@ -44,7 +44,17 @@ pub fn join_named(name: &str, passphrase: Option<&str>) -> Event<'static> {
     let key = passphrase.map(|p| derive(p.as_bytes(), name.as_bytes()).unwrap());
     let security = if key.is_some() { Security::Passphrase } else { Security::Open };
     let name = Name::new(name.as_bytes()).unwrap();
-    Event::Join(Join { name, security, key, address: STATION, seed: Secret::new([7; 32]) })
+    let seed = Secret::new([7; 32]);
+    Event::Join(Join { name, security, key, point: None, address: STATION, seed })
+}
+
+/// A join of the network saved as `security` with what a save of `passphrase` left in the
+/// vault: the key and the point for WPA2, the point alone for WPA3.
+pub fn join_saved(security: Security, passphrase: &str) -> Event<'static> {
+    let saved = Use::derive(passphrase.as_bytes(), NAME.as_bytes(), security).unwrap();
+    let name = Name::new(NAME.as_bytes()).unwrap();
+    let seed = Secret::new([7; 32]);
+    Event::Join(Join { name, security, key: saved.key, point: saved.point, address: STATION, seed })
 }
 
 pub fn world(points: Vec<Config>) -> World {

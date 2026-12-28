@@ -226,6 +226,7 @@ dependencies = [
  "shortcuts",
  "statefs",
  "tz-lite",
+ "zeroize",
 ]
 
 [[package]]
@@ -233,6 +234,19 @@ name = "arch-check"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "argon2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures",
+ "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -611,6 +625,7 @@ dependencies = [
  "nexus-service-entry",
  "nexus-service-topology",
  "nexus-wire",
+ "zeroize",
 ]
 
 [[package]]
@@ -1576,6 +1591,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hash2curve"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1eaf40612d7d854743e7189228a6d528f0f6e8502cf6a0cb831d28a218b7f3f6"
+dependencies = [
+ "digest",
+ "elliptic-curve",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2069,6 +2094,7 @@ dependencies = [
 name = "keystored"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "capnp",
  "chacha20poly1305",
  "ed25519-dalek",
@@ -2457,6 +2483,7 @@ dependencies = [
  "nexus-widget-toggle",
  "nexus-widget-toolbar",
  "picture-store",
+ "zeroize",
 ]
 
 [[package]]
@@ -3288,7 +3315,9 @@ dependencies = [
  "aes-kw",
  "ccm",
  "cmac",
+ "hkdf",
  "hmac",
+ "p256",
  "pbkdf2",
  "proptest",
  "sha1",
@@ -3653,6 +3682,7 @@ checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
  "ecdsa",
  "elliptic-curve",
+ "hash2curve",
  "primefield",
  "primeorder",
  "sha2",
@@ -3714,6 +3744,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "password-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
+dependencies = [
+ "phc",
+]
+
+[[package]]
 name = "pbkdf2"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3728,6 +3767,16 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "phc"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
+dependencies = [
+ "base64ct",
+ "ctutils",
+]
 
 [[package]]
 name = "picture-decode"
@@ -4800,6 +4849,7 @@ dependencies = [
  "nexus-ipc",
  "nexus-service-entry",
  "nexus-service-topology",
+ "nexus-wire",
 ]
 
 [[package]]

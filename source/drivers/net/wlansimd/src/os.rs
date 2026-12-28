@@ -53,6 +53,9 @@ impl NetDriver for Nic {
         for what in self.card.broken() {
             emit(&format!("wlansimd: FAIL (step=air why={what})"));
         }
+        for what in self.card.said() {
+            emit(&format!("wlansimd: {what}"));
+        }
         Some(passed)
     }
 

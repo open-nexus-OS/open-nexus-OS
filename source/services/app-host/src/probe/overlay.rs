@@ -70,7 +70,9 @@ impl super::DslApp {
         let pager = self.pager_deadline();
         // A held press that becomes a `LongPress` (RFC-0133, `drag/paged_press.rs`).
         let long = self.long_press_deadline();
-        let all = [clock, transient, self.ghost_deadline_ns(), hops, pictures, pager, long];
+        // `VaultEvent` (RFC-0138): a wait's end, a shown secret's end.
+        let vault = self.host.vault.deadlines.next();
+        let all = [clock, transient, self.ghost_deadline_ns(), hops, pictures, pager, long, vault];
         all.into_iter().flatten().min().unwrap_or(0)
     }
 
@@ -92,7 +94,33 @@ impl super::DslApp {
         let paged = self.pager_deadline().is_some() && self.dispatched(Self::pager_tell_owed);
         // The press held to its deadline: its `LongPress`, and the press is over.
         let long = self.long_press_due(now) && self.dispatched(Self::long_press_fire);
-        ticked || timed_out || dropped || paged || long
+        let mut vault = false;
+        for case in self.host.vault.deadlines.due(now) {
+            vault |= self.dispatched(|app| app.vault_event(case));
+        }
+        ticked || timed_out || dropped || paged || long || vault
+    }
+
+    /// A deadline of the vault's calls is due: `VaultEvent::<case>`, for a program that
+    /// declares it — any other hears nothing.
+    fn vault_event(&mut self, case: crate::effect_vault::Case) -> bool {
+        let Some((event, case)) = self.view.runtime.event_case("VaultEvent", case.name()) else {
+            return false;
+        };
+        let tokens = super::tokens_for(self.theme_mode);
+        let device = super::device_for(
+            self.shell_profile,
+            self.w,
+            &self.locale_tag,
+            &self.keymap,
+            self.theme_mode,
+        );
+        let locale = super::app_locale!(self);
+        let damage = self
+            .view
+            .dispatch(tokens, &device, &locale, &mut self.host, event, case, alloc::vec::Vec::new())
+            .ok();
+        self.settle(damage)
     }
 
     /// The transient layer's declared lifetime ran out: fire its `on Dismiss` (reason

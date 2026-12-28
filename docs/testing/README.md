@@ -61,10 +61,11 @@ Each `ci-os-*` recipe wraps one profile with its timeout. Profiles live in
 | `just ci-os-usb` / `ci-os-usb-visible` | `usb*` | xHCI + hub + HID; the desktop driven over USB alone (the visible lane ends with Images' thumbnails and a Stash delete undone) |
 | `just ci-os-lowmem`, `ci-os-many-windows`, `ci-os-many-apps` | `lowmem`, `many-windows`, `many-apps` | declared scenarios: real memory pressure, twelve windows and a compositor restart, forty launches |
 | `just ci-os-sdhci` | `sdhci` | system image on eMMC behind SDHCI, no virtio disk |
+| `just ci-os-statefs-damage` | `headless`, `statefs-damage` | two damaged blocks of the state store: found, healed, nothing lost |
 | `just ci-os-reset`, `ci-os-ota*` | `reset`, `ota-*` | reboot, A/B flip, bundles, tamper/downgrade/fallback |
 | `just ci-os-dhcp`, `ci-os-dhcp-strict`, `ci-os-os2vm` | `dhcp*`, `os2vm` | network proofs (`ci-network`, in `test-all`) |
 | `just ci-os-net-kill` | `net-kill` | the network driver killed under traffic, and back |
-| `just ci-os-wlan-sim` | `wlan-sim`, `wlan-sim-again` | a simulated WiFi joined from Settings, both network drivers ended and back; a second boot joins by itself |
+| `just ci-os-wlan-sim` | `wlan-sim`, `wlan-sim-again` | a simulated WiFi joined from Settings, gone and back; the login password; a second boot joins by itself |
 | `just input-flood` | `visible` | ~900 pointer moves/s for 45 s; asserts no `alloc-fail` |
 
 Triage helpers: `RUN_PHASE=<phase> just test-os` stops after a phase
@@ -73,9 +74,8 @@ failure prints `first_failed_phase=` and a bounded UART excerpt; `just test-mmio
 shortcut. Runtime profiles (`NEXUS_SELFTEST_PROFILE=bringup|quick|none`, recipes
 `ci-os-runtime-*`) make the guest skip phases instead.
 
-Cold-boot durability (ADR-0044): `just test-os` seeds `SELFTEST: statefs cold-boot seeded`, then
-`NEXUS_KEEP_BLK=1 REQUIRE_STATEFS_COLD_BOOT=1 just test-os` boots the preserved image and requires
-`SELFTEST: statefs cold-boot persist ok`.
+Cold-boot durability (ADR-0044) and a damaged block: two boots on one image,
+[statefs.md](../storage/statefs.md), "Durability proof".
 
 ## Readiness contract (RFC-0013)
 
@@ -95,9 +95,8 @@ carry a `CACHEDIR.TAG`; exclude them from desktop file indexers by hand.
 The `neuron` crate gates almost every module with `#[cfg(target_os = "none")]`, so their
 `#[cfg(test)]` modules never compile on the host. A few pure modules are declared un-gated in
 `source/kernel/neuron/src/lib.rs` (`waitset`, `fence`, `sync`, `frames`, `phys`, `dma_runs`, …)
-and are the host oracle under `just test-kernel`. The rule for a new one: no riscv-only types
-(raw `u32`/`u64` ids, `alloc` only), the gated syscall layer maps ids to kernel types, and the
-integration is proven by a `KSELFTEST:` marker. The type gate for the rest is
+and run under `just test-kernel`. The rule for a new one: no riscv-only types (raw `u32`/`u64`
+ids, `alloc` only), the gated syscall layer maps ids, a `KSELFTEST:` marker proves the integration. The type gate for the rest is
 `just diag-kernel` / `just lint-kernel` on `riscv64imac-unknown-none-elf`.
 
 ## CI

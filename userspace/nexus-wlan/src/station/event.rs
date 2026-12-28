@@ -15,7 +15,7 @@ use crate::rates::Capabilities;
 use crate::record::Failure;
 use crate::regulatory::{Band, Channel, Country, Gate, Span};
 use crate::scan::{Security, Stop};
-use crate::secret::NetworkKey;
+use crate::secret::{NetworkKey, Point};
 
 /// What the radio can do, from the chip's driver.
 #[derive(Clone, Debug, Default)]
@@ -40,11 +40,14 @@ pub struct Radio {
 pub struct Join {
     pub name: Name,
     pub security: Security,
-    /// `None` for an open network.
+    /// What WPA2 proves; `None` for an open network and for one saved as WPA3.
     pub key: Option<NetworkKey>,
+    /// What WPA3 proves the password with; `None` when the network's secret holds none.
+    pub point: Option<Point>,
     /// The station's address in this network.
     pub address: Addr,
-    /// Fresh entropy: the handshake's nonces are derived from it.
+    /// Fresh entropy: the handshake's nonces and the scalars of WPA3's exchange are derived
+    /// from it. Never the same for two joins.
     pub seed: Secret<32>,
 }
 
@@ -77,10 +80,13 @@ pub enum Event<'a> {
     ScanDone,
     /// The chip has not heard the access point for its beacon limit.
     BeaconsLost,
-    /// Join this network; what was heard in the last scan is what there is to choose from.
+    /// Join this network; what was heard in the scan or look that last ended is what there is to
+    /// choose from.
     Join(Join),
     Leave,
     Scan,
+    /// Listen once more where the network that was lost stood; [`Outcome::Scanned`] ends it too.
+    Look,
     /// The device's region setting: the country when an access point names none.
     Region(Option<Country>),
     /// The instant of [`Station::next_deadline`] has come.

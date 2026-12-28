@@ -98,12 +98,60 @@ pub struct StoreState {
     pub(crate) field_syms: Vec<u32>,
     /// Change bitmap since the last [`StoreState::take_changes`].
     changed: Vec<bool>,
+    /// The paths a `secure` text field bound (RFC-0138): secret for the life of the mount.
+    /// What a write replaces there is overwritten before it is freed, and so is what is left
+    /// when this state is dropped. Empty for every store without such a field.
+    secret: Vec<Vec<u32>>,
+}
+
+/// Overwrites every string in `value` (a secret binding's old value, a host call's argument).
+pub(crate) fn wipe(value: &mut Value) {
+    use zeroize::Zeroize;
+    match value {
+        Value::Str(text) => text.zeroize(),
+        Value::List(items) => items.iter_mut().for_each(wipe),
+        Value::Enum { payload, .. } => payload.iter_mut().for_each(wipe),
+        Value::Record(fields) => fields.iter_mut().for_each(|(_, value)| wipe(value)),
+        _ => {}
+    }
+}
+
+impl Drop for StoreState {
+    fn drop(&mut self) {
+        for path in core::mem::take(&mut self.secret) {
+            let Some((&first, rest)) = path.split_first() else { continue };
+            let Ok(index) = self.field_index(first) else { continue };
+            let Some(slot) = self.fields.get_mut(index) else { continue };
+            if let Ok(target) = resolve_record_path(slot, rest) {
+                wipe(target);
+            }
+        }
+    }
 }
 
 impl StoreState {
     pub(crate) fn new(fields: Vec<Value>, field_syms: Vec<u32>) -> Self {
         let len = fields.len();
-        Self { fields, field_syms, changed: vec![false; len] }
+        Self { fields, field_syms, changed: vec![false; len], secret: Vec::new() }
+    }
+
+    /// Marks `path` secret (sticky). `true` when it was not marked before.
+    pub(crate) fn mark_secret(&mut self, path: &[u32]) -> bool {
+        let new = !self.is_secret(path);
+        if new {
+            self.secret.push(path.to_vec());
+        }
+        new
+    }
+
+    /// Whether `path` is a secret binding.
+    pub(crate) fn is_secret(&self, path: &[u32]) -> bool {
+        self.secret.iter().any(|secret| secret.as_slice() == path)
+    }
+
+    /// Whether the field `sym` is, or holds, a secret binding.
+    pub(crate) fn holds_secret(&self, sym: u32) -> bool {
+        self.secret.iter().any(|secret| secret.first() == Some(&sym))
     }
 
     /// Field symbol id for an index (dep matching).
@@ -127,9 +175,16 @@ impl StoreState {
         let index = self.field_index(first)?;
         let slot = self.fields.get_mut(index).ok_or(RtError::UnknownField)?;
         let target = resolve_record_path(slot, rest)?;
-        if *target != value {
-            *target = value;
+        // A write to a secret binding, or to what holds one: the value it replaces (or the
+        // equal one it brought) is overwritten before it is freed.
+        let secret = !self.secret.is_empty() && self.secret.iter().any(|s| s.starts_with(path));
+        let mut old = value;
+        if *target != old {
+            core::mem::swap(target, &mut old);
             self.changed[index] = true;
+        }
+        if secret {
+            wipe(&mut old);
         }
         Ok(())
     }

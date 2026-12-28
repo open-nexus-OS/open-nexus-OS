@@ -450,6 +450,8 @@ pub mod clipboardd {
 
     /// clipboardd's own server endpoint.
     pub const SERVER: SlotPair = crate::SERVER_SLOTS;
+    /// The end of a secret (RFC-0094 amendment): the one-shot of the loop's one deadline.
+    pub const TIMER: SlotPair = SlotPair::new(6, 5);
 }
 
 /// screencapd (TASK-0068, RFC-0095): the screen-capture facade. It calls windowd (the capture
@@ -487,12 +489,16 @@ pub mod virtionetd;
 pub mod wifid;
 pub mod wlansimd;
 
-/// sessiond (TASK-0324 P4f-1a). A pure server.
+/// sessiond (TASK-0324 P4f-1a).
 pub mod sessiond {
     use super::SlotPair;
 
     /// sessiond's own server endpoint.
     pub const SERVER: SlotPair = crate::SERVER_SLOTS;
+    /// The CAP_MOVE reply inbox of its one outbound call.
+    pub const REPLY: SlotPair = SlotPair::new(6, 5);
+    /// The vault (RFC-0138): whether a login's grant is this user's.
+    pub const KEYSTORED: SlotPair = SlotPair::new(7, REPLY.recv);
 }
 
 /// settingsd (TASK-0324 P4f-1a; its table is `slots/settingsd.rs`).

@@ -59,7 +59,12 @@ pub(super) fn parse(frame: &[u8]) -> Option<u8> {
 fn answer(op: u8, status: u8, moved: Moved) -> Reply {
     let mut bytes = [0u8; REPLY_MAX];
     bytes[..wire::ANSWER_LEN].copy_from_slice(&wire::answer(op, status));
-    Reply { bytes, len: wire::ANSWER_LEN, moved, made: None }
+    Reply { op, bytes, len: wire::ANSWER_LEN, moved, made: None }
+}
+
+/// `NOTIFY`'s answer when the stack's endpoint could not be handed over.
+pub(super) fn notify_refused() -> Reply {
+    answer(OP_NOTIFY, STATUS_REFUSED, Moved::None)
 }
 
 impl<K: Sys> Stack<K> {

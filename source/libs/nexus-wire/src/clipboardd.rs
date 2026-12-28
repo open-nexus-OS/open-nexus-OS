@@ -44,6 +44,11 @@ pub const OP_CLEAR: u8 = 5;
 /// identity is the kernel sender id, never a payload byte; these ids are what
 /// that sender id is compared against, and only windowd may set them.
 pub const OP_FOCUS: u8 = 6;
+/// Hold one secret for a paste: beside the history, never in it. [`OP_READ`] of the newest gives
+/// it to the focused window; [`OP_LIST`] and [`OP_RESTORE`] do not know it. It ends after a minute,
+/// by the next write and by [`OP_CLEAR`], and it never leaves this device. Reply:
+/// [`encode_seq_reply`].
+pub const OP_WRITE_SECRET: u8 = 7;
 
 /// Reply status: served.
 pub const STATUS_OK: u8 = 0;
@@ -80,6 +85,10 @@ crate::frames! {
 
     /// Write: `[C, B, ver, OP_WRITE, text_len:u8, text...]`.
     request encode_write / decode_write (op = OP_WRITE) {
+        text: str8(min = 1, max = TEXT_MAX_BYTES),
+    }
+    /// Write a secret: `[C, B, ver, OP_WRITE_SECRET, text_len:u8, text...]`.
+    request encode_write_secret / decode_write_secret (op = OP_WRITE_SECRET) {
         text: str8(min = 1, max = TEXT_MAX_BYTES),
     }
     /// Read: `[C, B, ver, OP_READ, seq:u64]` (0 = the newest).
@@ -261,6 +270,10 @@ mod tests {
         let mut foreign = encode_read(1);
         foreign[0] = b'I';
         assert_eq!(decode_request_op(&foreign), None, "another protocol's envelope");
+        // A secret has the shape of a text and is never read as one.
+        let n = encode_write_secret("ab", &mut buf).expect("encodes");
+        assert_eq!((decode_write_secret(&buf[..n]), decode_write(&buf[..n])), (Some("ab"), None));
+        assert_eq!(encode_write_secret("", &mut buf), None);
         // A lying length byte is not a short text.
         let mut lie = [0u8; 8];
         lie[..4].copy_from_slice(&[b'C', b'B', 1, OP_WRITE]);

@@ -21,7 +21,8 @@
 //! STATUS: Experimental
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: `tests/through/stack.rs` (a scripted DHCP server; the static profile),
-//!   `tests/through/link.rs` (park/resume, NAK, another lease, expiry, the lease times)
+//!   `tests/through/link.rs` (park/resume, NAK, another lease, expiry, the lease times, the
+//!   gaps between two requests)
 //!
 //! INVARIANTS:
 //! - Parked = no socket in the engine's set: no frame, no deadline. Started = parked.
@@ -38,6 +39,7 @@ use alloc::vec;
 
 use smoltcp::iface::{Interface, SocketHandle};
 use smoltcp::socket::{dhcpv4, Socket};
+use smoltcp::time::Duration;
 use smoltcp::wire::{IpCidr, Ipv4Address, Ipv4Cidr};
 
 use crate::tcp::Sockets;
@@ -47,6 +49,25 @@ pub mod lease;
 /// The largest DHCP message an Ethernet frame of the contract's MTU carries (1500 − IP − UDP):
 /// every packet the library accepts fits, so its buffer always holds the latest one whole.
 const PACKET_MAX: usize = 1472;
+
+/// The gap to the second DISCOVER, and the longest one. The first request on a link that just
+/// came up can get lost (measured: an access point dropped it 0.2 ms after the join); a gap is
+/// as long as the unit has asked in vain, so each one doubles the time. The first one is up to
+/// [`APART_MS`] longer, by the interface's hardware address: devices that lost the network at the
+/// same moment do not repeat in step (RFC 2131 §4.1), and one device always behaves the same.
+const FIRST_GAP_NS: u64 = 1_000_000_000;
+const LAST_GAP_NS: u64 = 10_000_000_000;
+const APART_MS: u64 = 255;
+const MS_NS: u64 = 1_000_000;
+
+/// The first gap of the interface with this hardware address.
+fn first_gap(address: &[u8]) -> u64 {
+    // FNV-1a: neighbouring addresses of one maker come out far apart.
+    let hash = address.iter().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01B3)
+    });
+    FIRST_GAP_NS + (hash >> 40) % (APART_MS + 1) * MS_NS
+}
 
 /// How the NIC gets its address (declared per MAC by the caller's profile table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +140,8 @@ pub struct Dhcp {
     current: Option<AddrState>,
     /// The lease the unit possesses: the library holds its timers.
     lease: Option<Lease>,
+    /// Since when the unit asks without a lease (`None`: it does not ask, or not yet).
+    asking: Option<u64>,
     runs: UnitRuns,
 }
 
@@ -215,6 +238,7 @@ impl Dhcp {
             self.parked = Some(socket);
         }
         self.lease = None;
+        self.asking = None;
         self.runs.parks = self.runs.parks.wrapping_add(1);
         true
     }
@@ -238,6 +262,7 @@ impl Dhcp {
             }
         }
         self.lease = None;
+        self.asking = None;
         self.runs.resumes = self.runs.resumes.wrapping_add(1);
         true
     }
@@ -253,6 +278,19 @@ impl Dhcp {
         self.current = None;
         clear(nic);
         Some(old)
+    }
+
+    /// Before a poll at `now_ns`: how long the library waits after a DISCOVER it sends in it.
+    pub(crate) fn before_poll(&mut self, set: &mut Sockets, nic: &Interface, now_ns: u64) {
+        let Some(handle) = self.handle.filter(|_| self.lease.is_none()) else { return };
+        let Some(socket) = set.get_mut::<dhcpv4::Socket>(handle) else { return };
+        let since = *self.asking.get_or_insert(now_ns);
+        let first = first_gap(nic.hardware_addr().as_bytes());
+        let gap = now_ns.saturating_sub(since).clamp(first, LAST_GAP_NS);
+        let mut retry = dhcpv4::RetryConfig::default();
+        retry.discover_timeout = Duration::from_micros(gap / 1000);
+        retry.initial_request_timeout = Duration::from_micros(first / 1000);
+        socket.set_retry_config(retry);
     }
 
     /// After a poll at `now_ns`: what the library's DHCP socket decided, applied.
@@ -317,6 +355,7 @@ impl Dhcp {
                 }
                 self.current = Some(state);
                 self.lease = Some(lease);
+                self.asking = None;
                 Some(AddrChange::Lease(lease))
             }
             dhcpv4::Event::Deconfigured => {
@@ -353,4 +392,20 @@ fn apply(s: &AddrState, nic: &mut Interface) {
 fn clear(nic: &mut Interface) {
     nic.update_ip_addrs(|a| a.clear());
     let _ = nic.routes_mut().remove_default_ipv4_route();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_gap, APART_MS, FIRST_GAP_NS, MS_NS};
+
+    /// A floor full of devices from one maker, back after the same power cut.
+    #[test]
+    fn neighbours_do_not_ask_in_step() {
+        let gaps = (0..64).map(|last| first_gap(&[2, 0, 0, 0, 0, last]));
+        let mut gaps: Vec<u64> = gaps.collect();
+        assert!(gaps.iter().all(|gap| (0..=APART_MS * MS_NS).contains(&(gap - FIRST_GAP_NS))));
+        gaps.sort_unstable();
+        gaps.dedup();
+        assert!(gaps.len() >= 48, "{} different ones of 64", gaps.len());
+    }
 }

@@ -5,7 +5,17 @@ title: "Storage performance contract + benchmark gate: RFC-0071 perf amendment, 
 status: draft
 owner: ["@runtime"]
 created: 2026-08-14
+updated: 2026-12-27
 subsystem: storage
+kind: driver
+novelty: variant
+estimate: 1
+goal:
+  metric: "the boot medium's speed, raw and through the file system"
+  baseline: "not measured on the board; the driver runs HS400 enhanced strobe on 8 bits"
+  target: "a number in every board cycle; raw reads >= 80 % of the stock system's on the same medium, best effort"
+  instrument: "board cycle + the stock system on the same eMMC"
+consumer: TASK-0111
 depends_on: [TASK-0314, TASK-0316]
 implements: [RFC-0071]
 links:
@@ -17,6 +27,11 @@ links:
     target: "tasks/TASK-0143..0145 (perfd/frame trace)"
   - label: Ladder
     target: tasks/TRACK-STASH-USER-DATA-FS.md
+phases:
+  - id: P1
+    story: "the storage's speed is a number in every board cycle: sequential and random reads and writes of the boot medium, and of a file through the user's file system"
+    state: planned
+    gate: "board: one line per measure (MB/s and us per request), beside the stock system's on the same medium; the bound named (bus, driver, service or file system)"
 ---
 
 ## Context

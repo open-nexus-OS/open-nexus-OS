@@ -61,7 +61,7 @@ pub(crate) fn cmd_explain(args: &[String]) -> ExitCode {
         "NX0416" => "`.rotate(deg)` on something other than an `Icon`: a rotation turns a glyph's own shape (a chevron, a disclosure triangle, a plus) about its centre, and a container's children would not turn with it. Put `.rotate` on the `Icon` itself, with `.motion(…)` beside it if the change should travel.",
         "NX0415" => "A tap target without an accessible name: a container with `on Tap` (not a `Button` or another interactive widget) needs `.label(@t(…))`, or a text a reader can speak inside it — a backdrop that closes a sheet is named for what it does (\"Close\").",
         "NX0410" => "Query outside the v1 shape: eq/>=/<= only, ranges on the orderBy column, literal-or-param values, limit 1..=1000.",
-        "NX0411" => "Slot misuse: slot blocks belong on a component that declares them, `Slot x` only inside that component, and a slot body cannot forward its host's slots (RFC-0084).",
+        "NX0411" => "Slot misuse: slot blocks belong on a component that declares them, `Slot x` only inside that component, and a slot body cannot forward its host's slots (RFC-0084). A component reference carries no children, modifiers or handlers: wrap it in a `Stack` and write them there.",
         "NX0501" => "Valid syntax, but outside the v0.1 lowering subset (see the task notes).",
         _ => {
             eprintln!("nx-dsl explain: unknown code `{code}`");

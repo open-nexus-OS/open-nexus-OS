@@ -10,6 +10,9 @@
 //! The loop's rules:
 //!   - Every wake drains the pair — with a driver, without one, and after one ended: an endpoint
 //!     whose last sender left is latched ready until a receive sees it empty.
+//!   - That a driver ended is heard from the stack (its `LINK` edge, then who drives the radio now,
+//!     or a request it no longer takes): the app's own SEND half keeps the pair open, for execd
+//!     minted it and owns it.
 //!   - Nothing here waits for the driver: it faces the air, and may not hold up a frame.
 //!   - A record that does not parse is dropped, the last one stays, and it is said once.
 //! OWNERS: @runtime @ui

@@ -316,6 +316,31 @@ service, 4 the app may not, 5 no passphrase has this form, 6 as many networks ar
 7 the store did not answer and nothing changed, 8 a kind of security we do not join. That a join
 FAILED is no error of the call: it is the radio's next record (`status`, `error`).
 
+## The vault (`svc.vault`, RFC-0138)
+
+What the device keeps for its user, behind the login password. The permission is
+`nexus.permission.VAULT` (bundle types `greeter` and `settings` only); keystored decides each
+call again by the kernel sender id. A password goes from the field to the vault, and to nobody else.
+
+| Call | Answer |
+| --- | --- |
+| `state(user)` | `VaultState { set: Bool, wait: Int, damaged: Bool }`; `""` = the user the app runs for |
+| `list()` | `List<VaultItem>`: `id: Int`, `kind: Str` (`"wlan"`, `""` = one this version does not know), `label: Str`, `canShow: Bool`, `hasSecret: Bool` |
+| `reveal(id, password)` | `Str`, the secret — drop it on `VaultEvent::ShownExpired` and when the page is left |
+| `copy(id, password)` | `Bool`; the secret goes to the clipboard for a minute, outside its history, and never into a store |
+| `remove(id, kind)` | `Bool`; the item's owner removes it (a network is forgotten) |
+| `setPassword(old, new)` | `Bool`; `old` `""` = the first password, `new` `""` = remove it, else 6 to 128 bytes |
+
+`canShow` is false for an item kept while nobody was logged in. `wait` is the number of seconds
+until the next attempt is taken: show it once, `VaultEvent::WaitOver` ([runtime.md](runtime.md))
+says when to ask `state` again. `Err`: 1 wrong password, 2 wait first, 3 no password is set,
+4 the password's record is damaged, 5 the vault does not answer, 6 denied, 7 a length that is
+none. `svc.session.login(user, secret)` answers with the same codes; `secret` `""` = a user
+without a password.
+
+A store field that holds a password is bound by a `secure` text field
+([widgets.md](widgets.md)), is never `@persist`, and is set to `""` in every arm.
+
 ## Files (`svc.files`, RFC-0073 / RFC-0123 / RFC-0133)
 
 vfsd over the nxfs home; the manifest permission is `nexus.permission.FILES`, ceiling-gated to
@@ -376,6 +401,8 @@ the settings app's `ScName`). Rebinding is a later phase.
 
 ## Changelog
 
+- **2026-12-27 (TASK-0107/0108)** — `svc.vault.{state,list,reveal,copy,remove,setPassword}` and
+  the host event `VaultEvent`; `svc.session.login` proves its secret to the vault.
 - **2026-12-20 (RFC-0095 amendment)** — Super+Space: the host triggers `SearchKey` on the
   desktop surface; `svc.shortcuts.list` lists the category `system`.
 

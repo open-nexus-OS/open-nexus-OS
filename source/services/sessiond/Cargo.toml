@@ -19,6 +19,8 @@ os-lite = [
 stack_pages = 0
 
 [dependencies]
+# The session wire and the vault's `LOGIN_CHECK` (RFC-0138); host tests decide against them.
+nexus-wire = { path = "../../libs/nexus-wire" }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }

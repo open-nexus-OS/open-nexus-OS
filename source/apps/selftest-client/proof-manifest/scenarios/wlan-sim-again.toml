@@ -1,0 +1,74 @@
+# Copyright 2026 Open Nexus OS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CONTEXT: The simulated radio's second boot (TASK-0249 P3, TASK-0107), on the disk of `wlan-sim`:
+# the known network is joined, its driver ended, its access points silent and back, all while the
+# greeter waits. Then its user logs in: the wrong password once, then the one the lane before set.
+# OWNERS: @ui @runtime @drivers
+# STATUS: Functional
+# API_STABILITY: Unstable
+
+[scenario]
+profile = "wlan-sim-again"
+start_after = "SELFTEST: input window open"
+
+# Nobody is logged in for any of it. The network is joined before this step looks: it waits for the
+# last of the radio's lines; `check-wlan-sim.sh --lane again` reads all of them and their order.
+[[step]]
+name = "the radio needs no user"
+do = { wait = true }
+expect = ["SELFTEST: wlan sim back ok"]
+timeout_s = 300
+
+# The keyboard's first input after boot, acknowledged on its own (see usb-visible.toml).
+[[step]]
+name = "the keyboard reaches the greeter"
+do = { key = "a" }
+expect = ["inputd: live keyboard route on"]
+timeout_s = 10
+retry = 2
+
+[[step]]
+name = "go to the password field"
+settle_s = 0.5
+do = { click = "greeter_field" }
+
+[[step]]
+name = "type a wrong password"
+settle_s = 0.5
+do = { type = "login_wrong" }
+acked_by = "the wrong password is refused"
+
+[[step]]
+name = "the wrong password is refused"
+settle_s = 0.5
+do = { key = "ret" }
+expect = ["apphost: dsl svc session.login wrong"]
+timeout_s = 60
+
+# The field is empty again and kept the keyboard.
+[[step]]
+name = "type the right one"
+settle_s = 1.0
+do = { type = "login_password" }
+acked_by = "the right password starts the session"
+
+[[step]]
+name = "the right password starts the session"
+settle_s = 0.5
+do = { key = "ret" }
+expect = [
+    "sessiond: session start (",
+    "apphost: dsl svc session.login ok",
+    "windowd: session shell visible",
+    "apphost: wlan watched (gen=",
+]
+timeout_s = 120
+
+# The desktop behind the password takes a click.
+[[step]]
+name = "open the launcher"
+settle_s = 1.0
+do = { click = "launcher_button" }
+expect = ["SELFTEST: ui v2 input ok"]
+timeout_s = 30

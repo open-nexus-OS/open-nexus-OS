@@ -584,4 +584,10 @@ impl<'p> View<'p> {
     pub fn pending_plans(&self) -> usize {
         self.runtime.pending_plans()
     }
+
+    /// Whether an effect plan still waits on `ticket` ([`Runtime::waits_on`]).
+    #[must_use]
+    pub fn waits_on(&self, ticket: crate::Ticket) -> bool {
+        self.runtime.waits_on(ticket)
+    }
 }

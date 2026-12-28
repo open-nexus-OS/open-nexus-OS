@@ -35,6 +35,8 @@ Component CrumbTrail {
             CrumbBar { section: @t("sec.general"), sub: "" }
         } else if $state.section == "accounts" {
             CrumbBar { section: @t("sec.accounts"), sub: "" }
+        } else if $state.section == "privacy" && $state.subPage == "passwords" {
+            CrumbBar { section: @t("sec.privacy"), sub: @t("pw.title") }
         } else if $state.section == "privacy" {
             CrumbBar { section: @t("sec.privacy"), sub: "" }
         } else if $state.section == "power" {

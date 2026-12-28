@@ -1,11 +1,23 @@
 ---
 schema: 1
 id: TASK-0108
-title: "UI v18b: keymintd (software) + keystore encrypted vault + nexus-keychain client (per-user, per-app)"
-status: draft
+title: "The user's vault key: a saved secret is shown after the password; the passwords page in Settings"
+status: in_progress
 owner: ["@security"]
 created: 2025-12-23
+updated: 2026-12-28
 subsystem: security
+kind: service
+novelty: variant
+estimate: 2
+started: 2026-12-27
+dates_source: recorded
+goal:
+  metric: "where a saved secret can be seen again"
+  baseline: "nowhere: the vault answers unsupported"
+  target: "one page; only with a proof at most 30 s old; a copied one in 0 history lists"
+  instrument: "keystored's and clipboardd's reject tests, the board cycle"
+consumer: TASK-0107
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -19,79 +31,45 @@ links:
     target: tasks/TASK-0009-persistence-v1-virtio-blk-statefs.md
   - label: "Policy as Code (namespace guards)"
     target: tasks/TASK-0047-policy-as-code-v1-unified-engine.md
+phases:
+  - id: P2
+    story: "I see my saved passwords in one place, show one after typing my password, delete one"
+    state: done
+    gate: "conformance settings_passwords; QEMU: apphost: dsl svc vault.reveal ok"
+    started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T16-25-30
+  - id: P3
+    story: "I copy one and it does not stay"
+    state: proving
+    gate: "host: clipboardd's three rejects (list, restore, read after 60 s); board: pasted once, gone after a minute, never in the history"
+    started: 2026-12-28
+  - id: P1
+    story: "what I saved is sealed under my password, not only under the device's key"
+    state: done
+    gate: "host: seal 3, the move at a right proof, the reveal and list rejects"
+    started: 2026-12-27
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T16-25-30
 ---
 
-## Context
+Recut 2026-12-27 (operator): saved passwords have one place in Settings; a vault app with more
+features can come later and gets its own rights.
 
-After we have users and sessions (v18a), we can deliver per-user secrets:
+## What is decided
 
-- `keymintd`: software key derivation and key wrapping/signing,
-- `keystored`: encrypted per-user vault namespaced per app,
-- a small client library (`nexus-keychain`) for apps.
+- What a person may see again is sealed under the user's vault key, which only the login password
+  opens. What a service needs before anybody logs in stays under the device's key.
+- The page lists without a proof (names and kinds, never a secret). Showing and copying ask the
+  password each time; a shown secret leaves the row after 30 seconds.
+- A copied secret is one slot of the clipboard beside its history and ends after a minute.
+- Deleting goes to the service that owns the secret: a network's to settingsd, which forgets the
+  network with it.
 
-Lock screen and UI flows are separate tasks.
+The contract is RFC-0138 part 2; the clipboard's slot is RFC-0094's amendment.
 
-Scope note:
+## Not doing here
 
-- `TASK-0159`/`TASK-0160` cover **keystored v1.1 hardening** for key lifecycle/rotation/non-exportable ops and attestation/trust store unification.
-- This task remains focused on the **per-user encrypted vault** (“keychain”) and session-unseal gating.
-
-## Goal
-
-Deliver:
-
-1. `keymintd` (software):
-   - unseal per session (KEK derived from auth token + device salt + user id)
-   - Ed25519 signing keys and XChaCha20-Poly1305 wrapping
-   - non-exportable keys except wrapped blobs
-   - deterministic test mode behind a feature flag
-   - marker: `keymintd: ready`
-2. `keystored` per-user vault:
-   - file `state:/identity/<userId>/vault.kv` (AEAD encrypted)
-   - API put/get/del/list scoped to `(sid, appId)` namespace
-   - denies access when session is not active/unsealed
-   - markers:
-     - `keystore: ready`
-     - `keystore: put (app=..., key=...)`
-3. `userspace/security/nexus-keychain` client:
-   - `put/get` helpers that speak to keystore
-4. Host tests for vault encryption semantics and session gating deterministically.
-
-## Non-Goals
-
-- Kernel changes.
-- Hardware-backed key storage.
-- Cross-device sync.
-
-## Constraints / invariants
-
-- Namespace isolation:
-  - app cannot read other app’s keys
-  - user/session scoping enforced
-- Bounded storage per app and per user (caps; documented).
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
-
-## Stop conditions (Definition of Done)
-
-### Proof (Host) — required
-
-`tests/ui_v18b_host/`:
-
-- unseal then put/get/delete secrets works
-- access denied when session not active or not unsealed
-- cross-app read denied deterministically
-- vault persistence survives restart
-
-## Touched paths (allowlist)
-
-- `source/services/keymintd/` (new)
-- `source/services/keystored/` (extend or new per-user vault mode)
-- `userspace/security/nexus-keychain/` (new)
-- `tests/ui_v18b_host/`
-- `docs/security/keymint-keychain.md` (new)
-
-## Plan (small PRs)
-
-1. keymintd unseal + wrap/sign + markers + host tests
-2. keystored vault + namespace enforcement + markers + host tests
-3. nexus-keychain client + docs
+- The vault app, import and export, a generator, web logins and accounts: with the browser's forms
+  (tasks/TRACK-PASSWORD-MANAGER.md).
+- A key that stays open for the session; a `@secret` field in the DSL.

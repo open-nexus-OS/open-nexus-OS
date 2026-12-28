@@ -83,6 +83,10 @@ pub struct Chip {
     pub dies_after: Option<u32>,
     /// What the firmware says to a command that asks how it went; `None` = nothing.
     pub result: Option<u8>,
+    /// From the first key on it says nothing to any command before [`Chip::keys_done`].
+    pub keys_take_long: bool,
+    /// What it did not say yet.
+    kept: Vec<[u8; 12]>,
     /// The commands the running firmware got: head and body.
     pub commands: Vec<Vec<u8>>,
     /// The firmware stopped, and its number for why.
@@ -130,6 +134,8 @@ impl Default for Chip {
             accesses: 0,
             dies_after: None,
             result: Some(0),
+            keys_take_long: false,
+            kept: Vec::new(),
             commands: Vec::new(),
             halted: None,
             halts_after: None,
@@ -217,7 +223,19 @@ impl Chip {
         let (id, function, sequence) = (packet[0], packet[1], packet[3]);
         // Category 1, class 0, function 1: carried out.
         let event = [0x01, 0x01, 0, 0, 12, 0, 0, 0, id, function, result, sequence];
-        self.receive(10, &event);
+        if self.keys_take_long && self.holds_a_key() {
+            self.kept.push(event);
+        } else {
+            self.receive(10, &event);
+        }
+    }
+
+    /// The keys are in place: it says so, and answers at once again.
+    pub fn keys_done(&mut self) {
+        self.keys_take_long = false;
+        for event in core::mem::take(&mut self.kept) {
+            self.receive(10, &event);
+        }
     }
 
     fn powered(&self) -> bool {

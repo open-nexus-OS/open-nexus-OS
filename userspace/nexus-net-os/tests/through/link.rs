@@ -114,6 +114,50 @@ fn the_acknowledged_lease_times_reach_the_caller() {
     assert!(lease.expires_ns >= 120 * SEC && lease.expires_ns <= net.now + 120 * SEC);
 }
 
+/// When each DISCOVER leaves, on a wire where nobody answers: the turns come only when the
+/// engine's own deadline says so.
+fn asks_at(net: &mut Net, until: u64) -> Vec<u64> {
+    let mut at = Vec::new();
+    while net.now <= until {
+        let now = net.now;
+        let _ = net.a.turn(now, &mut |_, _| true, &mut |_| ());
+        at.extend(net.da.sent().iter().map(|_| now));
+        net.now = net.a.next_deadline_ns().expect("the unit asks again").max(now + 1);
+    }
+    at
+}
+
+/// The first request after a join can get lost on its way (measured on the board): the second
+/// one leaves after a second and this device's own part of the next quarter, each further one
+/// after twice the time, at most ten seconds apart.
+#[test]
+fn a_request_nobody_answers_is_repeated_soon_and_then_ever_more_rarely() {
+    let gaps = |at: &[u64]| at.windows(2).map(|two| two[1] - two[0]).collect::<Vec<_>>();
+    let mut net = Net::new(AddrProfile::Dhcp, stat(B_IP));
+    let first = asks_at(&mut net, 40 * SEC);
+    let own = first[1];
+    assert!((SEC..=SEC + 255_000_000).contains(&own), "{own}");
+    assert_eq!(gaps(&first)[..4], [own, own, 2 * own, 4 * own]);
+    assert!(gaps(&first)[4..].iter().all(|gap| (8 * SEC..=10 * SEC).contains(gap)), "{first:?}");
+    // The link comes up again: it starts with the short gaps, and with the same ones.
+    let up = net.now;
+    assert!(net.a.dhcp_park(NicId::FIRST) && net.a.dhcp_resume(NicId::FIRST, up));
+    let again = asks_at(&mut net, up + 5 * SEC);
+    assert_eq!(again.iter().map(|t| t - up).collect::<Vec<_>>(), first[..again.len()]);
+}
+
+/// A lost first request costs a second, not ten.
+#[test]
+fn a_lost_first_request_costs_a_second() {
+    let mut net = Net::new(AddrProfile::Dhcp, stat(B_IP));
+    let _ = net.a.turn(0, &mut |_, _| true, &mut |_| ());
+    assert_eq!(net.da.sent().len(), 1, "sent, and lost");
+    net.dhcp = true;
+    net.script = Some(DhcpScript::home(false));
+    net.run(5_000, |n| n.a.addr(NicId::FIRST).is_some());
+    assert!(net.now < 1_300_000_000, "leased after {} ms", net.now / 1_000_000);
+}
+
 #[test]
 fn a_parked_unit_sends_nothing_and_waits_for_nothing() {
     // Nobody answers on this wire: the running unit retries DISCOVER by its deadline.

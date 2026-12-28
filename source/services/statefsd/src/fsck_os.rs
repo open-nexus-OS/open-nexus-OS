@@ -41,6 +41,7 @@ use crate::os_lite::{policyd_allows, Backend, Hardening};
 pub(crate) fn handle_fsck_frame(
     engine: &mut JournalEngine<Backend>,
     hard: &mut Hardening,
+    lost: &mut statefs::LostIntervals,
     sender_service_id: u64,
     frame: &[u8],
 ) -> Vec<u8> {
@@ -75,6 +76,9 @@ pub(crate) fn handle_fsck_frame(
     if let Some(device) = device_back {
         if let Ok(new_engine) = JournalEngine::open(device) {
             *engine = new_engine;
+            // RFC-0139: a mount like any other (a check-only run leaves
+            // damage for this step to say and heal).
+            crate::read_os::after_mount(engine, lost);
             hard.tracker = statefs::envelope::SeqTracker::new();
             crate::hardening_os::observe_enrolled(engine, &mut hard.tracker);
             crate::enc_os::try_enable(engine, false);

@@ -1,17 +1,19 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The vault's wire (RFC-0138 part 1). It is keystored's `KS` wire, version 1: these ops sit
+//! The vault's wire (RFC-0138). It is keystored's `KS` wire, version 1: these ops sit
 //! beside keystored's own (`keystored::protocol`), and every answer has keystored's shape
 //! `[K, S, 1, op|0x80, status, val_len:u16le, val...]`.
 //!
 //! An item has a `use` part (a named reader service works with it) and a `reveal` part (a person
-//! may see it again; no op of part 1 returns it). `ITEM_PUT` carries both in the clear over the
-//! kernel's IPC, so its request type has no `Debug` and nothing here formats a field.
+//! may see it again, after the login password: [`user`]). `ITEM_PUT` carries both in the clear
+//! over the kernel's IPC, so its request type has no `Debug` and nothing here formats a field.
 //!
 //! Who asks is the kernel's sender id, never a field of a frame.
 
 use crate::codec::{self, Reader, Writer};
+
+pub mod user;
 
 /// First magic byte (`'K'`).
 pub const MAGIC0: u8 = b'K';
@@ -26,16 +28,18 @@ pub const OP_ITEM_PUT: u8 = 20;
 pub const OP_ITEM_USE: u8 = 21;
 /// Delete an item. The owner service only.
 pub const OP_ITEM_DEL: u8 = 22;
-/// Reserved (RFC-0138 part 2): answers `STATUS_UNSUPPORTED`.
+/// Whether a user has a login password, and how long until the next attempt. Needs `vault.prove`.
 pub const OP_USER_STATE: u8 = 23;
-/// Reserved (RFC-0138 part 2): answers `STATUS_UNSUPPORTED`.
+/// Set, change or remove the active user's login password. Needs `vault.credential`.
 pub const OP_USER_SET: u8 = 24;
-/// Reserved (RFC-0138 part 2): answers `STATUS_UNSUPPORTED`.
+/// Prove a login password; the answer is a grant. Needs `vault.prove`.
 pub const OP_PROVE: u8 = 25;
-/// Reserved (RFC-0138 part 2): answers `STATUS_UNSUPPORTED`.
+/// Show an item's `reveal` part against a grant. Needs `vault.reveal`.
 pub const OP_ITEM_REVEAL: u8 = 26;
-/// Reserved (RFC-0138 part 2): answers `STATUS_UNSUPPORTED`.
+/// Whether this login may start a session. Needs `vault.login`.
 pub const OP_LOGIN_CHECK: u8 = 27;
+/// The active user's items, without their secrets. Needs `vault.list`.
+pub const OP_ITEM_LIST: u8 = 28;
 
 /// Operation succeeded.
 pub const STATUS_OK: u8 = 0;
@@ -45,14 +49,22 @@ pub const STATUS_NOT_FOUND: u8 = 1;
 pub const STATUS_MALFORMED: u8 = 2;
 /// A field is longer than its bound.
 pub const STATUS_TOO_LARGE: u8 = 3;
-/// The op is reserved or unknown.
+/// The op is unknown.
 pub const STATUS_UNSUPPORTED: u8 = 4;
 /// The sender may not do this.
 pub const STATUS_DENY: u8 = 5;
 /// The vault holds as many items as it may (in all, or of this owner).
 pub const STATUS_FULL: u8 = 6;
-/// No entropy, no device key, or the store failed: nothing was sealed or written.
+/// No entropy, no device key, no memory, or the store did not answer: nothing was sealed or
+/// written, and no attempt was counted.
 pub const STATUS_UNAVAILABLE: u8 = 7;
+/// The password does not open; the value is the wait before the next attempt.
+pub const STATUS_WRONG: u8 = 8;
+/// The attempt was not taken; the value is the wait before the next one.
+pub const STATUS_WAIT: u8 = 9;
+// 10..=12 are keystored's own (`keystored::protocol`).
+/// The user's credential is there and no copy of it opens.
+pub const STATUS_DAMAGED: u8 = 13;
 
 /// The kind of an item that is a WiFi network's key and passphrase (RFC-0138's table of kinds).
 pub const KIND_NETWORK_KEY: u8 = 1;
@@ -61,27 +73,23 @@ pub const KIND_NETWORK_KEY: u8 = 1;
 pub const MAX_READERS: usize = 2;
 /// Longest label in bytes; a label is never empty.
 pub const MAX_LABEL_LEN: usize = 64;
-/// Longest `use` part in bytes.
-pub const MAX_USE_LEN: usize = 64;
+/// Longest `use` part in bytes. A WiFi network's is 32 (the WPA2 key), 64 (the WPA3 point) or 96
+/// (both, RFC-0136).
+pub const MAX_USE_LEN: usize = 128;
 /// Longest `reveal` part in bytes.
 pub const MAX_REVEAL_LEN: usize = 256;
 
 /// Length of the largest `ITEM_PUT` request frame.
 pub const ITEM_PUT_MAX_LEN: usize =
     4 + 1 + 1 + MAX_READERS * 8 + 1 + MAX_LABEL_LEN + 1 + MAX_USE_LEN + 2 + MAX_REVEAL_LEN;
-/// Longest answer value (`ITEM_USE`: the kind and the part).
-pub const MAX_VALUE_LEN: usize = 1 + MAX_USE_LEN;
+/// Longest `ITEM_USE` answer value: the kind and the part.
+pub const USE_VALUE_MAX_LEN: usize = 1 + MAX_USE_LEN;
+/// Longest answer value of any op (`ITEM_LIST`).
+pub const MAX_VALUE_LEN: usize = user::LIST_VALUE_MAX_LEN;
 /// Length of the largest answer frame.
 pub const RSP_MAX_LEN: usize = 7 + MAX_VALUE_LEN;
 /// Length of the `ITEM_PUT` answer value: `id:u32le, persisted:u8`.
 pub const PUT_VALUE_LEN: usize = 5;
-
-/// True for the ops RFC-0138 reserves for its part 2; the service answers them
-/// `STATUS_UNSUPPORTED` whoever asks.
-#[must_use]
-pub const fn is_reserved_op(op: u8) -> bool {
-    matches!(op, OP_USER_STATE..=OP_LOGIN_CHECK)
-}
 
 /// The reader services of an item: at most [`MAX_READERS`] kernel service ids.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -346,9 +354,9 @@ mod tests {
         assert!(decode_item_put(&frame(&[1, 0, 0, 1, 7, 0, 0])).is_none());
         // both parts empty
         assert!(decode_item_put(&frame(&[1, 0, 1, b'l', 0, 0, 0])).is_none());
-        // a use part of 65 bytes
-        let mut long = vec![1, 0, 1, b'l', 65];
-        long.extend_from_slice(&[7u8; 65]);
+        // a use part of one byte more than its bound
+        let mut long = vec![1, 0, 1, b'l', MAX_USE_LEN as u8 + 1];
+        long.extend_from_slice(&[7u8; MAX_USE_LEN + 1]);
         long.extend_from_slice(&[0, 0]);
         assert!(decode_item_put(&frame(&long)).is_none());
         // a reveal part of 257 bytes
@@ -372,16 +380,11 @@ mod tests {
     }
 
     #[test]
-    fn reserved_ops_are_named() {
-        for op in [OP_USER_STATE, OP_USER_SET, OP_PROVE, OP_ITEM_REVEAL, OP_LOGIN_CHECK] {
-            assert!(is_reserved_op(op));
-        }
-        for op in [0, OP_ITEM_PUT, OP_ITEM_USE, OP_ITEM_DEL, 28, 0x80 | OP_PROVE] {
-            assert!(!is_reserved_op(op));
-        }
+    fn the_ops_are_append_only() {
+        assert_eq!([OP_ITEM_PUT, OP_ITEM_USE, OP_ITEM_DEL], [20, 21, 22]);
         assert_eq!(
-            [OP_USER_STATE, OP_USER_SET, OP_PROVE, OP_ITEM_REVEAL, OP_LOGIN_CHECK],
-            [23, 24, 25, 26, 27]
+            [OP_USER_STATE, OP_USER_SET, OP_PROVE, OP_ITEM_REVEAL, OP_LOGIN_CHECK, OP_ITEM_LIST],
+            [23, 24, 25, 26, 27, 28]
         );
     }
 
@@ -395,10 +398,10 @@ mod tests {
         assert_eq!((status, decode_put_value(got)), (STATUS_OK, Some((0x0102_0304, true))));
         assert_eq!(decode_put_value(&encode_put_value(3, false)), Some((3, false)));
 
-        let mut value = [0u8; MAX_VALUE_LEN];
+        let mut value = [0u8; USE_VALUE_MAX_LEN];
         let vlen = encode_use_value(1, &[9u8; MAX_USE_LEN], &mut value).unwrap();
+        assert_eq!(vlen, USE_VALUE_MAX_LEN);
         let len = encode_rsp(OP_ITEM_USE, STATUS_OK, &value[..vlen], &mut buf).unwrap();
-        assert_eq!(len, RSP_MAX_LEN);
         let (_, got) = decode_rsp(OP_ITEM_USE, &buf[..len]).unwrap();
         assert_eq!(decode_use_value(got), Some((1, &[9u8; MAX_USE_LEN][..])));
 
@@ -417,8 +420,8 @@ mod tests {
         assert_eq!(decode_use_value(&[]), None);
         assert_eq!(decode_use_value(&[1]), None);
         assert_eq!(decode_use_value(&[0, 7]), None);
-        assert_eq!(decode_use_value(&[1u8; MAX_VALUE_LEN + 1]), None);
-        let mut out = [0u8; MAX_VALUE_LEN + 1];
+        assert_eq!(decode_use_value(&[1u8; USE_VALUE_MAX_LEN + 1]), None);
+        let mut out = [0u8; USE_VALUE_MAX_LEN + 1];
         assert_eq!(encode_use_value(1, &[], &mut out), None);
         assert_eq!(encode_use_value(1, &[0u8; MAX_USE_LEN + 1], &mut out), None);
         assert_eq!(encode_use_value(0, &[1], &mut out), None);
@@ -456,9 +459,12 @@ mod tests {
                 STATUS_UNSUPPORTED,
                 STATUS_DENY,
                 STATUS_FULL,
-                STATUS_UNAVAILABLE
+                STATUS_UNAVAILABLE,
+                STATUS_WRONG,
+                STATUS_WAIT,
+                STATUS_DAMAGED
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13]
         );
     }
 }

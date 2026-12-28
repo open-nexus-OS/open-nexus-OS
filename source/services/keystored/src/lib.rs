@@ -25,8 +25,13 @@ pub mod protocol;
 #[cfg(any(feature = "std", feature = "os-lite"))]
 pub mod state_record;
 
-/// The vault's core (RFC-0138 part 1): seal, record and the three operations — pure, the OS
-/// half fills its `Host` and `Shelf`.
+/// What an answer of the state store means for keystored's key-value side and its device key
+/// (RFC-0139: no fallback to memory) — pure, the OS half fills its `Backend`.
+#[cfg(any(feature = "std", feature = "os-lite"))]
+pub mod store;
+
+/// The vault's core (RFC-0138): seal, record, the item operations, the login password and
+/// what it opens — pure, the OS half fills its `Host`, `Shelf` and `UserShelf`.
 #[cfg(any(feature = "std", feature = "os-lite"))]
 pub mod vault;
 
@@ -42,6 +47,8 @@ mod shim_os;
 mod store_os;
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 mod vault_os;
+#[cfg(all(feature = "os-lite", nexus_env = "os"))]
+mod vault_shelf_os;
 
 #[cfg(all(feature = "os-lite", nexus_env = "os"))]
 pub use os_stub::*;

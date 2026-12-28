@@ -118,7 +118,11 @@ pub(crate) fn run_plan(
                 for arg in args_list.iter() {
                     args.push(eval_in(ctx, arg)?);
                 }
-                match ctx.host.begin_call(service, method, &args) {
+                let answer = ctx.host.begin_call(service, method, &args);
+                // An argument may be what a secure field bound (RFC-0138): the copy the call
+                // was given does not outlive it.
+                args.iter_mut().for_each(crate::store::wipe);
+                match answer {
                     Answer::Now(result) => {
                         if !bind_call(ctx, call, result, queue)? {
                             return Ok(Outcome::Done);

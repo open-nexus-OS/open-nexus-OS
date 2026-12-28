@@ -83,11 +83,14 @@ impl StatefsClient {
         Ok(())
     }
 
-    /// List keys by prefix.
+    /// List keys by prefix, in key order, at most `limit`. Reads as many answers as the list
+    /// needs (RFC-0139 `LIST_FROM`): a list longer than one answer is never cut silently.
     pub fn list(&self, prefix: &str, limit: u16) -> Result<Vec<String>, StatefsError> {
-        let frame = protocol::encode_list_request(prefix, limit)?;
-        let rsp = self.send_and_recv_raw(frame, protocol::OP_LIST)?;
-        protocol::decode_list_response(&rsp)
+        protocol::list::collect_pages(limit, |after, page_limit| {
+            let frame = protocol::encode_list_from_request(prefix, after, page_limit)?;
+            let rsp = self.send_and_recv_raw(frame, protocol::OP_LIST_FROM)?;
+            protocol::decode_list_page(protocol::OP_LIST_FROM, &rsp)
+        })
     }
 
     /// Sync statefs.
@@ -95,6 +98,12 @@ impl StatefsClient {
         let frame = protocol::encode_sync_request();
         self.send_and_recv(frame, protocol::OP_SYNC)?;
         Ok(())
+    }
+
+    /// Put every key into both regions of the disk (RFC-0139): after `Ok` one damaged block takes
+    /// none. For a key that must not vanish; it costs a compaction.
+    pub fn checkpoint(&self) -> Result<(), StatefsError> {
+        self.send_and_recv(protocol::encode_checkpoint_request(), protocol::OP_CHECKPOINT)
     }
 
     /// Begin a journal-v2 transaction (TASK-0026 wire ops; TASK-0049C

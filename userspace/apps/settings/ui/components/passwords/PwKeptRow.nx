@@ -1,0 +1,91 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// One thing the device keeps: its kind as the icon and the subtitle, its label, and three controls —
+// eye, copy, delete. The eye and the copy open the ask sheet; they are off without a login
+// password, for an item that was kept while nobody was logged in (the vault's `canShow`; the
+// subtitle says so) and for one without a secret. An item of a kind this version does not know has
+// no owner to ask, so it cannot be deleted here. The shown secret stands under its row.
+
+Component PwKeptRow {
+    props: {
+        id: Int,
+        kind: Str,
+        title: Str,
+        canShow: Bool,
+        hasSecret: Bool,
+    }
+    Stack {
+        if !$props.canShow {
+            PwKeptFace { id: $props.id, kind: $props.kind, title: $props.title, note: @t("pw.beforeLogin"), can: false }
+        } else if $props.kind == "wlan" {
+            PwKeptFace { id: $props.id, kind: $props.kind, title: $props.title, note: @t("con.wifi"), can: $props.hasSecret && $state.vaultSet }
+        } else {
+            PwKeptFace { id: $props.id, kind: $props.kind, title: $props.title, note: @t("pw.kindUnknown"), can: $props.hasSecret && $state.vaultSet }
+        }
+        if $state.pwShown != "" && $state.pwShownItem == $props.id {
+            PwShownLine { }
+        } else if $state.pwCopied == $props.id {
+            PwNoteLine { text: @t("pw.copied") }
+        } else {
+            Stack { }
+        }
+    }
+    .gap(0)
+}
+
+Component PwKeptFace {
+    props: {
+        id: Int,
+        kind: Str,
+        title: Str,
+        note: Str,
+        can: Bool,
+    }
+    if $props.kind == "wlan" {
+        SetRow { title: $props.title, subtitle: $props.note, icon: "wifi", showChevron: false } {
+            trailing {
+                PwControls { id: $props.id, kind: $props.kind, title: $props.title, can: $props.can }
+            }
+        }
+    } else {
+        SetRow { title: $props.title, subtitle: $props.note, icon: "key", showChevron: false } {
+            trailing {
+                PwControls { id: $props.id, kind: $props.kind, title: $props.title, can: $props.can }
+            }
+        }
+    }
+}
+
+Component PwControls {
+    props: {
+        id: Int,
+        kind: Str,
+        title: Str,
+        can: Bool,
+    }
+    Stack {
+        PwEye { id: $props.id, kind: $props.kind, title: $props.title, can: $props.can }
+        if $props.can {
+            Stack {
+                WinButtonFace { symbol: "doc.on.doc", size: 14, active: false, danger: false, disabled: false, large: false }
+            }
+            .label(@t("pw.copy"))
+            on Tap -> dispatch(PwAsk("copy", $props.id, $props.kind, $props.title))
+        } else {
+            WinButtonFace { symbol: "doc.on.doc", size: 14, active: false, danger: false, disabled: true, large: false }
+        }
+        if $props.kind != "" {
+            Stack {
+                WinButtonFace { symbol: "trash", size: 14, active: false, danger: true, disabled: false, large: false }
+            }
+            .label(@t("pw.delete"))
+            on Tap -> dispatch(PwAsk("delete", $props.id, $props.kind, $props.title))
+        } else {
+            WinButtonFace { symbol: "trash", size: 14, active: false, danger: false, disabled: true, large: false }
+        }
+    }
+    .direction(row)
+    .align(center)
+    .gap(4)
+}

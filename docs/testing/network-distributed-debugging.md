@@ -27,11 +27,11 @@ verified: 2026-12-27
 | Host E2E | discovery → auth → remote proxy over `FakeNet` | `cargo test -p remote_e2e` |
 | QEMU 1-VM | smoltcp interface, DHCP; dsoftbusd's discovery socket (no session without a peer) | `just ci-os-dhcp`, `just ci-os-dhcp-strict` |
 | QEMU 1-VM, driver killed | the network's speed is read; then the driver exits with its device running; init restarts it, the new one resets and claims the device, lease and sockets live on (RFC-0134) | `just ci-os-net-kill` |
-| QEMU 1-VM, a second device | a simulated WiFi joined from Settings, a lease on the second interface, the default way to the radio and back, both drivers ended and back; the next boot joins without a user (RFC-0136, RFC-0137) | `just ci-os-wlan-sim` |
+| QEMU 1-VM, a second device | a simulated WiFi joined from Settings, its lease, the default way to the radio and back, drivers and access points gone and back, the login password set; the next boot joins without a user and asks for it (RFC-0136, RFC-0137, RFC-0138) | `just ci-os-wlan-sim` |
 | QEMU 2-VM | discovery and admission (UDP group), the QUIC session over a lossy link, mux, remote packagefs/statefs, diag transfer, acl, trace, obs, perf budgets, soak | `just ci-os-os2vm` |
 | Board ↔ desk | discovery, admission, session, 256 KiB each way, ping, a traced resolve, a refused right, a stranger — over the desk's LAN | `just lab-peer run` + `scripts/board-test.sh` section 3e ([bus-real-link.md](../network/bus-real-link.md)) |
 
-`just ci-network` runs `ci-os-dhcp`, `ci-os-net-kill`, `ci-os-wlan-sim` and `ci-os-os2vm`. It is not part of `just test-all` or CI.
+`just ci-network` runs `ci-os-dhcp`, `ci-os-net-kill`, `ci-os-wlan-sim` and `ci-os-os2vm`. Neither `just test-all` nor CI runs it.
 
 ## Single-VM gates (`scripts/qemu-test.sh`)
 
@@ -41,11 +41,11 @@ Every lane requires `net: smoltcp iface up`. Profiles add:
 |---|---|---|
 | `dhcp` | `REQUIRE_QEMU_DHCP=1` | a DHCP lease (no fallback by deadline, RFC-0105 §2) |
 | `dhcp-strict` | + `REQUIRE_QEMU_DHCP_STRICT=1` | DHCP bound, ping and DNS proof; DNS fail markers rejected |
-| `net-kill` | `NEXUS_SELFTEST_PROFILE=net-kill` (extends `dhcp`) | a whole speed reading (`nx net perf --check`), the seven steps of a driver's return in order (`scripts/check-net-restart.sh`), and `nx lab bulk` counted one whole stream and four runs each way, none broken |
-| `wlan-sim`, `wlan-sim-again` | `NEXUS_SELFTEST_PROFILE=wlan-sim`; the second boots the first one's disk | the join and both returns in order, no name or passphrase in the log (`scripts/check-wlan-sim.sh`) |
+| `net-kill` | `NEXUS_SELFTEST_PROFILE=net-kill` (extends `dhcp`) | a whole speed reading (`nx net perf --check`), a driver's return in order (`scripts/check-net-restart.sh`), `nx lab bulk`: one whole stream, four runs each way, none broken |
+| `wlan-sim`, `wlan-sim-again` | `NEXUS_SELFTEST_PROFILE=wlan-sim`; the second boots the first one's disk | join, returns and login in order, the way back within 10 s, no name, passphrase or password in the log (`scripts/check-wlan-sim.sh`) |
 | `os2vm` | `OS2VM_DROP_SESSION_EVERY=13` | runs under `tools/os2vm.sh` (below), not this script |
 
-No lease? Read the stack's own account first: `nx net status <uart.log>` prints the switch, the link
+No lease? Read the stack's account first: `nx net status <uart.log>` prints the switch, the link
 and the state each interface ended in. `switch held` = the settings never said `net.ethernet`
 (`net: admin held (settings)` with no `net: admin up` after it: settingsd did not answer the watch);
 `switch off` = the key is `off`; `link down` = the driver's word. `SELFTEST: net config denied ok`

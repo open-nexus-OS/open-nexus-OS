@@ -1,11 +1,23 @@
 ---
 schema: 1
 id: TASK-0134
-title: "StateFS v3: named snapshots + read-only mounts + log compaction/GC (extends v2a) + tests/markers"
-status: draft
+title: "A damaged block of the disk costs at most what was written into it"
+status: in_progress
 owner: ["@runtime"]
 created: 2025-12-25
+updated: 2026-12-28
 subsystem: storage
+kind: service
+novelty: variant
+estimate: 2
+started: 2026-12-27
+dates_source: recorded
+goal:
+  metric: "what one damaged block of /state costs"
+  baseline: "every record behind it; a damaged first block = an empty store (read in the code, 2026-12-27)"
+  target: "the records inside that block, 0 of the snapshot"
+  instrument: "the 768-case host test, the damage lane"
+consumer: TASK-0107
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -21,85 +33,30 @@ links:
     target: tasks/TASK-0132-storage-errors-vfs-semantic-contract.md
   - label: "User-data snapshots (authoritative)"
     target: docs/rfcs/RFC-0071-nxfs-user-data-filesystem-contract.md
+phases:
+  - id: P1
+    story: "my device loses one block of its disk: after the next start my settings, keys and saved networks are there, and the system says once what it found (RFC-0139)"
+    state: proving
+    gate: "host: 256 blocks x 3 kinds of damage = 768 mounts, 0 panics, 0 values a key never had, the full state wherever the block is a superblock, in the snapshot or unused; QEMU: a lane that damages the disk between two starts; board: the store migrates once, the saved network joins without typing, the second start finds nothing"
+    started: 2026-12-27
 ---
 
-> **SCOPE NOTE (2026-07-15).** Snapshot/clone semantics for **user data** are owned by nxfs
-> (RFC-0071 Phase 3 — CoW checkpoint roots), not by statefs. What remains here is the statefs-side
-> slice only: named snapshots of the KV state + read-only snapshot mounts for `/state` browsing,
-> extending TASK-0026's compaction. Do not grow this into file semantics (ADR-0043 boundary).
+Recut 2026-12-27 (operator): the store that holds the settings, the keys and the saved networks
+must survive a damaged block before a login password lives in it.
 
-## Context
+## What is decided
 
-The “StateFS v3” prompt combines:
+- The journal's blocks carry their generation and where a record starts, so a replay goes on behind
+  a damaged block and never takes bytes inside a value for a record.
+- The superblock exists twice; the snapshot is repaired from the previous generation with proof; no
+  transaction id is used twice.
+- A store that has not answered, or may have lost a key, says so. "Not found" is the disk's word.
+- Today's stores migrate at their first start.
 
-- snapshots (COW views),
-- compaction/GC,
-- and read-only mounts for browsing snapshots.
+The contract is RFC-0139, the format is `docs/storage/statefs.md`.
 
-We already have compaction work in `TASK-0026`. This task extends that direction with **named snapshots**
-and a **read-only snapshot mount** concept, without claiming full POSIX filesystem semantics.
+## Not doing here
 
-## Goal
-
-Deliver:
-
-1. Named snapshots:
-   - `snapshot(subject, name)` creates an immutable view of the current committed state
-   - `listSnaps(subject)` lists names deterministically
-2. Read-only mounts:
-   - `mountSnap(subject, name, mount)` exposes a read-only view (write attempts return `EROFS`)
-   - mount paths and cross-subject behavior must be explicit and deterministic (no “magic global namespace”)
-3. Compaction/GC:
-   - bounded compaction that can reclaim unreachable data
-   - `gcNow()` triggers a bounded reclaim cycle and returns `freedBytes`
-   - compaction progress markers emitted periodically but bounded
-4. Markers:
-   - `statefs: snapshot subject=... name=...`
-   - `statefs: compact progress freed=...`
-5. Tests:
-   - host tests for snapshot immutability + EROFS
-   - compaction/GC determinism for fixtures
-
-## Non-Goals
-
-- Kernel changes.
-- Full filesystem semantics (directories, partial writes, mmap). This remains a state substrate.
-- Encryption-at-rest (separate task `TASK-0027`).
-
-## Constraints / invariants (hard requirements)
-
-- Deterministic snapshot naming rules and ordering.
-- Bounded replay/GC work per cycle.
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
-- No fake markers: snapshot markers emitted only after snapshot metadata is durable (in host tests) or replayed (OS-gated).
-
-## Stop conditions (Definition of Done)
-
-### Proof (Host) — required
-
-New deterministic host tests (suggested: `tests/statefs_v3_host/`):
-
-- snapshot preserves old bytes after subsequent writes
-- snapshot mount denies writes with `EROFS`
-- `gcNow()` reports deterministic freed bytes for a fixed fixture workload
-
-### Proof (OS/QEMU) — gated
-
-Once `/state` exists in QEMU and statefsd is real:
-
-- `SELFTEST: statefs v3 snapshot ok`
-- `SELFTEST: statefs v3 compact ok`
-
-## Touched paths (allowlist)
-
-- `source/services/statefsd/` (extend v2a/v3 semantics)
-- `userspace/statefs/` (client)
-- `tests/`
-- `docs/storage/statefs-v3.md` (new)
-
-## Plan (small PRs)
-
-1. Define snapshot metadata format and APIs (host-first)
-2. Implement mount read-only view semantics
-3. Implement bounded GC/compaction triggers + markers
-4. Add host tests + docs + OS markers (gated)
+- Named snapshots and read-only mounts of `/state` (this task's old scope): nobody asks for them;
+  user data has them from nxfs (RFC-0071).
+- Mirroring what was written since the last compaction, avoiding a block that fails for good.

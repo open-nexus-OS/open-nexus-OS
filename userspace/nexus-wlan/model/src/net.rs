@@ -14,6 +14,10 @@ use alloc::vec::Vec;
 pub const ROUTER: [u8; 4] = [10, 77, 0, 1];
 /// The address the guest gets.
 pub const GUEST: [u8; 4] = [10, 77, 0, 20];
+/// The router's second address. An echo sent to it is answered as any other and is the word that
+/// the network is to fall silent for a while ([`Net::take_word`]): what a test on the device can
+/// say to the model over nothing but the network itself.
+pub const SWITCH: [u8; 4] = [10, 77, 0, 2];
 /// The router's address on the wire: what [`AccessPoint::send_data`] sends from.
 ///
 /// [`AccessPoint::send_data`]: crate::access_point::AccessPoint::send_data
@@ -40,9 +44,16 @@ pub struct Net {
     /// Addresses handed out.
     pub leases: u32,
     pub echoes: u32,
+    /// An echo came for [`SWITCH`] and nobody took note yet.
+    word: bool,
 }
 
 impl Net {
+    /// Once after the guest sent the word ([`SWITCH`]).
+    pub fn take_word(&mut self) -> bool {
+        core::mem::take(&mut self.word)
+    }
+
     /// An Ethernet payload of the guest arrived.
     pub fn receive(&mut self, kind: u16, payload: &[u8]) -> Option<Answer> {
         match kind {
@@ -59,13 +70,19 @@ impl Net {
         let body = packet.get(20..end).filter(|_| head[0] == 0x45)?;
         let from = [head[12], head[13], head[14], head[15]];
         match head[9] {
-            1 => self.echo(from, body),
+            1 => {
+                // Answered from the address it was sent to.
+                let own = if head[16..20] == SWITCH { SWITCH } else { ROUTER };
+                let answer = self.echo(own, from, body);
+                self.word |= answer.is_some() && own == SWITCH;
+                answer
+            }
             17 => self.lease(body),
             _ => None,
         }
     }
 
-    fn echo(&mut self, from: [u8; 4], body: &[u8]) -> Option<Answer> {
+    fn echo(&mut self, own: [u8; 4], from: [u8; 4], body: &[u8]) -> Option<Answer> {
         let (head, rest) = body.split_first_chunk::<4>()?;
         if head[0] != 8 {
             return None;
@@ -75,7 +92,7 @@ impl Net {
         answer.extend_from_slice(rest);
         let sum = checksum(&[&answer]);
         answer[2..4].copy_from_slice(&sum.to_be_bytes());
-        Some(Answer { kind: IPV4, payload: ip(1, from, &answer), all: false })
+        Some(Answer { kind: IPV4, payload: ip(1, own, from, &answer), all: false })
     }
 
     fn lease(&mut self, body: &[u8]) -> Option<Answer> {
@@ -117,16 +134,17 @@ impl Net {
     }
 }
 
-/// Who has the router's address: the router.
+/// Who has one of the router's addresses: the router.
 fn arp(asked: &[u8]) -> Option<Answer> {
     let asked = asked.first_chunk::<28>()?;
-    if asked[6..8] != [0, 1] || asked[24..28] != ROUTER {
+    let wanted = [asked[24], asked[25], asked[26], asked[27]];
+    if asked[6..8] != [0, 1] || ![ROUTER, SWITCH].contains(&wanted) {
         return None;
     }
     let mut payload = asked[..6].to_vec();
     payload.extend_from_slice(&[0, 2]);
     payload.extend_from_slice(&ROUTER_MAC);
-    payload.extend_from_slice(&ROUTER);
+    payload.extend_from_slice(&wanted);
     payload.extend_from_slice(&asked[8..18]);
     Some(Answer { kind: ARP, payload, all: false })
 }
@@ -150,12 +168,12 @@ fn option(mut options: &[u8], code: u8) -> Option<&[u8]> {
     None
 }
 
-/// An IPv4 packet of the router.
-fn ip(protocol: u8, to: [u8; 4], body: &[u8]) -> Vec<u8> {
+/// An IPv4 packet of the router, from its address `own`.
+fn ip(protocol: u8, own: [u8; 4], to: [u8; 4], body: &[u8]) -> Vec<u8> {
     let mut packet = alloc::vec![0x45, 0];
     packet.extend_from_slice(&((20 + body.len()) as u16).to_be_bytes());
     packet.extend_from_slice(&[0, 0, 0, 0, 64, protocol, 0, 0]);
-    packet.extend_from_slice(&ROUTER);
+    packet.extend_from_slice(&own);
     packet.extend_from_slice(&to);
     let sum = checksum(&[&packet]);
     packet[10..12].copy_from_slice(&sum.to_be_bytes());
@@ -174,7 +192,7 @@ fn udp(from: u16, to: u16, whom: [u8; 4], body: &[u8]) -> Vec<u8> {
     // 0 would say that there is none.
     let sum = if sum == 0 { 0xffff } else { sum };
     datagram[6..8].copy_from_slice(&sum.to_be_bytes());
-    ip(17, whom, &datagram)
+    ip(17, ROUTER, whom, &datagram)
 }
 
 /// The internet checksum over `parts`, each but the last of an even length.

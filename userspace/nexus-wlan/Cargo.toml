@@ -19,6 +19,9 @@ ccm = { version = "0.6", default-features = false }
 cmac = { version = "0.8", default-features = false, features = ["zeroize"] }
 subtle = { version = "2", default-features = false }
 zeroize = { version = "1", default-features = false }
+# WPA3 (SAE, group 19): the curve and hash-to-element. No `getrandom`, no `std`, no `ecdsa`.
+p256 = { version = "0.14", default-features = false, features = ["arithmetic", "hash2curve"] }
+hkdf = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 proptest = "1.3"

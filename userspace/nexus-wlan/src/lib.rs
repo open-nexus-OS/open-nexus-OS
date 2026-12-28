@@ -31,6 +31,7 @@ pub mod receive;
 pub mod record;
 pub mod regulatory;
 pub mod rsn;
+pub mod sae;
 pub mod scan;
 pub mod secret;
 pub mod station;

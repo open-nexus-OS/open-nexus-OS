@@ -1,8 +1,10 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: `NET_SAVE` (RFC-0136): a passphrase becomes a network's key, both become one item of
-//!   the vault, and the record keeps the item's number. The only place settingsd holds a secret.
+//! CONTEXT: `NET_SAVE` (RFC-0136): a passphrase becomes what the network is joined with (the key
+//!   of WPA2 and the point of WPA3 for a WPA2 network, the point alone for a WPA3 one, the key
+//!   alone for 64 digits), that and the passphrase become one item of the vault, and the record
+//!   keeps the item's number. The only place settingsd holds a secret.
 //! OWNERS: @runtime @security
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -11,7 +13,7 @@
 //!
 //! INVARIANTS:
 //!   - The passphrase stays where the request frame holds it: it is lent to the derivation and to
-//!     the vault, never copied. The key is one [`NetworkKey`], wiped when `save` returns.
+//!     the vault, never copied. What comes of it is one buffer, wiped when `save` returns.
 //!   - Everything that can refuse without the vault refuses before the item is put; the records
 //!     change only after the vault answered. A refusal leaves no item that no record names.
 //!   - An item is named by one network. A replaced one goes to `retired`; `saved()` deletes it.
@@ -19,9 +21,13 @@
 //! ADR: docs/adr/0117-secrets-live-in-one-process-used-by-a-service-or-revealed-to-a-person.md
 
 use nexus_wlan::addr::Addr;
-use nexus_wlan::secret;
+use nexus_wlan::secret::{self, Use};
+use zeroize::Zeroizing;
 
 use super::{parts, wire, Item, Known, Networks, No, Profile, Security, World, KNOWN_MAX};
+
+// What a driver is given of a network fits the vault's part for it.
+const _: () = assert!(secret::USE_MAX <= nexus_wire::vault::MAX_USE_LEN);
 
 /// What `NET_SAVE` answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,8 +65,13 @@ impl Networks {
             return Ok(Saved { id, kept: true });
         }
 
-        // From here to the end `key` is the only secret settingsd holds; every `?` below drops it.
-        let key = secret::derive(passphrase, name.as_bytes()).map_err(|_| No::BadPassphrase)?;
+        // From here to the end `used` is the only secret settingsd holds: the key of WPA2, the
+        // point of WPA3, or both. Every `?` below wipes it.
+        let mut used = Zeroizing::new([0u8; secret::USE_MAX]);
+        let len = Use::derive(passphrase, name.as_bytes(), security)
+            .map_err(|_| No::BadPassphrase)?
+            .write(&mut used);
+        let used = used.get(..len).ok_or(No::Unavailable)?;
         let (id, address, old) = match known {
             Some(at) => {
                 let Known { profile, kept } = self.list[at];
@@ -75,7 +86,7 @@ impl Networks {
             return Err(No::Unavailable);
         }
 
-        let item = world.put_item(name.as_bytes(), &key, passphrase)?;
+        let item = world.put_item(name.as_bytes(), used, passphrase)?;
         // A vault that answers with no item, or with one another network names, did not store
         // this one: taking it would let forgetting one network delete the other's secret.
         let taken = |other: &Known| other.profile.id != id && other.profile.item == item.id;

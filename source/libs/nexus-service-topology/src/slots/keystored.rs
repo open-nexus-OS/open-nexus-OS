@@ -31,3 +31,5 @@ pub const RNGD: SlotPair = SlotPair::new(0x0A, REPLY.recv);
 pub const SESSIOND: SlotPair = SlotPair::new(0x0B, REPLY.recv);
 /// The session's push channel: the SEND half moves to sessiond, the RECV half is a waitset member.
 pub const SESSION_WATCH: SlotPair = SlotPair::new(0x0D, 0x0C);
+/// The end of a grant (RFC-0138 part 2): the one-shot of the loop's one declared deadline.
+pub const TIMER: SlotPair = SlotPair::new(0x0F, 0x0E);

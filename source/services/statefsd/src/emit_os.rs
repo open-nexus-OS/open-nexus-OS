@@ -206,6 +206,12 @@ pub(crate) fn emit_degrade_ram_backed(reason: &str) {
     append_logd_audit(&audit[..alen]);
 }
 
+/// RFC-0139: one audit record (counts and words only — the damage record
+/// of a mount carries no key and no value).
+pub(crate) fn emit_audit(record: &str) {
+    append_logd_audit(record.as_bytes());
+}
+
 pub(crate) fn emit_line(message: &str) {
     // RFC-0068: fold routine markers into recall (interactive); failures & proof print raw.
     // One atomic `debug_write` (via `debug_println`, which also owns the verdict
@@ -229,6 +235,8 @@ pub(crate) fn emit_statefs_error(err: StatefsError) {
         StatefsError::RollbackDetected => "statefsd: err rollback",
         StatefsError::QuotaExceeded => "statefsd: err quota",
         StatefsError::Busy => "statefsd: err busy",
+        StatefsError::Unavailable => "statefsd: err unavailable",
+        StatefsError::Damaged => "statefsd: err damaged",
     };
     emit_line(msg);
 }

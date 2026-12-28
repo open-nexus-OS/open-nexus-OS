@@ -124,9 +124,15 @@ impl History {
         self.len = 0;
     }
 
+    /// Spends a `seq` on something that is no item (a secret): no item ever has it.
+    pub fn spend_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = seq.saturating_add(1);
+        seq
+    }
+
     fn push_front(&mut self, mut item: Item) -> u64 {
-        item.seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
+        item.seq = self.spend_seq();
         let keep = self.len.min(HISTORY_MAX - 1);
         self.items.copy_within(0..keep, 1);
         self.items[0] = item;

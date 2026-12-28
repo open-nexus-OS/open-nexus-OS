@@ -54,6 +54,9 @@ pub(crate) const KEYSTORED: ServiceSpec = ServiceSpec {
             name: NamedSlot::SessionWatchSend,
             slot: slots::keystored::SESSION_WATCH.send,
         },
+        // RFC-0138 part 2: a grant ends 30 s after its proof (one kernel one-shot).
+        NamedSlotBinding { name: NamedSlot::TimerNotifyRecv, slot: slots::keystored::TIMER.recv },
+        NamedSlotBinding { name: NamedSlot::TimerNotifySend, slot: slots::keystored::TIMER.send },
     ],
 };
 

@@ -45,6 +45,13 @@ extends = "full"
 # Display phases in the expect sequence are truncated by qemu-test.sh.
 env = { QEMU_DISPLAY_BACKEND = "none" }
 
+# RFC-0139 (TASK-0134): the second boot of `just ci-os-statefs-damage`, on the image `headless` seeded
+# and `nx image damage` broke in two places: the damage is found, healed, and nothing is missing.
+[profile.statefs-damage]
+runner = "scripts/qemu-test.sh"
+extends = "headless"
+env = { NEXUS_KEEP_BLK = "1", REQUIRE_STATEFS_COLD_BOOT = "1", REQUIRE_STATEFS_DAMAGE = "1" }
+
 [profile.display-gpu]
 runner = "scripts/qemu-test.sh"
 extends = "headless"
@@ -351,19 +358,22 @@ env = { NEXUS_SELFTEST_PROFILE = "net-kill" }
 # name to init, which starts `wlansimd` on it alone: a radio, its air and four networks, the
 # station and the driver's half every WiFi driver links. The lane's user joins one on Settings' page
 # with its passphrase; the harness watches the stack, ends the cable's driver (the default way moves
-# to the radio and back) and the radio's (it joins again by itself). `scripts/check-wlan-sim.sh`
-# judges the order, and that no name and no passphrase is in the log.
+# to the radio and back) and the radio's (it joins again by itself), and has the network's access
+# points fall silent for twenty seconds. Then the user sets a login password and has the passphrase
+# shown. `scripts/check-wlan-sim.sh` judges the order, and that no name, no passphrase and no
+# password is in the log.
 [profile.wlan-sim]
 runner = "scripts/qemu-test.sh"
 extends = "usb-visible"
-env = { NEXUS_SELFTEST_PROFILE = "wlan-sim", QEMU_INPUT_SCENARIO = "wlan-sim", QEMU_LADDER_ALSO_WAIT = "SELFTEST: wlan sim restart ok", QEMU_READY_GRACE_SECS = "600" }
+env = { NEXUS_SELFTEST_PROFILE = "wlan-sim", QEMU_INPUT_SCENARIO = "wlan-sim", QEMU_LADDER_ALSO_WAIT = "SELFTEST: wlan sim back ok|apphost: dsl svc vault.reveal ok", QEMU_READY_GRACE_SECS = "720" }
 
-# The same machine again, on the disk of the lane before and without a user: the known network is
-# joined at boot, its key from the vault.
+# The same machine again, on the disk of the lane before: the known network is joined at boot, its
+# key from the vault, before anyone logs in. Then the user logs in with the password set there, a
+# wrong one first (`scenarios/wlan-sim-again.toml`).
 [profile.wlan-sim-again]
 runner = "scripts/qemu-test.sh"
-extends = "headless"
-env = { NEXUS_SELFTEST_PROFILE = "wlan-sim", NEXUS_KEEP_BLK = "1", QEMU_LADDER_ALSO_WAIT = "SELFTEST: wlan sim restart ok", QEMU_READY_GRACE_SECS = "300" }
+extends = "usb-visible"
+env = { NEXUS_SELFTEST_PROFILE = "wlan-sim", NEXUS_KEEP_BLK = "1", QEMU_INPUT_SCENARIO = "wlan-sim-again", QEMU_LADDER_ALSO_WAIT = "SELFTEST: wlan sim back ok|apphost: dsl svc session.login ok&windowd: session shell visible|SELFTEST: ui v2 input ok", QEMU_READY_GRACE_SECS = "600" }
 
 # RFC-0128 (TASK-0331 P0, TASK-0024 P1): the runner owns the 2-VM ladder (tools/os2vm.sh waits on
 # both nodes); the profile only sets the link. The default lane is LOSSY: the relay drops every

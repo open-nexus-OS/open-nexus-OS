@@ -5,7 +5,7 @@ role: guide
 subsystem: distributed
 sources: [userspace/dsoftbus, source/services/dsoftbusd, source/libs/nexus-noise-xk, source/libs/nexus-discovery-packet, tools/os2vm.sh, tools/nx/src/lab_link.rs, tools/nx/src/lab_peer, source/services/policyd/src/remote_eval.rs, policies/overlays]
 contracts: [RFC-0128, ADR-0107, ADR-0005, RFC-0008, RFC-0060, RFC-0105, RFC-0028, RFC-0030]
-verified: 2026-12-23
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -24,7 +24,7 @@ verified: 2026-12-23
 | Layer | Host (`userspace/dsoftbus`, `nexus_env="host"`) | OS (`source/services/dsoftbusd`) |
 |---|---|---|
 | Discovery | in-process registry (`InProcAuthenticator`) or the sockets API over `userspace/nexus-net` (`FacadeAuthenticator`, `FakeNet` in tests) | `dsoftbus_core::discovery`: UDP `0.0.0.0:37020` joined to `239.42.0.1` (`UDP_JOIN`, RFC-0105 §2); announce schedule 0, 250 ms doubling to 96 s, then every 96 s; peer TTL 120 s; connect backoff 1–60 s |
-| Identity | static key from the device `Identity`, signed proof | self-certifying device id = 32 hex of BLAKE2s(static key); bring-up key derived from the NIC MAC (test keys until N1, ADR-0061 amendment) |
+| Identity | static key from the device `Identity`, signed proof | self-certifying device id = 32 hex of BLAKE2s(static key); bring-up key derived from the wired NIC's MAC (test keys until N1, ADR-0061 amendment) |
 | Admission | — | policyd `OP_REMOTE_EVAL` per peer (`bus.peer`) and per stream right, in the order parse → global bucket (10/s, burst 20) → self-certification → admission → peer table; an unadmitted announce leaves no state |
 | Transport | TCP; QUIC v1 selection `auto\|tcp\|quic` (`transport_selection.rs`, `host_quic.rs`) | QUIC-v2 over UDP `0.0.0.0:34567` only (`dsoftbus_core::transport`, sans-IO): Noise XK handshake (transactional — a forged MSG2/MSG3 is dropped), explicit-nonce packets, RFC 9002 recovery, NewReno, pacing; give-up 10 s, idle 30 s, no keepalive |
 | Mux | `mux_v2` (re-exported from `dsoftbus-core`) | `dsoftbus_core::mux_v2`: DATA carries bytes, OPEN may carry the 22 B trace context, RST may carry a reason |
@@ -34,7 +34,7 @@ The discovery announce has a versioned, bounded byte layout with golden vectors 
 
 ## OS daemon: one loop
 
-`dsoftbusd` waits in exactly one place: one `nexus_ipc::service_loop::ServiceLoop` over its server endpoint, the netstackd event ring's notify and one timer whose deadline is the minimum of three declared sources — `transport` (Protocol, slack 1 ms: loss time, PTO, ack delay, pacing, handshake give-up, idle), `discovery` (Protocol, 1 s: TTL, backoff) and `announce` (Protocol, 50 ms). There is no mode switch and no role from the IP address: every boot binds, joins and announces; a single-VM boot admits no one and sits idle; the lower device id of an admitted pair dials the source address of the peer's announce. Sessions are a fixed table of 16; local calls pending on a remote answer ≤ 16 (above it `BUSY`).
+`dsoftbusd` waits in exactly one place: one `nexus_ipc::service_loop::ServiceLoop` over its server endpoint, the netstackd event ring's notify and one timer whose deadline is the minimum of three declared sources — `transport` (Protocol, slack 1 ms: loss time, PTO, ack delay, pacing, handshake give-up, idle), `discovery` (Protocol, 1 s: TTL, backoff) and `announce` (Protocol, 50 ms). There is no mode switch and no role from the IP address: every boot binds, joins and announces on the cable (over WiFi no group is joined, RFC-0137); a single-VM boot admits no one and sits idle; the lower device id of an admitted pair dials the source address of the peer's announce. Sessions are a fixed table of 16; local calls pending on a remote answer ≤ 16 (above it `BUSY`).
 
 IO with netstackd: a `nexus_net::client` session (`Session::open` over the `slots::dsoftbusd::NETSTACKD` / `REPLY` / `NET_EVENTS` slots of `nexus-service-topology`) — control by `exchange`, one event ring per session (RFC-0105 §2). Routes to policyd and metricsd (`slots::dsoftbusd`) serve admission and the obs/trace services.
 

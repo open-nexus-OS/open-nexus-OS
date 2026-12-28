@@ -49,6 +49,25 @@ pub(crate) enum ImageAction {
     /// The boot payload a slot carries (ADR-0081): the flat kernel and the bootfs of every
     /// program the manifest names, behind one header — the bytes `--kernel` takes everywhere.
     Payload(ImagePayloadArgs),
+    /// Overwrite named blocks of the statefs store in a disk image (RFC-0139): what a QEMU
+    /// lane damages before the boot that must find and repair it.
+    Damage(ImageDamageArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct ImageDamageArgs {
+    /// Built disk image to damage in place.
+    #[arg(long, default_value = "build/nexus.img")]
+    pub(crate) image: PathBuf,
+    /// The partition that holds the store (`state`).
+    #[arg(long, default_value = "state")]
+    pub(crate) part: String,
+    /// What to overwrite, once per target: `sb0` / `sb1` (a superblock copy), `snapshot` (a
+    /// block holding only snapshot bytes), `tail` (the block of the last appended byte).
+    #[arg(long, required = true)]
+    pub(crate) statefs: Vec<String>,
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 #[derive(Args, Debug)]

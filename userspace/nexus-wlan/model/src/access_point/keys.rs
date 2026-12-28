@@ -21,11 +21,24 @@ impl AccessPoint {
         self.guest.repeat = Some(Repeat { at: now, left: 4 });
     }
 
-    fn version(&self) -> u16 {
-        if self.config.family == Family::Sha1 {
-            2
+    /// The station came in by WPA3's exchange: its key frames are that key management's.
+    fn by_sae(&self) -> bool {
+        self.guest.sae.as_ref().is_some_and(|entered| entered.used)
+    }
+
+    fn family(&self) -> Family {
+        if self.by_sae() {
+            Family::Sha256
         } else {
-            3
+            self.config.family
+        }
+    }
+
+    fn version(&self) -> u16 {
+        match (self.by_sae(), self.config.family) {
+            (true, _) => 0,
+            (false, Family::Sha1) => 2,
+            (false, Family::Sha256) => 3,
         }
     }
 
@@ -41,6 +54,8 @@ impl AccessPoint {
             Step::Third => {
                 let keys = self.guest.candidate.clone().unwrap();
                 let mut data = self.config.security_element();
+                let extension = self.config.sae.third_extension.clone();
+                data.extend_from_slice(&extension.unwrap_or(self.config.extension_element()));
                 data.extend_from_slice(&self.group_entries());
                 (0x13c8, Some(keys.confirm), Some(keys.wrap), data)
             }
@@ -80,7 +95,7 @@ impl AccessPoint {
         let len = (frame.len() - 4) as u16;
         frame[2..4].copy_from_slice(&len.to_be_bytes());
         if let Some(confirm) = confirm {
-            let check = message_check(self.config.family, &confirm, &frame);
+            let check = message_check(self.family(), &confirm, &frame);
             frame[81..97].copy_from_slice(&check);
         }
         let to = self.guest.addr;
@@ -115,18 +130,19 @@ impl AccessPoint {
         if counter != self.counter || bits & 0x0100 == 0 {
             return;
         }
+        let family = self.family();
         let holds = |keys: &PairKeys| {
             let mut blank = frame.to_vec();
             blank[81..97].fill(0);
-            message_check(self.config.family, &keys.confirm, &blank) == frame[81..97]
+            message_check(family, &keys.confirm, &blank) == frame[81..97]
         };
         match self.guest.step {
             // The second message alone carries key data: the station's security element.
             Step::First if bits & 0x0008 != 0 && frame.len() > 99 => {
                 let nonce: [u8; 32] = frame[17..49].try_into().unwrap();
                 let keys = pair_keys(
-                    self.config.family,
-                    self.config.key.as_ref().unwrap(),
+                    family,
+                    self.guest.key.as_ref().unwrap(),
                     self.config.addr,
                     self.guest.addr,
                     &self.guest.nonce,

@@ -250,7 +250,8 @@ impl Choice {
         let mut bits = 0;
         if self.protection {
             bits |= CAPABLE;
-            if offer.protection_required {
+            // WPA3 is not used without them, whatever the network would settle for.
+            if offer.protection_required || self.management == KeyManagement::Sae {
                 bits |= REQUIRED;
             }
         }
@@ -263,6 +264,26 @@ impl Choice {
         }
         out
     }
+}
+
+/// "SAE with hash-to-element" in the first byte of the security extension element.
+const HASH_TO_ELEMENT: u8 = 1 << 5;
+
+/// The security extension element this station sends with WPA3, whole: it says that it makes
+/// the password's element by hash-to-element. The same bytes go into the second message of the
+/// key handshake.
+pub const EXTENSION: [u8; 3] = [id::RSN_MORE, 1, HASH_TO_ELEMENT];
+
+/// The network's security extension element, whole, if it sent one.
+#[must_use]
+pub fn extension(bytes: &[u8]) -> Option<Element<'_>> {
+    find(bytes, id::RSN_MORE, 1..=255)
+}
+
+/// Whether a security extension element says that the network takes hash-to-element.
+#[must_use]
+pub fn offers_hash_to_element(extension: &Element<'_>) -> bool {
+    extension.data.first().is_some_and(|bits| bits & HASH_TO_ELEMENT != 0)
 }
 
 fn cipher(suite: &[u8]) -> Cipher {

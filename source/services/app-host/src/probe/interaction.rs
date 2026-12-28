@@ -69,6 +69,10 @@ impl super::DslApp {
             &views[..nv],
         );
         if field.is_some_and(|f| hit.is_none_or(|h| f >= h)) {
+            // Traced as every quiet tap is: where it landed, never what the field holds.
+            if self.trace_tap(x, y, field, None, None) {
+                raw_marker("apphost: tap settled");
+            }
             return TapOutcome::HandledQuietly;
         }
         // Some kinds animate a PART instead of the whole control (the toggle's

@@ -5,7 +5,7 @@ role: reference
 subsystem: app-platform
 sources: [source/libs/nexus-sync, source/libs/nexus-abi/src/syscall/task.rs, source/libs/nexus-service-entry/src/magazine.rs, source/libs/nexus-service-entry/src/freelist.rs, source/libs/nexus-service-entry/src/scope_owner.rs, source/libs/nexus-service-entry/src/os/global_alloc.rs, source/libs/nexus-service-entry/src/os/frame_arena.rs, source/libs/nexus-workpool/src/pool.rs, userspace/nexus-ipc/src/exchange.rs, userspace/nexus-ipc/src/reply_rule.rs, userspace/nexus-ipc/src/service_loop.rs, userspace/nexus-ipc/src/service_loop/kernel.rs]
 contracts: [RFC-0124, ADR-0105, ADR-0065, ADR-0046]
-verified: 2026-12-24
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -72,6 +72,8 @@ ServiceLoop::new("clipboardd", slots::clipboardd::SERVER, on_request).run(&mut s
   runs every source already due — never before its `next`. Requests are answered at once there.
   `.on_notify_closed(hook)` tells a service that the last sender of a notify endpoint is gone: a
   driver behind another service hears that one's death there and needs no clock for it.
+  `.wiping_frames()` clears each handled frame from the loop's receive buffer: for a service
+  whose requests or notify answers carry secrets.
 - **Errors:** a transient receive error goes back to the blocking wait. A disconnected request
   endpoint or 64 failed receives in a row (an endpoint defect) end the service with one line and
   `exit`; its supervisor decides. A client's bad request never ends it. A reply capability the

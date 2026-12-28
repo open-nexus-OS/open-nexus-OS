@@ -238,6 +238,7 @@ fn fsck_json(report: &statefs::FsckReport) -> Value {
         "layout": match report.layout {
             statefs::JournalLayout::V1 => 1,
             statefs::JournalLayout::V2 => 2,
+            statefs::JournalLayout::V3 => 3,
         },
         "generation": report.generation,
         "records": report.records,

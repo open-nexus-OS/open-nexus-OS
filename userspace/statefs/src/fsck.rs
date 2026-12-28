@@ -1,14 +1,16 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: Offline fsck for statefs journals (TASK-0026). Validates both
-//! layouts — legacy v1 (records from block 0, whole device) and v2 (`NXS2`
-//! superblock + A/B regions + generation) — covering record framing/CRC,
-//! superblock sanity, checkpoint/superblock consistency (gen/entries), txn
-//! completeness and the zeroed-tail discipline. Detects orphaned
-//! transactions (PREPARE/PAYLOAD without COMMIT/ABORT); with `repair` they
-//! are retired by APPENDING `TXN_ABORT` records — repair never rewrites
-//! committed data, and only re-validated-clean repairs count as repaired.
+//! CONTEXT: Offline fsck for statefs journals (TASK-0026). Container v3
+//! (RFC-0139) is validated in `fsck_v3.rs` as the second consumer of the one
+//! walker; this file keeps the entry point, the report, and the read-only
+//! scan of the layouts before it — legacy v1 (records from block 0, whole
+//! device) and v2 (`NXS2` version-1 superblock + raw A/B regions) —
+//! covering record framing/CRC, superblock sanity, checkpoint/superblock
+//! consistency (gen/entries) and txn completeness. Orphaned transactions
+//! (PREPARE/PAYLOAD without COMMIT/ABORT) are detected; with `repair` a
+//! legacy store is migrated to container v3 (`heal_now`), which leaves them
+//! behind, and only a re-validated-clean repair counts as repaired.
 //! Mirrors the nxfs fsck discipline (userspace/nxfs/src/fsck.rs): the core
 //! lives in the engine crate (no_std-compatible, alloc only) and
 //! tools/fsck-statefs is the thin host CLI. The scan STREAMS the region
@@ -25,10 +27,12 @@ use alloc::vec::Vec;
 
 use storage::BlockDevice;
 
-use crate::compact::{parse_superblock, region_geometry, SUPERBLOCK_MAGIC};
 use crate::fsck_window::RegionWindow;
-use crate::journal_v2::{encode_abort, parse_record, JournalOpCode, JournalRecord, MAX_OPEN_TXNS};
-use crate::{JournalEngine, RECORD_HEADER_SIZE};
+use crate::journal_v2::{parse_record, JournalOpCode, JournalRecord, MAX_OPEN_TXNS};
+use crate::legacy::{self, legacy_region_geometry, parse_legacy_superblock, Detected};
+use crate::mount::MountReport;
+use crate::superblock::SUPERBLOCK_MAGIC;
+use crate::{JournalEngine, StatefsError, RECORD_HEADER_SIZE};
 
 /// Block size the CLI loads journal images at (the 512-byte virtio-blk
 /// sector size every statefs journal in this repo rides on).
@@ -39,8 +43,10 @@ pub const FSCK_BLOCK_SIZE: usize = 512;
 pub enum JournalLayout {
     /// Legacy: records from block 0 over the whole device (generation 0).
     V1,
-    /// Post-compaction: block 0 = `NXS2` superblock, A/B record regions.
+    /// Legacy: block 0 = `NXS2` version-1 superblock, raw A/B regions.
     V2,
+    /// Container v3 (RFC-0139): twin superblock, framed regions.
+    V3,
 }
 
 /// fsck outcome, mapped to stable exit codes by the CLI tool
@@ -98,15 +104,20 @@ pub struct FsckReport {
     /// uncommitted bad txn falls under the normal orphan repair. Any
     /// nonzero count keeps the CLI exit code away from 0.
     pub enc_failures: usize,
+    /// What the mount of the store found (RFC-0139): bad blocks, gaps,
+    /// lost bytes, repaired keys, the superblock pair. Damage inside a
+    /// region is never `Unrecoverable`; it shows here and as `Repaired`.
+    pub mount: MountReport,
     pub fault: Option<FsckFault>,
 }
 
-/// Validates the journal on `device`. With `repair`, orphaned transactions
-/// are retired by appending one `TXN_ABORT` per orphan (append-only —
-/// committed data is never rewritten), then the journal is re-validated:
-/// `repaired` is set only if that re-validation is clean, otherwise the
-/// outcome degrades to `Unrecoverable`. The device is returned for
-/// write-back except on a pre-repair unrecoverable fault (mirrors nxfs).
+/// Validates the journal on `device`. With `repair` the store is healed
+/// (`JournalEngine::heal_now`: rotate away from damage, migrate a legacy
+/// layout, make the superblock pair whole) and transactions left open are
+/// retired; then the store is re-validated: `repaired` is set only if that
+/// re-validation is clean, otherwise the outcome degrades to
+/// `Unrecoverable`. The device is returned for write-back except on a
+/// pre-repair unrecoverable fault (mirrors nxfs).
 pub fn fsck<D: BlockDevice>(device: D, repair: bool) -> (FsckReport, Option<D>) {
     fsck_with_enc(device, repair, None)
 }
@@ -121,6 +132,16 @@ pub fn fsck_with_enc<D: BlockDevice>(
     repair: bool,
     enc: Option<&crate::enc::EncContext>,
 ) -> (FsckReport, Option<D>) {
+    match legacy::detect(&device) {
+        Err(StatefsError::IoError) => return (unrecoverable(fault(0, "device read failed")), None),
+        // A store was here and no superblock describes it any more.
+        Err(_) => return (unrecoverable(fault(0, "invalid superblock")), None),
+        Ok((Detected::V3 { sb, .. }, probe)) => {
+            return crate::fsck_v3::run(device, repair, enc, sb, probe)
+        }
+        // The layouts before container v3: the read-only scan below.
+        Ok(_) => {}
+    }
     let scan = match scan_device(&device, enc) {
         Ok(scan) => scan,
         Err(f) => return (unrecoverable(f), None),
@@ -147,6 +168,7 @@ pub fn fsck_with_enc<D: BlockDevice>(
         repaired: false,
         enc_records: scan.enc_records,
         enc_failures: scan.enc_failures,
+        mount: *engine.mount_report(),
         fault: None,
     };
     if report.orphan_txns.is_empty() {
@@ -156,13 +178,12 @@ pub fn fsck_with_enc<D: BlockDevice>(
     if !repair {
         return (report, Some(engine.into_device()));
     }
-    // Append-only repair: one ABORT per orphan, in journal (PREPARE) order.
-    for &id in &report.orphan_txns {
-        if engine.append_bytes(&encode_abort(id)).is_err() {
-            report.outcome = FsckOutcome::Unrecoverable;
-            report.fault = Some(fault(0, "repair append failed"));
-            return (report, Some(engine.into_device()));
-        }
+    // Nothing is appended to a legacy layout: the repair is the migration
+    // into a container v3 region, which leaves the open transactions behind.
+    if engine.heal_now().is_err() {
+        report.outcome = FsckOutcome::Unrecoverable;
+        report.fault = Some(fault(0, "repair heal failed"));
+        return (report, Some(engine.into_device()));
     }
     if engine.sync().is_err() {
         report.outcome = FsckOutcome::Unrecoverable;
@@ -170,17 +191,13 @@ pub fn fsck_with_enc<D: BlockDevice>(
         return (report, Some(engine.into_device()));
     }
     let device = engine.into_device();
-    match scan_device(&device, None) {
-        Ok(rescan) if rescan.orphan_txns.is_empty() => {
-            report.repaired = true;
-            (report, Some(device))
-        }
-        _ => {
-            report.outcome = FsckOutcome::Unrecoverable;
-            report.fault = Some(fault(0, "post-repair validation failed"));
-            (report, Some(device))
-        }
+    if crate::fsck_v3::revalidates(&device) {
+        report.repaired = true;
+    } else {
+        report.outcome = FsckOutcome::Unrecoverable;
+        report.fault = Some(fault(0, "post-repair validation failed"));
     }
+    (report, Some(device))
 }
 
 // ============================================================================
@@ -198,11 +215,36 @@ struct Scan {
     enc_failures: usize,
 }
 
-fn fault(offset: u64, reason: &'static str) -> FsckFault {
+pub(crate) fn fault(offset: u64, reason: &'static str) -> FsckFault {
     FsckFault { offset, reason }
 }
 
-fn unrecoverable(f: FsckFault) -> FsckReport {
+/// TASK-0027: sealed values are counted; with a context they are
+/// AEAD-verified (Put value directly, txn chunk past the 8-byte id prefix).
+/// Failures are reported, never repaired by rewriting — a keyed replay
+/// discards the affected txns.
+pub(crate) fn count_sealed(
+    record: &JournalRecord,
+    enc: Option<&crate::enc::EncContext>,
+    enc_records: &mut usize,
+    enc_failures: &mut usize,
+) {
+    let sealed_view = match record.op {
+        JournalOpCode::Put => Some(record.value.as_slice()),
+        JournalOpCode::TxnPayload if record.value.len() >= 8 => Some(&record.value[8..]),
+        _ => None,
+    };
+    if let Some(bytes) = sealed_view {
+        if crate::enc::is_sealed(bytes) {
+            *enc_records += 1;
+            if enc.is_some_and(|ctx| !crate::enc::verify(ctx, &record.key, bytes)) {
+                *enc_failures += 1;
+            }
+        }
+    }
+}
+
+pub(crate) fn unrecoverable(f: FsckFault) -> FsckReport {
     FsckReport {
         outcome: FsckOutcome::Unrecoverable,
         layout: JournalLayout::V1,
@@ -215,6 +257,7 @@ fn unrecoverable(f: FsckFault) -> FsckReport {
         repaired: false,
         enc_records: 0,
         enc_failures: 0,
+        mount: MountReport::default(),
         fault: Some(f),
     }
 }
@@ -244,10 +287,10 @@ fn scan_device<D: BlockDevice>(
         let mut b0 = vec![0u8; block_size];
         device.read_block(0, &mut b0).map_err(|_| fault(0, "device read failed"))?;
         if b0[..4] == SUPERBLOCK_MAGIC {
-            let Some((active, gen, entries)) = parse_superblock(&b0) else {
+            let Some((active, gen, entries)) = parse_legacy_superblock(&b0) else {
                 return Err(fault(0, "invalid superblock"));
             };
-            let Some((blocks, a_first, b_first)) = region_geometry(block_count) else {
+            let Some((blocks, a_first, b_first)) = legacy_region_geometry(block_count) else {
                 return Err(fault(0, "device too small for v2 layout"));
             };
             layout = JournalLayout::V2;
@@ -287,27 +330,7 @@ fn scan_device<D: BlockDevice>(
                     // legitimately writes CHECKPOINT — report it.
                     checkpoint_anomalies += 1;
                 }
-                // TASK-0027: sealed values are counted; with a context they
-                // are AEAD-verified (Put value directly, txn chunk past the
-                // 8-byte id prefix). Failures are reported, never repaired
-                // by rewriting — a keyed replay discards the affected txns.
-                let sealed_view = match record.op {
-                    JournalOpCode::Put => Some(record.value.as_slice()),
-                    JournalOpCode::TxnPayload if record.value.len() >= 8 => {
-                        Some(&record.value[8..])
-                    }
-                    _ => None,
-                };
-                if let Some(bytes) = sealed_view {
-                    if crate::enc::is_sealed(bytes) {
-                        enc_records += 1;
-                        if let Some(ctx) = enc {
-                            if !crate::enc::verify(ctx, &record.key, bytes) {
-                                enc_failures += 1;
-                            }
-                        }
-                    }
-                }
+                count_sealed(&record, enc, &mut enc_records, &mut enc_failures);
                 track_open_txns(&mut open, &record);
                 pos += consumed;
                 records += 1;
@@ -379,7 +402,7 @@ fn check_checkpoint(
 /// fsck must agree with replay about which transactions are still open.
 /// Poisoned txns stay open (their PREPARE lacks a COMMIT/ABORT); a
 /// PREPARE past the open-txn cap stays untracked (its records are inert).
-fn track_open_txns(open: &mut Vec<u64>, record: &JournalRecord) {
+pub(crate) fn track_open_txns(open: &mut Vec<u64>, record: &JournalRecord) {
     match record.op {
         JournalOpCode::TxnPrepare => {
             let id = read_u64_le(&record.value);
@@ -461,7 +484,7 @@ fn read_u64_le(value: &[u8]) -> u64 {
     u64::from_le_bytes(buf)
 }
 
-fn read_u32_le(value: &[u8]) -> u32 {
+pub(crate) fn read_u32_le(value: &[u8]) -> u32 {
     let mut buf = [0u8; 4];
     let len = core::cmp::min(value.len(), 4);
     buf[..len].copy_from_slice(&value[..len]);
@@ -474,13 +497,32 @@ mod tests {
     use crate::journal_v2::encode_record;
     use storage::MemBlockDevice;
 
-    /// A compacted (v2, generation 1) image with two committed keys.
+    /// A legacy v2 (generation 1) image with two committed keys, built by
+    /// hand: the engine writes container v3 only.
     fn v2_image() -> MemBlockDevice {
-        let mut engine = JournalEngine::open(MemBlockDevice::new(512, 64)).expect("open");
-        engine.put("/state/test/a", b"alpha").expect("put");
-        engine.put("/state/test/b", b"beta").expect("put");
-        engine.compact_now().expect("compact");
-        engine.into_device()
+        let mut device = MemBlockDevice::new(512, 64);
+        let mut sb = [0u8; 20];
+        sb[0..4].copy_from_slice(&SUPERBLOCK_MAGIC);
+        sb[4] = 1; // version
+        sb[8..12].copy_from_slice(&1u32.to_le_bytes()); // generation
+        sb[12..16].copy_from_slice(&2u32.to_le_bytes()); // entries
+        let crc = crate::crc32c(&sb[..16]);
+        sb[16..20].copy_from_slice(&crc.to_le_bytes());
+        device.raw_block_mut(0).unwrap()[..20].copy_from_slice(&sb);
+        let mut stream = crate::journal_v2::encode_checkpoint(1, 2);
+        stream.extend(encode_record(JournalOpCode::Put, "/state/test/a", b"alpha"));
+        stream.extend(encode_record(JournalOpCode::Put, "/state/test/b", b"beta"));
+        device.raw_block_mut(1).unwrap()[..stream.len()].copy_from_slice(&stream);
+        device
+    }
+
+    #[test]
+    fn legacy_v2_image_scans_clean() {
+        let (report, device) = fsck(v2_image(), false);
+        assert_eq!(report.outcome, FsckOutcome::Clean);
+        assert_eq!(report.layout, JournalLayout::V2);
+        assert_eq!((report.generation, report.records, report.entries), (1, 3, 2));
+        assert!(device.is_some());
     }
 
     #[test]

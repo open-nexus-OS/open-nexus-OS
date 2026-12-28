@@ -354,8 +354,15 @@ pub fn probe_request(receiver: Addr, station: Addr, name: &[u8], rates: &[u8]) -
 /// The first frame of an open authentication (a WPA2 network uses it before the key handshake).
 #[must_use]
 pub fn authentication_request(station: Addr, network: Addr) -> Vec<u8> {
+    authentication(station, network, &[0, 0, 1, 0, 0, 0])
+}
+
+/// An authentication frame with this body: algorithm, sequence number, status and what follows
+/// them (WPA3's exchange writes its own, [`crate::sae`]).
+#[must_use]
+pub fn authentication(station: Addr, network: Addr, body: &[u8]) -> Vec<u8> {
     let mut frame = management(Subtype::Authentication, network, station, network);
-    frame.extend_from_slice(&[0, 0, 1, 0, 0, 0]);
+    frame.extend_from_slice(body);
     frame
 }
 

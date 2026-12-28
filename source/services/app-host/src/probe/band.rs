@@ -205,6 +205,35 @@ impl super::DslApp {
         true
     }
 
+    /// Presents the pending change and does what waited for the shown frame: the tap's line for the
+    /// injector, and the field that takes the keyboard. The ONE way a frame leaves the loop, after
+    /// an event as after a service's answer: a field that came back with an answer (a refused
+    /// password) is focused as one that came with a tap. `true`: a present is in flight.
+    pub(super) fn present_pending(
+        &mut self,
+        client: &KernelClient,
+        surface_id: u32,
+        mem: &mut SurfaceMem,
+        seq: &mut u32,
+    ) -> bool {
+        let change = self.pending.take();
+        let full = change == Some(Change::Whole);
+        let sent = self.present_frame(client, surface_id, mem, seq, change).unwrap_or_else(|m| {
+            raw_marker(m);
+            false
+        });
+        if core::mem::take(&mut self.tap_present_owed) {
+            raw_marker("apphost: tap settled");
+        }
+        // Once per process: typing presents too (the privacy rule).
+        if full && crate::proof_line::INTERACTIVE_PRESENT.claim() {
+            raw_marker("APPHOST: interactive frame presented");
+        }
+        // `.autofocus(true)` (TASK-0067B): the shown layout names the field to focus.
+        self.apply_autofocus(client, surface_id);
+        sent
+    }
+
     /// One present: into the slot windowd released (RFC-0114 — the last present's rects first
     /// come forward), the model change redrawn (`change`: what the pending damage named — its
     /// rectangles, or everything), a fill pass of the bands within its budget, the structure when

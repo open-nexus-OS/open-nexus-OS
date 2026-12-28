@@ -28,6 +28,8 @@ nexus-abi = { path = "../../libs/nexus-abi", optional = true }
 nexus-ipc = { path = "../../../userspace/nexus-ipc", optional = true, default-features = false }
 nexus-service-entry = { path = "../../libs/nexus-service-entry", optional = true }
 nexus-wire = { path = "../../libs/nexus-wire" }
+# RFC-0094 amendment: a secret on the clipboard is overwritten when it ends.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [[bin]]
 name = "clipboardd"

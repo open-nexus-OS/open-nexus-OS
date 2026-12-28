@@ -6,10 +6,14 @@
 //! to the [`History`] and encodes the reply; the [`Outcome`] names what
 //! happened so the loop can write a marker ([`marker`]) without ever touching
 //! the contents. A focus push answers nothing (fire-and-forget).
+//!
+//! Every request first ends a secret whose time is over ([`crate::secret`]), so
+//! a late deadline of the loop shows nobody anything. A secret is read as the
+//! newest item only; its end is said by [`Clipboard::take_secret_end`].
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal
-//! TEST_COVERAGE: tests/contract.rs
+//! TEST_COVERAGE: tests/contract.rs, tests/secret.rs
 
 use core::fmt::Write as _;
 
@@ -17,6 +21,7 @@ use nexus_wire::clipboardd as wire;
 
 use crate::gate::{self, Access, FocusTruth};
 use crate::history::{matches_query, History};
+use crate::secret::{End, Secret};
 
 /// What one request did — the marker's input (never carries contents).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +29,12 @@ pub enum Outcome {
     /// An item was stored. No length: a copied text's length on every copy would
     /// trace what the user typed (the keystroke privacy rule).
     Written { seq: u64 },
+    /// A secret is held for a paste.
+    SecretHeld,
     /// An item was read (the paste).
     Read { seq: u64 },
+    /// The secret was read: the reply carries it, the loop wipes its buffer.
+    SecretRead,
     /// The history was listed (`n` entries matched).
     Listed { n: usize },
     /// An item was made the newest again; `proof` = the first copy-back after
@@ -50,6 +59,7 @@ pub enum Outcome {
 /// The authority's whole state.
 pub struct Clipboard {
     history: History,
+    secret: Secret,
     truth: FocusTruth,
     windowd: u64,
     focus_live: bool,
@@ -63,6 +73,7 @@ impl Clipboard {
     pub const fn new(windowd: u64) -> Self {
         Self {
             history: History::new(),
+            secret: Secret::new(),
             truth: FocusTruth { focused: 0, desktop: 0, ime: 0 },
             windowd,
             focus_live: false,
@@ -83,17 +94,42 @@ impl Clipboard {
         self.truth
     }
 
-    /// Answers one request from `sender` into `out` (at least
-    /// [`wire::REPLY_MAX_BYTES`]). Returns the reply length — 0 = no reply
-    /// (a focus push, or an `out` too small) — and what happened.
-    pub fn answer(&mut self, frame: &[u8], sender: u64, out: &mut [u8]) -> (usize, Outcome) {
+    /// When the loop must call [`Self::on_deadline`]; `None` = no secret is held.
+    #[must_use]
+    pub fn deadline(&self) -> Option<u64> {
+        self.secret.deadline()
+    }
+
+    /// The deadline is due: the secret ends.
+    pub fn on_deadline(&mut self, now_ns: u64) {
+        self.secret.expire(now_ns);
+    }
+
+    /// Why a secret ended, once per end.
+    pub fn take_secret_end(&mut self) -> Option<End> {
+        self.secret.take_end()
+    }
+
+    /// Answers one request from `sender`, found at `now_ns` (the deadline's clock, or
+    /// [`crate::secret::NO_CLOCK`]), into `out` (at least [`wire::REPLY_MAX_BYTES`]).
+    /// Returns the reply length — 0 = no reply (a focus push, or an `out` too
+    /// small) — and what happened.
+    pub fn answer(
+        &mut self,
+        frame: &[u8],
+        sender: u64,
+        now_ns: u64,
+        out: &mut [u8],
+    ) -> (usize, Outcome) {
+        self.secret.expire(now_ns);
         let Some(op) = wire::decode_request_op(frame) else {
             return (status_reply(0, wire::STATUS_MALFORMED, out), Outcome::Malformed);
         };
         match op {
             wire::OP_FOCUS => (0, self.focus(frame, sender)),
             wire::OP_WRITE => self.write(frame, sender, out),
-            wire::OP_READ => self.read(frame, sender, out),
+            wire::OP_WRITE_SECRET => self.write_secret(frame, sender, now_ns, out),
+            wire::OP_READ => self.read(frame, sender, now_ns, out),
             wire::OP_LIST => self.list(frame, sender, out),
             wire::OP_RESTORE => self.restore(frame, sender, out),
             wire::OP_CLEAR => self.clear(frame, sender, out),
@@ -123,12 +159,38 @@ impl Clipboard {
             return (seq_reply(op, wire::STATUS_DENIED, 0, out), Outcome::Denied { op: "write" });
         }
         match self.history.write(text, sender, 0) {
-            Some(seq) => (seq_reply(op, wire::STATUS_OK, seq, out), Outcome::Written { seq }),
+            Some(seq) => {
+                self.secret.end(End::Replaced);
+                (seq_reply(op, wire::STATUS_OK, seq, out), Outcome::Written { seq })
+            }
             None => (seq_reply(op, wire::STATUS_MALFORMED, 0, out), Outcome::Malformed),
         }
     }
 
-    fn read(&mut self, frame: &[u8], sender: u64, out: &mut [u8]) -> (usize, Outcome) {
+    fn write_secret(
+        &mut self,
+        frame: &[u8],
+        sender: u64,
+        now_ns: u64,
+        out: &mut [u8],
+    ) -> (usize, Outcome) {
+        let op = wire::OP_WRITE_SECRET;
+        let Some(text) = wire::decode_write_secret(frame) else {
+            return (status_reply(op, wire::STATUS_MALFORMED, out), Outcome::Malformed);
+        };
+        if !gate::allows(&self.truth, sender, Access::Write) {
+            let n = seq_reply(op, wire::STATUS_DENIED, 0, out);
+            return (n, Outcome::Denied { op: "write secret" });
+        }
+        let seq = self.history.spend_seq();
+        // Refused without a clock: nothing could end it then.
+        if !self.secret.hold(text, seq, now_ns) {
+            return (seq_reply(op, wire::STATUS_UNSUPPORTED, 0, out), Outcome::Unsupported);
+        }
+        (seq_reply(op, wire::STATUS_OK, seq, out), Outcome::SecretHeld)
+    }
+
+    fn read(&mut self, frame: &[u8], sender: u64, now_ns: u64, out: &mut [u8]) -> (usize, Outcome) {
         let op = wire::OP_READ;
         let Some(seq) = wire::decode_read(frame) else {
             return (status_reply(op, wire::STATUS_MALFORMED, out), Outcome::Malformed);
@@ -136,6 +198,10 @@ impl Clipboard {
         if !gate::allows(&self.truth, sender, Access::Read) {
             let n = wire::encode_read_reply(op, wire::STATUS_DENIED, 0, "", out).unwrap_or(0);
             return (n, Outcome::Denied { op: "read" });
+        }
+        if let Some((held, text)) = self.secret.read(now_ns).filter(|_| seq == 0) {
+            let n = wire::encode_read_reply(op, wire::STATUS_OK, held, text, out).unwrap_or(0);
+            return (n, Outcome::SecretRead);
         }
         let item = if seq == 0 { self.history.newest() } else { self.history.get(seq) };
         match item {
@@ -191,6 +257,7 @@ impl Clipboard {
         }
         match self.history.restore(seq) {
             Some(new_seq) => {
+                self.secret.end(End::Replaced);
                 let proof = self.history_served && !self.proof_said;
                 self.proof_said |= proof;
                 (
@@ -211,6 +278,7 @@ impl Clipboard {
             return (status_reply(op, wire::STATUS_DENIED, out), Outcome::Denied { op: "clear" });
         }
         self.history.clear();
+        self.secret.end(End::Cleared);
         (status_reply(op, wire::STATUS_OK, out), Outcome::Cleared)
     }
 }
@@ -278,6 +346,7 @@ impl core::fmt::Write for Line {
 pub fn marker(outcome: &Outcome, line: &mut Line) -> bool {
     let r = match *outcome {
         Outcome::Written { seq } => write!(line, "clipboardd: write ok (seq={seq})"),
+        Outcome::SecretHeld => write!(line, "clipboardd: secret held"),
         Outcome::Restored { seq, .. } => write!(line, "clipboardd: restore ok (seq={seq})"),
         Outcome::Cleared => write!(line, "clipboardd: clear ok"),
         Outcome::Focus { first: true } => write!(line, "clipboardd: focus truth live"),
@@ -286,11 +355,17 @@ pub fn marker(outcome: &Outcome, line: &mut Line) -> bool {
         Outcome::Malformed => write!(line, "clipboardd: request malformed"),
         Outcome::Unsupported => write!(line, "clipboardd: request unsupported"),
         Outcome::Read { .. }
+        | Outcome::SecretRead
         | Outcome::Listed { .. }
         | Outcome::Focus { first: false }
         | Outcome::Empty { .. } => return false,
     };
     r.is_ok()
+}
+
+/// The line for the end of a secret.
+pub fn end_marker(end: End, line: &mut Line) -> bool {
+    write!(line, "clipboardd: secret ended (why={})", end.why()).is_ok()
 }
 
 /// The visible chain's selftest line (the first copy-back after a served list).

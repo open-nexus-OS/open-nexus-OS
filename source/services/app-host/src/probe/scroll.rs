@@ -538,15 +538,21 @@ impl super::DslApp {
         let generation =
             nexus_service_entry::os::frame_generation(nexus_service_entry::os::Region::Layout);
         let engine = nexus_layout::LayoutEngine::new();
-        let Ok(layout) = engine.layout_with_viewport(
+        let layout = match engine.layout_with_viewport(
             self.view.scene(),
             nexus_layout_types::FxPx::new(self.w as i32),
             Some(nexus_layout_types::FxPx::new(self.h as i32)),
             &nexus_text_baked::measure_text::BakedTextMeasure,
-        ) else {
+        ) {
+            Ok(layout) => layout,
             // The guard drops unfinished: the failed layout is abandoned, and the boxes on
             // screen — the retained generation — are never the next layout's to reset.
-            return false;
+            Err(why) => {
+                if crate::proof_line::LAYOUT_REFUSED.claim() {
+                    raw_marker(&alloc::format!("apphost: FAIL layout ({why})"));
+                }
+                return false;
+            }
         };
         self.layout = layout;
         // FRESH, not `clear()`+refill: a buffer kept across frames would be

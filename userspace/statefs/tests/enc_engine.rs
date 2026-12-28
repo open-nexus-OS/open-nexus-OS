@@ -150,6 +150,7 @@ fn test_enc_compaction_snapshot_stays_decryptable() {
         min_journal_bytes: 1024,
         ratio: 2,
         max_entries_per_cycle: 128,
+        ..CompactionConfig::default()
     });
     for round in 0..40u8 {
         engine.put("/state/app/enc/churn", &[round; 64]).expect("churn");

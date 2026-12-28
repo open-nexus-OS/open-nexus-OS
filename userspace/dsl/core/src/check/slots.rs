@@ -18,8 +18,8 @@
 //!   page's body (a page has no slots).
 //!
 //! Two pre-existing silent drops are closed on the way past: component
-//! references discarded plain children (rule 9) and modifiers (rule 10)
-//! without a word.
+//! references discarded plain children (rule 9), modifiers and handlers
+//! (rule 10) without a word.
 
 use super::Model;
 use crate::ast::{ComponentDecl, Expr, SlotBinding, ViewNode, WidgetNode};
@@ -195,7 +195,7 @@ fn check_callsite(
     };
 
     // Rules 9 + 10: a component reference carries neither children nor
-    // modifiers. Both used to be dropped in silence at lowering
+    // modifiers nor handlers. All used to be dropped in silence at lowering
     // (`lower/views.rs::lower_component_ref`), so this is a fix, not a
     // restriction — code that "worked" was already losing what it wrote.
     if !widget.children.is_empty() {
@@ -222,6 +222,19 @@ fn check_callsite(
             format!(
                 "`.{}` on a component reference is dropped — apply it inside `{}` or wrap the reference in a `Stack`",
                 modifier.name.text, widget.name.text
+            ),
+        ));
+    }
+
+    // A dropped handler is worse than a dead control: nothing dispatches its event any more, so
+    // an effect on that event is a root and runs by itself at mount.
+    if let Some(handler) = widget.handlers.first() {
+        diags.push(Diagnostic::new(
+            DiagCode::SlotShape,
+            handler.trigger.span,
+            format!(
+                "`on {}` on a component reference is dropped — write it inside `{}` or on a `Stack` around the reference",
+                handler.trigger.text, widget.name.text
             ),
         ));
     }

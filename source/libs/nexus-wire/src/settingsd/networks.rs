@@ -27,6 +27,9 @@ pub const OP_NET_AUTO: u8 = 7;
 pub const OP_NET_FORGET: u8 = 8;
 /// The known networks, whole. Needs `net.configure` or `net.station`.
 pub const OP_NET_LIST: u8 = 9;
+/// Forget the network whose secret is this item of the vault, as `OP_NET_FORGET` does; the item
+/// alone when no network names it any more. The passwords page knows items, not networks.
+pub const OP_NET_FORGET_ITEM: u8 = 10;
 
 /// No known network has this name and kind of security.
 pub const STATUS_NOT_KNOWN: u8 = super::STATUS_UNKNOWN_KEY;
@@ -80,6 +83,8 @@ pub enum Request<'a> {
     Forget(Which<'a>),
     /// `[S, T, 1, 9]`.
     List,
+    /// `[S, T, 1, 10, item:u32le]`, never item 0.
+    ForgetItem(u32),
 }
 
 /// One known network of a `NET_LIST` answer.
@@ -102,7 +107,7 @@ pub struct Entry<'a> {
 /// True for the ops of this module.
 #[must_use]
 pub const fn is_op(op: u8) -> bool {
-    matches!(op, OP_NET_SAVE..=OP_NET_LIST)
+    matches!(op, OP_NET_SAVE..=OP_NET_FORGET_ITEM)
 }
 
 impl Request<'_> {
@@ -115,6 +120,7 @@ impl Request<'_> {
             Self::Auto(..) => OP_NET_AUTO,
             Self::Forget(_) => OP_NET_FORGET,
             Self::List => OP_NET_LIST,
+            Self::ForgetItem(_) => OP_NET_FORGET_ITEM,
         }
     }
 
@@ -134,6 +140,8 @@ impl Request<'_> {
                 w.put_u8(u8::from(*auto))?;
             }
             Self::List => {}
+            Self::ForgetItem(0) => return None,
+            Self::ForgetItem(item) => w.put_u32le(*item)?,
         }
         Some(w.pos())
     }
@@ -156,6 +164,7 @@ pub fn decode_request(frame: &[u8]) -> Option<Request<'_>> {
         }
         OP_NET_FORGET => Request::Forget(Which::take(&mut r)?),
         OP_NET_LIST => Request::List,
+        OP_NET_FORGET_ITEM => Request::ForgetItem(r.take_u32le().filter(|item| *item != 0)?),
         _ => return None,
     };
     r.finish_exact()?;
@@ -279,6 +288,9 @@ mod tests {
         assert!(through(Request::Auto(HOME, true)));
         assert!(through(Request::Forget(HOME)));
         assert!(through(Request::List));
+        assert!(through(Request::ForgetItem(7)));
+        assert!(Request::ForgetItem(0).encode(&mut [0u8; REQ_MAX_LEN]).is_none());
+        assert!(decode_request(b"ST\x01\x0a\0\0\0\0").is_none(), "0 = no item");
     }
 
     #[test]

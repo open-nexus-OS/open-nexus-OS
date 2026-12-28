@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The greeter session store (TASK-0080B): renders the TASK-0065B login
-// contract (docs/dev/ui/shell/session.md). AUTHORITY STAYS IN SESSIOND —
-// this store only asks (`svc.session.*`) and mirrors the answer into
-// view state; it never decides. Phases: 0 = idle, 1 = authenticating,
-// 2 = failure (deterministic Int phases — the state machine the host
-// fixtures pin).
+// contract (docs/dev/ui/shell/session.md). AUTHORITY STAYS IN SESSIOND AND
+// THE VAULT — this store only asks (`svc.session.*`, `svc.vault.state`) and
+// mirrors the answers into view state; it never decides. Phases: 0 = idle,
+// 1 = authenticating, 2 = failure (deterministic Int phases — the state
+// machine the host fixtures pin).
+//
+// The password (RFC-0138): `secret` is bound by the secure field, handed to
+// `svc.session.login` and set to "" in every arm; it is never `@persist`.
+// Whether the selected user has one is the vault's answer (`hasSecret`), asked
+// at load, on every pick and after every failure; `wait` is the vault's number
+// of seconds until it takes the next attempt — shown once, never counted
+// down: the host raises `VaultEvent::WaitOver` when they are over.
 
 Store SessionStore {
     // Records {id, label}: `login` takes the id, the UI shows the label
@@ -18,6 +25,13 @@ Store SessionStore {
     secret: Str = "",
     phase: Int = 0,
     lastError: Int = 0,
+    // The vault's answer for the selected user: a password is set; the seconds
+    // to wait (and their minutes, for the line); its record is damaged. Until the vault
+    // has answered there is a field: nothing is offered without a password on a guess.
+    hasSecret: Bool = true,
+    wait: Int = 0,
+    waitMinutes: Int = 0,
+    damaged: Bool = false,
     clock: Str = "--:--",
     date: Str = "",
 }
@@ -35,12 +49,26 @@ reduce ClockEvent {
     },
 }
 
+// The host raises it when the wait the vault named is over (one deadline, no tick).
+Event VaultEvent {
+    WaitOver,
+}
+
+reduce VaultEvent {
+    WaitOver => {
+        state.wait = 0;
+        state.waitMinutes = 0;
+    },
+}
+
 Event SessionEvent {
     Load,
     UsersLoaded(List<User>),
     UsersFailed(Int),
     ActiveLoaded(Str),
     Pick(Str),
+    VaultLoaded(Bool, Int, Bool),
+    VaultFailed(Int),
     Submit,
     LoginOk(Bool),
     LoginFailed(Int),
@@ -59,7 +87,18 @@ reduce SessionEvent {
         state.secret = "";
         state.phase = 0;
         state.lastError = 0;
+        state.wait = 0;
+        state.waitMinutes = 0;
+        state.damaged = false;
     },
+    VaultLoaded(set, wait, damaged) => {
+        state.hasSecret = set;
+        state.wait = wait;
+        state.waitMinutes = wait / 60;
+        state.damaged = damaged;
+    },
+    // The vault did not say: what is shown stays, and a login will say why.
+    VaultFailed(code) => state.lastError = code,
     Submit => state.phase = 1,
     LoginOk(ok) => {
         state.phase = 0;
@@ -81,6 +120,36 @@ reduce SessionEvent {
     match svc.session.active() {
         Ok(id) => dispatch(ActiveLoaded(id)),
         Err(e) => dispatch(UsersFailed(e)),
+    }
+}
+
+// The selected user's password state: when sessiond named the user, on every pick, after
+// every failed login (the count may have brought a wait) and when a wait is over.
+@effect on ActiveLoaded(id) {
+    match svc.vault.state(id) {
+        Ok(vault) => dispatch(VaultLoaded(vault.set, vault.wait, vault.damaged)),
+        Err(e) => dispatch(VaultFailed(e)),
+    }
+}
+
+@effect on Pick(id) {
+    match svc.vault.state(id) {
+        Ok(vault) => dispatch(VaultLoaded(vault.set, vault.wait, vault.damaged)),
+        Err(e) => dispatch(VaultFailed(e)),
+    }
+}
+
+@effect on LoginFailed(code) {
+    match svc.vault.state(state.selected) {
+        Ok(vault) => dispatch(VaultLoaded(vault.set, vault.wait, vault.damaged)),
+        Err(e) => dispatch(VaultFailed(e)),
+    }
+}
+
+@effect on WaitOver {
+    match svc.vault.state(state.selected) {
+        Ok(vault) => dispatch(VaultLoaded(vault.set, vault.wait, vault.damaged)),
+        Err(e) => dispatch(VaultFailed(e)),
     }
 }
 

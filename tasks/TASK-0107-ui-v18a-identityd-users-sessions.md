@@ -1,11 +1,23 @@
 ---
 schema: 1
 id: TASK-0107
-title: "UI v18a: identityd (users + password/PIN auth + sessions) with Argon2id + persistence + tests"
-status: draft
+title: "The login password: one stored form in the vault, asked at the greeter, checked by sessiond"
+status: in_progress
 owner: ["@security"]
 created: 2025-12-23
+updated: 2026-12-28
 subsystem: security
+kind: service
+novelty: variant
+estimate: 3
+started: 2026-12-27
+dates_source: recorded
+goal:
+  metric: "who can open a user's session"
+  baseline: "anybody at the greeter: the password field is ignored"
+  target: "the right password only: every login, credential and attempt reject passes, five wrong attempts cost 30 s doubling to 1 h"
+  instrument: "keystored's and sessiond's reject tests, the board cycle"
+consumer: TASK-0108
 links:
   - label: Vision
     target: docs/architecture/vision.md
@@ -21,85 +33,51 @@ links:
     target: scripts/qemu-test.sh
   - label: "Data formats rubric (JSON vs Cap'n Proto)"
     target: docs/adr/0021-structured-data-formats-json-vs-capnp.md
+phases:
+  - id: P3
+    story: "in Settings I set, change and remove it"
+    state: done
+    gate: "QEMU wlan-sim: keystored: user password set; conformance settings_passwords"
+    started: 2026-12-28
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T16-25-30
+  - id: P4
+    story: "on the board it takes half a second, not five"
+    state: proving
+    gate: "board: the derivation 250-500 ms or at the floor, best effort; the sixth wrong attempt waits, a restart does not shorten it"
+    started: 2026-12-28
+  - id: P1
+    story: "I set a login password; it exists only as the wrap of my vault key, twice on the disk (RFC-0138 part 2)"
+    state: done
+    gate: "host: cargo test -p keystored -p nexus-wire with the credential, attempt and grant rejects and RFC 9106's vector; a cut after every single write leaves a state the owner can log in from"
+    started: 2026-12-27
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T16-25-30
+  - id: P2
+    story: "the greeter asks for it; a wrong one shakes, five wrong ones make me wait, and the wait ends by itself"
+    state: done
+    gate: "host: sessiond, app-host, the DSL runtime, the greeter's conformance test; QEMU wlan-sim-again: a session starts only after the typed password"
+    started: 2026-12-27
+    done: 2026-12-28
+    evidence: build/logs/board--2026-12-28T16-25-30
 ---
 
-## Context
+Recut 2026-12-27 (operator): the login password comes with the passwords page (TASK-0108); it is
+the proof everything saved is shown against.
 
-Identity & Sessions is a user-visible feature, but it’s also a security boundary. We start with a minimal,
-deterministic identity service:
+## What is decided
 
-- users stored under `/state`,
-- password/PIN auth with Argon2id,
-- session start/end and “active session” query.
+- The password has one stored form: it opens the wrap of the user's vault key (Argon2id). No hash
+  stands beside it. keystored holds it, no identity service of its own.
+- The greeter asks, the vault answers with a grant for one login, sessiond asks the vault whether
+  that grant is this user's. sessiond never sees a password.
+- Attempts are counted before the derivation runs; a restart gives none back. Nothing is wiped.
+- A user without a password logs in as before; a vault that does not answer lets nobody in.
 
-Keychain, lockscreen, and UI flows are separate tasks.
+The contract is RFC-0138 part 2.
 
-## Goal
+## Not doing here
 
-Deliver:
-
-1. `identityd` service:
-   - user DB persisted at `state:/identity/users.nxs` (Cap'n Proto snapshot; canonical)
-     - optional derived/debug view: `nx identity export --json` emits deterministic JSON
-   - list/create/remove users
-   - set password/PIN
-   - auth (password/pin) returning a session token
-   - start/end session and `active()`
-   - markers:
-     - `identityd: ready`
-     - `identity: user created`
-     - `identity: session start (sid=...)`
-     - `identity: session end (sid=...)`
-2. Argon2id hashing (pure Rust):
-   - parameters persisted with the user record
-   - configurable via config (host tests use fixed parameters)
-3. Host tests for auth/session determinism and persistence.
-
-## Non-Goals
-
-- Kernel changes.
-- Full multi-factor auth.
-- Network accounts.
-
-## Constraints / invariants
-
-- Deterministic tests:
-  - inject clock and RNG seeds for tests
-  - stable DB serialization ordering.
-- No `unwrap/expect`; no blanket `allow(dead_code)`.
-- Bounded resources:
-  - cap user count and name lengths
-  - cap auth token length.
-
-## Stop conditions (Definition of Done)
-
-### Proof (Host) — required
-
-`tests/ui_v18a_host/`:
-
-- create user, auth with password and pin succeeds
-- wrong secret fails deterministically
-- start/end session transitions stable
-- persistence: restart identityd and users remain
-
-### Proof (OS/QEMU) — gated
-
-UART markers:
-
-- `identityd: ready`
-
-## Touched paths (allowlist)
-
-- `source/services/identityd/` (new)
-- `tests/ui_v18a_host/`
-- `docs/identity/overview.md` (new)
-
-## Plan (small PRs)
-
-1. identityd core + IDL + markers
-2. Argon2id integration + config knobs + host tests
-3. docs
-
-Follow-up:
-
-- Accounts/Identity v1.2 (multi-user + lockout policy + session manager fast-switch + SecureFS home + per-user keystore binding + Greeter/OOBE wiring) is tracked as `TASK-0223`/`TASK-0224`.
+- Lock, auto-lock, standby: TASK-0109 (the vault is ready for it). A forgotten password, the
+  first-run setup: TASK-0110. More users: TASK-0223, TASK-0224.
+- PIN and biometrics: not planned. An online account: with the browser.

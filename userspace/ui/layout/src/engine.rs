@@ -22,7 +22,8 @@ use nexus_layout_types::{
     Align, FlexItem, FxPx, LayoutNode, MeasureText, Overflow, Rect, TextContent, VisualStyle,
 };
 
-const DEFAULT_MAX_NODES: usize = 4096;
+/// How deep a scene may nest: the passes recurse, so the depth is the stack's bound. The number of
+/// elements has none — the scene is in memory already, and that memory is the app's (ADR-0093).
 const DEFAULT_MAX_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,18 +64,17 @@ impl LayoutConstraints {
 }
 
 pub struct LayoutEngine {
-    max_nodes: usize,
     max_depth: usize,
     pub(crate) cache: crate::measure_cache::MeasureCache,
 }
 
 impl LayoutEngine {
     pub fn new() -> Self {
-        Self::with_limits(DEFAULT_MAX_NODES, DEFAULT_MAX_DEPTH)
+        Self::with_max_depth(DEFAULT_MAX_DEPTH)
     }
 
-    pub fn with_limits(max_nodes: usize, max_depth: usize) -> Self {
-        Self { max_nodes, max_depth, cache: Default::default() }
+    pub fn with_max_depth(max_depth: usize) -> Self {
+        Self { max_depth, cache: Default::default() }
     }
 
     pub fn layout(
@@ -139,9 +139,6 @@ impl LayoutEngine {
             return Err(LayoutError::TooDeep { max: self.max_depth, actual: depth });
         }
         *node_count += 1;
-        if *node_count > self.max_nodes {
-            return Err(LayoutError::TooManyNodes { max: self.max_nodes, actual: *node_count });
-        }
         let node_id = *node_count;
         match node {
             LayoutNode::Stack(stack, style, children) => self.place_stack(

@@ -79,7 +79,8 @@ pub(crate) fn holds_a_control(
 ///
 /// Normally that is the handler box itself. When the handler has NO radius and
 /// holds a single box that both covers it and HAS one, the wash moves to that
-/// child — the child is what the user sees as the control.
+/// child — the child is what the user sees as the control. So it does for a
+/// bare touch target around a smaller control ([`centred_in_a_target`]).
 ///
 /// Returns `None` when the hovered id has no laid-out box (a stale hover across
 /// a re-layout), which is also the signal to paint nothing.
@@ -100,8 +101,9 @@ pub(crate) fn hover_wash_anchor(boxes: &[LayoutBox], hovered: usize) -> Option<u
             && b.rect.y.0 >= oy
             && b.rect.x.0 + b.rect.width.0 <= ox + ow
             && b.rect.y.0 + b.rect.height.0 <= oy + oh
-            && b.rect.width.0 + WASH_ANCHOR_SLACK >= ow
-            && b.rect.height.0 + WASH_ANCHOR_SLACK >= oh;
+            && ((b.rect.width.0 + WASH_ANCHOR_SLACK >= ow
+                && b.rect.height.0 + WASH_ANCHOR_SLACK >= oh)
+                || centred_in_a_target(b, outer));
         if !covers {
             continue;
         }
@@ -122,6 +124,22 @@ pub(crate) fn hover_wash_anchor(boxes: &[LayoutBox], hovered: usize) -> Option<u
         best = Some(b);
     }
     Some(best.map_or(hovered, |b| b.node_id))
+}
+
+/// Whether `outer` is a touch target drawn around `inner`: no larger than a control, nothing of
+/// its own to see, `inner` in its middle and at least half of it (the greeter's 30 px arrow in its 44 px target).
+fn centred_in_a_target(inner: &LayoutBox, outer: &LayoutBox) -> bool {
+    let (i, o) = (&inner.rect, &outer.rect);
+    let off = |i_at: i32, i_len: i32, o_at: i32, o_len: i32| {
+        ((2 * i_at + i_len) - (2 * o_at + o_len)).abs() <= 2
+    };
+    o.width.0 <= CONTROL_MAX_H
+        && o.height.0 <= CONTROL_MAX_H
+        && outer.visual.background.is_none()
+        && 2 * i.width.0 >= o.width.0
+        && 2 * i.height.0 >= o.height.0
+        && off(i.x.0, i.width.0, o.x.0, o.width.0)
+        && off(i.y.0, i.height.0, o.y.0, o.height.0)
 }
 
 /// Whether `inner` lies inside `outer` and is smaller on both axes.
@@ -194,6 +212,23 @@ mod tests {
         // is decoration. Washing the icon would highlight a sliver.
         let boxes = [boxed(1, (0, 0, 240, 40), 0), boxed(2, (4, 5, 30, 30), 8)];
         assert_eq!(hover_wash_anchor(&boxes, 1), Some(1));
+    }
+
+    /// The greeter without a password: a 30 px round arrow in a 44 px touch target. The board
+    /// showed a square around it (2026-12-28).
+    #[test]
+    fn a_touch_target_around_a_small_round_control_washes_the_control() {
+        let target = boxed(1, (100, 100, 44, 44), 0);
+        let arrow = boxed(2, (107, 107, 30, 30), 15);
+        assert_eq!(hover_wash_anchor(&[target, arrow], 1), Some(2));
+        // A badge in the corner of an icon button is not the button.
+        let target = boxed(1, (100, 100, 44, 44), 0);
+        let badge = boxed(2, (130, 100, 12, 12), 6);
+        assert_eq!(hover_wash_anchor(&[target, badge], 1), Some(1));
+        // Nor is a round picture in the middle of a panel.
+        let panel = boxed(1, (0, 0, 300, 300), 0);
+        let picture = boxed(2, (100, 100, 100, 100), 50);
+        assert_eq!(hover_wash_anchor(&[panel, picture], 1), Some(1));
     }
 
     #[test]

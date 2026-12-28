@@ -84,6 +84,10 @@ impl Chip {
         self.aired.push(aired);
     }
 
+    pub(super) fn holds_a_key(&self) -> bool {
+        self.network.keys.iter().any(Option::is_some)
+    }
+
     /// Pages that are free for frames.
     pub(super) fn frame_pages(&self) -> u32 {
         PAGES - self.network.used

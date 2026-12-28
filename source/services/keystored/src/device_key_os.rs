@@ -12,7 +12,8 @@
 //! - Never log entropy bytes or private key material
 //! - Bind policy checks to `sender_service_id` (kernel-provided identity)
 //! - A key is made only when the store says that it holds none: a second one would orphan every
-//!   record sealed under the first
+//!   record sealed under the first. A store that refuses or has not answered says no such thing
+//!   (RFC-0139; the rule is `crate::store::KeyStore::ensure_device_key`)
 //! - The private key leaves by no op, and the vault's labels are signed for nobody (RFC-0138)
 //!
 //! ADR: docs/adr/0017-service-architecture.md, docs/adr/0117
@@ -28,6 +29,7 @@ use crate::protocol::{
     OP_GET_DEVICE_PUBKEY, STATUS_DENY, STATUS_KEY_EXISTS, STATUS_KEY_NOT_FOUND, STATUS_MALFORMED,
     STATUS_OK, STATUS_PRIVATE_EXPORT_DENIED, STATUS_TOO_LARGE, STATUS_UNSUPPORTED,
 };
+use crate::store::{Key, NoKey};
 use crate::store_os::KeyStore;
 
 /// The device's signing key, once it is made or read.
@@ -58,39 +60,24 @@ impl DeviceKeyPair {
     }
 }
 
-/// Where the key that is in memory now came from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Key {
-    /// It was here, or on the disk.
-    Held,
-    /// There was none: it is new.
-    Made,
-}
-
-/// Why there is no key.
-pub(crate) enum NoKey {
-    Entropy,
-    Store(StatefsError),
-}
-
 /// Reads the key again if it is not in memory: keystored's first look at the store can come
-/// before the store's disk does.
+/// before the store's disk does. `Ok(false)` only if the store said that it holds none; a
+/// store that refuses or has not answered is its error (RFC-0139), never "no key".
 pub(crate) fn held(pair: &mut DeviceKeyPair, store: &mut KeyStore) -> Result<bool, StatefsError> {
     if pair.is_generated() {
         return Ok(true);
     }
-    match store.reload_device_key() {
-        Ok(Some(bytes)) => {
+    Ok(match crate::store_os::reload_device_key(store)? {
+        Some(bytes) => {
             pair.load_from_bytes(bytes);
-            Ok(true)
+            true
         }
-        // The store refuses this service for good: its memory side takes over.
-        Ok(None) | Err(StatefsError::AccessDenied) => Ok(false),
-        Err(err) => Err(err),
-    }
+        None => false,
+    })
 }
 
-/// The key, made with `entropy` if the store holds none. It is on the disk before it is used.
+/// The key, made with `entropy` only if the store said that it holds none (the rule and its
+/// test are `crate::store`'s). It is in both regions of the disk before it is used.
 pub(crate) fn ensure<E>(
     pair: &mut DeviceKeyPair,
     store: &mut KeyStore,
@@ -99,16 +86,15 @@ pub(crate) fn ensure<E>(
 where
     E: FnOnce(usize) -> Option<Zeroizing<Vec<u8>>>,
 {
-    if held(pair, store).map_err(NoKey::Store)? {
+    if pair.is_generated() {
         return Ok(Key::Held);
     }
-    let bytes = entropy(32).ok_or(NoKey::Entropy)?;
-    let seed: Zeroizing<[u8; 32]> =
-        Zeroizing::new(bytes.as_slice().try_into().map_err(|_| NoKey::Entropy)?);
-    store.set_device_key_bytes(*seed).map_err(NoKey::Store)?;
-    pair.load_from_bytes(*seed);
-    emit_line("keystored: device key generated");
-    Ok(Key::Made)
+    let (key, seed) = store.ensure_device_key(entropy)?;
+    pair.load_from_bytes(seed);
+    if key == Key::Made {
+        emit_line("keystored: device key generated");
+    }
+    Ok(key)
 }
 
 /// DEVICE_KEYGEN: makes the device's key. Needs `device.keygen`.
@@ -247,7 +233,7 @@ pub(crate) fn handle_device_reload(
         return rsp(OP_DEVICE_RELOAD, STATUS_DENY, &[]);
     }
     emit_line("keystored: reload policy ok");
-    match store.reload_device_key() {
+    match crate::store_os::reload_device_key(store) {
         Ok(Some(bytes)) => {
             pair.load_from_bytes(bytes);
             rsp(OP_DEVICE_RELOAD, STATUS_OK, &[])
@@ -268,6 +254,7 @@ pub(crate) fn request_entropy_from_rngd(n: usize) -> Option<Zeroizing<Vec<u8>>> 
 #[cfg(all(test, nexus_env = "os", feature = "os-lite"))]
 mod tests {
     use super::*;
+    use crate::store_os::open_memory;
 
     const HARNESS: &[u8] = b"selftest-client";
 
@@ -301,14 +288,14 @@ mod tests {
         let mut pair = DeviceKeyPair::new();
         pair.load_from_bytes([7; 32]);
         let sender = nexus_abi::service_id_from_name(b"samgrd");
-        let out = handle_device_sign(&mut pair, &mut KeyStore::new_memory(), sender, &frame);
+        let out = handle_device_sign(&mut pair, &mut open_memory(), sender, &frame);
         assert_eq!(status(&out), STATUS_DENY);
     }
 
     #[test]
     fn test_device_keygen_denied_by_policy() {
         let mut pair = DeviceKeyPair::new();
-        let got = keygen(&mut pair, &mut KeyStore::new_memory(), false, Some(0));
+        let got = keygen(&mut pair, &mut open_memory(), false, Some(0));
         assert_eq!(got, STATUS_DENY);
         assert!(!pair.is_generated());
     }
@@ -316,14 +303,14 @@ mod tests {
     #[test]
     fn test_device_keygen_entropy_unavailable() {
         let mut pair = DeviceKeyPair::new();
-        let got = keygen(&mut pair, &mut KeyStore::new_memory(), true, None);
+        let got = keygen(&mut pair, &mut open_memory(), true, None);
         assert_eq!(got, STATUS_UNSUPPORTED);
         assert!(!pair.is_generated());
     }
 
     #[test]
     fn test_device_keygen_once_and_pubkey() {
-        let (mut pair, mut store) = (DeviceKeyPair::new(), KeyStore::new_memory());
+        let (mut pair, mut store) = (DeviceKeyPair::new(), open_memory());
         assert_eq!(keygen(&mut pair, &mut store, true, Some(0x5a)), STATUS_OK);
         assert_eq!(keygen(&mut pair, &mut store, true, Some(0x22)), STATUS_KEY_EXISTS);
         let out = handle_get_device_pubkey_with(&pair, 1, |_| true);

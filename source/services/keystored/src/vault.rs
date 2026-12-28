@@ -1,19 +1,23 @@
 // Copyright 2026 Open Nexus OS Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CONTEXT: The vault's core (RFC-0138 part 1): items with a `use` part a named service works
-//!   with and a `reveal` part a person may see again — pure, over two traits the OS half fills
+//! CONTEXT: The vault's core (RFC-0138): items with a `use` part a named service works with and
+//!   a `reveal` part a person may see again — pure, over traits the OS half fills. Part 1 is
+//!   in this file; the login password and what it opens are in `user`, `reveal` and below
 //! OWNERS: @runtime
 //! STATUS: Functional (core only; the OS half — statefs shelf, rngd, policyd, the dispatch
 //!   line — is not in this module)
-//! API_STABILITY: Unstable (service-internal); the stored form is stable, see `record`, `seal`
-//! TEST_COVERAGE: tests/vault_contract.rs (every reject, ids, bounds, reopen, the canary);
-//!   unit tests in `seal` and `record`
+//! API_STABILITY: Unstable (service-internal); the stored form is stable, see `record`, `seal`,
+//!   `credential`
+//! TEST_COVERAGE: tests/vault_contract.rs (part 1: every reject, ids, bounds, reopen, the
+//!   canary), tests/vault_user_contract.rs and tests/vault_user_cut.rs (part 2); unit tests
+//!   in the child modules
 //!
 //! PUBLIC API:
 //!   - Host: entropy, the device key's signature, policyd's answer
 //!   - Shelf: the records by id and the id counter (statefs, or memory for this start)
-//!   - Vault::{put, use_part, delete, counters}
+//!   - Vault::{put, use_part, delete, counters}; part 2's ops are `impl Vault` in `user` and
+//!     `reveal`
 //!   - is_vault_label: the payloads keystored's device-sign op must refuse
 //!   - VaultError::status: the wire status of a refusal
 //!
@@ -22,15 +26,18 @@
 //!     `vault.use`, and that the item's own `readers` name — all three before the part is
 //!     opened. An id that does not exist is NOT_FOUND to a sender policyd allows, DENY to any
 //!     other (policyd is therefore asked before the record is read).
-//!   - `reveal` leaves by no function: it is sealed in `put` and never opened.
+//!   - `reveal` leaves by one function, `Vault::reveal`, for a reveal grant of the item's own
+//!     user (see `reveal`); `put` seals it and never opens it.
 //!   - The owner service is the sender of the put, never a request field; only it deletes.
 //!   - A nonce is 24 fresh random bytes per part; without entropy nothing is sealed and
 //!     nothing is written, the id counter included.
 //!   - An id is never given twice: the counter is written before the record, and the next id
 //!     is above both the counter and every id on the shelf.
-//!   - NO cache of records, ids or the key: keystored may start before its disk is mounted
-//!     (a list read then would be wrong for good), and the device key may arrive or be
-//!     reloaded later. Every call reads the shelf and derives the key anew.
+//!   - NO cache of records, ids, credentials or the device's key: keystored may start before
+//!     its disk is mounted (a list read then would be wrong for good), and the device key may
+//!     arrive or be reloaded later. Every call reads the shelf and derives the key anew. What
+//!     the vault does hold in memory is what must not outlive a start: the grants (a reveal
+//!     grant with its user's vault key, 30 seconds at most) and the ends of the waits.
 //!   - No error value, counter or `Debug` output carries a label, a name or a byte of a part.
 //!
 //! THE DEVICE-SIGN ORACLE: the vault's key is derived from the device key's signature over
@@ -47,9 +54,17 @@ use alloc::vec::Vec;
 use nexus_wire::vault as wire;
 use zeroize::Zeroizing;
 
+pub mod attempts;
+pub mod credential;
+pub mod grant;
+pub mod kdf;
 pub mod places;
 pub mod record;
+pub mod reveal;
 pub mod seal;
+pub mod user;
+
+pub use user::{Line, ProofHost};
 
 use record::{Header, Record};
 use seal::{Opened, Part, Place, Sealed, VaultKey, NONCE_LEN};
@@ -87,7 +102,7 @@ const _: () = {
     );
     assert!(wire::OP_ITEM_PUT > ks::OP_DEVICE_RELOAD);
     // What a put may carry is what a record may hold and an answer may return.
-    assert!(wire::MAX_USE_LEN == 64 && wire::MAX_REVEAL_LEN == 256);
+    assert!(wire::MAX_USE_LEN == 128 && wire::MAX_REVEAL_LEN == 256);
     assert!(wire::MAX_LABEL_LEN == 64 && wire::MAX_READERS == 2);
     assert!(wire::MAX_REVEAL_LEN <= u16::MAX as usize);
     assert!(wire::MAX_VALUE_LEN > wire::MAX_USE_LEN);
@@ -142,10 +157,23 @@ pub trait Shelf {
     fn set_next(&mut self, next: u32) -> Result<Kept, ShelfError>;
 }
 
-/// A refusal. Field-less on purpose: it says which class, never what or whose.
+/// A refusal. It says which class, never what or whose; the one number two of them carry is
+/// a wait in seconds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[must_use]
 pub enum VaultError {
+    /// The password does not open the credential; the attempt was counted.
+    Wrong {
+        /// Seconds until the next attempt is taken (0 while attempts are free).
+        wait_s: u32,
+    },
+    /// The attempt was not taken: too many wrong ones, the wait is not over.
+    Wait {
+        /// Seconds until the next attempt is taken.
+        wait_s: u32,
+    },
+    /// There was a credential and no copy of it is one, or a part under it does not open.
+    Damaged,
     /// No item under this id (or it has no such part, or it does not open).
     NotFound,
     /// The request is not one.
@@ -165,6 +193,9 @@ impl VaultError {
     #[must_use]
     pub const fn status(self) -> u8 {
         match self {
+            Self::Wrong { .. } => wire::STATUS_WRONG,
+            Self::Wait { .. } => wire::STATUS_WAIT,
+            Self::Damaged => wire::STATUS_DAMAGED,
             Self::NotFound => wire::STATUS_NOT_FOUND,
             Self::Malformed => wire::STATUS_MALFORMED,
             Self::TooLarge => wire::STATUS_TOO_LARGE,
@@ -225,21 +256,35 @@ pub struct Counters {
     pub used: u32,
     /// Requests answered DENY (put, use and delete together).
     pub refused: u32,
-    /// Records met that did not decode or whose use part did not open (the item is absent).
+    /// Records met that did not decode or whose part did not open (the item is absent).
     pub unreadable: u32,
+    /// Reveal parts handed out.
+    pub revealed: u32,
+    /// Proofs with a wrong password.
+    pub wrong: u32,
 }
 
-/// The vault: three operations and their counters. It holds no record, no id and no key.
+/// The vault: its operations and their counters. It holds no record, no id and no key of the
+/// device; of part 2 it holds the grants and the waits' ends, which end with the start.
 #[derive(Default)]
 pub struct Vault {
     counters: Counters,
+    grants: grant::Grants,
+    waits: attempts::Waits,
+    /// `Line::Damaged` is said once per start.
+    damaged_said: bool,
 }
 
 impl Vault {
-    /// A vault with its counters at zero.
+    /// A vault with its counters at zero and no grant.
     #[must_use]
     pub const fn new() -> Self {
-        Self { counters: Counters { used: 0, refused: 0, unreadable: 0 } }
+        Self {
+            counters: Counters { used: 0, refused: 0, unreadable: 0, revealed: 0, wrong: 0 },
+            grants: grant::Grants::new(),
+            waits: attempts::Waits::new(),
+            damaged_said: false,
+        }
     }
 
     /// The counters so far.
@@ -295,8 +340,14 @@ impl Vault {
     }
 
     fn count(&mut self, err: Option<&VaultError>) {
-        if err == Some(&VaultError::Deny) {
-            self.counters.refused = self.counters.refused.wrapping_add(1);
+        match err {
+            Some(VaultError::Deny) => {
+                self.counters.refused = self.counters.refused.wrapping_add(1);
+            }
+            Some(VaultError::Wrong { .. }) => {
+                self.counters.wrong = self.counters.wrong.wrapping_add(1);
+            }
+            _ => {}
         }
     }
 }

@@ -23,7 +23,7 @@ use core::fmt;
 use nexus_ipc::service_loop::{self, Responder, ServiceLoop};
 
 use statefs::envelope::{EnvelopeKey, PolicyClass, SeqTracker, WriteBudget};
-use statefs::protocol::{self as proto, Request};
+use statefs::protocol::{self as proto, LocalRequest, Request};
 use statefs::JournalEngine;
 use storage::remote_blk::RemoteBlockDevice;
 use storage::BlockDevice;
@@ -34,6 +34,7 @@ use crate::emit_os::{
     emit_envelope_migration, emit_line, emit_statefs_error,
 };
 use crate::hardening;
+use crate::read_os::ListQuery;
 
 /// Result alias surfaced by the lite statefsd backend.
 pub type LiteResult<T> = Result<T, ServerError>;
@@ -76,7 +77,6 @@ pub fn touch_schemas() {}
 
 const BLOCK_SIZE: usize = 512;
 const BLOCK_COUNT: u64 = 64;
-const MAX_LIST_RESPONSE_BYTES: usize = 512;
 // TASK-0054C P3b/P2-g: the transport cap has ONE owner (`nexus-abi`), so a service
 // cannot drift from the bound the kernel actually enforces.
 const IPC_MAX_FRAME_BYTES: usize = nexus_abi::IPC_PAYLOAD_MAX;
@@ -84,7 +84,7 @@ pub(crate) const MAX_INLINE_VALUE_BYTES: usize = IPC_MAX_FRAME_BYTES - 64;
 
 const CAP_READ: &str = "statefs.read";
 pub(crate) const CAP_WRITE: &str = "statefs.write";
-const CAP_KEYSTORE: &str = "statefs.keystore";
+pub(crate) const CAP_KEYSTORE: &str = "statefs.keystore";
 pub(crate) const CAP_BOOT: &str = "statefs.boot";
 /// TASK-0051B: `/state/crash/` prefix capability (crash-artifact writer).
 const CAP_CRASH: &str = "statefs.crash";
@@ -217,7 +217,8 @@ pub fn service_main_loop(notifier: ReadyNotifier) -> LiteResult<()> {
     crate::enc_os::try_enable(&mut engine, true);
 
     nexus_abi::service_verdict_flush("statefsd");
-    let mut state = State { engine, hard, window, saw_drop_capless: false };
+    let reads = crate::read_os::ReadState::default();
+    let mut state = State { engine, hard, window, reads, saw_drop_capless: false };
     // SMP robustness: client-side errors are transient; only a persistent error streak (our
     // own endpoint defect) ends the loop — `nexus_ipc::service_loop` owns that decision.
     ServiceLoop::new("statefsd", nexus_service_topology::slots::statefsd::SERVER, on_request)
@@ -229,6 +230,8 @@ struct State {
     engine: JournalEngine<Backend>,
     hard: Hardening,
     window: crate::upgrade_window::UpgradeState,
+    /// RFC-0139: what reads remember (lost key ranges, refusal lines).
+    reads: crate::read_os::ReadState,
     saw_drop_capless: bool,
 }
 
@@ -237,12 +240,14 @@ fn on_request(
     request: &service_loop::Request<'_>,
     responder: &mut Responder<'_>,
 ) {
-    let State { engine, hard, window, saw_drop_capless } = state;
+    let State { engine, hard, window, reads, saw_drop_capless } = state;
     let frame = request.frame;
     if window.wants_upgrade() {
-        crate::upgrade_exec::try_upgrade(engine, hard, window);
+        crate::upgrade_exec::try_upgrade(engine, hard, window, &mut reads.lost);
     }
-    let rsp = handle_frame(engine, hard, request.sender_service_id, frame);
+    // RFC-0139: what the engine is backed by NOW, read from its device.
+    let backing = crate::read_os::backing(engine, window);
+    let rsp = handle_frame(engine, hard, reads, backing, request.sender_service_id, frame);
     // Once we accept a mutating op, we no longer allow backend upgrade — and losing the
     // window this way is a TERMINAL degradation the boot must hear about (RFC-0087), not a
     // silent bool flip: durability is RAM-only from here on.
@@ -270,6 +275,8 @@ fn on_request(
 fn handle_frame(
     engine: &mut JournalEngine<Backend>,
     hard: &mut Hardening,
+    reads: &mut crate::read_os::ReadState,
+    backing: crate::read_gate::Backing,
     sender_service_id: u64,
     frame: &[u8],
 ) -> Vec<u8> {
@@ -281,7 +288,27 @@ fn handle_frame(
     }
     // TASK-0051: fsck ops (11/12) — quiesce-gated engine swap (fsck_os).
     if matches!(op_hint, proto::OP_FSCK_CHECK | proto::OP_FSCK_REPAIR) {
-        return crate::fsck_os::handle_fsck_frame(engine, hard, sender_service_id, frame);
+        return crate::fsck_os::handle_fsck_frame(
+            engine,
+            hard,
+            &mut reads.lost,
+            sender_service_id,
+            frame,
+        );
+    }
+    // RFC-0139: ops 13/14 are served to local callers only; they are not in
+    // `Request`, so the remote gateway's decoder never offers them.
+    if proto::is_local_op(op_hint) {
+        return match proto::decode_local_request_with_nonce(frame) {
+            Ok((LocalRequest::ListFrom { prefix, after, limit }, nonce)) => {
+                let query = ListQuery { op: proto::OP_LIST_FROM, prefix, after, limit, nonce };
+                crate::read_os::handle_list(engine, reads, backing, sender_service_id, query)
+            }
+            Ok((LocalRequest::Checkpoint, nonce)) => {
+                crate::read_os::handle_checkpoint(engine, backing, sender_service_id, nonce)
+            }
+            Err(status) => proto::encode_status_response_with_nonce(op_hint, status, None),
+        };
     }
     let (request, nonce) = match proto::decode_request_with_nonce(frame) {
         Ok(v) => v,
@@ -364,46 +391,9 @@ fn handle_frame(
                 ),
             }
         }
+        // RFC-0139: reads go through the read gate (`read_os.rs`).
         Request::Get { key } => {
-            let key = &*resolve_key(sender_service_id, key);
-            if !policy_allows(sender_service_id, proto::OP_GET, key) {
-                emit_access_denied(key, sender_service_id);
-                return proto::encode_get_response_with_nonce(
-                    proto::STATUS_ACCESS_DENIED,
-                    &[],
-                    nonce,
-                );
-            }
-            match engine.get(key) {
-                Ok(value) => {
-                    // TASK-0025: a stored value whose envelope fails its
-                    // policy class (or whose seq is below the replay-fed
-                    // high-water mark) is never served.
-                    let mac_key = if hardening::policy_class_for(key) == PolicyClass::Authenticated
-                    {
-                        envelope_mac_key(engine, &mut hard.key)
-                    } else {
-                        None
-                    };
-                    if let Err(err) = hardening::verify_get(key, &value, mac_key, &hard.tracker) {
-                        let status = proto::status_from_error(err);
-                        emit_envelope_denied(key, status);
-                        return proto::encode_get_response_with_nonce(status, &[], nonce);
-                    }
-                    if value.len() > MAX_INLINE_VALUE_BYTES {
-                        proto::encode_get_response_with_nonce(
-                            proto::STATUS_VALUE_TOO_LARGE,
-                            &[],
-                            nonce,
-                        )
-                    } else {
-                        proto::encode_get_response_with_nonce(proto::STATUS_OK, &value, nonce)
-                    }
-                }
-                Err(err) => {
-                    proto::encode_get_response_with_nonce(proto::status_from_error(err), &[], nonce)
-                }
-            }
+            crate::read_os::handle_get(engine, hard, reads, backing, sender_service_id, key, nonce)
         }
         Request::Delete { key } => {
             let key = &*resolve_key(sender_service_id, key);
@@ -428,29 +418,8 @@ fn handle_frame(
             }
         }
         Request::List { prefix, limit } => {
-            if !policy_allows(sender_service_id, proto::OP_LIST, prefix) {
-                emit_access_denied(prefix, sender_service_id);
-                return proto::encode_list_response_with_nonce(
-                    proto::STATUS_ACCESS_DENIED,
-                    &[],
-                    MAX_LIST_RESPONSE_BYTES,
-                    nonce,
-                );
-            }
-            match engine.list(prefix, limit as usize) {
-                Ok(keys) => proto::encode_list_response_with_nonce(
-                    proto::STATUS_OK,
-                    &keys,
-                    MAX_LIST_RESPONSE_BYTES,
-                    nonce,
-                ),
-                Err(err) => proto::encode_list_response_with_nonce(
-                    proto::status_from_error(err),
-                    &[],
-                    MAX_LIST_RESPONSE_BYTES,
-                    nonce,
-                ),
-            }
+            let query = ListQuery { op: proto::OP_LIST, prefix, after: "", limit, nonce };
+            crate::read_os::handle_list(engine, reads, backing, sender_service_id, query)
         }
         Request::Sync => {
             // Sync is a durability boundary for all writers. Allow if the caller has either:
@@ -493,11 +462,16 @@ fn handle_frame(
                 );
             }
             match engine.reopen() {
-                Ok(()) => proto::encode_status_response_with_nonce(
-                    proto::OP_REOPEN,
-                    proto::STATUS_OK,
-                    nonce,
-                ),
+                Ok(()) => {
+                    // A mount like any other: say what it found, keep the
+                    // lost ranges, heal.
+                    crate::read_os::after_mount(engine, &mut reads.lost);
+                    proto::encode_status_response_with_nonce(
+                        proto::OP_REOPEN,
+                        proto::STATUS_OK,
+                        nonce,
+                    )
+                }
                 Err(err) => proto::encode_status_response_with_nonce(
                     proto::OP_REOPEN,
                     proto::status_from_error(err),
@@ -508,7 +482,7 @@ fn handle_frame(
     }
 }
 
-fn policy_allows(sender_service_id: u64, op: u8, path: &str) -> bool {
+pub(crate) fn policy_allows(sender_service_id: u64, op: u8, path: &str) -> bool {
     // TASK-0333 6e-1 (ADR-0086): an app's own record is its own by kernel identity — the route
     // (`svc.state`) was the capability; another owner's record needs the generic grant.
     if matches!(crate::app_key::resolve(path, sender_service_id), crate::app_key::AppKey::Own(_)) {
@@ -519,7 +493,7 @@ fn policy_allows(sender_service_id: u64, op: u8, path: &str) -> bool {
 
 /// The key a request names, with the app key class resolved for the sender (`@self` rewritten
 /// to the sender's identity; every other key unchanged).
-fn resolve_key(sender_service_id: u64, key: &str) -> alloc::string::String {
+pub(crate) fn resolve_key(sender_service_id: u64, key: &str) -> alloc::string::String {
     match crate::app_key::resolve(key, sender_service_id) {
         crate::app_key::AppKey::Own(own) => own,
         _ => alloc::string::String::from(key),

@@ -4,10 +4,10 @@
 //! CONTEXT: sessiond — the session authority owning the `session-start` boot
 //! stage (RFC-0069 §4) and the session/login contract (TASK-0065B).
 //! OWNERS: @runtime
-//! STATUS: Functional (state machine + user registry + wire protocol; auth
-//! docks later behind OP_LOGIN, `Locked` reserved)
+//! STATUS: Functional (state machine + user registry + wire protocol version 2: a login
+//! carries the vault's grant and is the vault's `LOGIN_CHECK`, RFC-0138; `Locked` reserved)
 //! API_STABILITY: Unstable
-//! TEST_COVERAGE: `cargo test -p sessiond` (state machine, user manifest);
+//! TEST_COVERAGE: `cargo test -p sessiond` (state machine, user manifest, `tests/login.rs`);
 //! QEMU marker ladder (`sessiond: ready`, `sessiond: greeter (n=…)` /
 //! `sessiond: session start (user=… product=…)`).
 //!
@@ -20,6 +20,7 @@
 
 extern crate alloc;
 
+pub mod serve;
 pub mod state;
 pub mod users;
 

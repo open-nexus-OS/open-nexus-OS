@@ -1,0 +1,61 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// "Anmeldekennwort": whether one is set, and what can be done about it — set the first one, or
+// change and remove the one there is, all through one sheet (`PwLoginSheet`). A damaged record
+// opens for nobody and only the device's reset gets past it (RFC-0138), so nothing is offered then,
+// as before the vault answered.
+
+Component PwLoginGroup {
+    Stack {
+        SetGroup { label: @t("pw.gLogin"), note: "" } {
+            rows {
+                SetRow { title: @t("pw.login"), subtitle: @t("pw.loginSub"), icon: "lock", showChevron: false } {
+                    trailing {
+                        if $state.vaultStateError != 0 {
+                            SetValue { value: "–" }
+                        } else if $state.vaultDamaged {
+                            SetValue { value: @t("pw.damaged") }
+                        } else if $state.vaultSet {
+                            SetValue { value: @t("pw.isSet") }
+                        } else {
+                            SetValue { value: @t("pw.isNotSet") }
+                        }
+                    }
+                }
+                SetHairline { plain: false }
+                if $state.vaultSet {
+                    Stack {
+                        SetRow { title: @t("pw.change"), subtitle: "", icon: "key", showChevron: true } {
+                            trailing { }
+                        }
+                    }
+                    on Tap -> dispatch(LoginAsk("change"))
+                    SetHairline { plain: false }
+                    Stack {
+                        SetRow { title: @t("pw.remove"), subtitle: "", icon: "trash", showChevron: true } {
+                            trailing { }
+                        }
+                    }
+                    on Tap -> dispatch(LoginAsk("remove"))
+                } else {
+                    Stack {
+                        SetRow { title: @t("pw.set"), subtitle: "", icon: "key", showChevron: true } {
+                            trailing { }
+                        }
+                    }
+                    .disabled($state.vaultStateError != 0 || $state.vaultDamaged)
+                    on Tap -> dispatch(LoginAsk("set"))
+                }
+            }
+        }
+        if $state.vaultDamaged {
+            PwSaid { code: 4 }
+        } else if $state.vaultStateError != -1 {
+            PwSaid { code: $state.vaultStateError }
+        } else {
+            Stack { }
+        }
+    }
+    .gap(0)
+}

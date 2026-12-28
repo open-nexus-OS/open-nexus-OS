@@ -29,6 +29,7 @@ pub(crate) fn try_upgrade(
     engine: &mut JournalEngine<Backend>,
     hard: &mut Hardening,
     window: &mut UpgradeState,
+    lost: &mut statefs::LostIntervals,
 ) {
     // TASK-0315: the device left this process — attach the
     // STATE partition over the blockproto plane instead
@@ -55,6 +56,9 @@ pub(crate) fn try_upgrade(
                 Ok(new_engine) => {
                     *engine = new_engine;
                     let _ = window.on_open_ok();
+                    // RFC-0139: say what the mount found, keep the lost
+                    // ranges, heal — before anything reads the store.
+                    crate::read_os::after_mount(engine, lost);
                     // New backing store: rebuild the
                     // anti-rollback state from its replay
                     // (the mem engine was still pristine).

@@ -6,7 +6,17 @@ status: draft
 status_note: "seeded 2026-09-20 from TASK-0077C's measurement — the scope firewall for it"
 owner: ["@ui", "@runtime"]
 created: 2026-09-20
+updated: 2026-12-27
 subsystem: observability
+kind: ui
+novelty: variant
+estimate: 3
+goal:
+  metric: "a window's content while it is resized"
+  baseline: "stretched until the button is released; a relayout takes 3.3-5.9 ms on the board (n=6), every text measured anew"
+  target: "sharp at every step; relayout <= 1 ms and frame <= 16.7 ms, best effort"
+  instrument: "board cycle: hops one (disp>layout, layout>raster) and gpud: ux frame during a resize"
+consumer: TASK-0111
 depends_on: [TASK-0145, TASK-0077C]
 split_from: TASK-0145
 links:
@@ -22,6 +32,15 @@ links:
     target: "`KSELFTEST: ipc call budget ok (rt=<n>us …)`, tasks/TASK-0054C-ui-v1a-kernel-ipc-fastpath-control-plane-vmo-bulk.md"
   - label: "Budget constants precedent"
     target: source/kernel/neuron/src/core/trap/budgets.rs
+phases:
+  - id: P1
+    story: "a new width costs arithmetic, not a measurement: a text is prepared once (its words' widths), kept while text and style stay, and broken into lines for any width; a part of the scene whose width did not change keeps its sizes (RFC-0057's prepare/layout split, connected at last)"
+    state: planned
+    gate: "host: a resize of the chat's and Settings' real pages prepares 0 texts and lays out boxes equal to a fresh layout at every width from 480 to 1920, a long text breaks into lines; board: a relayout at a new width <= 1 ms where it takes 3.3-5.9 ms today, best effort"
+  - id: P2
+    story: "a window follows the pointer while it is resized: the app hears each new size at once (the latest wins, one under way), draws into a buffer with room to spare, and its content is never stretched; crossing a size class changes the page during the drag (the sidebar goes or comes, a control moves into its menu) with its motion, state and prepared texts kept; an app that comes late shows its background at the new edge"
+    state: planned
+    gate: "host: test_reject_a_stretched_surface, one size under way, the latest wins, no new buffer within the reserve; every app's pages across both class borders (640, 1024) and back keep selection, scroll and typed text; QEMU: ci-os-many-apps with a resize across a border; board: a resize of Settings and the chat at 60 frames/s, best effort, no stretched frame"
 ---
 
 ## Why a B variant in the 1xx UI range

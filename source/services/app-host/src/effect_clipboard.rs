@@ -145,6 +145,21 @@ impl AppEffectHost {
         matches!(self.clipboard_write(wire::item_text(text)), Ok(Value::Bool(true)))
     }
 
+    /// `svc.vault.copy` (RFC-0138 part 2): the shown secret goes to clipboardd's one secret slot
+    /// and nowhere else — no history, no DSL value, no line. `false` without the `CLIPBOARD`
+    /// route, for a secret longer than an item, or on a refusal. The caller owns and wipes `text`.
+    pub(crate) fn clipboard_copy_secret(&self, text: &[u8]) -> bool {
+        let Ok(text) = core::str::from_utf8(text) else { return false };
+        let mut req = zeroize::Zeroizing::new([0u8; wire::REQUEST_MAX_BYTES]);
+        let Some(n) = wire::encode_write_secret(text, &mut *req) else { return false };
+        let mut resp = [0u8; 16];
+        let Ok(len) = self.clipboard_exchange(&req[..n], &mut resp) else { return false };
+        matches!(
+            wire::decode_seq_reply(wire::OP_WRITE_SECRET, &resp[..len]),
+            Some((wire::STATUS_OK, _))
+        )
+    }
+
     /// The text field's paste (TASK-0067B): the newest item's text, if clipboardd lets this
     /// app read it (its window holds focus) and the history is not empty.
     pub(crate) fn clipboard_paste_text(&self) -> Option<String> {

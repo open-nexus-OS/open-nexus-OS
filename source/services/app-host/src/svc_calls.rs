@@ -24,6 +24,11 @@
 //!   calls out is deferred; work that must still happen is owed here ([`Calls::owe`]) and handed
 //!   out when the table is idle again ([`Calls::due`]) — on the reply that empties it, never on
 //!   a timer.
+//! - **A chain is one call of several legs** ([`Chain`], RFC-0138: prove a password, then use
+//!   the grant). An ended leg hands out the next one — another request, maybe another service —
+//!   before the plan resumes; every leg stands in its service's line like a call, and its reply
+//!   is taken from that service only. A chain whose plan no longer waits gets no further leg.
+//!   A leg's request is overwritten when it is dropped: sent, ended or thrown away.
 //! OWNERS: @ui @runtime
 //! STATUS: Functional
 //! API_STABILITY: Internal
@@ -31,8 +36,43 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
+
+/// One request of a chain: where it goes, the kernel id that must answer it, and its bytes —
+/// overwritten when dropped, they may carry a password or a grant.
+pub(crate) struct Leg {
+    pub slot: u32,
+    pub sid: u64,
+    pub req: Zeroizing<Vec<u8>>,
+}
+
+/// What a chain does with the reply to its leg.
+pub(crate) enum Step {
+    /// Its next leg.
+    Leg(Leg),
+    /// It is over: its result is in the chain.
+    Done,
+}
+
+/// A call of several legs. The table holds it while a leg is out and hands it back when it is
+/// over; what it keeps between its legs it wipes when dropped.
+pub(crate) trait Chain {
+    /// The reply to the leg that was out (`None`: the service was gone).
+    fn step(&mut self, reply: Option<&[u8]>) -> Step;
+
+    /// The chain as itself again, for the one who made it.
+    fn into_any(self: Box<Self>) -> Box<dyn core::any::Any>;
+}
+
+/// What a request in the table belongs to.
+enum Fin<F> {
+    Call(F),
+    /// A chain and the ticket of the plan that waits for it.
+    Chain(u64, Box<dyn Chain>),
+}
 
 /// What a send of a request did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,14 +89,14 @@ pub(crate) enum Sent {
 struct Waiting<F> {
     slot: u32,
     sid: u64,
-    req: Vec<u8>,
-    finish: F,
+    req: Zeroizing<Vec<u8>>,
+    finish: Fin<F>,
 }
 
 /// A call whose reply is awaited.
 struct Flight<F> {
     sid: u64,
-    finish: F,
+    finish: Fin<F>,
 }
 
 /// A call that ended: what decodes its reply, and the reply (`None`: the service was gone, the
@@ -127,11 +167,66 @@ pub(crate) struct Calls<F> {
     fresh: bool,
     /// The owed work ([`Owe`] bits), handed out when the table is idle.
     owed: u8,
+    /// The chains that are over, by their plan's ticket ([`Calls::chains_over`]).
+    over: Vec<(u64, Box<dyn Chain>)>,
 }
 
 impl<F> Calls<F> {
     pub(crate) const fn new() -> Self {
-        Self { waiting: VecDeque::new(), flight: Vec::new(), fresh: false, owed: 0 }
+        Self {
+            waiting: VecDeque::new(),
+            flight: Vec::new(),
+            fresh: false,
+            owed: 0,
+            over: Vec::new(),
+        }
+    }
+
+    /// Takes a chain for the plan waiting on `ticket`, with its first leg. Nothing is sent
+    /// here: [`Calls::pump`] sends.
+    pub(crate) fn ask_chain(&mut self, ticket: u64, first: Leg, chain: Box<dyn Chain>) {
+        self.line_up(first, ticket, chain);
+    }
+
+    fn line_up(&mut self, leg: Leg, ticket: u64, chain: Box<dyn Chain>) {
+        let Leg { slot, sid, req } = leg;
+        self.waiting.push_back(Waiting { slot, sid, req, finish: Fin::Chain(ticket, chain) });
+        self.fresh = true;
+    }
+
+    /// The chain's leg ended with `reply`: its next leg stands in line, or the chain is over.
+    fn onward(&mut self, ticket: u64, mut chain: Box<dyn Chain>, reply: Option<&[u8]>) {
+        match chain.step(reply) {
+            Step::Leg(leg) => self.line_up(leg, ticket, chain),
+            Step::Done => self.over.push((ticket, chain)),
+        }
+    }
+
+    /// A reply from `sid`, for a chain: `false` when no chain's leg is in flight to that service
+    /// (the reply may end a call, [`Calls::answer`]). The chain goes on only while `alive` says
+    /// its plan still waits — a cancelled plan's chain is dropped here, with what it held.
+    pub(crate) fn chain_answer(
+        &mut self,
+        sid: u64,
+        reply: &[u8],
+        alive: impl FnOnce(u64) -> bool,
+    ) -> bool {
+        let at = self
+            .flight
+            .iter()
+            .position(|f| sid != 0 && f.sid == sid && matches!(f.finish, Fin::Chain(..)));
+        let Some(at) = at else { return false };
+        if let Fin::Chain(ticket, chain) = self.flight.swap_remove(at).finish {
+            if alive(ticket) {
+                self.onward(ticket, chain, Some(reply));
+            }
+        }
+        true
+    }
+
+    /// The chains that came to their end since the last ask, each with its plan's ticket.
+    pub(crate) fn chains_over(&mut self) -> Vec<(u64, Box<dyn Chain>)> {
+        core::mem::take(&mut self.over)
     }
 
     /// No call is in flight: the inbox can hold only an answer nobody owes — a waiting exchange
@@ -175,13 +270,15 @@ impl<F> Calls<F> {
     /// Takes a call to the service whose SEND sits in `slot` and whose kernel id is `sid`.
     /// Nothing is sent here: [`Calls::pump`] sends.
     pub(crate) fn ask(&mut self, slot: u32, sid: u64, req: Vec<u8>, finish: F) {
+        let (req, finish) = (Zeroizing::new(req), Fin::Call(finish));
         self.waiting.push_back(Waiting { slot, sid, req, finish });
         self.fresh = true;
     }
 
     /// Sends what may go out: the first waiting call of each service that has none in flight,
     /// in the order asked. A full queue keeps the call (and its service's later ones) for the
-    /// next pass; a gone service ends the call into `ended` with no reply.
+    /// next pass; a gone service ends the call into `ended` with no reply — a chain's leg into
+    /// the chain, whose next leg (if it has one) goes out in this same pass.
     pub(crate) fn pump(
         &mut self,
         mut send: impl FnMut(u32, &[u8]) -> Sent,
@@ -204,12 +301,15 @@ impl<F> Calls<F> {
                     blocked.push(call.sid);
                     kept.push_back(call);
                 }
-                Sent::Gone => {
-                    ended.push(Ended { finish: call.finish, reply: None });
-                }
+                Sent::Gone => match call.finish {
+                    Fin::Call(finish) => ended.push(Ended { finish, reply: None }),
+                    Fin::Chain(ticket, chain) => self.onward(ticket, chain, None),
+                },
             }
         }
         self.waiting = kept;
+        // Every leg a gone service made way for was tried above: none is new to the loop.
+        self.fresh = false;
     }
 
     /// A reply from the service whose kernel id is `sid`: the call it ends, or `None` when no
@@ -218,9 +318,12 @@ impl<F> Calls<F> {
         if sid == 0 {
             return None;
         }
-        let at = self.flight.iter().position(|f| f.sid == sid)?;
-        let f = self.flight.swap_remove(at);
-        Some(Ended { finish: f.finish, reply: Some(reply.to_vec()) })
+        let at =
+            self.flight.iter().position(|f| f.sid == sid && matches!(f.finish, Fin::Call(_)))?;
+        match self.flight.swap_remove(at).finish {
+            Fin::Call(finish) => Some(Ended { finish, reply: Some(reply.to_vec()) }),
+            Fin::Chain(..) => None,
+        }
     }
 
     /// Whether a call was asked since the last pump — the loop must not sleep before sending it.

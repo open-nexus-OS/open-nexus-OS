@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CONTEXT: netstackd's control plane (RFC-0105 §2 "Control"): one request frame → at most one
-//! reply. The header names the op and the session number; the kernel names the sender. Every op
+//! reply — and exactly one for every call that brings a reply inbox: a client waits for it
+//! without a clock, so what cannot be handed over is answered with a status ([`Stack::answer`]). The header names the op and the session number; the kernel names the sender. Every op
 //! but `OPEN` first resolves (sender, number) in the session table, and a handle then only in
 //! that session — there is no other way from a request to state. The driver's `ATTACH`
 //! frames (RFC-0105 §1, `DESK` among them) arrive on the same endpoint and go to `attach`.
@@ -12,7 +13,7 @@
 //! OWNERS: @runtime
 //! STATUS: Experimental
 //! API_STABILITY: Unstable (RFC-0105 draft)
-//! TEST_COVERAGE: `tests/contract/{sessions,sockets,policy,attach,radio}.rs`
+//! TEST_COVERAGE: `tests/contract/{sessions,sockets,policy,attach,radio,undelivered}.rs`
 
 mod attach;
 mod misc;
@@ -27,7 +28,7 @@ pub use nexus_net::wire::{
 use nexus_net_os::engine::{NicId, TcpRef};
 use nexus_net_os::udp::UdpId;
 
-use super::state::{Cap, SockHandle, Stack, Sys};
+use super::state::{Cap, Handed, SockHandle, Stack, Sys};
 
 /// The longest reply frame.
 pub const REPLY_MAX: usize = REPLY_HEADER_LEN + IF_INFO_REPLY_LEN;
@@ -55,7 +56,7 @@ pub enum Moved {
     Desk(NicId),
 }
 
-/// A socket a reply hands out: if the reply cannot be delivered, [`Stack::reply_lost`] closes
+/// A socket a reply hands out: if the reply cannot be delivered, [`Stack::answer`] closes
 /// it (nobody else could).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Made {
@@ -66,6 +67,8 @@ pub struct Made {
 /// One reply frame and what moves with it.
 #[derive(Clone, Copy, Debug)]
 pub struct Reply {
+    /// The op it answers.
+    op: u8,
     bytes: [u8; REPLY_MAX],
     len: usize,
     pub moved: Moved,
@@ -92,7 +95,7 @@ impl Reply {
         // written past the frame.
         let len = body.len().min(REPLY_MAX - REPLY_HEADER_LEN);
         bytes[REPLY_HEADER_LEN..REPLY_HEADER_LEN + len].copy_from_slice(&body[..len]);
-        Self { bytes, len: REPLY_HEADER_LEN + len, moved: Moved::None, made: None }
+        Self { op, bytes, len: REPLY_HEADER_LEN + len, moved: Moved::None, made: None }
     }
 
     /// `OK` with a socket handle (and the object that moves with it, if any).
@@ -197,10 +200,52 @@ impl<K: Sys> Stack<K> {
         })
     }
 
-    /// A reply with a socket could not be delivered (no reply inbox, a full one, no clone of
-    /// the object): the socket is closed — its client can never name it.
-    pub fn reply_lost(&mut self, now: u64, reply: &Reply) {
-        let Some(made) = reply.made else { return };
+    /// Sends `reply` on the request's `inbox`, with a clone of what it hands out. What could not
+    /// be delivered as it is — no inbox, a full one, nothing to clone, a capability the kernel
+    /// moves for nobody because its endpoint died — is undone, and the client hears that: it
+    /// waits for an answer, and nothing else would wake it. The caller closes `inbox`.
+    pub fn answer(&mut self, now: u64, inbox: Option<Cap>, reply: &Reply) {
+        if inbox.is_some_and(|inbox| self.deliver(inbox, reply)) {
+            return;
+        }
+        if let Some(made) = reply.made {
+            self.unmake(now, made);
+        }
+        if let (Some(inbox), Some(instead)) = (inbox, self.instead_of(reply)) {
+            let _ = self.deliver(inbox, &instead);
+        }
+    }
+
+    fn deliver(&mut self, inbox: Cap, reply: &Reply) -> bool {
+        let with = match reply.moved {
+            Moved::None => Some(Handed::Nothing),
+            Moved::DeviceNotify => Some(Handed::DeviceNotify),
+            Moved::Tcp(r) => self.engine.tcp_object(r).map(Handed::Stream),
+            Moved::Udp(id) => self.engine.udp_object(id).map(Handed::Datagrams),
+            Moved::Desk(nic) => self.desk(nic).map(|(_, held)| Handed::Endpoint(held)),
+        };
+        with.is_some_and(|with| self.sys.answer(inbox, reply.bytes(), with))
+    }
+
+    /// What is said when `reply` was to move something and could not.
+    fn instead_of(&mut self, reply: &Reply) -> Option<Reply> {
+        match reply.moved {
+            Moved::None => None,
+            Moved::Tcp(_) | Moved::Udp(_) => Some(Reply::status(reply.op, status::NO_BUFS)),
+            Moved::DeviceNotify => Some(attach::notify_refused()),
+            // The driver died with its desk and nobody told the stack yet: it learns it here.
+            Moved::Desk(nic) => {
+                let gone = self.probe_driver(nic);
+                if gone {
+                    self.sys.line("netstackd: radio desk dead (a client asked)");
+                }
+                let status = if gone { status::EMPTY } else { status::NO_BUFS };
+                Some(Reply::status(reply.op, status))
+            }
+        }
+    }
+
+    fn unmake(&mut self, now: u64, made: Made) {
         let Some(si) = self.session_by_epoch(made.epoch) else { return };
         if let Some(index) = self.sessions[si].resolve(made.handle) {
             if let Some(entry) = self.sessions[si].take(index) {

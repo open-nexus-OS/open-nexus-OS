@@ -9,16 +9,21 @@
 
 mod common;
 
+use common::vault::Vault;
 use common::wlan::{self, IDLE, STREET};
-use nexus_dsl_runtime::{FixtureEnv, IdentityLocale, Value, View};
+use nexus_dsl_runtime::{IdentityLocale, Value, View};
 use nexus_layout_types::FxPx;
 
 const WINDOW: (i32, i32, i32, i32) = (128, 52, 960, 620);
 
-struct Host(Vec<String>);
+/// The asks to the radio, the vault a network's page looks into, and the program's symbols.
+struct Host(Vec<String>, Vault, Vec<String>);
 
 impl nexus_dsl_runtime::EffectHost for Host {
     fn call(&mut self, svc: &str, method: &str, args: &[Value]) -> Result<Value, u32> {
+        if let Some(answer) = self.1.answer(&self.2, svc, method, args) {
+            return answer;
+        }
         if svc == "wlan" {
             self.0.push(format!("{method} {args:?}"));
         }
@@ -30,13 +35,13 @@ impl nexus_dsl_runtime::EffectHost for Host {
 #[test]
 fn the_injectors_points_join_the_first_network() {
     let nxir = common::compile("settings");
-    let device = FixtureEnv::desktop();
+    let device = common::window_device(WINDOW.2);
     let symbols = common::program_symbols(&nxir);
     let keys = common::program_i18n_keys(&nxir);
     let locale = IdentityLocale { symbols: &symbols, keys: &keys };
     let tokens = &nexus_theme_tokens::BaseTokens;
     let mut view = View::mount(&nxir, tokens, &device, &locale).expect("mounts");
-    let mut host = Host(Vec::new());
+    let mut host = Host(Vec::new(), Vault::new(), symbols.clone());
     let mut nets = STREET.map(|n| wlan::Net { known: false, joined: false, ..n });
     nets.swap(0, 3);
     let payload = wlan::payload(&symbols, IDLE, &nets);

@@ -53,8 +53,13 @@ impl Runtime<'_> {
                 if !field.get_persist() {
                     continue;
                 }
+                let state = self.stores().get(si)?.root();
+                // What a secure field bound is never written, whatever the program declares.
+                if state.holds_secret(field.get_name()) {
+                    continue;
+                }
                 let field_name = self.symbols().get(field.get_name() as usize)?;
-                let value = self.stores().get(si)?.root().fields.get(fi)?;
+                let value = state.fields.get(fi)?;
                 push_str8(&mut body, store_name);
                 push_str8(&mut body, field_name);
                 encode_value(&mut body, value, self.symbols(), 0)?;

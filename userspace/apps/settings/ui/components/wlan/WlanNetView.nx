@@ -30,7 +30,7 @@ Component WlanNetView {
                                     WlanStatusRow { known: n.known, joined: n.joined, icon: n.icon }
                                     SetHairline { plain: false }
                                     WlanSecurityRow { security: n.security }
-                                    WlanSecretRows { id: n.id, security: n.security, known: n.known, joined: n.joined }
+                                    WlanSecretRows { id: n.id, name: n.name, security: n.security, known: n.known, joined: n.joined }
                                 }
                             }
                             WlanFault { }

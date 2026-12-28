@@ -27,7 +27,13 @@ fn profile(id: u8) -> Profile {
 fn network(id: u8, signal: i8) -> Network {
     let channel = Channel::from_number(if id % 2 == 0 { 6 } else { 36 }).unwrap();
     let addr = Addr([2, 0, 0, 0, 1, id]);
-    Network { name: name(id), security: Security::Passphrase, signal, channel, addr }
+    let security = Security::Passphrase;
+    Network { name: name(id), security, sae: false, signal, channel, addr, heard: 0 }
+}
+
+/// The networks as a scan that ends at `now` heard them.
+fn heard_at(networks: &[Network], now: u64) -> Vec<Network> {
+    networks.iter().map(|network| Network { heard: now, ..*network }).collect()
 }
 
 struct Desk {
@@ -52,9 +58,28 @@ impl Desk {
         self.control.wish(radio, profiles, want, self.now, &mut self.out);
     }
 
+    /// A scan or a look ends now and heard all of `networks`.
     fn scanned(&mut self, networks: &[Network]) -> Vec<Command> {
+        self.control.scanned(heard_at(networks, self.now), self.now, &mut self.out);
+        self.take()
+    }
+
+    /// It ends now; `networks` stand in the radio's table as last heard at their own instants.
+    fn scanned_with_old(&mut self, networks: &[Network]) -> Vec<Command> {
         self.control.scanned(networks.to_vec(), self.now, &mut self.out);
         self.take()
+    }
+
+    /// Joined to network 1, then lost at `SECOND` past the join.
+    fn lost(look: bool) -> Desk {
+        let mut desk = Desk::new(&[profile(1), profile(2)], Want::Auto);
+        desk.scanned(&[network(1, -40)]);
+        desk.secret(1, true);
+        desk.joined();
+        desk.now += SECOND;
+        let first = if look { Command::Look } else { Command::Scan };
+        assert_eq!(desk.outcome(Outcome::Lost { look }), [first]);
+        desk
     }
 
     fn secret(&mut self, id: u8, given: bool) -> Vec<Command> {
@@ -191,7 +216,7 @@ fn scans_of_its_own_come_further_and_further_apart() {
     desk.scanned(&[network(1, -40)]);
     desk.secret(1, true);
     desk.joined();
-    assert_eq!(desk.outcome(Outcome::Lost), [Command::Scan]);
+    assert_eq!(desk.outcome(Outcome::Lost { look: false }), [Command::Scan]);
     desk.scanned(&[]);
     let before = desk.now;
     desk.wait();
@@ -234,7 +259,7 @@ fn off_is_off() {
     assert_eq!(desk.control.next_deadline(), None);
     let record = desk.control.record();
     assert_eq!((record.radio, record.networks.len()), (Radio::Off, 0));
-    assert_eq!(desk.outcome(Outcome::Lost), []);
+    assert_eq!(desk.outcome(Outcome::Lost { look: true }), []);
     assert_eq!(desk.scanned(&[network(1, -40)]), [], "a scan that ends after the switch");
     assert_eq!(desk.control.user_scan(60 * SECOND, &mut desk.out), Err(Busy));
 }
@@ -276,7 +301,11 @@ proptest! {
             match step {
                 0 | 1 if scanning => {
                     scanning = false;
-                    desk.control.scanned(vec![network(id, -40), network(3, -30)], desk.now, &mut desk.out);
+                    let networks = heard_at(&[network(id, -40), network(3, -30)], desk.now);
+                    desk.control.scanned(networks, desk.now, &mut desk.out);
+                }
+                7 if desk.control.record().state == State::Joined => {
+                    desk.control.outcome(Outcome::Lost { look: flag }, desk.now, &mut desk.out);
                 }
                 2 | 3 => desk.control.secret(id, flag, desk.now, &mut desk.out),
                 4 if joining => {
@@ -302,7 +331,7 @@ proptest! {
             }
             for command in desk.take() {
                 match command {
-                    Command::Scan => scanning = true,
+                    Command::Scan | Command::Look => scanning = true,
                     Command::Join(profile) => {
                         prop_assert!(profile.security == Security::Passphrase);
                         joining = true;
@@ -342,6 +371,135 @@ fn asked_for_again_a_refused_network_gets_another_try() {
     desk.outcome(Outcome::Joined { band: Band::Five, signal: -50 });
     desk.control.again(desk.now, &mut desk.out);
     assert_eq!(desk.take(), []);
+}
+
+// ---- the way back (RFC-0136, "The look") ------------------------------------------------------
+
+#[test]
+fn after_a_loss_a_look_then_everything_then_both_by_their_own_clocks() {
+    let mut desk = Desk::lost(true);
+    let lost = desk.now;
+    // The look heard nothing: the network's row still stands in the table, from before the loss.
+    assert_eq!(desk.scanned_with_old(&[network(1, -40)]), [Command::Scan]);
+    assert_eq!(desk.scanned_with_old(&[network(1, -40)]), []);
+    assert_eq!(desk.control.record().networks.len(), 1, "a look takes no network off the list");
+    assert_eq!(desk.control.next_deadline(), Some(lost + 3 * SECOND), "the next look");
+    assert_eq!(desk.wait(), [Command::Look]);
+    assert_eq!(desk.control.record().state, State::Idle, "a look does not move the record");
+    assert_eq!(desk.scanned_with_old(&[network(1, -40)]), []);
+    assert_eq!(desk.control.next_deadline(), Some(lost + 5 * SECOND), "the scan of everything");
+    assert_eq!(desk.wait(), [Command::Scan]);
+    // It is back: the look that hears it joins it.
+    assert_eq!(desk.scanned_with_old(&[network(1, -40)]), []);
+    assert_eq!(desk.wait(), [Command::Look]);
+    assert_eq!(desk.scanned(&[network(1, -45)]), [Command::AskSecret(1)]);
+    assert_eq!(desk.secret(1, true), [Command::Join(profile(1))]);
+    desk.joined();
+    assert_eq!(desk.control.next_deadline(), None, "joined: no look, no scan");
+}
+
+#[test]
+fn test_reject_join_of_a_row_not_heard_in_this_look() {
+    let mut desk = Desk::lost(true);
+    // Network 1 as it was heard a moment before the loss, network 2 in an older scan.
+    let stale = [Network { heard: desk.now - 1, ..network(1, -40) }, network(2, -50)];
+    assert_eq!(desk.scanned_with_old(&stale), [Command::Scan], "the look joins neither");
+    assert_eq!(desk.scanned_with_old(&stale), [], "the scan joins neither");
+    assert_eq!(desk.control.awaits(), None, "no key is asked for");
+    assert_eq!(desk.wait(), [Command::Look]);
+    // Heard at the very instant this look began: that is in it.
+    let fresh = [Network { heard: desk.now, ..network(1, -40) }, network(2, -50)];
+    assert_eq!(desk.scanned_with_old(&fresh), [Command::AskSecret(1)]);
+}
+
+#[test]
+fn looks_end_ten_minutes_after_the_loss() {
+    let mut desk = Desk::lost(true);
+    let lost = desk.now;
+    assert_eq!(desk.scanned(&[]), [Command::Scan]);
+    desk.scanned(&[]);
+    let (mut looks, mut last, mut over) = (1, lost, Vec::new());
+    while desk.now < lost + 3_600 * SECOND {
+        if desk.wait() == [Command::Look] {
+            looks += 1;
+            last = desk.now;
+        }
+        desk.scanned(&[]);
+        if desk.control.looks_over() {
+            over.push(desk.now);
+        }
+    }
+    assert!(
+        last <= lost + 600 * SECOND && last > lost + 590 * SECOND,
+        "{}",
+        (last - lost) / SECOND
+    );
+    assert!(looks <= 201, "at most one look in three seconds: {looks}");
+    assert_eq!(over, [last], "said once, when the last look ended");
+    // From then on only the scan of everything, at its longest gap.
+    let before = desk.now;
+    assert_eq!(desk.wait(), [Command::Scan]);
+    assert_eq!(desk.now - before, 80 * SECOND);
+}
+
+#[test]
+fn a_look_does_not_move_the_scan_gap() {
+    let scans = |look: bool| {
+        let mut desk = Desk::lost(look);
+        let lost = desk.now;
+        let mut at = Vec::new();
+        // The first look or scan ends; with a look, the scan of everything follows at once.
+        let mut commands = desk.scanned(&[]);
+        while at.len() < 6 {
+            if commands.is_empty() {
+                commands = desk.wait();
+            }
+            if commands == [Command::Scan] && desk.now > lost {
+                at.push((desk.now - lost) / SECOND);
+            }
+            commands = desk.scanned(&[]);
+        }
+        at
+    };
+    assert_eq!(scans(false), [5, 15, 35, 75, 155, 235]);
+    assert_eq!(scans(true), scans(false), "with looks every three seconds in between");
+}
+
+#[test]
+fn a_loss_with_no_remembered_channel_skips_the_look() {
+    let mut desk = Desk::lost(false);
+    assert_eq!(desk.scanned(&[]), []);
+    let before = desk.now;
+    assert_eq!(desk.wait(), [Command::Scan], "no look in between");
+    assert_eq!(desk.now - before, 5 * SECOND);
+}
+
+#[test]
+fn a_look_gives_way_to_the_user() {
+    // A scan the user asks for takes the place of the look that runs.
+    let mut desk = Desk::lost(true);
+    assert_eq!(desk.control.user_scan(desk.now, &mut desk.out), Ok(()));
+    assert_eq!(desk.take(), [Command::Scan]);
+    assert_eq!(desk.control.record().state, State::Scanning);
+    // Another wish ends the looks; the network heard is joined without one.
+    let mut desk = Desk::lost(true);
+    desk.wish(true, &[profile(1), profile(2)], Want::Network(2));
+    assert_eq!(desk.take(), [Command::Scan]);
+    assert_eq!(desk.scanned(&[network(2, -50)]), [Command::AskSecret(2)]);
+    // The lost network forgotten: nothing is looked for.
+    let mut desk = Desk::lost(true);
+    desk.wish(true, &[profile(2)], Want::Auto);
+    assert_eq!(desk.take(), [Command::Scan]);
+    desk.scanned(&[]);
+    let before = desk.now;
+    assert_eq!(desk.wait(), [Command::Scan]);
+    assert_eq!(desk.now - before, 10 * SECOND, "no look in three seconds");
+    // Off: nothing at all.
+    let mut desk = Desk::lost(true);
+    desk.wish(false, &[profile(1)], Want::Auto);
+    assert_eq!(desk.take(), [Command::RadioOff]);
+    assert_eq!(desk.control.next_deadline(), None);
+    assert!(!desk.control.looks_over(), "ended by the user, not by time");
 }
 
 #[test]

@@ -237,14 +237,14 @@ pub fn send_nonblocking(send_slot: u32, frame: &[u8]) -> Result<()> {
     let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, frame.len() as u32);
     nexus_abi::ipc_send_v1(send_slot, &hdr, frame, nexus_abi::IPC_SYS_NONBLOCK, 0)
         .map(|_| ())
-        .map_err(map)
+        .map_err(map_plain)
 }
 
 /// Blocking send of a plain request (no reply cap moved — the target answers on its own
 /// response endpoint, a `SharedResponse` route). No deadline: queue space or the peer's death.
 pub fn send_request(send_slot: u32, frame: &[u8]) -> Result<()> {
     let hdr = nexus_abi::MsgHeader::new(0, 0, 0, 0, frame.len() as u32);
-    nexus_abi::ipc_send_v1(send_slot, &hdr, frame, 0, 0).map(|_| ()).map_err(map)
+    nexus_abi::ipc_send_v1(send_slot, &hdr, frame, 0, 0).map(|_| ()).map_err(map_plain)
 }
 
 /// Blocking receive of one frame from a `SharedResponse` route's RECV half (no EOF: that
@@ -291,6 +291,16 @@ pub fn recv_response_matching(
         }
     }
     Err(IpcError::Unsupported)
+}
+
+/// [`map`] for a send that moves no capability: the one endpoint it names is the receiver's, so
+/// one that died with its owner is a peer that is gone. (With a capability `NoSuchEndpoint` may
+/// also mean the one that was to move.)
+fn map_plain(err: nexus_abi::IpcError) -> IpcError {
+    match err {
+        nexus_abi::IpcError::NoSuchEndpoint => IpcError::Disconnected,
+        e => map(e),
+    }
 }
 
 fn map(err: nexus_abi::IpcError) -> IpcError {

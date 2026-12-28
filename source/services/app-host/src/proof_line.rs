@@ -62,6 +62,9 @@ pub(crate) static INTERACTIVE_PRESENT: OnceLine = OnceLine::new();
 /// The resident text-run count of a scroll window (the store-window bound).
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 pub(crate) static SCROLL_TEXTS: HighWater = HighWater::new();
+/// A scene the layout refused (nested too deep): the window keeps its last layout.
+#[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
+pub(crate) static LAYOUT_REFUSED: OnceLine = OnceLine::new();
 /// A page with more scroll containers than the surface carries layers (RFC-0109).
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 pub(crate) static SCROLL_LAYERS_OVER: OnceLine = OnceLine::new();

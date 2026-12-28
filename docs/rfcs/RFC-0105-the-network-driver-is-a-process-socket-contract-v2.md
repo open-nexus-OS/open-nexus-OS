@@ -422,6 +422,19 @@ no. Rejects: `test_reject_radio_without_net_survey`,
 `test_reject_radio_when_policyd_is_unreachable`, `test_reject_desk_from_a_cable_driver`,
 `test_reject_desk_from_a_non_driver`.
 
+## Amendment 2026-12-28 (TASK-0249 P4: a call with a reply inbox is answered, always)
+
+**§2 — Control.** A client waits for the answer to a call without a clock, on the endpoint its events
+come in on: only an answer ends the wait. So a call that brings a reply inbox gets exactly one, also when
+what the answer was to move cannot be handed over. The kernel moves no capability whose endpoint died,
+and a driver's desk dies with the driver before the stack is told: the stack then rings the driver, lets
+its device and desk go (`net: link down (driver gone)`, `LINK`) and answers `EMPTY`. A socket whose object
+did not reach the client is closed and answered `NO_BUFS`, as is a desk that a living driver still holds;
+a driver's `NOTIFY` is refused. Line: `netstackd: radio desk dead (a client asked)`. Rejects:
+`test_reject_a_client_left_waiting_for_a_dead_drivers_desk` and its neighbours in
+`tests/contract/undelivered.rs`. A send to an endpoint nobody receives on is `PeerClosed` for the sender
+(`EPIPE`), as it already was for a receiver.
+
 
 ## Proof
 

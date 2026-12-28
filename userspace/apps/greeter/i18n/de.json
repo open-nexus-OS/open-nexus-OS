@@ -4,7 +4,12 @@
   "greeter.login": "Anmelden",
   "greeter.authenticating": "Prüfe…",
   "greeter.failed": "Passwort falsch — bitte erneut versuchen",
+  "greeter.again": "Bitte erneut eingeben",
+  "greeter.damaged": "Das Anmeldekennwort ist beschädigt — eine Anmeldung ist nicht möglich",
+  "greeter.waitSeconds": "Erneut versuchen in {0} Sekunden",
+  "greeter.waitMinutes": "Erneut versuchen in {0} Minuten",
   "greeter.hint": "Mit Enter anmelden",
+  "greeter.tap": "Zum Anmelden auf den Pfeil tippen",
   "greeter.sleep": "Ruhezustand",
   "greeter.restart": "Neustart",
   "greeter.shutdown": "Ausschalten"

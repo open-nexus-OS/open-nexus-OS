@@ -45,6 +45,20 @@ capture_shutter = [640, 728]
 # section and, on its page, the first network of the list (settings_wlan_lane.rs).
 settings_wlan_row = [600, 196]
 settings_wlan_first = [600, 312]
+# TASK-0107/0108: the same window, from Privacy & security to a shown passphrase: the sidebar's
+# button (under 1024 pixels it lies over the page), the section, the page's empty head (a press
+# puts the sidebar away), the row "Passwords", the sheet that sets the login password (its first field has the keyboard), and the
+# eye of the first kept item, whose sheet has the keyboard too (settings_passwords.rs).
+settings_sidebar = [211, 78]
+settings_privacy = [264, 583]
+settings_page = [688, 137]
+settings_passwords_row = [727, 187]
+settings_password_set = [727, 272]
+settings_password_again = [608, 396]
+settings_password_save = [775, 477]
+settings_password_eye = [961, 421]
+# The lock screen's password field, there once a password is set (greeter_login.rs).
+greeter_field = [610, 508]
 # The bare desktop (no widget asserted): where a first pointer move lands.
 desktop_center = [640, 400]
 
@@ -58,3 +72,7 @@ fast_word = "fastlettersarrivewithoutloss"
 # TASK-0249 P3: the passphrase of the simulated radio's first network (`wlansimd`'s
 # `networks::PASSPHRASE`, made up); the lane finds it nowhere in the log.
 wlan_passphrase = "seagulls"
+# TASK-0107: the login password the lane's user sets, and what is typed instead of it. Made up;
+# the lane finds neither in the log.
+login_password = "driftwood"
+login_wrong = "pebbles"

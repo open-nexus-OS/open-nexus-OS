@@ -23,8 +23,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nexus_dsl_runtime::{
-    EffectHost, FixtureEnv, FrameScope, FrameScopeGuard, IdentityLocale, QueryCall, QueryPage,
-    Value, View,
+    EffectHost, FrameScope, FrameScopeGuard, IdentityLocale, QueryCall, QueryPage, Value, View,
 };
 use nexus_query::{Engine, MemKv, QType, QVal, QuerySpec, TableDef};
 
@@ -206,19 +205,6 @@ impl EffectHost for NoIo {
     }
 }
 
-/// The size classes app-host derives from the surface width (`probe/env.rs::size_class_for`).
-fn device_at(w: i32) -> FixtureEnv {
-    let mut env = FixtureEnv::desktop();
-    env.size_class = if w < 640 {
-        "compact"
-    } else if w < 1024 {
-        "regular"
-    } else {
-        "wide"
-    };
-    env
-}
-
 /// Mounts `app` at `w`×`h`, runs its mount effects inside the measured scope, lays out one
 /// frame: `(emit bytes, layout bytes, boxes, texts)` of that frame, and the mounted view.
 /// One measured frame: bytes per region, and what the layout held.
@@ -235,7 +221,7 @@ fn measure(app: &str, w: i32, h: i32, host: &mut dyn EffectHost, events: &[&str]
     let nxir: &'static [u8] = Box::leak(common::compile(app).into_boxed_slice());
     let symbols = common::program_symbols(nxir);
     let keys = common::program_i18n_keys(nxir);
-    let device = device_at(w);
+    let device = common::window_device(w);
     let tokens = nexus_theme_tokens::BaseTokens;
     let mut view = {
         let locale = IdentityLocale { symbols: &symbols, keys: &keys };

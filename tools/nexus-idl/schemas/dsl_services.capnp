@@ -95,6 +95,8 @@ const dslSurface :List(DslMethod) = [
   # -- session authority (sessiond, TASK-0065B contract; the DSL greeter
   #    renders and dispatches — sessiond DECIDES (authority stays there))
   (service = "session", method = "active", args = [], result = "Str"),
+  # `login(user, secret)`: the host proves the secret to the vault and hands sessiond the proof,
+  # never the secret; "" = a user without a password. Errors as `vault`'s.
   (service = "session", method = "login", args = ["Str", "Str"], result = "Bool"),
   # RECORD rows {id, label}: `login` needs the user ID, the UI shows the
   # display name. Returning bare ids made every greeter render the id; the
@@ -146,6 +148,23 @@ const dslSurface :List(DslMethod) = [
   (service = "updates", method = "status", args = [], result = "List<UpdateStat>"),
   (service = "updates", method = "switch", args = [], result = "Bool"),
   (service = "users", method = "list", args = [], result = "List<User>"),
+  # -- the vault (keystored, RFC-0138 part 2; VAULT permission — greeter and settings only).
+  #    A password goes from the field to the vault and to nobody else; the host proves it, and
+  #    what a right one gives never becomes a value here. `state(user)` ("" = the user this app
+  #    runs for) = `VaultState { set, wait, damaged }`: `wait` = seconds until the next attempt is
+  #    taken, `VaultEvent::WaitOver` says when they are over. `list` = what is kept, as
+  #    `VaultItem { id, kind ("wlan", "" = one this version does not know), label, canShow,
+  #    hasSecret }` — `canShow` false: kept while nobody was logged in. `reveal` gives the secret
+  #    as text (`VaultEvent::ShownExpired` 30 s later: drop it); `copy` puts it on the clipboard
+  #    for one paste within a minute and outside the history. `remove` asks the item's owner.
+  #    `setPassword(old, new)`: old "" = the first one, new "" = remove it. Errors: 1 wrong,
+  #    2 wait, 3 no password, 4 damaged, 5 unavailable, 6 denied, 7 a length that is none.
+  (service = "vault", method = "copy", args = ["Int", "Str"], result = "Bool"),
+  (service = "vault", method = "list", args = [], result = "List<VaultItem>"),
+  (service = "vault", method = "remove", args = ["Int", "Str"], result = "Bool"),
+  (service = "vault", method = "reveal", args = ["Int", "Str"], result = "Str"),
+  (service = "vault", method = "setPassword", args = ["Str", "Str"], result = "Bool"),
+  (service = "vault", method = "state", args = ["Str"], result = "VaultState"),
   # -- the machine's WiFi (RFC-0136, TASK-0378). A network is named by the `id` of its `WlanNet`
   #    row (`WlanEvent::RadioChanged`). `save` keeps a network with its passphrase ("" = an open one)
   #    and wants it, `join` wants a known one, `auto` = join it by itself, `forget` drops it with

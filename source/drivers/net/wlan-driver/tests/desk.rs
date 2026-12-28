@@ -13,9 +13,8 @@ use nexus_wire::settingsd::networks::{self, Which, KEY_JOIN, KEY_NETWORKS};
 use nexus_wire::{settingsd as settings, vault};
 use nexus_wlan::record::{Failure, Radio, Record, State};
 use nexus_wlan::regulatory::Country;
-use nexus_wlan::secret::NetworkKey;
 use nexus_wlan::station::{Radio as Can, Station};
-use nexus_wlan_model::access_point::{AccessPoint, Config};
+use nexus_wlan_model::access_point::{AccessPoint, Config, Sae};
 use nexus_wlan_model::air::World;
 use settingsd::nets::{Item, Networks, No};
 use wlan_driver::asks::{Ask, Peer, REQUEST_MAX};
@@ -24,11 +23,13 @@ use wlan_driver::desk::Desk;
 const NAME: &str = "canary-net";
 const PASSPHRASE: &str = "canary passphrase";
 const PASS: u8 = 2;
+const SAE: u8 = 3;
 
 /// The vault and the entropy service, as settingsd and the driver see them.
 #[derive(Default)]
 struct Vault {
-    items: BTreeMap<u32, [u8; 32]>,
+    /// What a driver is given of each: the key, the point, or the key and then the point.
+    items: BTreeMap<u32, Vec<u8>>,
     next: u32,
     byte: u8,
 }
@@ -42,9 +43,9 @@ impl settingsd::nets::World for Vault {
         true
     }
 
-    fn put_item(&mut self, _: &[u8], key: &NetworkKey, _: &[u8]) -> Result<Item, No> {
+    fn put_item(&mut self, _: &[u8], used: &[u8], _: &[u8]) -> Result<Item, No> {
         self.next += 1;
-        self.items.insert(self.next, *key.expose());
+        self.items.insert(self.next, used.to_vec());
         Ok(Item { id: self.next, kept: true })
     }
 
@@ -108,7 +109,11 @@ impl Device {
 
     /// The user saves a network, as settingsd does it: the wish, then the list.
     fn save(&mut self, name: &str, passphrase: &str) {
-        let which = Which { security: PASS, name: name.as_bytes() };
+        self.save_as(PASS, name, passphrase);
+    }
+
+    fn save_as(&mut self, security: u8, name: &str, passphrase: &str) {
+        let which = Which { security, name: name.as_bytes() };
         let saved = self.networks.save(&which, passphrase.as_bytes(), &mut self.vault).unwrap();
         self.want(&saved.id.to_string());
         self.networks_moved();
@@ -161,10 +166,9 @@ impl Device {
                 let item = vault::decode_item_use(request).unwrap();
                 match self.vault.items.get(&item) {
                     Some(key) => {
-                        let mut value = [0; 64];
-                        let n = vault::encode_use_value(vault::KIND_NETWORK_KEY, key, &mut value);
-                        let value = &value[..n.unwrap()];
-                        vault::encode_rsp(vault::OP_ITEM_USE, vault::STATUS_OK, value, &mut out)
+                        // By hand: the vault's own encoder writes no empty part, and a test does.
+                        let value = [&[vault::KIND_NETWORK_KEY], key.as_slice()].concat();
+                        vault::encode_rsp(vault::OP_ITEM_USE, vault::STATUS_OK, &value, &mut out)
                             .unwrap()
                     }
                     None => vault::encode_rsp(
@@ -395,6 +399,140 @@ fn a_forgotten_network_is_left_and_not_asked_for() {
 }
 
 #[test]
+fn a_wpa3_network_is_joined_and_the_line_says_how_each_one_was_entered() {
+    // (the access point, the kind the network is saved as, what the line says)
+    let ways = [
+        (Config::wpa3(1, NAME, PASSPHRASE, 36), SAE, "join (sec=sae band=5 dfs=0)"),
+        // Saved with WPA2, entered with WPA3 where the access point offers it.
+        (Config::mixed(1, NAME, PASSPHRASE, 36), PASS, "join (sec=sae band=5 dfs=0)"),
+        (Config::mixed(1, NAME, PASSPHRASE, 36), SAE, "join (sec=sae band=5 dfs=0)"),
+        (point(1, NAME, PASSPHRASE, 36), PASS, "join (sec=wpa2 band=5 dfs=0)"),
+    ];
+    for (config, security, line) in ways {
+        let mut device = Device::new(vec![config]);
+        device.start(true);
+        device.save_as(security, NAME, PASSPHRASE);
+        device.reaches(State::Joined, 8_000);
+        device.works();
+        assert!(device.lines.iter().any(|said| said.ends_with(line)), "{line}: {:?}", device.lines);
+        let exchanged = u32::from(line.contains("sae"));
+        let counts = &device.world.points[0].counts;
+        assert_eq!((counts.exchanges, counts.handshakes), (exchanged, 1), "{line}");
+        assert_eq!(device.count(|ask| matches!(ask, Ask::Key(_))), 1);
+        assert_eq!(device.count(|ask| *ask == Ask::Seed), 1);
+    }
+}
+
+#[test]
+fn a_wrong_password_of_a_wpa3_network_is_said_once() {
+    let mut device = Device::new(vec![Config::wpa3(1, NAME, PASSPHRASE, 36)]);
+    device.start(true);
+    device.save_as(SAE, NAME, "canary but wrong");
+    device.reaches(State::Failed, 14_000);
+    assert_eq!(device.record().error, Failure::WrongKey);
+    device.run(60_000);
+    assert_eq!(device.count(|ask| matches!(ask, Ask::Key(_))), 1, "no second try by itself");
+    assert_eq!(device.world.points[0].counts.associations, 0);
+    device.save_as(SAE, NAME, PASSPHRASE);
+    device.reaches(State::Joined, 14_000);
+    device.works();
+}
+
+#[test]
+fn test_reject_wpa2_after_a_failed_sae_on_the_same_access_point() {
+    // The vault holds the key and the point; the access point offers both and refuses WPA3's
+    // group. The driver does not come back with the key.
+    let sae = Sae { refuses_group: true, ..Sae::default() };
+    let mut device = Device::new(vec![Config { sae, ..Config::mixed(1, NAME, PASSPHRASE, 36) }]);
+    device.start(true);
+    device.save(NAME, PASSPHRASE);
+    device.reaches(State::Failed, 14_000);
+    assert_eq!(device.record().error, Failure::Unsupported);
+    device.run(60_000);
+    let counts = &device.world.points[0].counts;
+    assert_eq!((counts.associations, counts.handshakes, counts.exchanges), (0, 0, 0));
+    assert!(device.lines.iter().all(|line| !line.contains("sec=wpa2")), "{:?}", device.lines);
+    assert_eq!(device.world.radio.broken, [""; 0]);
+}
+
+#[test]
+fn test_reject_use_part_of_an_unknown_length() {
+    let good = |device: &Device| device.vault.items[&1].clone();
+    // Cut, grown, empty; and a point moved off the curve, alone and behind a good key.
+    let spoil: [fn(Vec<u8>) -> Vec<u8>; 6] = [
+        |used| used[..95].to_vec(),
+        |used| used[..33].to_vec(),
+        |used| [used, vec![0]].concat(),
+        |_| Vec::new(),
+        |mut used| {
+            used[95] ^= 1;
+            used
+        },
+        |mut used| {
+            used[40] ^= 0x80;
+            used[32..].to_vec()
+        },
+    ];
+    for (at, spoil) in spoil.into_iter().enumerate() {
+        let mut device = Device::new(vec![Config::mixed(1, NAME, PASSPHRASE, 36)]);
+        device.start(true);
+        device.mute = true;
+        device.save(NAME, PASSPHRASE);
+        let used = spoil(good(&device));
+        device.vault.items.insert(1, used);
+        device.mute = false;
+        device.settle();
+        // No part of it is used: not the key that came whole before a bad point either.
+        device.reaches(State::Failed, 20_000);
+        assert_eq!(device.record().error, Failure::Refused, "{at}");
+        assert_eq!(device.count(|ask| *ask == Ask::Seed), 0, "{at}");
+        let counts = &device.world.points[0].counts;
+        assert_eq!((counts.associations, counts.exchanges), (0, 0), "{at}");
+        assert!(device.world.sent.iter().all(|(_, _, frame)| frame[0] != 0xb0), "{at}");
+    }
+}
+
+/// An access point silent for 20 s is back: joined again within 4 s of its first beacon.
+#[test]
+fn an_access_point_silent_for_twenty_seconds_is_joined_again_within_four_of_its_return() {
+    let mut device =
+        Device::new(vec![point(1, NAME, PASSPHRASE, 36), point(2, "other", "nobody's", 6)]);
+    device.start(true);
+    device.save(NAME, PASSPHRASE);
+    device.reaches(State::Joined, 14_000);
+    device.works();
+    device.lines.clear();
+    let (silent, back) = (device.world.now + 1_000_000_000, device.world.now + 21_000_000_000);
+    device.world.points[0].silent(silent, back);
+    device.reaches(State::Idle, 6_000);
+    let lost = device.world.now;
+    // Silent: a look every three seconds, on the one channel it stood on, and nothing joined.
+    let (mut looks, mut scans) = (0, 0);
+    while device.world.now < back {
+        assert_ne!(device.state(), State::Joined, "{:?}", device.lines);
+        device.run(10);
+        match core::mem::take(&mut device.world.radio.stops).len() {
+            0 => {}
+            1 => looks += 1,
+            _ => scans += 1,
+        }
+    }
+    let seconds = (back - lost) / 1_000_000_000;
+    // None while the scan of everything runs, which hears that channel too.
+    assert!((seconds / 3 - 3..=seconds / 3).contains(&looks), "{looks} looks in {seconds} s");
+    assert!(scans <= 3, "the scan of everything at its own gap: {scans} in {seconds} s");
+    // Its first beacon is on the air now.
+    assert!(device.world.points[0].is_back() && device.world.now - back < 10_000_000);
+    device.reaches(State::Joined, 4_000);
+    device.works();
+    let said = device.lines.join("\n");
+    for word in ["link down (reason=silent)", "look (stops=1)", "look heard (after_ms=", "joined"] {
+        assert_eq!(said.matches(word).count(), 1, "{word}: {said}");
+    }
+    assert!(!said.contains("looks over") && !said.contains("join failed"), "{said}");
+}
+
+#[test]
 fn test_reject_passphrase_in_log() {
     let mut device = Device::new(vec![
         point(1, NAME, PASSPHRASE, 36),
@@ -426,7 +564,10 @@ fn test_reject_passphrase_in_log() {
     // In every name and every passphrase here.
     let mut secrets = vec!["canary".to_owned()];
     secrets.extend(addresses.iter().flat_map(|own| [hex(own, ":"), hex(own, "")]));
-    secrets.extend(keys.map(|key| hex(&key[..4], "")));
+    // The key and both coordinates of the point.
+    secrets.extend(
+        keys.flat_map(|used| used.chunks(32).map(|part| hex(&part[..4], "")).collect::<Vec<_>>()),
+    );
     for text in [said, debug] {
         let text = text.to_lowercase();
         assert!(secrets.iter().all(|secret| !text.contains(secret.as_str())), "{text}");

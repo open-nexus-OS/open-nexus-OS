@@ -6,7 +6,7 @@ status: in_progress
 status_note: "Recut 2026-12-23 for N1 after the softmac result (operator: WiFi has priority)"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-27
+updated: 2026-12-28
 subsystem: networking
 kind: driver
 novelty: first
@@ -63,8 +63,9 @@ phases:
     evidence: build/logs/board--2026-12-23T15-30-19
   - id: P4
     story: "both links together: the cable leads, WiFi takes over when it is pulled, and the WiFi link comes back after the access point drops and after wifid is killed"
-    state: planned
+    state: proving
     gate: "board: cable out with WiFi joined -> a fetch over WiFi succeeds, cable in -> the default route is the cable; AP off/on -> the lease back within 10 s of its return, 3 of 3; wifid killed under traffic -> respawned, the claim frees what was parked, the lease back, no USER-PF"
+    started: 2026-12-27
     note: "from the P3 cycle: ask for an address again after 1, 2, 4, 8 s instead of 10 (the first request after a join can be lost); already seen there: cable out/in moves the default, joined again after wifid and sdhostd were killed without traffic"
   - id: P5
     story: "fast and quiet: aggregation and the firmware's rate adaptation by the metric, the tuned bus clock if the bus is the bound, the radio asleep on an idle link and awake on traffic"
@@ -72,8 +73,9 @@ phases:
     gate: "board: net: perf over WiFi >= 80 % of the stock system on the same path, best effort; on an idle link the chip in its power-save state and wifid empty delta 0 over 10 s; driver IRQ/s <= the stock idle IRQ/s of TASK-0248 P0, best effort"
   - id: P6
     story: "WPA3: the station joins with SAE"
-    state: planned
+    state: proving
     gate: "host: the published SAE test vectors, test_reject_* for a reflected commit and an invalid group element; board: a join to a WPA3 network with test credentials"
+    started: 2026-12-27
 ---
 
 ## The ask

@@ -5,7 +5,7 @@ role: guide
 subsystem: app-platform
 sources: [source/init/nexus-init/src/bootstrap/supervision.rs, source/init/nexus-init/src/service_supervision.rs, source/init/nexus-init/src/supervision_engine.rs, source/init/nexus-init/src/bootstrap/respawn.rs, source/init/nexus-init/src/bootstrap/windowd_respawn.rs, source/init/nexus-init/src/bootstrap/plane_respawn.rs, source/init/nexus-init/src/respawn_plan.rs, source/services/execd/src/os_lite]
 contracts: [ADR-0073, ADR-0056, ADR-0057, ADR-0062, RFC-0013, RFC-0112, RFC-0134]
-verified: 2026-12-23
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -65,9 +65,9 @@ verified: 2026-12-23
    5 failures in 60 s park the service: `init: crash-loop blocked svc=<svc> reason=<r>`.
    Decided by the pure engine `src/supervision_engine.rs`.
 5. **Respawn** — `bootstrap/respawn.rs` restarts the services `respawn_plan::respawnable` lists:
-   `pinched`, `windowd` and every driver of the network plane (`virtionetd`, `emacd`). Any other
+   `pinched`, `windowd` and every driver of the network and SDIO planes (`virtionetd`, `emacd`, `wifid`, `wlansimd`, `sdhostd`). Any other
    dead service is announced and stays down. A respawned
-   instance is the same role: placed, classed and given its time as at boot, before its
+   instance is placed, classed and given its time as at boot, before its
    first run. A respawned `pinched` gets its worker image again, and execd's slot for the broker is
    replaced: apps started afterwards reach the new instance, a running one is not told (RFC-0122).
 6. **Persist** — before resuming a respawned instance init bumps
@@ -76,13 +76,13 @@ verified: 2026-12-23
 7. **Done** — `init: service restarted name=<svc> pid=0x…` and the mark is cleared; a
    failure is `init: FAIL service respawn name=<svc>`.
 
-The proof probes run every boot: `demo.exit0` proves the sweep
+Probes run every boot: `demo.exit0` proves the sweep
 (`SELFTEST: init supervision sweep ok`), a fault injector proves restart and cap
 (`SELFTEST: supervision restart ok`, `SELFTEST: crash-loop cap ok`).
 
 ## Restart and re-resolve (ADR-0057)
 
-- **Restart is derivation**: the new instance runs from the same sealed image and is provisioned
+- **Restart is derivation**: it runs from the same sealed image and is provisioned
   only from the declared topology. Only what died with the old one (its endpoints) is re-minted.
 - **The resolve authority is init's responder**, not samgrd. A route ask to a target that comes
   back is parked (`src/route_park.rs`, at most 32) until it is re-provisioned. One that stays down
@@ -92,21 +92,21 @@ The proof probes run every boot: `demo.exit0` proves the sweep
   or a stale answer, under bounded retry.
 - Init's control-plane slots are never marked.
 
-## Network driver restart (RFC-0134, RFC-0105 §1)
+## Plane driver restart (RFC-0134, RFC-0105 §1)
 
-`bootstrap/plane_respawn.rs` is one arm for every driver the topology lists on the network plane:
+`bootstrap/plane_respawn.rs` is one arm for every driver the topology lists on the network and SDIO planes:
 
 - The new instance gets its server pair, reply inbox, interrupt, doorbell and timer endpoints minted
-  new, its declared legs, and the device window from the function boot uses (`grant_net_plane`);
-  policyd is asked again.
+  new, its declared legs, and the device window from boot's `grant_plane_window`
+  (`wifid` holds none); policyd is asked again.
 - init does not touch the device. The driver resets it, reads the reset back, claims it
   (`device_claim`), and only then names memory to it. The memory the dead driver had named waits
   outside the pool until that claim (`KINIT: device orphaned (`, `KINIT: device claim (… freed=)`).
 - The stack kept the address and the sockets. It drops the device when a doorbell send fails
   (`net: link down (driver gone)`), takes the new ring, and confirms the lease.
 
-Measured (the running stream arrived whole): on QEMU (2026-12-22) link up after 0.8 s,
-stream silent for 5.0 s; on the board (2026-12-23) silent for 6.5 s (3.1 s the PHY's link), lease
+Measured (the running stream arrived whole): on QEMU link up after 0.8 s,
+stream silent for 5.0 s; on the board silent for 6.5 s (3.1 s the PHY's link), lease
 confirmed after 14 ms. `emacd` resets the MAC again at that link (RFC-0134).
 
 USB, storage and display drivers stay down: their clients have no contract for the driver's return.

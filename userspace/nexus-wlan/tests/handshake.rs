@@ -163,6 +163,8 @@ impl Case {
             station: self.station,
             our_element: &self.our_element,
             their_element,
+            our_extension: &[],
+            their_extension: &[],
         };
         Handshake::new(setup).unwrap()
     }

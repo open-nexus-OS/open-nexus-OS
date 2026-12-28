@@ -198,6 +198,8 @@ pub struct GroupKey {
 pub(super) struct Entries<'a> {
     /// The first security element, whole: number, length and data.
     pub element: Option<&'a [u8]>,
+    /// The first security extension element, whole.
+    pub extension: Option<&'a [u8]>,
     pub group: Option<GroupKey>,
     pub management: Option<GroupKey>,
 }
@@ -210,7 +212,7 @@ impl<'a> Entries<'a> {
     /// The walk is its own and not [`crate::ie::Elements`]: key data is padded with one byte 221
     /// and zeros behind it, and a single padding byte is a cut element to that walk.
     pub fn read(data: &'a [u8], packet_number: u64) -> Option<Self> {
-        let mut entries = Entries { element: None, group: None, management: None };
+        let mut entries = Entries { element: None, extension: None, group: None, management: None };
         let mut rest = data;
         loop {
             let (number, body) = match rest {
@@ -222,6 +224,7 @@ impl<'a> Entries<'a> {
             rest = after;
             match (number, body) {
                 (id::RSN, _) => entries.element = entries.element.or(Some(whole)),
+                (id::RSN_MORE, _) => entries.extension = entries.extension.or(Some(whole)),
                 (id::VENDOR, [o0, o1, o2, GROUP_ENTRY, entry @ ..]) if [*o0, *o1, *o2] == OUI => {
                     let (&[flags, _reserved], key) = entry.split_first_chunk::<2>()?;
                     let index = flags & 0x03;
@@ -300,6 +303,7 @@ mod tests {
             let data = [&all[..], padding].concat();
             let entries = Entries::read(&data, 7).unwrap();
             assert_eq!(entries.element, Some(&element[..]));
+            assert_eq!(entries.extension, Some(&[244, 1, 0x20][..]));
             let (group, management) = (entries.group.unwrap(), entries.management.unwrap());
             assert_eq!((group.index, group.packet_number), (2, 7));
             assert_eq!((management.index, management.packet_number), (5, 0x21));

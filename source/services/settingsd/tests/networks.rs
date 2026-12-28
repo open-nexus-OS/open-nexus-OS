@@ -3,20 +3,24 @@
 
 //! CONTEXT: Contract tests of the known WiFi networks (RFC-0136) over a scripted world: every op,
 //!   every refusal (it changes nothing and puts no item), the blob over crafted and generated
-//!   bytes, and a canary passphrase, key, name and address through every record, blob and `Debug`
+//!   bytes. In networks/wpa3.rs: what a save leaves in the vault for each kind of security, a
+//!   canary passphrase, key, point, name and address through every record, blob and `Debug`,
+//!   forgetting by the vault's item, and who may ask
 //! OWNERS: @runtime @security
 //! STATUS: Functional
-//! TEST_COVERAGE: this file is the coverage; all values are synthetic
+//! TEST_COVERAGE: this file and networks/wpa3.rs are the coverage; all values are synthetic
 
 use std::collections::BTreeMap;
 
 use nexus_wire::settingsd::networks::{Which, KNOWN_MAX};
-use nexus_wlan::secret::{derive, NetworkKey};
+use nexus_wlan::secret::derive;
 use settingsd::nets::{Item, Networks, No, Saved, World};
+
+#[path = "networks/wpa3.rs"]
+mod wpa3;
 
 const OPEN: u8 = 1;
 const PASS: u8 = 2;
-const SAE: u8 = 3;
 const PHRASE: &[u8] = b"made-up phrase 01";
 const OTHER: &[u8] = b"made-up phrase 02";
 
@@ -35,7 +39,8 @@ fn hex(n: usize) -> [u8; 64] {
 
 struct Stored {
     label: Vec<u8>,
-    key: [u8; 32],
+    /// What a driver is given: the key, the point, or the key and then the point.
+    used: Vec<u8>,
     passphrase: Vec<u8>,
 }
 
@@ -79,7 +84,7 @@ impl World for Fake {
         self.entropy
     }
 
-    fn put_item(&mut self, label: &[u8], key: &NetworkKey, passphrase: &[u8]) -> Result<Item, No> {
+    fn put_item(&mut self, label: &[u8], used: &[u8], passphrase: &[u8]) -> Result<Item, No> {
         self.puts += 1;
         if !self.put_ok {
             return Err(No::Unavailable);
@@ -87,7 +92,7 @@ impl World for Fake {
         self.next += 1;
         let id = self.answer.unwrap_or(self.next);
         let stored =
-            Stored { label: label.to_vec(), key: *key.expose(), passphrase: passphrase.to_vec() };
+            Stored { label: label.to_vec(), used: used.to_vec(), passphrase: passphrase.to_vec() };
         self.items.insert(id, stored);
         Ok(Item { id, kept: self.kept })
     }
@@ -168,7 +173,7 @@ fn save_keeps_a_record_and_puts_one_item() {
     let stored = &world.items[&1];
     assert_eq!(stored.label, b"made-up-a");
     assert_eq!(stored.passphrase, PHRASE);
-    assert_eq!(&stored.key, derive(PHRASE, b"made-up-a").unwrap().expose());
+    assert_eq!(stored.used[..32], *derive(PHRASE, b"made-up-a").unwrap().expose());
     assert_eq!(nets.id_of(&net(b"made-up-a")), Ok(0));
 }
 
@@ -298,7 +303,7 @@ fn busy() -> (Networks, Fake) {
 #[test]
 fn test_reject_unsupported_security_or_name() {
     let (mut nets, mut world) = busy();
-    for security in [0, SAE, 4, 0xff] {
+    for security in [0, 4, 0xff] {
         let which = Which { security, name: b"made-up-c" };
         refused(&mut nets, &mut world, which, PHRASE, No::Unsupported, 0);
     }
@@ -544,57 +549,5 @@ fn generated_bytes_never_panic_and_what_is_read_is_written_the_same() {
         let mut bytes = right.clone();
         bytes.remove(at);
         check(&bytes);
-    }
-}
-
-/// The ways a `Debug` could show bytes.
-fn shown(bytes: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    let decimal: Vec<String> = bytes.iter().map(|byte| format!("{byte}")).collect();
-    let upper = hex.join("").to_uppercase();
-    vec![text, hex.join(""), hex.join(":"), hex.join(", "), upper, decimal.join(", ")]
-}
-
-#[test]
-fn test_reject_secret_in_a_record_or_a_line() {
-    const NAME: &[u8] = b"CANARY-NAME-made-up";
-    const SECRET: &[u8] = b"CANARY-PHRASE made up 01";
-    let key = *derive(SECRET, NAME).unwrap().expose();
-    let (mut nets, mut world) = (Networks::new(), Fake::new());
-    let first = nets.save(&net(NAME), PHRASE, &mut world);
-    let second = nets.save(&net(NAME), SECRET, &mut world);
-    world.put_ok = false;
-    let third = nets.save(&net(NAME), SECRET, &mut world);
-    let bad = nets.save(&net(NAME), &SECRET[..7], &mut world);
-    // The canary is live: the vault got both, and nothing else did.
-    let stored = &world.items[&2];
-    assert!(stored.passphrase == SECRET && stored.key == key && stored.label == NAME);
-
-    let list = rows(&nets);
-    let address = list[0].address;
-    let mut bytes = nets.to_blob();
-    for row in &list {
-        bytes.extend([row.id, row.security, u8::from(row.auto), u8::from(row.kept)]);
-        bytes.extend(row.address);
-        bytes.extend(row.item.to_le_bytes());
-        bytes.extend(&row.name);
-    }
-    assert!(holds(&bytes, NAME) && holds(&bytes, &address));
-    assert!(!holds(&bytes, SECRET) && !holds(&bytes, &SECRET[..8]) && !holds(&bytes, &key));
-    assert!(!holds(&bytes, &key[..8]) && !holds(&bytes, &key[24..]));
-
-    let item = Item { id: 2, kept: true };
-    let no = [No::NotKnown, No::BadPassphrase, No::Unsupported, No::Full, No::Unavailable];
-    let lines = format!("{nets:?} {first:?} {second:?} {third:?} {bad:?} {item:?} {no:?}");
-    assert!(lines.contains("Name(len=19)") && lines.contains("BadPassphrase"));
-    for secret in [SECRET, &key, NAME, &address] {
-        for text in shown(secret) {
-            assert!(!lines.contains(&text), "a line shows {} bytes of a canary", secret.len());
-        }
-        // Not a part of it either.
-        for text in shown(&secret[..6]) {
-            assert!(!lines.contains(&text));
-        }
     }
 }

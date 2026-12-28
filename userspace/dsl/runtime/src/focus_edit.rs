@@ -79,6 +79,10 @@ impl View<'_> {
         let Some(focused) = self.focused_text.clone() else {
             return Ok(EditResult::None);
         };
+        // A secret binding has no history: nothing was recorded, nothing comes back.
+        if self.secret_binding(&focused) {
+            return Ok(EditResult::None);
+        }
         let value = self.bound_text(focused.store, focused.instance, &focused.path);
         let history = self.field_history(focused.session);
         let step = if back {
@@ -90,7 +94,7 @@ impl View<'_> {
             return Ok(EditResult::None);
         };
         let applied = nexus_textedit::Applied {
-            value: (snapshot.value != value).then_some(snapshot.value),
+            value: (snapshot.value.as_str() != &*value).then_some(snapshot.value),
             edit: snapshot.edit,
         };
         self.commit_edit(tokens, device, locale, host, &focused, applied)

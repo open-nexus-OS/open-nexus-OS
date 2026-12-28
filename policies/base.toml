@@ -117,8 +117,9 @@ socd = ["device.mmio.syscon", "ipc.core", "policy.delegate"]
 # TASK-0072 P10: `settings.query` = talk to settingsd (GET/SET ui.theme.mode);
 # routing itself is gated on `ipc.core`, this documents the intended target.
 "windowd" = ["ipc.core", "bundle.query", "session.query", "settings.query"]
-# sessiond answers session queries only; it calls nobody.
-sessiond = ["ipc.core"]
+# RFC-0138: `vault.login` — sessiond asks the vault whether a login's grant is this user's. It
+# never sees a password, and it calls nobody else.
+sessiond = ["ipc.core", "vault.login"]
 # TASK-0067 (RFC-0094): the clipboard authority answers only; identity = the kernel
 # sender id, the focus truth arrives as windowd's push. It calls nobody.
 clipboardd = ["ipc.core"]
@@ -144,7 +145,11 @@ settingsd = ["ipc.core", "statefs.read", "statefs.write", "policy.delegate", "va
 # with its top bar and Control Center. `net.configure` — the switches, and which networks are known
 # (RFC-0136); `net.survey` — the stack introduces the radio's driver to it: which networks are in
 # reach says where the user is. No other app holds either.
-"app:settings" = ["net.configure", "net.survey"]
+# The vault (RFC-0138): `vault.prove` — turn a typed password into a grant; the greeter for a login,
+# Settings to show a saved secret. `vault.credential` — set, change and remove the login password;
+# `vault.list` — the names of what is saved; `vault.reveal` — one saved secret, against a grant.
+"app:settings" = ["net.configure", "net.survey", "vault.prove", "vault.credential", "vault.list", "vault.reveal"]
+"app:greeter" = ["vault.prove"]
 "app:desktop-shell" = ["net.configure", "net.survey"]
 # pinched (system-internal compute broker): routes only to resolve its own
 # server endpoint at boot; it calls no other service.

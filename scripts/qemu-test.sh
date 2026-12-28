@@ -626,7 +626,7 @@ USB_CLASS_MARKERS=(
   "hidrawd: usb hid subscribed"
 )
 case "${PROFILE:-full}" in
-  usb|usb-visible|lowmem|many-windows|many-apps|wlan-sim)
+  usb|usb-visible|lowmem|many-windows|many-apps|wlan-sim|wlan-sim-again)
     USB_MARKERS=(
       "init: usb host from pci (00:01.0 bar=0x400000000 irq=33)"
       "xhcid: controller ok (version=1.00 ports=8 slots=64 csz=32 scratch=0 irq=33)"
@@ -882,6 +882,10 @@ WLAN_SIM_MARKERS=(
   "SELFTEST: wlan sim default ok"
   "wlansimd: selftest crash requested ("
   "SELFTEST: wlan sim restart ok"
+  "wlansimd: sim ap silent"
+  "wlansimd: look (stops="
+  "wlansimd: look heard (after_ms="
+  "SELFTEST: wlan sim back ok"
 )
 
 expected_sequence=(
@@ -1621,7 +1625,7 @@ case "${PROFILE:-full}" in
   # gpud build provenance) on top of this ladder; the `full` display ladder
   # (input-startup incl. touchd) has had no lane since 2026-07 and its touchd
   # marker is a scheduler-determinism defect tracked in TASK-0324 P5.
-  headless|smp1|sdhci|usb|reset|display-gpu|dhcp|dhcp-strict|net-kill|quic-required|os2vm|supply-chain|ota-tamper|ota-downgrade|visible|visible-fhd|visible-2d|usb-visible|lowmem|many-windows|many-apps|wlan-sim|wlan-sim-again)
+  headless|statefs-damage|smp1|sdhci|usb|reset|display-gpu|dhcp|dhcp-strict|net-kill|quic-required|os2vm|supply-chain|ota-tamper|ota-downgrade|visible|visible-fhd|visible-2d|usb-visible|lowmem|many-windows|many-apps|wlan-sim|wlan-sim-again)
     # Use a reduced expected sequence for headless — omits display-gated
     # metrics, VFS, sandbox, and windowd markers. (The exec child-lifecycle/
     # minidump chain is NOT display-gated: it is appended for headless/smp1
@@ -1862,7 +1866,7 @@ esac
 # the `full` profile carries the same gates in the base list above. Order is
 # free — the strict-order loop only checks init:/KSELFTEST: markers.
 case "${PROFILE:-full}" in
-  headless|smp1|sdhci|usb|reset)
+  headless|statefs-damage|smp1|sdhci|usb|reset)
     expected_sequence+=(
       "child: hello-elf"
       "child: exit0 start"
@@ -1905,7 +1909,7 @@ esac
 # TASK-0328 U1: the USB plane on every lane that runs the whole fleet — the `usb` lane's host
 # stack, every other one's honest none. TASK-0253B: `usb-visible` adds the input chain over USB.
 case "${PROFILE:-full}" in
-  headless|smp1|sdhci|usb|reset)
+  headless|statefs-damage|smp1|sdhci|usb|reset)
     expected_sequence+=("${USB_MARKERS[@]}")
     ;;
   usb-visible)
@@ -1924,8 +1928,9 @@ case "${PROFILE:-full}" in
   many-apps)
     expected_sequence+=("${USB_MARKERS[@]}")
     ;;
-  # TASK-0249 P3: a network joined on Settings' page over the same USB input, then the next boot
-  # without a user (no display, no USB).
+  # TASK-0249 P3, TASK-0107/0108: a network joined on Settings' page over the same USB input, a login
+  # password set there and a passphrase shown for it; then the next boot, whose network needs no
+  # user and whose greeter asks for the password.
   wlan-sim)
     expected_sequence+=(
       "${USB_MARKERS[@]}" "${USB_INPUT_CHAIN_MARKERS[@]}" "${WLAN_SIM_MARKERS[@]}"
@@ -1933,10 +1938,20 @@ case "${PROFILE:-full}" in
       "apphost: wlan watched (gen="
       "apphost: wlan applied"
       "settingsd: net save (known="
+      "keystored: user password set ("
+      "apphost: dsl svc vault.setPassword ok"
+      "apphost: dsl svc vault.reveal wrong"
+      "apphost: dsl svc vault.reveal ok"
     )
     ;;
   wlan-sim-again)
-    expected_sequence+=("${WLAN_SIM_MARKERS[@]}")
+    expected_sequence+=(
+      "${USB_MARKERS[@]}" "${USB_INPUT_CHAIN_MARKERS[@]}" "${WLAN_SIM_MARKERS[@]}"
+      "apphost: dsl svc session.login wrong"
+      "sessiond: session start ("
+      "apphost: dsl svc session.login ok"
+      "apphost: wlan watched (gen="
+    )
     ;;
 esac
 
@@ -2902,6 +2917,46 @@ if grep -aFq "statefsd: journal v2 mounted (2PC)" "$UART_LOG"; then
     fi
   done
 fi
+# RFC-0139 / TASK-0134: a damaged block. The damage lane (`just ci-os-statefs-damage`) destroys the
+# first superblock copy and one snapshot block between two boots: the second one must find both,
+# prove that nothing is missing (exact=1) and heal. No other lane damages a disk, so there every
+# line about damage is red.
+if [[ "${REQUIRE_STATEFS_DAMAGE:-0}" == "1" ]]; then
+  if ! grep -aqE "statefsd: damage found \(.* exact=1 sb=primary\)" "$UART_LOG" \
+     || ! grep -aFq "statefsd: damage healed (gen=" "$UART_LOG"; then
+    echo "[error] first_failed_phase=bringup missing_marker='statefsd: damage healed (gen='" >&2
+    echo "[error] damage lane: the damaged blocks were not found and healed without a loss" >&2
+    grep -aE "statefsd: (damage|store|absence|compaction|virtio)" "$UART_LOG" | head -n 12 >&2
+    exit 1
+  fi
+else
+  if grep -aFq "statefsd: damage found (" "$UART_LOG"; then
+    echo "[error] first_failed_phase=bringup missing_marker='statefsd: damage found ('" >&2
+    echo "[error] statefsd found damage on a disk no lane damaged" >&2
+    grep -aE "statefsd: (damage|store|absence|compaction|virtio)" "$UART_LOG" | head -n 12 >&2
+    exit 1
+  fi
+fi
+# A store that could not be healed or written, or that lost a key somebody asks for, is red in
+# every lane. "not mounted" is an honest answer to who asks before the disk is there, never after
+# (a log may hold more than one boot: each start of statefsd begins anew).
+for m in \
+  "statefsd: damage not healed" \
+  "statefsd: store not written (writes refused)" \
+  "statefsd: absence refused (damaged)"; do
+  if grep -aFq "$m" "$UART_LOG"; then
+    echo "[error] first_failed_phase=bringup missing_marker='$m'" >&2
+    echo "[error] statefsd emitted failure signature: $m" >&2
+    exit 1
+  fi
+done
+if grep -aF -e "statefsd: ready" -e "statefsd: virtio upgrade ok" \
+     -e "statefsd: absence refused (not mounted)" "$UART_LOG" \
+   | awk '/ready/ { up = 0 } /upgrade ok/ { up = 1 } /refused/ && up { late = 1 } END { exit !late }'; then
+  echo "[error] first_failed_phase=bringup missing_marker='statefsd: absence refused (not mounted)'" >&2
+  echo "[error] statefsd called its store not mounted after the disk was there" >&2
+  exit 1
+fi
 # TASK-0027 fake-green guard: the `encryption on` marker (emitted only after
 # statefsd's in-process AEAD self-check) and the roundtrip selftest must
 # agree in both directions; the loud failure signatures are fatal.
@@ -3176,7 +3231,7 @@ fi
 # red with "GPU chain contract broken" on a headless boot (2026-07-25).
 profile_has_display() {
   case "${PROFILE:-full}" in
-    headless | smp | smp1 | sdhci | usb | reset | dhcp | dhcp-strict | quic-required | os2vm | supply-chain) return 1 ;;
+    headless | statefs-damage | smp | smp1 | sdhci | usb | reset | dhcp | dhcp-strict | quic-required | os2vm | supply-chain) return 1 ;;
     *) return 0 ;;
   esac
 }
@@ -3904,7 +3959,7 @@ fi
 # MARKER_CONTRACT=0 disables (e.g. for exotic manual profiles).
 if [[ "${MARKER_CONTRACT:-1}" == "1" ]]; then
   case "${PROFILE:-full}" in
-    headless|full|smp|smp1|sdhci|usb|display-gpu)
+    headless|statefs-damage|full|smp|smp1|sdhci|usb|display-gpu)
       bash "$ROOT/scripts/check-chain-markers.sh" --log "$UART_LOG" --groups input-route,gpu-core,display || exit 1
       ;;
     # TASK-0253B: the one lane whose device-event hops (I1/I2) must fire at every run — its
@@ -3914,7 +3969,7 @@ if [[ "${MARKER_CONTRACT:-1}" == "1" ]]; then
       ;;
     # TASK-0333 6f-3: the same injected USB input, without the modal/tiling/clipboard/capture
     # phases (the lane's own choreography is the real pressure's).
-    lowmem|many-windows|many-apps|wlan-sim)
+    lowmem|many-windows|many-apps|wlan-sim|wlan-sim-again)
       bash "$ROOT/scripts/check-chain-markers.sh" --log "$UART_LOG" --groups input-route,input-live,gpu-core,display || exit 1
       ;;
   esac

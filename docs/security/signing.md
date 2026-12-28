@@ -5,7 +5,7 @@ role: guide
 subsystem: security
 sources: [policies, userspace/updates, source/boot/nxboot, source/services/bundlemgrd/src/volume.rs, source/services/keystored, source/services/updated]
 contracts: [ADR-0059, ADR-0060, ADR-0081, RFC-0089, RFC-0088, RFC-0016]
-verified: 2026-12-23
+verified: 2026-12-28
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -60,7 +60,7 @@ The first two share one narrow parser, `userspace/updates/build_trust.rs`. The s
 | Op | Use |
 |---|---|
 | `OP_VERIFY` (4) | Ed25519 verify with a caller-supplied key; `updated`'s `KeystoredVerifier` uses it for the OTA manifest |
-| `OP_DEVICE_SIGN` (12) | signs with the device key; needs `crypto.sign` (or `crypto.derive.statefs` for the statefs key-derivation label) |
+| `OP_DEVICE_SIGN` (12) | signs with the device key; needs `crypto.sign` (or `crypto.derive.statefs` for the statefs key-derivation label); the vault's own labels are always refused ([vault.md](vault.md)) |
 | `OP_SIGN` (5) | checks `crypto.sign`, then answers `STATUS_UNSUPPORTED` — there is no service signing key |
 
 ## Host-only pieces

@@ -153,7 +153,7 @@ fn icon(dbm: i8) -> &'static str {
 
 /// A name as text: what is no text, and what would steer the line it stands in (controls, marks of
 /// direction, characters without width), is the replacement character.
-fn text(name: &[u8]) -> String {
+pub(crate) fn text(name: &[u8]) -> String {
     let steers = |c: char| {
         c.is_control()
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'

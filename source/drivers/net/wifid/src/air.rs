@@ -132,7 +132,7 @@ impl Air {
         self.path.lost()
     }
 
-    /// The stack may send and receive.
+    /// The station let the stack in; the chip may still have to say that the keys are in place.
     pub fn port(&self) -> bool {
         self.port
     }
@@ -351,7 +351,13 @@ impl Air {
                 self.path.gathered(flow, None);
                 self.member.gather(io, commands, flow, None)?;
             }
-            Action::Port(open) => self.port = open,
+            Action::Port(open) => {
+                if open {
+                    // The handshake's last message goes before the first packet does.
+                    self.leaves(io)?;
+                }
+                self.port = open;
+            }
             // The desk keeps them to itself.
             Action::Outcome(_) => {}
         }

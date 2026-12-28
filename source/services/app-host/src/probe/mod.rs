@@ -358,11 +358,8 @@ pub(super) fn run() -> Result<(), &'static str> {
                         let req = wire::encode_surface_frame_req(surface_id);
                         let _ = client.send(&req, Wait::Blocking);
                     } else if (!dsl.pending.is_empty() || dsl.tree_dirty) && !present_in_flight {
-                        let change = dsl.pending.take();
-                        match dsl.present_frame(&client, surface_id, &mut mem, &mut seq, change) {
-                            Ok(sent) => present_in_flight |= sent,
-                            Err(m) => raw_marker(m),
-                        }
+                        present_in_flight =
+                            dsl.present_pending(&client, surface_id, &mut mem, &mut seq);
                     }
                     continue;
                 }
@@ -650,21 +647,7 @@ pub(super) fn run() -> Result<(), &'static str> {
         }
         if let (false, Some(dsl)) = (present_in_flight || surface_lost, app.as_mut()) {
             if !dsl.pending.is_empty() || dsl.bands_pending() || dsl.tree_dirty {
-                let change = dsl.pending.take();
-                let full = change == Some(crate::band_math::Change::Whole);
-                match dsl.present_frame(&client, surface_id, &mut mem, &mut seq, change) {
-                    Ok(sent) => present_in_flight = sent,
-                    Err(m) => raw_marker(m),
-                }
-                if core::mem::take(&mut dsl.tap_present_owed) {
-                    raw_marker("apphost: tap settled");
-                }
-                // Once per process: typing presents too (the privacy rule).
-                if full && crate::proof_line::INTERACTIVE_PRESENT.claim() {
-                    raw_marker("APPHOST: interactive frame presented");
-                }
-                // `.autofocus(true)` (TASK-0067B): the shown layout names the field to focus.
-                dsl.apply_autofocus(&client, surface_id);
+                present_in_flight = dsl.present_pending(&client, surface_id, &mut mem, &mut seq);
             }
         }
         // The motion — offsets, the wash — in effect at once (after any structure it names).

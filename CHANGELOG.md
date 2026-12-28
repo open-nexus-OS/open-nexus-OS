@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-28 (WiFi finished: WPA3, the way back; the login password; a store that survives damage)
+
+- **WPA3**: the station proves the password with SAE (hash-to-element, group 19) and joins each access
+  point the strongest way it offers. The driver holds a point made from the password, never the
+  password (`docs/network/wifi-wpa3.md`).
+- **The way back**: after a loss the station listens every 3 s for 10 minutes, only on the channels its
+  network stood on, and joins what it just heard.
+- **A login password** (RFC-0138 part 2): set, changed and removed in Settings, asked at the greeter,
+  kept as one memory-hard credential in the vault. Five attempts are free, then each one waits; a
+  restart does not shorten the wait. sessiond sees a one-use grant, never a password.
+- **Settings' passwords page**: what the vault keeps, shown, copied or deleted. Showing and copying ask
+  for the login password; a shown secret goes after 30 s, a copied one leaves the clipboard after 60 s
+  and never enters its history. The eye on a WiFi network's page works.
+- **A damaged block of the store costs at most what was written into it** (RFC-0139): two superblocks,
+  two copies of what matters, a scan that says what it found and heals it. A store that cannot be
+  written says so instead of pretending the file was never there.
+- **Lanes**: `ci-os-statefs-damage`; `ci-os-wlan-sim` also silences the access points, sets a password
+  and logs in with it at the second boot.
+
+### Fixed - 2026-12-28
+
+- **A DSL handler written after a component is an error** (NX0411). It used to be dropped in silence:
+  the control did nothing, and an effect on its event ran by itself at the start.
+- **Enter signs in at the greeter**, as its hint says, and the password field has the keyboard at once.
+- **A field that returns with a service's answer takes the keyboard**: after a refused password the next
+  try is typed at once. app-host presented answers on a second path that skipped `.autofocus`; there is
+  one path now. A press into a text field is traced like every other press.
+- **The desktop no longer stops when a network driver dies**: an app that asked for the radio's driver
+  just after its death never got an answer and waited for good (three of four board starts). The network
+  service answers every call now, also when what it was to hand over is gone (RFC-0105 §2).
+- **A round control has a round hover**, also inside a larger touch target (the greeter's arrow).
+
 ### Added - 2026-12-27 (WiFi: joining a network, and its page in Settings)
 
 - **The WiFi chip joins a WPA2 network**: `wifid` carries out what the station decides, in the order

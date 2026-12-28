@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use crate::addr::{Addr, Name};
 use crate::frame::Beacon;
-use crate::ie::{find, id, names_old_security, Cipher, Rsn};
+use crate::ie::{extension, find, id, names_old_security, offers_hash_to_element, Cipher, Rsn};
 use crate::rates::{Capabilities, Operation};
 use crate::regulatory::{announced_limit, Channel, Country, Gate, Span};
 
@@ -29,10 +29,27 @@ pub enum Security {
     Open,
     /// WPA2 with a passphrase (also when WPA3 is offered beside it).
     Passphrase,
-    /// WPA3 alone.
+    /// WPA3 alone, offered the way this station joins it ([`Row::sae`]).
     Sae,
-    /// Encrypted in a way this station does not join: TKIP, WEP, enterprise.
+    /// Encrypted in a way this station does not join: TKIP, WEP, enterprise, WPA3 without
+    /// hash-to-element.
     Unsupported,
+}
+
+impl Security {
+    /// Whether a network saved as `self` is the network heard as `heard`, which offers WPA3 the
+    /// way this station joins it or not (`sae`). A relation, not equality: a network saved with
+    /// WPA2 stays the same network when its access point turns to WPA3 alone, and one saved as
+    /// WPA3 is also the network that still offers WPA2 beside it.
+    #[must_use]
+    pub fn fits(self, heard: Security, sae: bool) -> bool {
+        match self {
+            Security::Open => heard == Security::Open,
+            Security::Passphrase => matches!(heard, Security::Passphrase | Security::Sae),
+            Security::Sae => heard == Security::Sae || (heard == Security::Passphrase && sae),
+            Security::Unsupported => false,
+        }
+    }
 }
 
 /// One access point.
@@ -47,6 +64,11 @@ pub struct Row {
     pub rsn: Option<Rsn>,
     /// The security element as it was sent, number and length included.
     pub rsn_element: Vec<u8>,
+    /// The security extension element as it was sent, whole; empty when it sent none.
+    pub extension: Vec<u8>,
+    /// WPA3 is offered the way this station joins it: with hash-to-element and protected
+    /// management frames, over the cipher it uses.
+    pub sae: bool,
     pub country: Option<Country>,
     /// The strongest this access point lets a station send, in quarter decibels over a milliwatt.
     pub limit: Option<u8>,
@@ -74,10 +96,16 @@ impl Row {
         let element = find(elements, id::RSN, 2..=255);
         let rsn = element.and_then(|element| Rsn::parse(element.data));
         let private = beacon.capability & Beacon::PRIVACY != 0;
+        let more = extension(elements);
+        let ours = |rsn: &Rsn| rsn.ccmp && rsn.group == Cipher::Ccmp;
+        let sae = rsn.is_some_and(|rsn| {
+            let hashes = more.as_ref().is_some_and(offers_hash_to_element);
+            ours(&rsn) && rsn.sae && rsn.protection_capable && hashes
+        });
         let security = match rsn {
-            Some(rsn) if !rsn.ccmp || rsn.group != Cipher::Ccmp => Security::Unsupported,
+            Some(rsn) if !ours(&rsn) => Security::Unsupported,
             Some(rsn) if rsn.passphrase || rsn.passphrase_sha256 => Security::Passphrase,
-            Some(rsn) if rsn.sae => Security::Sae,
+            Some(_) if sae => Security::Sae,
             Some(_) => Security::Unsupported,
             // A security element that cannot be read is no reason to call the network open.
             None if element.is_some() || private || names_old_security(elements) => {
@@ -98,6 +126,8 @@ impl Row {
             security,
             rsn,
             rsn_element,
+            extension: more.map_or(Vec::new(), |element| element.whole.to_vec()),
+            sae,
             country: Country::announced(elements),
             limit: announced_limit(elements, operation.primary),
             capability: beacon.capability,
@@ -115,10 +145,22 @@ impl Row {
 pub struct Network {
     pub name: Name,
     pub security: Security,
+    /// One of its access points offers WPA3 the way this station joins it.
+    pub sae: bool,
     /// Its strongest access point's.
     pub signal: i8,
     pub channel: Channel,
     pub addr: Addr,
+    /// When one of its access points was last heard, in nanoseconds.
+    pub heard: u64,
+}
+
+impl Network {
+    /// Whether a network saved with the kind `saved` is this one ([`Security::fits`]).
+    #[must_use]
+    pub fn fits(&self, saved: Security) -> bool {
+        saved.fits(self.security, self.sae)
+    }
 }
 
 /// The access points heard, in no order.
@@ -172,11 +214,12 @@ impl Table {
         self.rows.iter().find(|row| row.addr == addr)
     }
 
-    /// The access points of one network, the best first.
+    /// The access points of the network saved as `name` with the kind `security`
+    /// ([`Security::fits`]), the best first.
     #[must_use]
     pub fn candidates(&self, name: &Name, security: Security) -> Vec<&Row> {
-        let mut found: Vec<&Row> =
-            self.rows.iter().filter(|row| row.name == *name && row.security == security).collect();
+        let fits = |row: &&Row| row.name == *name && security.fits(row.security, row.sae);
+        let mut found: Vec<&Row> = self.rows.iter().filter(fits).collect();
         found.sort_by_key(|row| core::cmp::Reverse(row.preference()));
         found
     }
@@ -189,16 +232,24 @@ impl Table {
             let network = Network {
                 name: row.name,
                 security: row.security,
+                sae: row.sae,
                 signal: row.signal,
                 channel: row.channel,
                 addr: row.addr,
+                heard: row.heard,
             };
             let same = networks
                 .iter_mut()
                 .find(|other| other.name == row.name && other.security == row.security);
             match same {
-                Some(other) if other.signal >= row.signal => {}
-                Some(other) => *other = network,
+                Some(other) if other.signal >= row.signal => {
+                    other.sae |= row.sae;
+                    other.heard = other.heard.max(row.heard);
+                }
+                Some(other) => {
+                    let (sae, heard) = (other.sae | row.sae, other.heard.max(row.heard));
+                    *other = Network { sae, heard, ..network };
+                }
                 None => networks.push(network),
             }
         }

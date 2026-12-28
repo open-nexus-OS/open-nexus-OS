@@ -212,7 +212,7 @@ layout(paragraph, width, max_lines) -- per width bucket
 
 ## Failure model
 
-- TooManyNodes -> truncate at cap; TooDeep -> placeholder; MeasureFailed -> error, no zero-width fallback; Cache exceeded -> LRU evict, recompute
+- A scene has as many elements as the app's memory holds (2026-12-27: the cap of 4096 is gone); TooDeep (64 levels, the stack's bound) -> the last layout stays and the app says so once; MeasureFailed -> error, no zero-width fallback; Cache exceeded -> LRU evict, recompute
 
 ## Proof / validation strategy
 

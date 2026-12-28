@@ -6,7 +6,9 @@
 // the overview's — each section by its title and its description (the description names what the
 // section holds: "WLAN, Internet, Bluetooth, VPN"), matched with `matches`, the platform's one
 // search fold (ASCII case folded, an empty query matches all). The hit rows, the "N Treffer" count
-// and the empty state all read this ONE list, so they cannot disagree.
+// and the empty state all read this ONE list, so they cannot disagree. One page is a hit of its
+// own, after its section: the passwords (`pw.words` holds what people call them; no section's
+// description does).
 //
 // The query lives in the kit's `FindStore`; it reaches this reducer as the event's payload from
 // the effects below (a reducer writes and reads its own store).
@@ -52,7 +54,10 @@ reduce SectionSearchEvent {
         if matches(@t("sec.privacy") + " " + @t("sec.privacy.d"), query) {
             state.hitIds = state.hitIds + ["privacy"];
         }
-        if matches(@t("sec.power") + " " + @t("sec.power.d"), query) {
+        if matches(@t("pw.title") + " " + @t("pw.sub") + " " + @t("pw.words"), query) {
+            state.hitIds = state.hitIds + ["passwords"];
+        }
+        if matches(@t("sec.power") +" " + @t("sec.power.d"), query) {
             state.hitIds = state.hitIds + ["power"];
         }
         if matches(@t("sec.info") + " " + @t("sec.info.d"), query) {

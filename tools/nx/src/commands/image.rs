@@ -51,6 +51,7 @@ pub(crate) fn handle_image(args: ImageArgs) -> ExecResult {
         ImageAction::FlashPlan(a) => crate::commands::image_flash::handle_flash_plan(a),
         ImageAction::Trace(a) => crate::commands::image_trace::handle_trace(a),
         ImageAction::Payload(a) => crate::commands::image_payload::handle_payload(a),
+        ImageAction::Damage(a) => crate::commands::image_damage::handle_damage(a),
     }
 }
 

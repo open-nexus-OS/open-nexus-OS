@@ -76,3 +76,6 @@ pub const PINCHED: SlotPair = SlotPair::new(33, REPLY.recv);
 /// that holds `NETWORK` (`nexus-sdk-routes`' `net` row); the stack answers on the pair that
 /// child's session names.
 pub const NETSTACKD: SlotPair = SlotPair::new(34, REPLY.recv);
+/// `svc.vault.*` (RFC-0138). execd never calls it: it clones the SEND into an app child that holds
+/// `VAULT`, the greeter and Settings.
+pub const KEYSTORED: SlotPair = SlotPair::new(35, REPLY.recv);

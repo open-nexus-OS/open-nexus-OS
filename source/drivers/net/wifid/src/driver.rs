@@ -12,6 +12,8 @@
 //! - A command that asked for its answer, and a scan, have a deadline; it is judged after what came
 //!   was taken, and never while a read is out.
 //! - Nothing the desk decided reaches the chip before its first answer.
+//! - The stack's link comes up only when the chip answered every command before it: a frame handed
+//!   down while a key is still on its way is lost, and nobody says so.
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -183,6 +185,8 @@ pub struct Driver<M, P> {
     /// The next look for it.
     look_ns: Option<u64>,
     awaited: Option<Awaited>,
+    /// The stack may send and receive.
+    open: bool,
     began_ns: u64,
     ready: bool,
     stats: Stats,
@@ -213,6 +217,7 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
             blocked: false,
             look_ns: None,
             awaited: None,
+            open: false,
             began_ns,
             ready: false,
             stats: Stats::default(),
@@ -327,17 +332,18 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
         }
         // What the settings and the surfaces decided since the last pass.
         self.carry_out()?;
-        let link = self.port.follow(self.air.port(), self.air.address());
+        // The station opens the port once; the keys it gave are in place when the chip says so.
+        self.open = self.air.port() && (self.open || self.awaited.is_none());
+        let link = self.port.follow(self.open, self.air.address());
         let notify = self.exchange()? | link.is_some();
         Ok(Passed { notify, again, link_up: link == Some(true), ..Passed::default() })
     }
 
     /// The frames of both sides cross; `true` = tell the stack.
     fn exchange(&mut self) -> Result<bool, Stop> {
-        let open = self.air.port();
         for frame in self.air.path().take_packets() {
             // Nothing reaches the stack before the keys are in place.
-            if open {
+            if self.open {
                 self.port.deliver(frame);
             }
         }

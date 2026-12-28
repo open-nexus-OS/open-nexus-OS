@@ -203,4 +203,25 @@ phase = "policy"
 
 [marker."SELFTEST: vault use denied ok"]
 phase = "policy"
-proves = "the vault refuses an item's use part to a service the item does not name, its owner included, and has no op that reveals (RFC-0138)"
+proves = "the vault refuses an item's use part to a service the item does not name, its owner included (RFC-0138)"
+
+[marker."SELFTEST: vault reveal denied FAIL"]
+phase = "policy"
+
+[marker."SELFTEST: vault reveal denied ok"]
+phase = "policy"
+proves = "who may not show secrets gets neither the names of what is saved nor a saved secret, its own item's included (RFC-0138)"
+
+[marker."SELFTEST: vault prove denied FAIL"]
+phase = "policy"
+
+[marker."SELFTEST: vault prove denied ok"]
+phase = "policy"
+proves = "who may not try or set a login password gets no grant and no count for it (RFC-0138)"
+
+[marker."SELFTEST: vault login check denied FAIL"]
+phase = "policy"
+
+[marker."SELFTEST: vault login check denied ok"]
+phase = "policy"
+proves = "only the session's owner is told whether a login is one (RFC-0138)"

@@ -106,7 +106,8 @@ no reducer, no other effect. It is a **root**: it can only ever run at mount,
 so the runtime runs it once, at mount. Writing the obvious program just loads;
 there is no lifecycle code to write and none to get wrong. An event that a
 handler *does* dispatch (e.g. `Submit` from a button's `on Tap`) is not a root
-and never auto-fires.
+and never auto-fires. A handler belongs to the node it is written after: after a component
+reference it is NX0411, so write it inside the component or after the `Stack` around it.
 
 The runtime derives the roots statically from the IR at mount and runs them
 via `View::run_initial_effects`; the host calls it once right after mount.

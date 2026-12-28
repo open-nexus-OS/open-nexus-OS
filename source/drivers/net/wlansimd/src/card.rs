@@ -5,9 +5,10 @@
 //! chip's driver does with the desk's actions, under the system's clock: the time is handed in, and
 //! what is due is run in the order it would have happened, however late the process was woken.
 //!
-//! The ring's side is every WiFi driver's (`wlan_driver::port`).
+//! The ring's side is every WiFi driver's (`wlan_driver::port`). The air has one script of its
+//! own: on the word, the home network falls silent for a while and returns ([`SILENT_FOR`]).
 //! OWNERS: @runtime @drivers
-//! STATUS: Experimental (TASK-0249 P3)
+//! STATUS: Experimental (TASK-0249 P3, P4)
 //! API_STABILITY: Internal
 //! TEST_COVERAGE: tests/card.rs
 
@@ -19,6 +20,7 @@ use nexus_driverkit::netring::shell::Passed;
 use nexus_driverkit::shared_ring::RingError;
 use nexus_wlan::regulatory::Country;
 use nexus_wlan::station::{Radio as Can, Station};
+use nexus_wlan_model::access_point::AccessPoint;
 use nexus_wlan_model::air::World;
 use nexus_wlan_model::net::ROUTER_MAC;
 use wlan_driver::desk::Desk;
@@ -44,7 +46,15 @@ impl Sender for Air<'_> {
 pub struct Card<M> {
     port: Port<M>,
     world: World<Desk>,
+    /// What the air's own script did since the last call of [`Card::said`].
+    said: Vec<&'static str>,
 }
+
+const SECOND: u64 = 1_000_000_000;
+/// After the word (an echo to `nexus_wlan_model::net::SWITCH`): how long the answer has to get
+/// through, and how long the home network is silent then.
+pub const SILENT_IN: u64 = 2 * SECOND;
+pub const SILENT_FOR: u64 = 20 * SECOND;
 
 impl<M: SharedMem + Clone> Card<M> {
     /// Makes the ring in `mem` (see [`Port::new`]) and puts the access points on the air at `now`.
@@ -53,7 +63,32 @@ impl<M: SharedMem + Clone> Card<M> {
         let desk = Desk::new(name, Station::new(can));
         let mut world = World::new(desk, networks::in_reach(), now);
         world.now = now;
-        Ok(Card { port: Port::new(mem, world.radio.address())?, world })
+        Ok(Card { port: Port::new(mem, world.radio.address())?, world, said: Vec::new() })
+    }
+
+    /// The script of the air: the word makes every access point of the home network silent for a
+    /// while, as a router whose power was cut; it is said when they return.
+    fn script(&mut self) {
+        let now = self.world.now;
+        let mut word = false;
+        for point in &mut self.world.points {
+            word |= point.behind.as_mut().is_some_and(|net| net.take_word());
+            if point.is_back() && !self.said.contains(&"sim ap back") {
+                self.said.push("sim ap back");
+            }
+        }
+        if word {
+            let home = |point: &&mut AccessPoint| point.config.name == networks::HOME.as_bytes();
+            for point in self.world.points.iter_mut().filter(home) {
+                point.silent(now + SILENT_IN, now + SILENT_IN + SILENT_FOR);
+            }
+            self.said.push("sim ap silent (in_ms=2000 for_ms=20000)");
+        }
+    }
+
+    /// The script's lines since the last call.
+    pub fn said(&mut self) -> Vec<&'static str> {
+        core::mem::take(&mut self.said)
     }
 
     pub fn desk(&mut self) -> &mut Desk {
@@ -90,6 +125,7 @@ impl<M: SharedMem + Clone> Card<M> {
     pub fn pass(&mut self, now: u64) -> Result<Passed, RingError> {
         self.port.sleep_disarm();
         self.world.catch_up(now);
+        self.script();
         let actions = self.desk().take_actions();
         self.world.carry_out(actions);
         if !self.desk().on() {

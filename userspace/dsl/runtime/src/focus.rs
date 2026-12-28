@@ -67,6 +67,29 @@ pub(crate) struct FocusedText {
     pub(crate) session: u32,
 }
 
+/// A copy of a field's text, taken for one edit or one measure. A secret binding's copy is
+/// overwritten when dropped; any other is a plain string.
+pub(crate) struct BoundText {
+    text: alloc::string::String,
+    secret: bool,
+}
+
+impl core::ops::Deref for BoundText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl Drop for BoundText {
+    fn drop(&mut self) {
+        if self.secret {
+            zeroize::Zeroize::zeroize(&mut self.text);
+        }
+    }
+}
+
 /// The `(event, case, payload)` of a Change handler that DISPATCHES, as
 /// opposed to the field's own two-way `Bind`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +146,7 @@ impl View<'_> {
                 // binding identity) keeps its caret, selection and session — the host then places
                 // the caret where the pointer landed (`place_caret`, TASK-0346 P2: it knows the
                 // glyph metrics), and a Shift+click extends from where the caret was.
-                let len = self.bound_text(store, entry.instance, &path).chars().count();
+                let len = self.bound_len(store, entry.instance, &path);
                 let same = self
                     .focused_text
                     .as_ref()
@@ -145,6 +168,11 @@ impl View<'_> {
                     change_dispatch,
                     session,
                 });
+                if secure {
+                    if let Some(f) = self.focused_text.clone() {
+                        self.mark_secret(f.store, f.instance, &f.path);
+                    }
+                }
                 Some(TextFocusSnapshot {
                     box_id,
                     secure,
@@ -309,7 +337,7 @@ impl View<'_> {
         };
         let value = self.bound_text(focused.store, focused.instance, &focused.path);
         let applied = nexus_textedit::insert(&value, focused.edit, text, TEXT_VALUE_MAX_CHARS);
-        if applied.value.is_some() {
+        if applied.value.is_some() && !self.secret_binding(&focused) {
             self.field_history(focused.session).record(&value, focused.edit, kind);
         }
         self.commit_edit(tokens, device, locale, host, &focused, applied).map(|r| match r {
@@ -355,11 +383,12 @@ impl View<'_> {
         let value = self.bound_text(focused.store, focused.instance, &focused.path);
         let applied = nexus_textedit::apply(&value, focused.edit, cmd);
         // A deletion is an undo step (a run of them one); a caret move ends a run.
+        let secret = self.secret_binding(&focused);
         let history = self.field_history(focused.session);
-        if applied.value.is_some() {
-            history.record(&value, focused.edit, nexus_textedit::Change::Deleting);
-        } else {
+        if applied.value.is_none() {
             history.moved();
+        } else if !secret {
+            history.record(&value, focused.edit, nexus_textedit::Change::Deleting);
         }
         self.commit_edit(tokens, device, locale, host, &focused, applied)
     }
@@ -389,23 +418,43 @@ impl View<'_> {
         };
         let value = self.bound_text(focused.store, focused.instance, &focused.path);
         let applied = nexus_textedit::delete_selection(&value, focused.edit);
-        if applied.value.is_some() {
+        if applied.value.is_some() && !self.secret_binding(&focused) {
             let kind = nexus_textedit::Change::Other;
             self.field_history(focused.session).record(&value, focused.edit, kind);
         }
         self.commit_edit(tokens, device, locale, host, &focused, applied)
     }
 
-    /// The bound value of a text field ("" when unset or not a string).
-    pub(crate) fn bound_text(
-        &self,
-        store: u32,
-        instance: u64,
-        path: &[u32],
-    ) -> alloc::string::String {
-        match self.runtime.read_binding(store, instance, path) {
+    /// A copy of the bound value of a text field ("" when unset or not a string). The copy of
+    /// a secret binding is overwritten when it is dropped.
+    pub(crate) fn bound_text(&self, store: u32, instance: u64, path: &[u32]) -> BoundText {
+        let text = match self.runtime.read_binding(store, instance, path) {
             Some(Value::Str(s)) => s.clone(),
             _ => alloc::string::String::new(),
+        };
+        BoundText { text, secret: self.runtime.is_secret(store, instance, path) }
+    }
+
+    /// The length of a text field's bound value in characters, read in place.
+    fn bound_len(&self, store: u32, instance: u64, path: &[u32]) -> usize {
+        match self.runtime.read_binding(store, instance, path) {
+            Some(Value::Str(s)) => s.chars().count(),
+            _ => 0,
+        }
+    }
+
+    /// Whether the focused field's binding is secret: a `secure` field bound it at some time
+    /// of this mount (RFC-0138). Such a field has no history — nothing is recorded, nothing
+    /// is taken back.
+    pub(crate) fn secret_binding(&self, focused: &FocusedText) -> bool {
+        self.runtime.is_secret(focused.store, focused.instance, &focused.path)
+    }
+
+    /// A `secure` field has the focus: its binding is secret from now on, and a history
+    /// recorded before that is dropped.
+    fn mark_secret(&mut self, store: u32, instance: u64, path: &[u32]) {
+        if self.runtime.mark_secret(store, instance, path) {
+            self.text_history = nexus_textedit::History::new();
         }
     }
 
@@ -494,7 +543,7 @@ impl View<'_> {
                 .then(|| (*box_id, entry.path.clone()))
         });
         // The caret survives the re-emit, clamped: a reducer may have shortened the value.
-        let len = self.bound_text(focused.store, focused.instance, &focused.path).chars().count();
+        let len = self.bound_len(focused.store, focused.instance, &focused.path);
         self.focused_text = found.map(|(box_id, node_path)| FocusedText {
             store: focused.store,
             instance: focused.instance,
@@ -505,6 +554,10 @@ impl View<'_> {
             change_dispatch: self.enclosing_change_dispatch(sym, &node_path),
             session: focused.session,
         });
+        // The field may have become `secure` while it held the focus.
+        if self.focused_text.as_ref().is_some_and(|f| f.secure) {
+            self.mark_secret(focused.store, focused.instance, &focused.path);
+        }
     }
 }
 

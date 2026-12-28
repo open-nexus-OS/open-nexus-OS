@@ -103,6 +103,7 @@ a commit after their `verified` day; `just brief` counts them. After moving a pa
 | [wifi-chip.md](network/wifi-chip.md) | guide | The WiFi chip: its driver, its bus, its firmware |
 | [wifi-packets.md](network/wifi-packets.md) | guide | The WiFi chip in a network: joining, keys, packets |
 | [wifi-radio.md](network/wifi-radio.md) | guide | The WiFi radio: channels, calibration, limits, a scan |
+| [wifi-wpa3.md](network/wifi-wpa3.md) | guide | WPA3: a home network's password proven, never sent |
 | [wifi.md](network/wifi.md) | guide | WiFi: the layers and the station |
 
 **packaging/**

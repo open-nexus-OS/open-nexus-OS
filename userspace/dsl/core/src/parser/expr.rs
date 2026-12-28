@@ -178,6 +178,11 @@ impl Parser<'_> {
                 path.push(Ident { text: String::from("svc"), span: start });
                 let mut rest = self.dot_path("a service path")?;
                 path.append(&mut rest);
+                // A keyword elsewhere, a method's name here: `svc.vault.state(user)`.
+                if self.peek() == &TokenKind::Dot && self.peek_at(1) == &TokenKind::KwState {
+                    self.bump();
+                    path.push(Ident { text: String::from("state"), span: self.bump().span });
+                }
                 self.expect(&TokenKind::LParen, "`(` (service calls need arguments)")?;
                 let args = self.call_args()?;
                 Ok(Expr::Call { path, args, span: start.to(self.prev_span()) })

@@ -8,18 +8,26 @@
 //! TEST_COVERAGE: Exercised by statefsd contract tests + envelope tests
 //!
 //! Moved verbatim out of `lib.rs` (TASK-0026 structure split); the module
-//! path `statefs::protocol` and every byte on the wire are unchanged.
+//! path `statefs::protocol` is unchanged. RFC-0139 appended ops 13
+//! (`LIST_FROM`) and 14 (`CHECKPOINT`), statuses 13 and 14, and one
+//! trailing byte `more` on a list answer (`protocol::list`).
 
-use alloc::string::String;
-use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::str;
 
 use super::{StatefsError, MAX_KEY_LEN, MAX_VALUE_SIZE};
 
+/// The list ops and their answers (ops 4 and 13).
+pub mod list;
 /// Transaction wire ops (TASK-0026 step 4; appended opcodes 7–10).
 pub mod txn;
+
+pub use list::{
+    decode_list_page, decode_list_response, encode_list_from_request, encode_list_page,
+    encode_list_request, encode_list_response, encode_list_response_with_nonce,
+    MAX_LIST_RESPONSE_BYTES,
+};
 
 pub const MAGIC0: u8 = b'S';
 pub const MAGIC1: u8 = b'F';
@@ -38,6 +46,11 @@ pub const OP_REOPEN: u8 = 6;
 // transactions are open).
 pub const OP_FSCK_CHECK: u8 = 11;
 pub const OP_FSCK_REPAIR: u8 = 12;
+/// RFC-0139: `List` behind a key, so a list longer than one answer is read whole.
+pub const OP_LIST_FROM: u8 = 13;
+/// RFC-0139: compact now. `STATUS_OK` = every key is in both regions of the disk, and one
+/// damaged block takes none of them. For the owners of keys that must not vanish.
+pub const OP_CHECKPOINT: u8 = 14;
 
 pub const STATUS_OK: u8 = 0;
 pub const STATUS_NOT_FOUND: u8 = 1;
@@ -55,6 +68,11 @@ pub const STATUS_BUSY: u8 = 11;
 /// RFC-0072 amendment (TASK-0043): the put would exceed the subject's hard
 /// byte quota — `EDQUOTA` on the VFS surface. Appended, never renumbered.
 pub const STATUS_QUOTA_EXCEEDED: u8 = 12;
+/// RFC-0139: the store that could know has not answered (the disk is not mounted). Never read it
+/// as "no such key".
+pub const STATUS_UNAVAILABLE: u8 = 13;
+/// RFC-0139: the key may have been in a block that is gone. Never read it as "no such key".
+pub const STATUS_DAMAGED: u8 = 14;
 
 pub const MAX_LIST_LIMIT: u16 = 256;
 
@@ -68,32 +86,48 @@ pub enum Request<'a> {
     Reopen,
 }
 
-fn decode_request_no_nonce(frame: &[u8]) -> Result<Request<'_>, u8> {
-    if frame.len() < 4 || frame[0] != MAGIC0 || frame[1] != MAGIC1 || frame[2] != VERSION {
+/// RFC-0139 ops that statefsd serves to local callers only. They are not
+/// part of [`Request`] on purpose: whoever decodes with `decode_request`
+/// (the remote gateway) keeps answering `UNSUPPORTED` for them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalRequest<'a> {
+    /// `List` behind the key `after` (empty = from the start).
+    ListFrom { prefix: &'a str, after: &'a str, limit: u16 },
+    /// Compact now; `OK` = every key lies in both regions of the disk.
+    Checkpoint,
+}
+
+/// True for the ops of [`LocalRequest`].
+#[must_use]
+pub fn is_local_op(op: u8) -> bool {
+    matches!(op, OP_LIST_FROM | OP_CHECKPOINT)
+}
+
+/// An op without a payload: any byte behind the header is malformed.
+fn bare<T>(payload: &[u8], request: T) -> Result<T, u8> {
+    if payload.is_empty() {
+        Ok(request)
+    } else {
+        Err(STATUS_MALFORMED)
+    }
+}
+
+/// Split a frame of either version into op, nonce and payload.
+fn split(frame: &[u8]) -> Result<(u8, Option<u64>, &[u8]), u8> {
+    if frame.len() < 4 || frame[0] != MAGIC0 || frame[1] != MAGIC1 {
         return Err(STATUS_MALFORMED);
     }
-    let op = frame[3];
-    let payload = &frame[4..];
-    match op {
-        OP_PUT => decode_put_payload(payload),
-        OP_GET => decode_key_only_payload(payload).map(|key| Request::Get { key }),
-        OP_DEL => decode_key_only_payload(payload).map(|key| Request::Delete { key }),
-        OP_LIST => decode_list_payload(payload),
-        OP_SYNC => {
-            if !payload.is_empty() {
-                Err(STATUS_MALFORMED)
-            } else {
-                Ok(Request::Sync)
+    match frame[2] {
+        VERSION => Ok((frame[3], None, &frame[4..])),
+        VERSION_V2 => {
+            if frame.len() < 12 {
+                return Err(STATUS_MALFORMED);
             }
+            let mut nb = [0u8; 8];
+            nb.copy_from_slice(&frame[4..12]);
+            Ok((frame[3], Some(u64::from_le_bytes(nb)), &frame[12..]))
         }
-        OP_REOPEN => {
-            if !payload.is_empty() {
-                Err(STATUS_MALFORMED)
-            } else {
-                Ok(Request::Reopen)
-            }
-        }
-        _ => Err(STATUS_UNSUPPORTED),
+        _ => Err(STATUS_MALFORMED),
     }
 }
 
@@ -102,45 +136,30 @@ fn decode_request_no_nonce(frame: &[u8]) -> Result<Request<'_>, u8> {
 /// Backward compatible:
 /// - If the frame matches the v1 shape exactly, nonce is `None`.
 pub fn decode_request_with_nonce(frame: &[u8]) -> Result<(Request<'_>, Option<u64>), u8> {
-    if frame.len() < 4 || frame[0] != MAGIC0 || frame[1] != MAGIC1 {
-        return Err(STATUS_MALFORMED);
-    }
-    match frame[2] {
-        VERSION => decode_request_no_nonce(frame).map(|r| (r, None)),
-        VERSION_V2 => {
-            if frame.len() < 12 {
-                return Err(STATUS_MALFORMED);
-            }
-            let op = frame[3];
-            let mut nb = [0u8; 8];
-            nb.copy_from_slice(&frame[4..12]);
-            let nonce = u64::from_le_bytes(nb);
-            let payload = &frame[12..];
-            let req = match op {
-                OP_PUT => decode_put_payload(payload),
-                OP_GET => decode_key_only_payload(payload).map(|key| Request::Get { key }),
-                OP_DEL => decode_key_only_payload(payload).map(|key| Request::Delete { key }),
-                OP_LIST => decode_list_payload(payload),
-                OP_SYNC => {
-                    if !payload.is_empty() {
-                        Err(STATUS_MALFORMED)
-                    } else {
-                        Ok(Request::Sync)
-                    }
-                }
-                OP_REOPEN => {
-                    if !payload.is_empty() {
-                        Err(STATUS_MALFORMED)
-                    } else {
-                        Ok(Request::Reopen)
-                    }
-                }
-                _ => Err(STATUS_UNSUPPORTED),
-            }?;
-            Ok((req, Some(nonce)))
-        }
-        _ => Err(STATUS_MALFORMED),
-    }
+    let (op, nonce, payload) = split(frame)?;
+    let request = match op {
+        OP_PUT => decode_put_payload(payload),
+        OP_GET => decode_key_only_payload(payload).map(|key| Request::Get { key }),
+        OP_DEL => decode_key_only_payload(payload).map(|key| Request::Delete { key }),
+        OP_LIST => list::decode_list_payload(payload),
+        OP_SYNC => bare(payload, Request::Sync),
+        OP_REOPEN => bare(payload, Request::Reopen),
+        _ => Err(STATUS_UNSUPPORTED),
+    }?;
+    Ok((request, nonce))
+}
+
+/// Decode an op of [`LocalRequest`] (ops 13 and 14) with its nonce.
+pub fn decode_local_request_with_nonce(
+    frame: &[u8],
+) -> Result<(LocalRequest<'_>, Option<u64>), u8> {
+    let (op, nonce, payload) = split(frame)?;
+    let request = match op {
+        OP_LIST_FROM => list::decode_list_from_payload(payload),
+        OP_CHECKPOINT => bare(payload, LocalRequest::Checkpoint),
+        _ => Err(STATUS_UNSUPPORTED),
+    }?;
+    Ok((request, nonce))
 }
 
 pub fn decode_request(frame: &[u8]) -> Result<Request<'_>, u8> {
@@ -192,94 +211,6 @@ pub fn encode_get_response_with_nonce(status: u8, value: &[u8], nonce: Option<u6
         out
     } else {
         encode_get_response(status, value)
-    }
-}
-
-pub fn encode_list_response(status: u8, keys: &[String], max_bytes: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8);
-    out.push(MAGIC0);
-    out.push(MAGIC1);
-    out.push(VERSION);
-    out.push(OP_LIST | 0x80);
-    out.push(status);
-
-    // Placeholder for count
-    out.extend_from_slice(&0u16.to_le_bytes());
-    let count_pos = 5;
-    let mut count: u16 = 0;
-
-    for key in keys {
-        let key_bytes = key.as_bytes();
-        if key_bytes.len() > MAX_KEY_LEN {
-            continue;
-        }
-        let entry_len = 2usize.saturating_add(key_bytes.len());
-        if out.len().saturating_add(entry_len) > max_bytes {
-            break;
-        }
-        out.extend_from_slice(&(key_bytes.len() as u16).to_le_bytes());
-        out.extend_from_slice(key_bytes);
-        count = count.saturating_add(1);
-        if count == u16::MAX {
-            break;
-        }
-    }
-
-    let count_bytes = count.to_le_bytes();
-    if out.len() >= count_pos + 2 {
-        out[count_pos] = count_bytes[0];
-        out[count_pos + 1] = count_bytes[1];
-    }
-    out
-}
-
-pub fn encode_list_response_with_nonce(
-    status: u8,
-    keys: &[String],
-    max_bytes: usize,
-    nonce: Option<u64>,
-) -> Vec<u8> {
-    if let Some(n) = nonce {
-        // v2 layout:
-        // [MAGIC0, MAGIC1, VERSION_V2, OP_LIST|0x80, status, nonce:u64, count:u16, entries...]
-        let mut out = Vec::with_capacity(15);
-        out.push(MAGIC0);
-        out.push(MAGIC1);
-        out.push(VERSION_V2);
-        out.push(OP_LIST | 0x80);
-        out.push(status);
-        out.extend_from_slice(&n.to_le_bytes());
-
-        // Placeholder for count.
-        out.extend_from_slice(&0u16.to_le_bytes());
-        let count_pos = 13;
-        let mut count: u16 = 0;
-
-        for key in keys {
-            let key_bytes = key.as_bytes();
-            if key_bytes.len() > MAX_KEY_LEN {
-                continue;
-            }
-            let entry_len = 2usize.saturating_add(key_bytes.len());
-            if out.len().saturating_add(entry_len) > max_bytes {
-                break;
-            }
-            out.extend_from_slice(&(key_bytes.len() as u16).to_le_bytes());
-            out.extend_from_slice(key_bytes);
-            count = count.saturating_add(1);
-            if count == u16::MAX {
-                break;
-            }
-        }
-
-        let count_bytes = count.to_le_bytes();
-        if out.len() >= count_pos + 2 {
-            out[count_pos] = count_bytes[0];
-            out[count_pos + 1] = count_bytes[1];
-        }
-        out
-    } else {
-        encode_list_response(status, keys, max_bytes)
     }
 }
 
@@ -342,51 +273,6 @@ pub fn decode_get_response(frame: &[u8]) -> Result<Vec<u8>, StatefsError> {
     }
 }
 
-pub fn decode_list_response(frame: &[u8]) -> Result<Vec<String>, StatefsError> {
-    if frame.len() < 7 || frame[0] != MAGIC0 || frame[1] != MAGIC1 {
-        return Err(StatefsError::Corrupted);
-    }
-    if frame[3] != (OP_LIST | 0x80) {
-        return Err(StatefsError::Corrupted);
-    }
-    let (count, mut pos) = match frame[2] {
-        VERSION => {
-            if frame.len() < 7 {
-                return Err(StatefsError::Corrupted);
-            }
-            (u16::from_le_bytes([frame[5], frame[6]]) as usize, 7usize)
-        }
-        VERSION_V2 => {
-            if frame.len() < 15 {
-                return Err(StatefsError::Corrupted);
-            }
-            (u16::from_le_bytes([frame[13], frame[14]]) as usize, 15usize)
-        }
-        _ => return Err(StatefsError::Corrupted),
-    };
-    let status = frame[4];
-    if status != STATUS_OK {
-        return Err(error_from_status(status));
-    }
-    let mut keys = Vec::with_capacity(count);
-    for _ in 0..count {
-        if pos + 2 > frame.len() {
-            return Err(StatefsError::Corrupted);
-        }
-        let key_len = u16::from_le_bytes([frame[pos], frame[pos + 1]]) as usize;
-        pos += 2;
-        if key_len > MAX_KEY_LEN || pos + key_len > frame.len() {
-            return Err(StatefsError::Corrupted);
-        }
-        let key = str::from_utf8(&frame[pos..pos + key_len])
-            .map_err(|_| StatefsError::Corrupted)?
-            .to_string();
-        pos += key_len;
-        keys.push(key);
-    }
-    Ok(keys)
-}
-
 pub fn encode_put_request(key: &str, value: &[u8]) -> Result<Vec<u8>, StatefsError> {
     if key.len() > MAX_KEY_LEN {
         return Err(StatefsError::KeyTooLong);
@@ -420,28 +306,16 @@ pub fn encode_key_only_request(op: u8, key: &str) -> Result<Vec<u8>, StatefsErro
     Ok(out)
 }
 
-pub fn encode_list_request(prefix: &str, limit: u16) -> Result<Vec<u8>, StatefsError> {
-    if prefix.len() > MAX_KEY_LEN {
-        return Err(StatefsError::KeyTooLong);
-    }
-    let limit = if limit == 0 { 1 } else { limit.min(MAX_LIST_LIMIT) };
-    let mut out = Vec::with_capacity(8 + prefix.len());
-    out.push(MAGIC0);
-    out.push(MAGIC1);
-    out.push(VERSION);
-    out.push(OP_LIST);
-    out.extend_from_slice(&(prefix.len() as u16).to_le_bytes());
-    out.extend_from_slice(&limit.to_le_bytes());
-    out.extend_from_slice(prefix.as_bytes());
-    Ok(out)
-}
-
 pub fn encode_sync_request() -> Vec<u8> {
     vec![MAGIC0, MAGIC1, VERSION, OP_SYNC]
 }
 
 pub fn encode_reopen_request() -> Vec<u8> {
     vec![MAGIC0, MAGIC1, VERSION, OP_REOPEN]
+}
+
+pub fn encode_checkpoint_request() -> Vec<u8> {
+    vec![MAGIC0, MAGIC1, VERSION, OP_CHECKPOINT]
 }
 
 pub fn status_from_error(err: StatefsError) -> u8 {
@@ -458,6 +332,8 @@ pub fn status_from_error(err: StatefsError) -> u8 {
         StatefsError::RollbackDetected => STATUS_ROLLBACK_DETECTED,
         StatefsError::QuotaExceeded => STATUS_QUOTA_EXCEEDED,
         StatefsError::Busy => STATUS_BUSY,
+        StatefsError::Unavailable => STATUS_UNAVAILABLE,
+        StatefsError::Damaged => STATUS_DAMAGED,
     }
 }
 
@@ -476,6 +352,8 @@ pub fn error_from_status(status: u8) -> StatefsError {
         // Quiesce (fsck): transient — it used to fall into `Corrupted`, which
         // keystored reported as MALFORMED and the selftest as a keygen FAIL.
         STATUS_BUSY => StatefsError::Busy,
+        STATUS_UNAVAILABLE => StatefsError::Unavailable,
+        STATUS_DAMAGED => StatefsError::Damaged,
         _ => StatefsError::Corrupted,
     }
 }
@@ -526,23 +404,4 @@ fn decode_key_only_payload(payload: &[u8]) -> Result<&str, u8> {
     let key_start = 2;
     let key_end = key_start + key_len;
     str::from_utf8(&payload[key_start..key_end]).map_err(|_| STATUS_MALFORMED)
-}
-
-fn decode_list_payload(payload: &[u8]) -> Result<Request<'_>, u8> {
-    // payload: prefix_len:u16, limit:u16, prefix
-    if payload.len() < 4 {
-        return Err(STATUS_MALFORMED);
-    }
-    let prefix_len = u16::from_le_bytes([payload[0], payload[1]]) as usize;
-    let limit = u16::from_le_bytes([payload[2], payload[3]]);
-    if prefix_len > MAX_KEY_LEN {
-        return Err(STATUS_KEY_TOO_LONG);
-    }
-    let expected = 4usize.saturating_add(prefix_len);
-    if payload.len() != expected {
-        return Err(STATUS_MALFORMED);
-    }
-    let prefix = str::from_utf8(&payload[4..expected]).map_err(|_| STATUS_MALFORMED)?;
-    let limit = if limit == 0 { 1 } else { limit.min(MAX_LIST_LIMIT) };
-    Ok(Request::List { prefix, limit })
 }

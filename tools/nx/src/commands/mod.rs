@@ -18,6 +18,7 @@ pub(crate) mod idl;
 pub(crate) mod image;
 pub(crate) mod image_backstop;
 pub(crate) mod image_board;
+pub(crate) mod image_damage;
 pub(crate) mod image_fixtures;
 pub(crate) mod image_flash;
 pub(crate) mod image_ota;

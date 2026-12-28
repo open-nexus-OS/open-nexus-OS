@@ -3,8 +3,9 @@
 //
 // The search page's hits (design: a Section headed "N Treffer", one row per hit): the sections
 // in `hitIds`, in the overview's order — icon, title, the description that matched — each
-// opening its section (`SearchHit` remembers the search). The count and the rows read the one
-// list. A hairline sits above every row but the first (`take(…, 1)` is the first hit).
+// opening its section (`SearchHit` remembers the search); the passwords page is the one hit that is
+// a page (`PwFound`). The count and the rows read the one list. A hairline sits above every row
+// but the first (`take(…, 1)` is the first hit).
 
 Component SearchHits {
     Stack {
@@ -17,10 +18,19 @@ Component SearchHits {
                         } else {
                             Stack { }
                         }
-                        Stack {
-                            SectionHitRow { id: id }
+                        if id == "passwords" {
+                            Stack {
+                                SetRow { title: @t("pw.title"), subtitle: @t("pw.sub"), icon: "lock", showChevron: true } {
+                                    trailing { }
+                                }
+                            }
+                            on Tap -> dispatch(PwFound)
+                        } else {
+                            Stack {
+                                SectionHitRow { id: id }
+                            }
+                            on Tap -> dispatch(SearchHit(id))
                         }
-                        on Tap -> dispatch(SearchHit(id))
                     }
                     .key(id)
                 }

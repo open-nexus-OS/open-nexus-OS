@@ -1,0 +1,113 @@
+// Copyright 2026 Open Nexus OS Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// LOGIN PASSWORD domain (RFC-0138 part 2) — the one sheet that sets, changes and removes the
+// password this user logs in with. The vault is told and nobody else; whether one is set is its
+// own answer (`vault.store.nx`), read again after every request.
+//
+// The three typed fields are secrets: bound by `secure` text fields only, never `@persist`, and
+// emptied in every arm that follows an answer, when the sheet closes and when the page is left. As
+// in `passwords.store.nx`, `loginBusy` says that a request belongs to the open sheet.
+
+Store LoginStore {
+    // "" (closed) | "set" | "change" | "remove".
+    loginSheet: Str = "",
+    loginOld: Str = "",
+    loginNew: Str = "",
+    loginAgain: Str = "",
+    loginBusy: Bool = false,
+    // Why the last request was refused (the code of `svc.vault`); 0 = it was not.
+    loginError: Int = 0,
+}
+
+Event LoginEvent {
+    LoginAsk(Str),
+    LoginClose,
+    LoginSave,
+    LoginRemove,
+    LoginDone(Bool),
+    LoginRefused(Int),
+}
+
+reduce LoginEvent {
+    LoginAsk(sheet) => {
+        state.loginSheet = sheet;
+        state.loginOld = "";
+        state.loginNew = "";
+        state.loginAgain = "";
+        state.loginBusy = false;
+        state.loginError = 0;
+    },
+    LoginClose => {
+        state.loginSheet = "";
+        state.loginOld = "";
+        state.loginNew = "";
+        state.loginAgain = "";
+        state.loginBusy = false;
+        state.loginError = 0;
+    },
+    LoginSave => {
+        state.loginBusy = true;
+        state.loginError = 0;
+    },
+    LoginRemove => {
+        state.loginBusy = true;
+        state.loginError = 0;
+    },
+    LoginDone(ok) => {
+        state.loginOld = "";
+        state.loginNew = "";
+        state.loginAgain = "";
+        if state.loginBusy && ok {
+            state.loginSheet = "";
+        } else if state.loginBusy {
+            state.loginError = 99;
+        }
+        state.loginBusy = false;
+    },
+    LoginRefused(code) => {
+        state.loginOld = "";
+        state.loginNew = "";
+        state.loginAgain = "";
+        if state.loginBusy {
+            state.loginError = code;
+        }
+        state.loginBusy = false;
+    },
+}
+
+@effect on LoginAsk(sheet) {
+    dispatch(VaultCheck);
+}
+
+// The sheet's close glyph, ESC and a tap beside it; and every way off the page.
+@effect on ModalClose(id) {
+    dispatch(LoginClose);
+}
+
+@effect on PwLeave {
+    dispatch(LoginClose);
+}
+
+// The button is the only way here, and it is off until both new ones are the same.
+@effect on LoginSave {
+    match svc.vault.setPassword(state.loginOld, state.loginNew) {
+        Ok(ok) => dispatch(LoginDone(ok)),
+        Err(e) => dispatch(LoginRefused(e)),
+    }
+}
+
+@effect on LoginRemove {
+    match svc.vault.setPassword(state.loginOld, "") {
+        Ok(ok) => dispatch(LoginDone(ok)),
+        Err(e) => dispatch(LoginRefused(e)),
+    }
+}
+
+@effect on LoginDone(ok) {
+    dispatch(VaultLoad);
+}
+
+@effect on LoginRefused(code) {
+    dispatch(VaultCheck);
+}

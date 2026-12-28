@@ -83,6 +83,13 @@ impl Runtime<'_> {
         self.suspended.len()
     }
 
+    /// Whether a plan still waits on `ticket`. False once it was answered or a newer trigger
+    /// of its event case removed it: a host that owes such a plan several steps stops there.
+    #[must_use]
+    pub fn waits_on(&self, ticket: Ticket) -> bool {
+        self.suspended.contains_key(&ticket)
+    }
+
     /// Delivers the answer a host announced with [`Answer::Pending`]: binds
     /// it exactly as an answer at once is bound, runs the plan's remaining
     /// steps (which may wait again), then drains the follow-ups like a
