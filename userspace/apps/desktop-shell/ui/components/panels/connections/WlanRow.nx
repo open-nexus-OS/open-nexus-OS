@@ -15,6 +15,8 @@ Component WlanRow {
     }
     if $state.wlanStatus == "joining" && $state.wlanTried == $props.id {
         ConnRow { label: $props.name, sub: @t("wifi.joining"), activeSub: "", icon: $props.icon, locked: $props.security != "open", active: false }
+    } else if $state.wlanSeeks && $state.wlanTried == $props.id {
+        ConnRow { label: $props.name, sub: @t("wifi.searching"), activeSub: "", icon: $props.icon, locked: $props.security != "open", active: false }
     } else if $props.security == "" {
         ConnRow { label: $props.name, sub: @t("wifi.cannot"), activeSub: "", icon: $props.icon, locked: true, active: false }
     } else if $props.known && !($state.wlanFault == "wrong-key" && $state.wlanTried == $props.id) {

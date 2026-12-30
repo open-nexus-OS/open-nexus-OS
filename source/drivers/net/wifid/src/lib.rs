@@ -30,6 +30,7 @@ pub mod control;
 pub mod driver;
 pub mod firmware;
 pub mod path;
+pub mod quiet;
 
 #[cfg(all(nexus_env = "os", target_arch = "riscv64", target_os = "none"))]
 pub mod os;

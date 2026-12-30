@@ -320,6 +320,7 @@
   "wlan.secret": "パスワード",
   "wlan.secured": "保護されています",
   "wlan.security": "セキュリティ",
+  "wlan.seeking": "検索中…",
   "wlan.sendName": "デバイス名を送信",
   "wlan.share": "共有",
   "wlan.showSecret": "パスワードの表示/非表示",

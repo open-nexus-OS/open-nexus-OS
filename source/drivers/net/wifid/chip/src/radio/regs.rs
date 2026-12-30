@@ -391,6 +391,9 @@ pub(crate) const R_P0_TMETER: u32 = 0x5810;
 pub(crate) const B_P0_TMETER: u32 = 0xFC00;
 pub(crate) const B_P0_TMETER_DIS: u32 = 1 << 16;
 pub(crate) const B_P0_TMETER_TRK: u32 = 1 << 24;
+/// What the chip adds to a rate's power now, in quarters of a dB, with a sign.
+pub(crate) const R_TXAGC_BB: u32 = 0x1C60;
+pub(crate) const B_TXAGC_BB: u32 = 0xFF00_0000;
 pub(crate) const R_P0_TSSI_TRK: u32 = 0x5818;
 pub(crate) const B_P0_TSSI_TRK_EN: u32 = 1 << 30;
 pub(crate) const B_P0_TSSI_RFC: u32 = 0x1800_0000;

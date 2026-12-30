@@ -6,7 +6,7 @@
 
 use nexus_wlan::addr::{Addr, Name};
 use nexus_wlan::regulatory::{Channel, Country, Gate};
-use nexus_wlan::scan::{plan, Row, Security, Table, ROWS};
+use nexus_wlan::scan::{plan, Row, Security, Table, AWAY_MAX, ROWS};
 
 const RSN_PASSPHRASE: &[u8] =
     &[48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0];
@@ -237,17 +237,39 @@ fn a_known_row_keeps_its_name_and_moves_its_signal_by_half() {
 
 #[test]
 fn a_scan_asks_only_where_the_rules_allow_it() {
-    let world = plan(&Gate::new(None), true);
+    let world = plan(&Gate::new(None), true, None);
     assert!(world.iter().all(|stop| stop.ask == (stop.channel.number() <= 11)));
     assert_eq!(world.len(), 13 + 8 + 12 + 5, "no channel 14, none above 165");
     let mut gate = Gate::new(None);
     gate.set_country(Some(Country(*b"DE")));
-    let asked: Vec<_> = plan(&gate, true)
+    let asked: Vec<_> = plan(&gate, true, None)
         .iter()
         .filter(|stop| stop.ask)
         .map(|stop| stop.channel.number())
         .collect();
     assert_eq!(asked[13..17], [36, 40, 44, 48]);
     assert!(!asked.contains(&52) && !asked.contains(&100), "radar channels are listened to");
-    assert!(plan(&gate, true).iter().filter(|stop| !stop.ask).all(|stop| stop.stay > 102));
+    assert!(plan(&gate, true, None).iter().filter(|stop| !stop.ask).all(|stop| stop.stay > 102));
+}
+
+/// Under every country's rules, with a radio that asks and one that does not: behind each other
+/// channel comes the own one, no stay is longer than allowed, and without a network the plan is
+/// the one it always was.
+#[test]
+fn test_reject_two_foreign_stops_in_a_row_while_joined() {
+    let home = Channel::from_number(100).unwrap();
+    for country in [None, Some(Country(*b"DE")), Some(Country(*b"US")), Some(Country(*b"JP"))] {
+        let mut gate = Gate::new(None);
+        gate.set_country(country);
+        for asks in [false, true] {
+            let away = plan(&gate, asks, None);
+            let joined = plan(&gate, asks, Some(home));
+            assert_eq!(joined.len(), 2 * away.len());
+            for (pair, alone) in joined.chunks(2).zip(&away) {
+                assert_eq!(pair[0], *alone);
+                assert!(!pair[0].home && pair[0].stay < AWAY_MAX, "{pair:?}");
+                assert!(pair[1].home && !pair[1].ask && pair[1].channel == home, "{pair:?}");
+            }
+        }
+    }
 }

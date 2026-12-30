@@ -279,22 +279,36 @@ pub struct Stop {
     pub stay: u16,
     /// Ask with a probe request, or only listen.
     pub ask: bool,
+    /// Back on the channel of the network this station is in: its frames go and come there.
+    pub home: bool,
 }
 
 /// Milliseconds on a channel where the station asks: answers come within a few.
 const STAY_ASKING: u16 = 40;
 /// Milliseconds where it only listens: a little more than the usual beacon interval of 102.4.
 const STAY_LISTENING: u16 = 120;
+/// Milliseconds at home between two other channels: what waited on both sides crosses.
+const STAY_HOME: u16 = 45;
+/// Milliseconds a radio takes to change its channel, at most.
+const CHANGE: u16 = 30;
+/// Milliseconds a joined station is away at once, at most: a call or a stream does not break.
+pub const AWAY_MAX: u16 = 150;
+const _: () = assert!(STAY_ASKING <= STAY_LISTENING && STAY_LISTENING + CHANGE <= AWAY_MAX);
 
 /// The stops of a scan over every channel the radio may tune to. Where the rules forbid asking it
 /// only listens (RFC-0136, "Rules of the radio"), and everywhere if the radio does not ask (`asks`).
+/// `home` = the channel of the network this station is in: it goes back there behind every other
+/// stop, so its connection rests for [`AWAY_MAX`] and not for the whole scan.
 #[must_use]
-pub fn plan(gate: &Gate, asks: bool) -> Vec<Stop> {
+pub fn plan(gate: &Gate, asks: bool, home: Option<Channel>) -> Vec<Stop> {
+    let back = home.map(|channel| Stop { channel, stay: STAY_HOME, ask: false, home: true });
     Channel::all()
         .filter(|channel| channel.number() != 14 && gate.listen(Span::narrow(*channel)))
-        .map(|channel| {
+        .flat_map(|channel| {
             let ask = asks && gate.may_ask(channel);
-            Stop { channel, stay: if ask { STAY_ASKING } else { STAY_LISTENING }, ask }
+            let stay = if ask { STAY_ASKING } else { STAY_LISTENING };
+            [Some(Stop { channel, stay, ask, home: false }), back]
         })
+        .flatten()
         .collect()
 }

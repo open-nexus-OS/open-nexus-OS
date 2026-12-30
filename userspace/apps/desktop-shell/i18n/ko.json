@@ -191,6 +191,7 @@
   "wifi.errFailed": "연결하지 못했습니다",
   "wifi.errForm": "비밀번호는 8~63자입니다",
   "wifi.errKey": "비밀번호가 올바르지 않습니다",
+  "wifi.errReach": "네트워크가 범위 밖에 있습니다",
   "wifi.ethernet": "이더넷",
   "wifi.join": "연결",
   "wifi.joining": "연결 중 …",

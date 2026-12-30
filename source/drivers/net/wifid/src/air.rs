@@ -9,7 +9,8 @@
 //! - The rules' last check is here, behind the station's own: no channel outside them reaches the
 //!   chip, no stop of a scan sends, and no frame leaves but on a channel they let this station
 //!   begin on, at most as strong as they say.
-//! - While a scan moves the radio, nothing is sent.
+//! - While a scan has the radio away from the network's channel, nothing is handed to the chip
+//!   (`scanning`): a frame of the stack waits in the stack's ring, one of the station is counted.
 //! - No line names a network, an address or a byte of a frame.
 
 use alloc::vec::Vec;
@@ -25,7 +26,7 @@ use wlan_chip::bus::{Bus, Io};
 use wlan_chip::channel::Commands;
 use wlan_chip::radio::{Allowance, Failed, Radio, Tuned, Unit, Width};
 use wlan_chip::reception::{Frame, Report, Waiting};
-use wlan_chip::scan::{self, Step};
+use wlan_chip::scan::Step;
 use wlan_chip::station::Sent;
 use wlan_chip::transmit::Outgoing;
 use wlan_chip::wire::{self, Rx};
@@ -35,11 +36,12 @@ use wlan_driver::desk::Desk;
 use crate::can;
 use crate::path::Path;
 
+/// The scan: its stops, where the firmware is with it, and what ends it.
+mod scanning;
+
+use scanning::Scan;
+
 const MILLISECOND: u64 = 1_000_000;
-/// Beside its stay a stop costs the change of the channel; the firmware has this much, and a while
-/// in all, before a scan counts as lost. Measured on the stock system: 7 ms a stop.
-const CHANGE: u64 = 40 * MILLISECOND;
-const PATIENCE: u64 = 2_000 * MILLISECOND;
 /// How long the chip may take to send what it was given, before its channel, its network or its key
 /// changes. What is late is lost.
 const LEAVES_US: u32 = 20_000;
@@ -48,13 +50,6 @@ const LEAVES_US: u32 = 20_000;
 const FIRST: u8 = 1;
 /// The station's address until it joins a network: made up, never sent, answered to by nobody.
 const NOBODY: Addr = Addr([0x02, 0, 0, 0, 0, 0]);
-
-/// A scan that runs.
-struct Scan {
-    until_ns: u64,
-    channel: Option<u8>,
-    entered: usize,
-}
 
 /// See the module.
 pub struct Air {
@@ -147,10 +142,15 @@ impl Air {
         (self.heard, self.waiting.unreported)
     }
 
-    /// The last check before a frame: the radio is on a channel, no scan moves it, and the rules
-    /// in force let this station begin there.
-    pub fn may_send(&self) -> bool {
-        self.scan.is_none() && self.span.is_some_and(|(span, _)| self.gate.transmit(span).is_ok())
+    /// The last check before a frame: the radio is on a channel, no scan has it away from there at
+    /// `now`, and the rules in force let this station begin there.
+    pub fn may_send(&self, now: u64) -> bool {
+        self.scan.as_ref().is_none_or(|scan| scan.at_home(now)) && self.allowed()
+    }
+
+    /// The rules in force let this station send on the channel to be on.
+    fn allowed(&self) -> bool {
+        self.span.is_some_and(|(span, _)| self.gate.transmit(span).is_ok())
     }
 
     // ---- from the chip ------------------------------------------------------------------------
@@ -193,14 +193,8 @@ impl Air {
 
     /// The firmware says something about a scan or the network's beacons.
     pub fn event(&mut self, event: &wire::Event<'_>, now: u64) {
-        if let (Some(step), Some(scan)) = (Step::of(event), &mut self.scan) {
-            match step {
-                Step::Entered(channel) => {
-                    scan.channel = Some(channel);
-                    scan.entered += 1;
-                }
-                Step::Over(well) => self.over = Some(well),
-            }
+        if let Some(step) = Step::of(event) {
+            self.step(step, now);
         }
         // Away for a scan it hears none of them.
         if BeaconsLost::of(event).is_some() && self.port && self.scan.is_none() {
@@ -240,8 +234,9 @@ impl Air {
         self.actions.append(&mut self.desk.take_actions());
     }
 
-    /// Carries out on the chip what was decided since the last time. A command whose answer matters
-    /// comes back.
+    /// Carries out on the chip what was decided since the last time, in its order. What the link
+    /// needs does not wait for a scan: the scan is told to end, and that action and all behind it
+    /// are kept until the firmware said that it is over. A command whose answer matters comes back.
     pub fn carry_out<B: Bus>(
         &mut self,
         io: &mut Io<B>,
@@ -249,33 +244,30 @@ impl Air {
         now: u64,
     ) -> Result<Option<Sent>, Error> {
         loop {
+            // What was decided is known before a scan that is over goes on, and what its end decides
+            // is taken behind it.
+            self.keep();
             if let Some(well) = self.over.take() {
-                self.back(io, commands, well, now)?;
+                self.scan_over(io, commands, well, now)?;
             }
             self.keep();
             if self.actions.is_empty() {
                 return Ok(self.asked.take());
             }
-            for action in core::mem::take(&mut self.actions) {
+            let mut actions = core::mem::take(&mut self.actions).into_iter();
+            while let Some(action) = actions.next() {
+                if self.scan.is_some() && scanning::comes_first(&action) {
+                    self.actions.push(action);
+                    self.actions.extend(actions);
+                    break;
+                }
                 self.act(io, commands, action, now)?;
             }
+            if !self.actions.is_empty() && self.over.is_none() {
+                self.stop_scan(io, commands, now)?;
+                return Ok(self.asked.take());
+            }
         }
-    }
-
-    /// A scan is over: the radio goes back to the network's channel, if there is one.
-    fn back<B: Bus>(
-        &mut self,
-        io: &mut Io<B>,
-        commands: &mut Commands,
-        well: bool,
-        now: u64,
-    ) -> Result<(), Error> {
-        let stops = self.scan.take().map_or(0, |scan| scan.entered);
-        scan::end(io)?;
-        self.radio.moved();
-        self.tune(io, commands)?;
-        self.desk.scan_over(stops, well, now);
-        Ok(())
     }
 
     /// Everything given to the chip leaves before what it leaves by changes.
@@ -293,12 +285,7 @@ impl Air {
         match action {
             Action::Rules(gate) => self.gate = gate,
             Action::Scan(plan) => self.begin_scan(io, commands, &plan, now)?,
-            Action::StopScan => {
-                if let Some(scan) = &mut self.scan {
-                    scan.until_ns = now + PATIENCE;
-                    self.asked = Some(scan::stop(io, commands)?);
-                }
-            }
+            Action::StopScan => self.stop_scan(io, commands, now)?,
             Action::Tune { span, limit } => {
                 self.leaves(io)?;
                 self.span = Some((span, limit));
@@ -310,10 +297,10 @@ impl Air {
                 }
             }
             Action::Partner(partner) => self.partner(io, commands, partner)?,
-            Action::Send { frame, protected } if self.may_send() => {
+            Action::Send { frame, protected } if self.may_send(now) => {
                 self.path.send_management(io, frame, protected)?;
             }
-            Action::SendKey { frame, protected } if self.may_send() => {
+            Action::SendKey { frame, protected } if self.may_send(now) => {
                 self.path.send_key(io, &frame, protected)?;
             }
             Action::Send { .. } | Action::SendKey { .. } => self.path.unsent(),
@@ -364,26 +351,6 @@ impl Air {
         Ok(())
     }
 
-    fn begin_scan<B: Bus>(
-        &mut self,
-        io: &mut Io<B>,
-        commands: &mut Commands,
-        plan: &[nexus_wlan::scan::Stop],
-        now: u64,
-    ) -> Result<(), Error> {
-        let stops = stops(&self.gate, plan);
-        let stay = |stop: &scan::Stop| u64::from(stop.stay_ms) * MILLISECOND + CHANGE;
-        let until_ns = now + stops.iter().map(stay).sum::<u64>() + PATIENCE;
-        if stops.is_empty() {
-            self.over = Some(false);
-        } else {
-            self.leaves(io)?;
-            self.asked = Some(scan::begin(io, commands, &stops)?);
-        }
-        self.scan = Some(Scan { until_ns, channel: None, entered: 0 });
-        Ok(())
-    }
-
     /// Sets the channel to be on, with what the rules in force allow there, and calibrates.
     fn tune<B: Bus>(&mut self, io: &mut Io<B>, commands: &mut Commands) -> Result<(), Error> {
         let Some((span, limit)) = self.span else { return Ok(()) };
@@ -395,7 +362,7 @@ impl Air {
         if !self.radio.tune(io, tuned, allowed)? {
             return Err(Error::Radio(Unit::Synthesizer));
         }
-        self.radio.calibrate(io, commands, self.may_send())?;
+        self.radio.calibrate(io, commands, self.allowed())?;
         Ok(())
     }
 
@@ -432,17 +399,6 @@ impl Air {
 /// A scan the firmware began and never ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanLost;
-
-/// The stops the chip gets: those the rules in force let it listen on.
-fn stops(gate: &Gate, plan: &[nexus_wlan::scan::Stop]) -> Vec<scan::Stop> {
-    let allowed = plan.iter().filter(|stop| gate.listen(Span::narrow(stop.channel)));
-    allowed
-        .map(|stop| scan::Stop {
-            channel: stop.channel.number(),
-            stay_ms: u8::try_from(stop.stay).unwrap_or(u8::MAX),
-        })
-        .collect()
-}
 
 const fn width(width: Wide) -> Width {
     match width {
@@ -500,6 +456,7 @@ fn network(partner: &Partner, wide: Wide) -> Network {
 
 #[cfg(test)]
 mod tests {
+    use super::scanning::stops;
     use super::*;
     use nexus_wlan::scan::Stop;
 
@@ -510,13 +467,19 @@ mod tests {
     /// A plan that asks for too much, by a fault of the library or of who feeds it.
     #[test]
     fn test_reject_radio_outside_the_rules() {
-        let stop = |number| Stop { channel: channel(number), stay: 1_000, ask: true };
-        let plan = [stop(6), stop(14), stop(100)];
+        let stop = |number| Stop { channel: channel(number), stay: 1_000, ask: true, home: false };
+        let back = Stop { home: true, ..stop(6) };
+        let plan = [stop(6), back, stop(14), stop(100)];
         let mut gate = Gate::new(None);
         gate.set_country(Some(Country(*b"US")));
-        let got = stops(&gate, &plan);
-        assert!(got.iter().all(|stop| stop.channel != 14 && stop.stay_ms == 255), "{got:?}");
-        assert_eq!(got.len(), 2);
+        // A stop at home without a network, or on another channel than the network's, is none.
+        for network in [None, Tuned::new(11, 11, Width::Mhz20)] {
+            let got = stops(&gate, &plan, network);
+            assert!(got.iter().all(|stop| stop.channel != 14 && stop.stay_ms == 255), "{got:?}");
+            assert!(got.len() == 2 && got.iter().all(|stop| !stop.home), "{got:?}");
+        }
+        let got = stops(&gate, &plan, Tuned::new(6, 6, Width::Mhz20));
+        assert_eq!(got.iter().map(|stop| stop.home).collect::<Vec<_>>(), [false, true, false]);
 
         // Before a country is known a radar channel is no place to send from.
         let world = Gate::new(None);

@@ -140,7 +140,7 @@ impl NetDriver for Nic {
 
     fn counts(&self) -> (u64, u64) {
         let port = self.chip.stats().port;
-        (port.tx, port.rx)
+        (port.resolved(), port.rx)
     }
 
     fn running(&self) -> bool {

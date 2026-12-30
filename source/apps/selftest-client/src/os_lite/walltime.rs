@@ -97,8 +97,23 @@ pub(crate) enum RtcVerdict {
     Unset,
 }
 
-/// The RTC anchored the clock (any later source is fine: the RTC flag stays), and two reads
-/// are past 2020 and move with the monotonic clock (± 50 ms for the round trips).
+/// Two reads right behind each other are past 2020; `true` = they moved with the monotonic clock
+/// (± 50 ms for the round trips).
+fn follows(timed: &KernelClient, nonce: u32) -> Result<bool, ()> {
+    let mono_a = nexus_abi::nsec().map_err(|_| ())?;
+    let wall_a = read_walltime(timed, nonce)?;
+    if wall_a < EPOCH_2020_NS {
+        return Err(());
+    }
+    let wall_b = read_walltime(timed, nonce + 1)?;
+    let mono_b = nexus_abi::nsec().map_err(|_| ())?;
+    Ok(wall_b.saturating_sub(wall_a) <= mono_b.saturating_sub(mono_a).saturating_add(50_000_000))
+}
+
+/// The RTC anchored the clock (any later source is fine: the RTC flag stays), and it moves with
+/// the monotonic clock between two sets. A set that falls between two reads steps it, and the
+/// lane's server was named a moment ago (1.2 s, `ota-bundle-delta`, 2026-12-30): sets are seconds
+/// apart, so only a clock that does not follow fails two pairs of reads in a row.
 pub(crate) fn walltime_probe() -> Result<RtcVerdict, ()> {
     let timed = timed()?;
     let state = await_clock(&timed, 0x574C_0000, None, RTC_WAIT_NS)?;
@@ -107,17 +122,11 @@ pub(crate) fn walltime_probe() -> Result<RtcVerdict, ()> {
         // Anchored, but not by the RTC: on a machine with an RTC that is its reset value.
         return if state.source == SOURCE_NETWORK { Ok(RtcVerdict::Unset) } else { Err(()) };
     }
-    let mono_a = nexus_abi::nsec().map_err(|_| ())?;
-    let wall_a = read_walltime(&timed, 0x574C_0001)?;
-    if wall_a < EPOCH_2020_NS {
-        return Err(());
+    if follows(&timed, 0x574C_0001)? || follows(&timed, 0x574C_0003)? {
+        Ok(RtcVerdict::Anchored)
+    } else {
+        Err(())
     }
-    let wall_b = read_walltime(&timed, 0x574C_0002)?;
-    let mono_b = nexus_abi::nsec().map_err(|_| ())?;
-    if wall_b.saturating_sub(wall_a) > mono_b.saturating_sub(mono_a).saturating_add(50_000_000) {
-        return Err(());
-    }
-    Ok(RtcVerdict::Anchored)
 }
 
 /// A set from a process without `time.set` is refused by name, and the clock stays as it was.

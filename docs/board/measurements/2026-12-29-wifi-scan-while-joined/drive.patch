@@ -1,0 +1,525 @@
+--- a/drive/main.rs
++++ b/drive/main.rs
+@@ -26,7 +26,6 @@
+ use nexus_driverkit::shared_ring::HostMem;
+ use nexus_wire::settingsd::networks::{self, Entry, Which, KEY_JOIN, KEY_NETWORKS};
+ use nexus_wire::{settingsd as settings, vault};
+-use nexus_wlan::record::State;
+ use wifid::driver::{Driver, Process};
+ use wlan_chip::channel::DATA_BYTES;
+ use wlan_chip::{DEVICE, VENDOR};
+@@ -68,13 +67,62 @@
+     rates: std::collections::BTreeMap<(u32, bool), u32>,
+     /// The driver hears no beacon of the 5 GHz band (`DESK_BAND=2`).
+     only_two: bool,
++    only_five: bool,
++    probe: bool,
++    probed: String,
++    steps: u32,
++    steps_reset: bool,
++    home: bool,
++    home_scans: u32,
++    /// Snapshots of the radio's registers: before the scan twice, at home during it, behind it.
++    snap: u32,
++    stay: u32,
++    before: [Vec<u32>; 2],
++    during: Vec<u32>,
++    lte: Vec<u32>,
++    at_home: bool,
++    last_channel: u8,
++    patch: String,
++    /// Since the scan's last word: frames down, frames of this station's in.
++    down: u32,
++    up: u32,
++    pages: u32,
++    again: u32,
++    twice: u32,
++    last_number: u16,
+ }
+ /// Why the firmware stopped, and the chip's error registers.
+-const REASONS: [u32; 8] = [0x0164, 0x016C, 0x01F4, 0x8524, 0x8808, 0x8804, 0x0080, 0x01F8];
++const REASONS: [u32; 40] = [
++    0x0164, 0x016C, 0x01F4, 0x8520, 0x8524, 0x8808, 0x8804, 0x880C, 0x0080, 0x01F8, 0x8C34, 0x8C38, 0x8C3C,
++    0x9034, 0x9038, 0x903C, 0x9434, 0x960C, 0x962C, 0x963C, 0x9844, 0x9A20, 0x9A24, 0x9BF0, 0x9CF0, 0x9D1C, 0x9EF0, 0x9EF4,
++    0x9F1C, 0x9F2C, 0x9F48, 0x9F4C, 0xC160, 0xC164, 0xC3E8, 0xC3EC, 0xC800, 0xC804, 0xCCC0, 0xCCEC,
++];
+ impl Chip {
+     fn count_rates(&mut self, data: &[u8]) {
+         for rx in wlan_chip::wire::received(data).flatten() {
+             let packet = rx.packet;
++            if matches!(rx.kind, wlan_chip::wire::RxKind::Event) {
++                if let Ok(event) = wlan_chip::wire::Event::parse(packet) {
++                    if let Some(step) = wlan_chip::scan::Step::of(&event) {
++                        let ms = self.t.elapsed().as_millis();
++                        println!("[{ms:6} ms] scan {step:?} down={} up={} again={} twice={} pages={} fail={}", self.down, self.up, core::mem::take(&mut self.again), core::mem::take(&mut self.twice), self.pages, event.body.get(12).copied().unwrap_or(0) & 0xF);
++                        (self.down, self.up) = (0, 0);
++                        self.probe = event.body.first() != Some(&0xA5);
++                        if let wlan_chip::scan::Step::Entered { channel, .. } = step {
++                            self.at_home = false;
++                            self.last_channel = channel;
++                        } else {
++                            self.at_home = self.home_scans == 2 && matches!(step, wlan_chip::scan::Step::Over(_));
++                        }
++                    }
++                }
++            } else if packet[4] & 1 == 0 && packet[0] & 0xC == 8 {
++                self.up += 1;
++                self.again += u32::from(packet[1] & 8 != 0);
++                let number = u16::from_le_bytes([packet[22], packet[23]]);
++                self.twice += u32::from(self.last_number == number);
++                self.last_number = number;
++            }
+             // Event packets aside, and what goes to all.
+             if matches!(rx.kind, wlan_chip::wire::RxKind::Frame) && packet[4] & 1 == 0 {
+                 let rate = u32::from_le_bytes(*rx.head[4..].first_chunk().unwrap()) >> 16 & 0x1FF;
+@@ -96,7 +144,7 @@
+                     two |= packet[at] == 3 && packet[at + 2] <= 14;
+                     at += 2 + usize::from(packet[at + 1]);
+                 }
+-                if !two {
++                if two == self.only_five {
+                     hidden.push(packet.as_ptr() as usize - start);
+                 }
+             }
+@@ -202,7 +250,9 @@
+         let mut back = 16 * raws.len();
+         for raw in raws {
+             if raw[0] == 8 {
+-                f.extend(from(word(raw, 12) as usize, word(raw, 8) as usize));
++                let mut packet = from(word(raw, 12) as usize, word(raw, 8) as usize);
++                self.change(&mut packet, word(raw, 4) >> 12 & 0xF);
++                f.extend(packet);
+             }
+             if raw[0] == 7 {
+                 back += word(raw, 8) as usize;
+@@ -217,6 +267,8 @@
+             self.say(raws, &from, b);
+         }
+         for raw in raws {
++            // Channel 0 = packets, 8 = management.
++            self.down += u32::from(raw[0] == 8 && word(raw, 4) >> 12 & 0xF != 12);
+             self.last.push_back((raw[0], word(raw, 4), word(raw, 8)));
+         }
+         while self.last.len() > 60 {
+@@ -235,6 +287,12 @@
+             } else {
+                 vec![]
+             };
++            if raw[0] == 4 && word(raw, 4) == 0x1110 || word(raw, 4) == 0x1110 {
++                if self.pages != w(8) & 0xFFFF && std::env::var("DESK_SIZES").is_ok() {
++                    println!("  free {}", w(8) & 0xFFFF);
++                }
++                self.pages = w(8) & 0xFFFF;
++            }
+             if raw[0] != 6 && w(4) as u16 != 2 {
+                 self.ran.push_back(Ran {
+                     kind: raw[0],
+@@ -265,6 +323,130 @@
+         Ok(ran.value)
+     }
+ }
++/// What lets the chip send: a station held back in its scheduler and in its queues, the queues that
++/// may ask for the air, the clear-channel rules, the parts that run, the port.
++const GATES: [u32; 10] = [0x9EB0, 0xC2C0, 0xC348, 0xC340, 0xC000, 0xC400, 0xC34C, 0xCA00, 0xC390, 0xC6A0];
++impl Chip {
++    /// Changes the scan's stops on their way out, as the environment asks.
++    fn change(&mut self, packet: &mut [u8], channel: u32) {
++        if channel != 12 || self.patch.is_empty() || packet.len() < 36 {
++            return;
++        }
++        let word = u32::from_le_bytes(*packet[24..].first_chunk().unwrap());
++        let (category, class, function) = (word & 3, word >> 2 & 0x3F, word >> 8 & 0xFF);
++        if (category, class, function) != (1, 9, 0x16) {
++            return;
++        }
++        let count = packet[32] as usize;
++        println!("  stops changed: {count} ({})", self.patch);
++        self.steps_reset = true;
++        self.home_scans = if count > 45 { 1 } else { self.home_scans * 2 };
++        self.home = count > 45;
++        for i in 0..count {
++            let at = 36 + 28 * i + 4;
++            let mut w = u32::from_le_bytes(*packet[at..].first_chunk().unwrap());
++            let home = w >> 25 & 1 == 1;
++            if self.patch.contains("tx") && !home {
++                w |= 1 << 12;
++            }
++            if self.patch.contains("nohold") && !home {
++                w &= !(1 << 13);
++            }
++            if self.patch.contains("nonull") && home {
++                w &= !(1 << 25);
++            }
++            packet[at..at + 4].copy_from_slice(&w.to_le_bytes());
++        }
++    }
++    fn own(&self) -> u8 {
++        std::env::var("DESK_OWN").ok().and_then(|n| n.parse().ok()).unwrap_or(1)
++    }
++    fn read_many(&mut self, regs: &[u32]) -> Vec<u32> {
++        let mut out = Vec::new();
++        for some in regs.chunks(120) {
++            let ops: Vec<_> = some.iter().map(|reg| Op { addr: *reg, len: 4, ..Op::new(Kind::Rd) }.encode()).collect();
++            self.send(&ops, |_, _| vec![]);
++            for _ in some {
++                out.push(self.ran.pop_front().map_or(0, |ran| ran.value));
++            }
++        }
++        out
++    }
++    /// The arbiter's own registers, behind their window.
++    fn arbiter(&mut self) -> Vec<u32> {
++        let mut out = Vec::new();
++        for reg in (0..0x100).step_by(4) {
++            self.send(&[Op { addr: 0xDAF0, len: 4, a: 0x800F_0000 | reg, ..Op::new(Kind::Wr) }.encode()], |_, _| vec![]);
++            self.ran.pop_front();
++            out.extend(self.read_many(&[0xDAF8]));
++        }
++        out
++    }
++    fn snapshots(&mut self) {
++        let regs = radio_registers();
++        match self.snap {
++            1 => {
++                self.before = [self.read_many(&regs), self.read_many(&regs)];
++                self.lte = self.arbiter();
++                self.snap = 2;
++                println!("  snapshot before: {} registers", regs.len());
++            }
++            2 if self.at_home && self.during.is_empty() => {
++                self.at_home = false;
++                self.during = self.read_many(&regs);
++                let again = self.read_many(&regs);
++                let mut n = 0;
++                for (i, reg) in regs.iter().enumerate() {
++                    let (a, b, c, d) = (self.before[0][i], self.before[1][i], self.during[i], again[i]);
++                    if a == b && c == d && a != c {
++                        println!("  moved {reg:05x}: {a:08x} -> {c:08x}");
++                        n += 1;
++                    }
++                }
++                println!("  snapshot over: {n} moved");
++                let lte = self.arbiter();
++                for (i, (a, b)) in self.lte.iter().zip(&lte).enumerate() {
++                    if *a != 0 || *b != 0 {
++                        println!("  arbiter {:02x}: {a:08x} -> {b:08x}{}", 4 * i, if a == b { "" } else { " !" });
++                    }
++                }
++            }
++            _ => {}
++        }
++    }
++    fn look_at_the_gates(&mut self) {
++        self.steps += 1;
++        if core::mem::take(&mut self.steps_reset) {
++            self.steps = 0;
++        }
++        if self.home && self.patch.contains("cca") {
++            // A home stay is two words of the scan: the gates change every eight stays.
++            let bits = match (self.steps / 16) % 4 {
++                1 => 1 << 4,
++                2 => 1 << 5,
++                3 => 0x3F,
++                _ => 0,
++            };
++            if self.steps % 16 == 0 {
++                let a = 0x7500_00FF & !bits;
++                self.send(&[Op { addr: 0xC340, len: 4, a, ..Op::new(Kind::Wr) }.encode()], |_, _| vec![]);
++                self.ran.pop_front();
++                println!("  clear-channel gate off: {bits:#x}");
++            }
++        }
++        let mut now = String::new();
++        for reg in GATES {
++            self.send(&[Op { addr: reg, len: 4, ..Op::new(Kind::Rd) }.encode()], |_, _| vec![]);
++            if let Some(ran) = self.ran.pop_front() {
++                now += &format!(" {reg:x}={:x}", ran.value);
++            }
++        }
++        if now != self.probed {
++            println!("  gates{now}");
++            self.probed = now;
++        }
++    }
++}
+ impl Card for Chip {
+     fn byte(&mut self, at: At, _: Option<u8>, _: bool) -> Result<u8, Fail> {
+         let v = self.look(Op { addr: at.addr, ..Op::new(Kind::Rw8) })?;
+@@ -287,7 +469,7 @@
+         self.look(Op { addr: at.addr, len, ..Op::new(Kind::RdData) })?;
+         let mut ran = self.ran.pop_front().unwrap();
+         self.count_rates(&ran.data);
+-        if self.only_two {
++        if self.only_two || self.only_five {
+             self.hide_five(&mut ran.data);
+         }
+         self.mem.as_ref().unwrap().write(offset, &ran.data);
+@@ -342,6 +524,27 @@
+         if !self.armed || !self.ran.is_empty() {
+             return false;
+         }
++        if self.patch.contains("tssi") && self.at_home {
++            self.at_home = false;
++            self.stay += 1;
++            let regs = [0x1_5820, 0x1_7820, 0x1_5818, 0x1_7818];
++            let was = self.read_many(&regs);
++            let on = self.stay > 6 && self.stay <= 20;
++            if on {
++                for (reg, set) in regs.iter().zip([1 << 31, 1 << 31, 1 << 28, 1 << 28]) {
++                    let op = Op { addr: *reg, len: 4, a: set, b: 0, ..Op::new(Kind::Masked) };
++                    self.send(&[op.encode()], |_, _| vec![]);
++                    self.ran.clear();
++                }
++            }
++            println!("  stay {}: control was {:x?} set={on}", self.stay, was);
++        }
++        if self.snap == 1 || self.at_home {
++            self.snapshots();
++        }
++        if core::mem::take(&mut self.probe) && !self.patch.contains("snap") {
++            self.look_at_the_gates();
++        }
+         let mut raw = [0; 32];
+         raw[0] = 11;
+         self.send(&[raw], |_, _| vec![]);
+@@ -351,6 +554,11 @@
+         up
+     }
+ }
++/// The baseband, both paths of the radio as the baseband sees them, and the sending half of the MAC.
++fn radio_registers() -> Vec<u32> {
++    let ranges = [(0x0000, 0x0400), (0x1000, 0x1020), (0xDA00, 0xDAF0)];
++    ranges.iter().flat_map(|(from, to)| (*from..*to).step_by(4)).collect()
++}
+ struct Around {
+     bus: Rc<RefCell<Model<Chip>>>,
+     t: Instant,
+@@ -436,6 +644,27 @@
+         last: Default::default(),
+         trace: Duration::ZERO,
+         rates: Default::default(),
++        down: 0,
++        up: 0,
++        probe: false,
++        probed: String::new(),
++        steps: 0,
++        steps_reset: false,
++        home: false,
++        home_scans: 0,
++        snap: 0,
++        stay: 0,
++        before: Default::default(),
++        during: Vec::new(),
++        lte: Vec::new(),
++        at_home: false,
++        last_channel: 0,
++        patch: std::env::var("DESK_PATCH").unwrap_or_default(),
++        only_five: std::env::var("DESK_BAND").is_ok_and(|band| band == "5"),
++        pages: 0,
++        again: 0,
++        twice: 0,
++        last_number: 0,
+         only_two: std::env::var("DESK_BAND").is_ok_and(|band| band == "2"),
+     };
+     let (client, host) = model::open(chip, facts, DATA_BYTES).unwrap();
+@@ -459,6 +688,8 @@
+     let (mut state, mut link) = (driver.desk().record().state, 0);
+     let mut guest: Option<traffic::Guest> = None;
+     let mut frame = vec![0; 2048];
++    let scans: u32 = std::env::var("DESK_SCANS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
++    let (mut asked, mut scan_at) = (0, u64::MAX);
+     while now() < seconds * 1_000_000_000 {
+         let passed = match driver.pass() {
+             Ok(passed) => passed,
+@@ -479,9 +710,6 @@
+         if (record.state, stack.link()) != (state, link) {
+             (state, link) = (record.state, stack.link());
+             println!("[{:6} ms] {state:?} {:?} link={link:#x}", t.elapsed().as_millis(), record.error);
+-            if state == State::Joining {
+-                bus.borrow_mut().card.trace = t.elapsed() + Duration::from_secs(9);
+-            }
+             for seen in &driver.desk().record().networks {
+                 let wanted = seen.name.as_bytes() == name.as_bytes();
+                 let (kind, known, five) = (seen.security, seen.known, seen.five);
+@@ -489,6 +717,10 @@
+                 println!("            {kind:?} wanted={wanted} known={known} five={five} len={len}");
+             }
+         }
++        if scan_at == u64::MAX && now() > 22_000_000_000 {
++            println!("no network in time");
++            break;
++        }
+         if link & LINK_UP == 0 {
+             guest = None;
+         } else {
+@@ -496,6 +728,27 @@
+             while let Some(len) = stack.rx_pop(&mut frame).unwrap() {
+                 guest.heard(&frame[..len], now());
+             }
++            if guest.steady() && std::env::var("DESK_SIZES").is_ok() {
++                // Nothing leaves from here on: what goes down stays in the chip's pages.
++                let mut bus = bus.borrow_mut();
++                for reg in [0xC2C0, 0x9EB0] {
++                    bus.card.send(&[Op { addr: reg, len: 4, a: 1, ..Op::new(Kind::Wr) }.encode()], |_, _| vec![]);
++                    bus.card.ran.clear();
++                }
++            }
++            if guest.steady() && scan_at == u64::MAX {
++                bus.borrow_mut().card.snap = 1;
++                scan_at = now() + 2_500_000_000;
++            }
++            if now() >= scan_at && asked < scans {
++                asked += 1;
++                scan_at = now() + 7_600_000_000;
++                println!("[{:6} ms] SCAN {asked} asked: {} ({})", t.elapsed().as_millis(), driver.desk().user_scan(now()), guest.count());
++            }
++            if asked == scans && now() >= scan_at {
++                println!("DONE {}", guest.count());
++                break;
++            }
+             while let Some(next) = guest.next(now()) {
+                 if stack.tx_send(&next).unwrap().is_none() {
+                     guest.again();
+--- a/drive/traffic.rs
++++ b/drive/traffic.rs
+@@ -48,7 +48,13 @@
+     missed: u32,
+     /// Frames of the burst that still have to go, and when each number of all bursts came back.
+     left: u16,
++    sent: u32,
++    came: u32,
++    last: u64,
++    every: u64,
+     back: Vec<u16>,
++    answer: Option<Vec<u8>>,
++    asked_me: (u32, u64),
+ }
+ 
+ impl Guest {
+@@ -65,7 +71,13 @@
+             times: Vec::new(),
+             missed: 0,
+             left: 0,
++            sent: 0,
++            came: 0,
++            last: 0,
++            every: std::env::var("DESK_EVERY").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(10) * MS,
+             back: Vec::new(),
++            answer: None,
++            asked_me: (0, 0),
+         }
+     }
+ 
+@@ -144,7 +156,32 @@
+         if let Step::Burst(burst) = self.step {
+             return self.burst(burst, now);
+         }
+-        let wait = if let Step::Echo(_) = self.step { 300 * MS } else { 1_000 * MS };
++        if let Some(answer) = self.answer.take() {
++            return Some(answer);
++        }
++        if let Step::Echo(number) = self.step {
++            if number > 60 && std::env::var("DESK_QUIET").is_ok() {
++                return None;
++            }
++            // One every 10 ms, whatever comes back.
++            if self.asked != 0 && now < self.asked + self.every {
++                return None;
++            }
++            self.asked = now;
++            self.sent += 1;
++            self.step = Step::Echo(number.wrapping_add(1));
++            if number > 60 && std::env::var("DESK_SIZES").is_ok() {
++                let k = usize::from(number - 61) + std::env::var("DESK_SIZES").unwrap().parse::<usize>().unwrap();
++                if k >= 80 {
++                    return None;
++                }
++                let len = if k < 60 { 8 + 8 * k } else { 500 + 48 * (k - 60) };
++                println!("  size {len} frame {}", len + 70);
++                return Some(self.echo(number, len));
++            }
++            return Some(self.echo(number, 56));
++        }
++        let wait = 1_000 * MS;
+         if self.step == Step::Done || self.asked != 0 && now < self.asked + wait {
+             return None;
+         }
+@@ -166,10 +203,7 @@
+                 ask.extend_from_slice(&self.router);
+                 self.ethernet(EVERYBODY, 0x0806, &ask)
+             }
+-            Step::Echo(number) if number < 2 * ECHOES => {
+-                let len = if number < ECHOES { 56 } else { 1_472 };
+-                self.echo(number, len)
+-            }
++            Step::Echo(number) => self.echo(number, 56),
+             _ => {
+                 self.step = Step::Burst(0);
+                 self.left = BURST;
+@@ -187,6 +221,13 @@
+         })
+     }
+ 
++    pub fn steady(&self) -> bool {
++        matches!(self.step, Step::Echo(n) if n > 50)
++    }
++    pub fn count(&self) -> String {
++        format!("sent={} came={} asked_me={}", self.sent, self.came, self.asked_me.0)
++    }
++
+     /// The stack's ring had no place for the last frame: it comes again.
+     pub fn again(&mut self) {
+         self.left += u16::from(matches!(self.step, Step::Burst(_)));
+@@ -197,6 +238,24 @@
+         let kind = frame.get(12..14).unwrap_or(&[]);
+         let body = frame.get(14..).unwrap_or(&[]);
+         let passed = now - self.began;
++        if kind == [8, 6] {
++            println!("  arp op={:?} mine={} step={:?}", body.get(7), body.get(24..28) == Some(&self.own[..]), self.step == Step::Router);
++        }
++        if kind == [8, 6] && body.get(7) == Some(&1) && body.get(24..28) == Some(&self.own[..]) && self.own != [0; 4] {
++            let mut say = vec![0, 1, 8, 0, 6, 4, 0, 2];
++            say.extend_from_slice(&self.mac);
++            say.extend_from_slice(&self.own);
++            say.extend_from_slice(&body[8..18]);
++            let to = *body[8..].first_chunk().unwrap();
++            self.answer = Some(self.ethernet(to, 0x0806, &say));
++        }
++        if kind == [8, 0] && body.get(9) == Some(&1) && body.get(20) == Some(&8) {
++            let gap = now - self.asked_me.1;
++            if self.asked_me.1 != 0 && gap > 60 * MS {
++                println!("  quiet from outside {} ms (n={})", gap / MS, self.asked_me.0);
++            }
++            self.asked_me = (self.asked_me.0 + 1, now);
++        }
+         match self.step {
+             Step::Discover | Step::Request if kind == [8, 0] && body.get(9) == Some(&17) => {
+                 let Some(said) = body.get(28..).filter(|said| said.len() > 240) else { return };
+@@ -221,6 +280,10 @@
+                     (Step::Discover, 2) => Step::Request,
+                     (Step::Request, 5) => {
+                         println!("  a lease after {} ms", passed / MS);
++                        if let Ok(at) = std::env::var("DESK_IP") {
++                            let [a, b, c, d] = self.own;
++                            let _ = std::fs::write(at, format!("{a}.{b}.{c}.{d}"));
++                        }
+                         Step::Router
+                     }
+                     (step, _) => return self.step = step,
+@@ -234,11 +297,12 @@
+                 self.asked = 0;
+             }
+             Step::Echo(number) if kind == [8, 0] && body.get(20) == Some(&0) => {
+-                if body.get(26..28) == Some(&number.to_be_bytes()[..]) {
+-                    self.times.push(now - self.asked);
+-                    self.step = Step::Echo(number + 1);
+-                    self.asked = 0;
++                let _ = number;
++                self.came += 1;
++                if self.last != 0 && now - self.last > 60 * MS {
++                    println!("  hole {} ms", (now - self.last) / MS);
+                 }
++                self.last = now;
+             }
+             Step::Burst(_) if kind == [8, 0] && body.get(20) == Some(&0) => {
+                 let number = body.get(26..28).map_or(0, |n| u16::from_be_bytes([n[0], n[1]]));

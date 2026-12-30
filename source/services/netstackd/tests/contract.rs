@@ -14,10 +14,13 @@
 //!   `contract/link.rs` (the configuration role: flaps, expiry, NAK, the driver's restart),
 //!   `contract/radio.rs` (the radio driver's desk: custody, `RADIO`, the `net.survey` gate),
 //!   `contract/status.rs` (the session's kind at `OPEN`, the status session's rejects and ring),
-//!   `contract/undelivered.rs` (an answer that cannot be handed over is answered all the same)
+//!   `contract/undelivered.rs` (an answer that cannot be handed over is answered all the same),
+//!   `contract/budget.rs` (a session's sockets inside their budget, the grant, the `SIZES` word)
 
 #[path = "contract/attach.rs"]
 mod attach;
+#[path = "contract/budget.rs"]
+mod budget;
 #[path = "contract/common.rs"]
 mod common;
 #[path = "contract/level.rs"]

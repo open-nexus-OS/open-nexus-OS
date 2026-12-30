@@ -191,6 +191,7 @@
   "wifi.errFailed": "无法连接",
   "wifi.errForm": "密码为 8 到 63 个字符",
   "wifi.errKey": "密码错误",
+  "wifi.errReach": "网络不在范围内",
   "wifi.ethernet": "以太网",
   "wifi.join": "连接",
   "wifi.joining": "正在连接 …",

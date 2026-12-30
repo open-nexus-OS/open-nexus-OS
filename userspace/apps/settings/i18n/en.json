@@ -505,6 +505,7 @@
   "wlan.secret": "Password",
   "wlan.secured": "Secured",
   "wlan.security": "Security",
+  "wlan.seeking": "Looking for it…",
   "wlan.sendName": "Send device name",
   "wlan.share": "Share",
   "wlan.showSecret": "Show or hide the password",

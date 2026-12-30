@@ -30,9 +30,10 @@ Component WlanSaid {
     }
 }
 
-// Why the last attempt to join failed; nothing when it did not.
+// Why the last attempt to join failed; nothing when it did not. A try from this page is answered
+// here even when the radio is on another network again.
 Component WlanFault {
-    if $state.wlanStatus != "failed" {
+    if $state.wlanFault == "" || ($state.wlanStatus != "failed" && $state.wlanTried == "") {
         Stack { }
     } else if $state.wlanFault == "wrong-key" {
         WlanBad { text: @t("wlan.faultKey") }

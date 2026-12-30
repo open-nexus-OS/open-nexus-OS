@@ -117,12 +117,14 @@ Component WlanSaid {
         WlanBad { text: @t("wifi.errForm") }
     } else if $state.wlanError != 0 {
         WlanBad { text: @t("wifi.errFailed") }
-    } else if $state.wlanStatus == "failed" && $state.wlanFault == "wrong-key" {
-        WlanBad { text: @t("wifi.errKey") }
-    } else if $state.wlanStatus == "failed" {
-        WlanBad { text: @t("wifi.errFailed") }
-    } else {
+    } else if $state.wlanFault == "" || ($state.wlanStatus != "failed" && $state.wlanTried == "") {
         Stack { }
+    } else if $state.wlanFault == "wrong-key" {
+        WlanBad { text: @t("wifi.errKey") }
+    } else if $state.wlanFault == "not-in-reach" {
+        WlanBad { text: @t("wifi.errReach") }
+    } else {
+        WlanBad { text: @t("wifi.errFailed") }
     }
 }
 

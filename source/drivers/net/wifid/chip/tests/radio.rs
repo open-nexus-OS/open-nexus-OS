@@ -191,8 +191,11 @@ const REFERENCE: [(usize, u64); 12] = [
 /// The station's address: nobody's.
 const STATION: [u8; 6] = [0x02, 0x12, 0x22, 0x32, 0x42, 0x52];
 
-/// Everything our radio writes in a case.
-fn ours(case: &Case, may_send: bool) -> String {
+type Trace = Arc<std::sync::Mutex<String>>;
+type Bench = Io<Sdio<Arc<HostMem>, model::Model<Registers>>>;
+
+/// The made-up registers of a case behind the bus, and what is written to them.
+fn bench(case: &Case) -> (Bench, Trace) {
     let trace = Arc::new(std::sync::Mutex::new(String::new()));
     let card = Registers {
         radio: Model::new(case.seed, case.front_end),
@@ -211,7 +214,12 @@ fn ours(case: &Case, may_send: bool) -> String {
         epoch: 1,
     };
     let (client, host) = model::open(card, facts, channel::DATA_BYTES).unwrap();
-    let mut io = Io::powered(Sdio { client, host });
+    (Io::powered(Sdio { client, host }), trace)
+}
+
+/// Everything our radio writes in a case.
+fn ours(case: &Case, may_send: bool) -> String {
+    let (mut io, trace) = bench(case);
     let mut commands = Commands::default();
     let mut radio = Radio::start(&mut io, &mut commands, 1).unwrap();
     let allowed = Allowance { country: *case.country, highest: i8::MAX };
@@ -222,9 +230,9 @@ fn ours(case: &Case, may_send: bool) -> String {
         radio.calibrate(&mut io, &mut commands, may_send).unwrap();
     }
     let stops = [(1, 120), (36, 110), (149, 255)];
-    let stops = stops.map(|(channel, stay_ms)| scan::Stop { channel, stay_ms });
-    scan::begin(&mut io, &mut commands, &stops).unwrap();
-    scan::end(&mut io).unwrap();
+    let stops = stops.map(|(channel, stay_ms)| scan::Stop { channel, stay_ms, home: false });
+    scan::begin(&mut io, &mut commands, &stops, None).unwrap();
+    scan::end(&mut io, None).unwrap();
     io.flush().unwrap();
     let trace = trace.lock().unwrap().clone();
     trace
@@ -234,7 +242,7 @@ fn ours(case: &Case, may_send: bool) -> String {
 /// of the crystal's side, which is a write too, is not repeated for a value nobody uses; the queues
 /// are held once around a calibration; a register whose fields the reference sets one by one is
 /// written once, and not again with the value it has; the limit of a protected send and the scan's
-/// filter belong to other modules; and the chip reports only on frames this station takes, as the
+/// filter belong to other modules; what is said to access points only is not taken; and the chip reports only on frames this station takes, as the
 /// stock driver asks for (measured 2026-12-26), where the reference takes a report on every frame.
 fn compared(trace: &str) -> Vec<String> {
     const ONE_BY_ONE: [u32; 2] = [0xC400, 0xC404];
@@ -261,7 +269,9 @@ fn compared(trace: &str) -> Vec<String> {
         let value = if reg == REPORTS { value & !TAKEN_ONLY } else { value };
         let same = values.insert(reg, value) == Some(value);
         let skipped = match reg {
-            0x1_0378 | 0xC614 | 0xCE20 | 0x01F4 | 0x8140..=0x814C | 0x8160 | 0x8164 => true,
+            0x1_0378 | 0xC614 | 0xCE20 | 0xCE28 | 0x01F4 | 0x8140..=0x814C | 0x8160 | 0x8164 => {
+                true
+            }
             0x0270 => value >> 24 & 3 != 0,
             0x1_C000 | 0x1_C020 | 0x1_C100 | 0x1_C120 => value >> 1 & 15 != 15,
             _ => same && AGAIN.contains(&reg),
@@ -315,4 +325,44 @@ fn a_calibration_that_may_not_send_sends_nothing() {
     let sends = |trace: &str| trace.lines().filter(|line| line.starts_with("W 109c4 ")).count();
     assert!(sends(&ours(&CASES[0], true)) > 0);
     assert_eq!(sends(&ours(&CASES[0], false)), 0);
+}
+
+/// The firmware switches the control of the power off when it changes the channel, and the chip
+/// sends with the value it started from. Before a scan that comes back that is what the control
+/// settled on, by path; the control goes on from there on this channel, and on no other.
+#[test]
+fn a_scan_that_comes_back_finds_the_power_it_left() {
+    const SETTLED: [(u32, u32); 2] = [(0x1_1C60, 0x24), (0x1_3C60, 0xF2)];
+    let (mut io, trace) = bench(&CASES[9]);
+    let mut commands = Commands::default();
+    let mut radio = Radio::start(&mut io, &mut commands, 1).unwrap();
+    // The value each path starts from, as the last write says it.
+    let starts = |io: &mut Bench| {
+        io.flush().unwrap();
+        let trace = std::mem::take(&mut *trace.lock().unwrap());
+        ["W 15818 ", "W 17818 "].map(|path| {
+            let last = trace.lines().filter_map(|line| line.strip_prefix(path)).next_back();
+            let value = last.map(|value| u32::from_str_radix(value, 16).unwrap());
+            value.map(|value| (value & 0xFF, value >> 28 & 1))
+        })
+    };
+    let mut on = |io: &mut Bench, radio: &mut Radio, channel: u8| {
+        let to = Tuned::new(channel, channel, Width::Mhz20).unwrap();
+        radio.tune(io, to, Allowance { country: *b"DE", highest: i8::MAX }).unwrap();
+        radio.calibrate(io, &mut commands, true).unwrap();
+    };
+    on(&mut io, &mut radio, 1);
+    assert_eq!(starts(&mut io), [Some((0xC0, 1)); 2], "a new channel: from below");
+
+    for (reg, value) in SETTLED {
+        io.bus_mut().unwrap().host.card.words.insert(reg, value << 24 | 0x12_3456);
+    }
+    radio.hold_power(&mut io).unwrap();
+    let held = [Some((0x24, 1)), Some((0xF2, 1))];
+    assert_eq!(starts(&mut io), held);
+    radio.moved();
+    on(&mut io, &mut radio, 1);
+    assert_eq!(starts(&mut io), held, "back at home it goes on from there");
+    on(&mut io, &mut radio, 6);
+    assert_eq!(starts(&mut io), [Some((0xC0, 1)); 2]);
 }

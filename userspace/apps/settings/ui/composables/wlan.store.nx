@@ -27,6 +27,8 @@ Store WlanStore {
     wlanPick: Str = "",
     wlanPickName: Str = "",
     wlanTried: Str = "",
+    // It is looked for: the radio did not hear it yet, and the connection there is stays meanwhile.
+    wlanSeeks: Bool = false,
     wlanSecret: Str = "",
     wlanShowSecret: Bool = false,
     wlanMore: Bool = false,
@@ -66,11 +68,19 @@ reduce WlanEvent {
         state.wlanFault = fault;
         state.wlanName = name;
         state.wlanNets = nets;
+        if status == "joining" || fault != "" {
+            state.wlanSeeks = false;
+        }
     },
 }
 
 reduce WlanWishEvent {
-    WlanOpen => state.wlanError = 0,
+    // What became of an earlier try is no news any more.
+    WlanOpen => {
+        state.wlanError = 0;
+        state.wlanTried = "";
+        state.wlanSeeks = false;
+    },
     // A page was left: what was typed leaves with it.
     WlanLeave => {
         state.wlanSecret = "";
@@ -98,6 +108,7 @@ reduce WlanWishEvent {
     WlanScan => state.wlanError = 0,
     WlanJoin(id) => {
         state.wlanTried = id;
+        state.wlanSeeks = true;
         state.wlanError = 0;
     },
     WlanSave(id) => {
@@ -116,7 +127,10 @@ reduce WlanWishEvent {
     },
     WlanLooked(ok) => state.wlanError = 0,
     // What was typed stays, so a wrong form can be put right.
-    WlanRefused(code) => state.wlanError = code,
+    WlanRefused(code) => {
+        state.wlanError = code;
+        state.wlanSeeks = false;
+    },
 }
 
 // The row of Verbindungen: its page, and a look around so that the page is not an old list.

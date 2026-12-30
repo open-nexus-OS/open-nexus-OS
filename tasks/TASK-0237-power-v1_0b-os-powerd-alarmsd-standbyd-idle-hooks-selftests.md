@@ -6,6 +6,7 @@ status: draft
 status_note: "standbyd's app-standby half is Block 4 layer 6d's (tasks/TASK-0333, 2026-10-19: a suspended app receives nothing, input on it is a wake request)"
 owner: ["@runtime"]
 created: 2025-12-29
+updated: 2026-12-29
 subsystem: kernel
 links:
   - label: Vision
@@ -24,6 +25,11 @@ links:
     target: tasks/TASK-0225-settings-v2a-host-settingsd-typed-prefs-providers.md
   - label: "Testing contract"
     target: scripts/qemu-test.sh
+phases:
+  - id: P1
+    story: "the WiFi radio sleeps on an idle link and wakes on traffic: the chip in its power-save state between beacons, the access point keeps what is meant for the station (moved here from TASK-0249 P5, operator 2026-12-29)"
+    state: planned
+    gate: "board: on an idle link the chip reports its power-save state and the driver's interrupts fall to those of the beacons it is woken for; the first packet after a rest <= 100 ms, best effort; no packet lost over 10 minutes of rest and burst; a router's loss still known within 2 s"
 ---
 
 > Status (migrated 2026-11-02): Draft — standbyd's app-standby half is Block 4 layer 6d's (tasks/TASK-0333, 2026-10-19: a suspended app receives nothing, input on it is a wake request); powerd/alarmsd stay parked

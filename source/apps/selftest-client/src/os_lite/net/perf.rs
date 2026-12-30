@@ -138,10 +138,15 @@ pub(crate) fn perf(net: &mut Net, peer: WireAddr) {
 /// One run and its line; `None` once the `FAIL` line is out.
 fn one_run(net: &mut Net, peer: WireAddr, dir: Dir, win: u8, run: u64) -> Option<Moved> {
     let mut chunk: Vec<u8> = vec![0; CHUNK];
+    // `win` is what the run asks for; the line reports what the stack granted for the side the
+    // bytes cross (RFC-0105 §2, amendment 2026-12-29).
+    let mut granted = win;
     let moved =
         lab_stream::open(net, peer, if dir == Dir::Down { Ask::Endless } else { Ask::Take }, win)
             .ok_or(Broke { why: Why::NoStream, at: 0 })
             .and_then(|mut stream| {
+                let (rx_log2, tx_log2) = stream.sizes();
+                granted = if dir == Dir::Down { rx_log2 } else { tx_log2 };
                 let moved = match dir {
                     Dir::Down => down(net, &mut stream, &mut chunk),
                     Dir::Up => up(net, &mut stream, &mut chunk),
@@ -165,7 +170,7 @@ fn one_run(net: &mut Net, peer: WireAddr, dir: Dir, win: u8, run: u64) -> Option
     emit_bytes(dir.name());
     fields(&[
         (b" run=", run),
-        (b" win_log2=", u64::from(win)),
+        (b" win_log2=", u64::from(granted)),
         (b" bytes=", moved.bytes),
         (b" us=", us),
         (b" kbit_s=", moved.bytes * 8_000 / us),

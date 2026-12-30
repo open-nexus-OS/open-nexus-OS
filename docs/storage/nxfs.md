@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [userspace/nxfs, source/services/nxfsd, source/services/vfsd/src/write_vmo_os.rs, source/services/vfsd/src/splice_os.rs, tools/fsck-nxfs]
 contracts: [RFC-0071, RFC-0072, RFC-0073, ADR-0043, ADR-0044]
-verified: 2026-12-09
+verified: 2026-12-29
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -83,6 +83,6 @@ Planned in TASK-0316 … TASK-0320; status lives in the ledger.
 
 ## Proof
 
-- Host: `cargo test -p nxfs` (unit + `userspace/nxfs/tests/crash_injection.rs` + `userspace/nxfs/tests/write_from.rs`).
+- Host: `cargo test -p nxfs` (unit + `userspace/nxfs/tests/`: `crash_injection.rs`, `write_from.rs`, `copy.rs`).
 - QEMU: the write path rides the screencapd lane (`screencapd: saved (kind=`); mount lines
   `nxfsd: mounted home (rw, clean|recovered)` are UART diagnostics, not ladder markers.

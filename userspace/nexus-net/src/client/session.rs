@@ -6,7 +6,8 @@
 //! the session object — on that endpoint before the client's loop starts. Every op is one
 //! exchange on the client's reply inbox (`exchange::send_call`, then the answer that carries
 //! OUR op — a shared inbox's strays are dropped with any capability they moved), framed by
-//! `wire` alone. Objects move with replies and are mapped with the size the client asked for.
+//! `wire` alone. Socket objects move with replies and are mapped with the length their
+//! capability has; the sizes the stack granted are read from the object (`session/sockets.rs`).
 //! Waiting is ONE park: on the event endpoint (`wait`), or on a waitset over it and the
 //! caller's other members (`wait_any` with a `Waiter`) — never a clock here (a caller's bound
 //! is its own declared timer, a waitset member). `KICK` goes out only when `take_kick` (or a
@@ -27,6 +28,7 @@ use nexus_ipc::timer::Waitset;
 use nexus_service_topology::SlotPair;
 
 mod iface;
+mod sockets;
 
 pub use iface::RadioDriver;
 
@@ -35,13 +37,12 @@ use super::io::{Io, Kicker};
 use super::stream::{forward, Forward, TcpStream};
 use super::udp::{Datagram, UdpSocket};
 use super::{CallError, Woke};
-use crate::layout::{tcp_object_bytes, udp_object, Event, SESSION_BYTES};
+use crate::layout::{Event, SESSION_BYTES};
 use crate::records::PushError;
 use crate::window::take_kick;
 use crate::wire::{
-    self, decode_sock_reply, status, AcceptReply, BindBody, ConnectBody, IfInfo, JoinBody,
-    ListenBody, OpenAnswer, PingBody, ResolveBody, WireAddr, CONNECT_BODY_LEN, HEADER_LEN,
-    OPEN_ANSWER_LEN, REPLY_HEADER_LEN, TCP_LOG2_DEFAULT,
+    self, status, IfInfo, JoinBody, OpenAnswer, PingBody, ResolveBody, WireAddr, CONNECT_BODY_LEN,
+    HEADER_LEN, OPEN_ANSWER_LEN, REPLY_HEADER_LEN, TCP_LOG2_DEFAULT,
 };
 
 /// A TCP socket of a session on the OS.
@@ -59,12 +60,10 @@ const FRAME_MAX: usize = HEADER_LEN + CONNECT_BODY_LEN;
 /// Receive buffer of a reply (the longest is `IF_INFO`'s; truncation is refused by length).
 const REPLY_BUF: usize = 64;
 
-/// A listener of a session; accepted sockets get its sizes.
+/// A listener of a session. An accepted socket's sizes are in its own object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Listener {
     handle: u32,
-    rx_log2: u8,
-    tx_log2: u8,
 }
 
 impl Listener {
@@ -73,7 +72,8 @@ impl Listener {
     }
 }
 
-/// Connect/listen options (0 sizes = the contract's default, `give_up_ms` 0 = 10 s).
+/// Connect/listen options (0 sizes = the contract's default, `give_up_ms` 0 = 10 s). The sizes
+/// are a wish: the stack grants them or smaller ones (`TcpStream::sizes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TcpOptions {
     pub flags: u8,
@@ -269,101 +269,6 @@ impl Session {
             status::OK => Ok(()),
             s => Err(CallError::Status(s)),
         }
-    }
-
-    /// `TCP_CONNECT`: the socket now; `CONNECTED` or `ERROR` follows as its event.
-    pub fn tcp_connect(&mut self, to: WireAddr, opts: TcpOptions) -> Result<Tcp, CallError> {
-        let body = ConnectBody {
-            addr: to,
-            flags: opts.flags,
-            rx_log2: opts.rx_log2,
-            tx_log2: opts.tx_log2,
-            give_up_ms: opts.give_up_ms,
-        };
-        let mut answer = self.call(wire::OP_TCP_CONNECT, &body.encode())?;
-        let cap = answer.take_cap()?;
-        let Some(handle) = decode_sock_reply(answer.body()) else {
-            close(Some(cap));
-            return Err(CallError::Protocol);
-        };
-        self.map_tcp(handle, cap, opts.rx_log2, opts.tx_log2)
-    }
-
-    fn map_tcp(&mut self, handle: u32, cap: u32, rx: u8, tx: u8) -> Result<Tcp, CallError> {
-        let Some(bytes) = tcp_object_bytes(rx, tx) else {
-            close(Some(cap));
-            let _ = self.close(handle);
-            return Err(CallError::Protocol);
-        };
-        let Ok(mem) = MappedMem::map(cap, bytes) else {
-            let _ = self.close(handle);
-            return Err(CallError::Memory);
-        };
-        TcpStream::new(handle, mem, rx, tx).ok_or(CallError::Protocol)
-    }
-
-    /// `TCP_LISTEN` on `at` with `backlog` places (1..=8).
-    pub fn tcp_listen(
-        &mut self,
-        at: WireAddr,
-        backlog: u8,
-        opts: TcpOptions,
-    ) -> Result<Listener, CallError> {
-        let body = ListenBody {
-            addr: at,
-            backlog,
-            rx_log2: opts.rx_log2,
-            tx_log2: opts.tx_log2,
-            flags: opts.flags,
-        };
-        let answer = self.call(wire::OP_TCP_LISTEN, &body.encode())?;
-        close(answer.cap);
-        if answer.status != status::OK {
-            return Err(CallError::Status(answer.status));
-        }
-        let handle = decode_sock_reply(answer.body()).ok_or(CallError::Protocol)?;
-        Ok(Listener { handle, rx_log2: opts.rx_log2, tx_log2: opts.tx_log2 })
-    }
-
-    /// `TCP_ACCEPT`: `Ok(None)` = nothing established (wait for `ACCEPTED`); else the socket
-    /// and the peer the stack's library holds (`None` = unattributable: fail closed).
-    pub fn tcp_accept(
-        &mut self,
-        l: &Listener,
-    ) -> Result<Option<(Tcp, Option<WireAddr>)>, CallError> {
-        let mut answer = self.call(wire::OP_TCP_ACCEPT, &l.handle.to_le_bytes())?;
-        if answer.status == status::EMPTY {
-            close(answer.cap.take());
-            return Ok(None);
-        }
-        let cap = answer.take_cap()?;
-        let Some(reply) = AcceptReply::decode(answer.body()) else {
-            close(Some(cap));
-            return Err(CallError::Protocol);
-        };
-        let sock = self.map_tcp(reply.sock, cap, l.rx_log2, l.tx_log2)?;
-        Ok(Some((sock, reply.peer)))
-    }
-
-    /// `UDP_BIND` on `at` (a port is required) with rings of `2^rx_log2` / `2^tx_log2` bytes.
-    pub fn udp_bind(&mut self, at: WireAddr, rx_log2: u8, tx_log2: u8) -> Result<Udp, CallError> {
-        let body = BindBody { addr: at, rx_log2, tx_log2 };
-        let mut answer = self.call(wire::OP_UDP_BIND, &body.encode())?;
-        let cap = answer.take_cap()?;
-        let geometry = udp_object(rx_log2, tx_log2, nexus_driverkit::shared_ring::HEADER_BYTES);
-        let (Some(handle), Some((_, _, bytes))) = (decode_sock_reply(answer.body()), geometry)
-        else {
-            close(Some(cap));
-            return Err(CallError::Protocol);
-        };
-        let Ok(mem) = MappedMem::map(cap, bytes) else {
-            let _ = self.close(handle);
-            return Err(CallError::Memory);
-        };
-        UdpSocket::attach(handle, Rc::new(mem), rx_log2, tx_log2).map_err(|_| {
-            let _ = self.close(handle);
-            CallError::Protocol
-        })
     }
 
     /// `UDP_JOIN`: multicast membership of `group` (224.0.0.0/4) for a fixed-port UDP socket of

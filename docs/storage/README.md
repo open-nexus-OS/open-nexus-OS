@@ -5,7 +5,7 @@ role: guide
 subsystem: storage
 sources: [source/services/vfsd, source/services/packagefsd, source/services/statefsd, source/services/nxfsd, source/services/blkd, userspace/nexus-vfs]
 contracts: [ADR-0043, ADR-0044, ADR-0067, RFC-0072, RFC-0097, RFC-0042, RFC-0133]
-verified: 2026-12-28
+verified: 2026-12-29
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->

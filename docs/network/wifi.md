@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [userspace/nexus-wlan, source/drivers/net/wlan-driver, source/drivers/net/wlansimd, source/services/app-host/src/wlan_feed.rs, source/services/settingsd/src/nets.rs]
 contracts: [RFC-0135, RFC-0136, RFC-0137, ADR-0114, ADR-0115]
-verified: 2026-12-28
+verified: 2026-12-29
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -45,7 +45,7 @@ sends nothing, waits for nothing and asks no clock, so it runs whole on the host
 
 | Module | Does |
 |---|---|
-| `control` | which network: the user's choice, else the strongest known one; its own scans and their gaps; what became of an attempt |
+| `control` | which network: the user's choice (searched for first when unheard, still connected), else the strongest known one; its own scans and their gaps; what became of an attempt |
 | `record` | the state record the surfaces read (RFC-0136) |
 | `station` | one attempt to join, and the connection that comes of it |
 | `sae` | WPA3: the password proven to the access point and its proof checked, a key out of it |
@@ -78,9 +78,9 @@ answer at all is `Timeout`, a "no" of the access point is `Refused`, a channel t
 `Rules`.
 
 **The way back.** After a loss `control` asks for a *look* (`station/survey.rs`: a scan of at most
-four channels the network stood on, by the same rules), then a scan of everything, then a look every
-3 s for 10 minutes beside the scan at its growing gap. A join takes only an access point heard in
-the scan or look that just ended; a look takes no row off the table. Lines: `look (stops=)`,
+four channels the network stood on, by the same rules), then a full scan, then a look every
+3 s for 10 minutes beside the scan's growing gap. A join takes only an access point the
+last scan or look heard; a look removes no row. Lines: `look (stops=)`,
 `look heard (after_ms=)`, `looks over`.
 
 WPA3 has its own page: [wifi-wpa3.md](wifi-wpa3.md).

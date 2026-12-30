@@ -12,6 +12,9 @@ use nexus_wlan::regulatory::{Band, Channel};
 use nexus_wlan::scan::{Network, Security};
 use proptest::prelude::*;
 
+/// The network the user names (RFC-0136, "The named network").
+mod named;
+
 const SECOND: u64 = 1_000_000_000;
 
 fn name(id: u8) -> Name {
@@ -290,17 +293,21 @@ fn the_generation_moves_only_with_the_record() {
 
 proptest! {
     /// Whatever happens: one command at a time to the radio, never an open or refused network, and
-    /// always something that will go on.
+    /// always something that will go on. A connection is left only at a wish, or for the network
+    /// the user named once a scan heard it.
     #[test]
     fn it_never_gets_stuck(steps in prop::collection::vec((0u8..9, 0u8..4, any::<bool>()), 1..200)) {
         let mut desk = Desk::new(&[profile(1), profile(2)], Want::Auto);
         let mut scanning = true;
         let mut joining = false;
+        let mut named = None;
         for (step, id, flag) in steps {
             let mut wished = false;
+            let mut found = None;
             match step {
                 0 | 1 if scanning => {
                     scanning = false;
+                    found = named.filter(|named| [id, 3].contains(named));
                     let networks = heard_at(&[network(id, -40), network(3, -30)], desk.now);
                     desk.control.scanned(networks, desk.now, &mut desk.out);
                 }
@@ -319,7 +326,8 @@ proptest! {
                 }
                 5 => {
                     wished = true;
-                    desk.wish(true, &[profile(1), profile(id)], if flag { Want::Auto } else { Want::Network(id) });
+                    named = (!flag).then_some(id);
+                    desk.wish(true, &[profile(1), profile(id)], named.map_or(Want::Auto, Want::Network));
                 }
                 6 => drop(desk.control.user_scan(desk.now, &mut desk.out)),
                 _ => {
@@ -329,17 +337,19 @@ proptest! {
                     }
                 }
             }
-            for command in desk.take() {
+            let commands = desk.take();
+            if !wished && commands.contains(&Command::Leave) {
+                let named = found.map(|named| vec![Command::Leave, Command::AskSecret(named)]);
+                prop_assert_eq!(Some(&commands), named.as_ref(), "left for nothing");
+            }
+            for command in commands {
                 match command {
                     Command::Scan | Command::Look => scanning = true,
                     Command::Join(profile) => {
                         prop_assert!(profile.security == Security::Passphrase);
                         joining = true;
                     }
-                    Command::Leave => {
-                        prop_assert!(wished);
-                        joining = false;
-                    }
+                    Command::Leave => joining = false,
                     _ => {}
                 }
             }

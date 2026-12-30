@@ -13,7 +13,7 @@ use nexus_wlan_model::net::{Net, ARP, ROUTER, ROUTER_MAC};
 use wifid::driver::Stop;
 use wlan_chip::model::Heard;
 
-use crate::bench::{started, Bench, Known, ADDRESS};
+use crate::bench::{started, Bench, Known, ADDRESS, MS};
 
 const HOME: Known = Known { name: "Harbour", passphrase: "seven tall ships" };
 const CHANNEL: u8 = 36;
@@ -251,39 +251,203 @@ fn a_wrong_key_is_said_and_nothing_of_it_stays() {
     assert_eq!(bus.card.addresses().1, [0; 6]);
 }
 
-/// The rules' last check: with a scan the radio is somewhere else, and what is sent then leaves on
-/// a channel nobody looked at.
-#[test]
-fn test_reject_a_frame_while_the_radio_is_moved() {
-    let mut bench = joined(Protection::Off);
-    let now = bench.now.get();
-    assert!(bench.driver.desk().user_scan(now));
-    // The scan runs from the pass that carries it out.
-    bench.driver.pass().unwrap();
-    assert!(bench.bus.borrow_mut().card.scans() || bench.bus.borrow_mut().turn().unwrap());
-    bench.sent.clear();
-    bench.stack.tx_send(&question()).unwrap();
-    while {
-        bench.bus.borrow_mut().turn().unwrap();
-        bench.bus.borrow().card.scans()
-    } {
-        bench.driver.pass().unwrap();
-        assert!(bench.bus.borrow().card.aired.is_empty(), "a frame left during the scan");
+impl Bench {
+    /// The user asks what is in reach: the firmware has the scan, the radio is on no stop yet.
+    fn scans(&mut self) {
+        let now = self.now.get();
+        assert!(self.driver.desk().user_scan(now));
+        self.rest().unwrap();
+        let mut bus = self.bus.borrow_mut();
+        assert!(bus.card.scans() && bus.card.away());
+        bus.card.aired.clear();
     }
-    // Back on its channel it goes, and nobody asked for it again.
+
+    /// The scan's time on its stop is over, and the driver heard where the radio is now.
+    fn next_stop(&mut self) {
+        self.rest().unwrap();
+        assert!(self.bus.borrow_mut().card.scan_goes_on());
+        self.rest().unwrap();
+    }
+
+    /// Frames the chip was handed and nobody took off the air yet.
+    fn handed(&self) -> usize {
+        self.bus.borrow().card.aired.len()
+    }
+
+    /// Where the bus carried the command that ends a scan, and the first one named `id` behind
+    /// `from`.
+    fn ended_before(&self, from: usize, id: [u8; 2]) -> (Option<usize>, Option<usize>) {
+        let bus = self.bus.borrow();
+        let commands = &bus.card.commands[from..];
+        let ends = |raw: &Vec<u8>| raw[..2] == [0x25, 0x17] && raw[8 + 2] >> 4 & 1 == 0;
+        (commands.iter().position(ends), commands.iter().position(|raw| raw[..2] == id))
+    }
+}
+
+/// The rules' last check: with a scan the radio is somewhere else, and what is sent then leaves on
+/// a channel nobody looked at. The driver knows the radio at home from the firmware's word that it
+/// came there until shortly before the stay ends; everything else is away.
+#[test]
+fn test_reject_send_while_away() {
+    let mut bench = joined(Protection::Off);
+    bench.scans();
+    bench.stack.tx_send(&packet(0, 300)).unwrap();
+    bench.rest().unwrap();
+    assert_eq!(bench.handed(), 0, "the scan began: nobody said that the radio is at home");
+    bench.next_stop();
+    assert!(bench.bus.borrow().card.away());
+    assert_eq!(bench.handed(), 0, "a stop away from home");
+
+    // At home what waited goes; near the end of the stay nothing more is handed over.
+    bench.next_stop();
+    assert!(!bench.bus.borrow().card.away());
+    assert_eq!(bench.handed(), 1);
+    bench.now.set(bench.now.get() + 34 * MS);
+    bench.stack.tx_send(&packet(1, 300)).unwrap();
+    bench.rest().unwrap();
+    assert_eq!(bench.handed(), 2);
+    bench.now.set(bench.now.get() + MS);
+    bench.stack.tx_send(&packet(2, 300)).unwrap();
+    bench.rest().unwrap();
+    assert_eq!(bench.handed(), 2, "the radio may be gone before the bus has carried it");
+
+    // Nor a frame of the station's own, here its answer to an offer: it is counted, not sent.
+    let unsent = bench.driver.stats().lost.unsent;
+    bench.point().offer_aggregates(64);
+    assert!(bench.talk());
+    bench.rest().unwrap();
+    assert_eq!(bench.driver.stats().lost.unsent, unsent + 1);
+    assert_eq!(bench.handed(), 0);
+}
+
+/// The user leaves while the radio is on another channel. The access point is to hear it, or it
+/// keeps the station: the scan is ended, the goodbye goes, and then the keys are taken back.
+#[test]
+fn a_scan_gives_way_to_a_goodbye() {
+    let mut bench = joined(Protection::Off);
+    bench.scans();
+    bench.next_stop();
+    assert!(bench.bus.borrow().card.away());
+    let from = bench.bus.borrow().card.commands.len();
+    bench.switch(false);
+    bench.rest().unwrap();
+    let (ended, left) = bench.ended_before(from, [0x29, 1]);
+    assert!(ended.is_some() && ended < left, "the scan ends first: {ended:?} {left:?}");
+    {
+        let bus = bench.bus.borrow();
+        let goodbye = bus.card.aired.iter().find(|aired| aired.frame[0] == 12 << 4);
+        assert!(goodbye.is_some_and(|aired| aired.away.is_none()), "{:?}", bus.card.aired);
+    }
     bench.run(100).unwrap();
-    let frame = bench.frame().expect("the router's answer");
-    assert_eq!(frame[12..14], ARP.to_be_bytes());
+    assert!(!bench.point().in_use(), "it lets the station go");
+    assert!(bench.bus.borrow().card.member().is_none());
     assert_eq!(bench.driver.stats().lost.unsent, 0);
+    let bus = bench.bus.borrow();
+    assert!(!bus.card.scans() && bus.card.member().is_none());
+    assert!(bench.heads.iter().all(|aired| aired.away.is_none()), "sent on a foreign channel");
+}
+
+/// The access point changes the keys while a scan runs: the scan is ended, the answer goes from the
+/// network's channel, and the new key is in place.
+#[test]
+fn a_scan_gives_way_to_a_key_frame() {
+    let mut bench = joined(Protection::Required);
+    let first = bench.bus.borrow().card.key_in(0);
+    bench.scans();
+    bench.next_stop();
+    bench.next_stop();
+    assert!(!bench.bus.borrow().card.away(), "at home the access point is heard");
+    let from = bench.bus.borrow().card.commands.len();
+    let now = bench.now.get();
+    bench.point().rekey_pair(now);
+    bench.run(50).unwrap();
+
+    bench.holds_the_keys();
+    assert_ne!(bench.bus.borrow().card.key_in(0), first);
+    let (ended, key) = bench.ended_before(from, [0x29, 1]);
+    assert!(ended.is_some() && ended < key, "the scan ends first: {ended:?} {key:?}");
+    assert!(!bench.bus.borrow().card.scans());
+    {
+        let lines = bench.lines.borrow();
+        let done = lines.iter().rev().find(|line| line.starts_with("wifid: scan done ("));
+        assert!(done.is_some_and(|line| line.ends_with(" stops=1)")), "{lines:#?}");
+    }
+    assert_eq!(bench.point().counts.wrong_checks, 0);
+    assert_eq!(bench.driver.stats().lost, Default::default());
+    assert!(bench.heads.iter().all(|aired| aired.away.is_none()), "sent on a foreign channel");
+    bench.crosses();
+}
+
+/// A scan over every channel while the stack sends without a pause: a frame on every stop, at home
+/// or away. None leaves on a channel that is not the network's, none is lost, and they arrive in
+/// their order. The firmware may name a stop at home with a word of its own, or not.
+#[test]
+fn frames_wait_for_the_way_home() {
+    for names_home in [true, false] {
+        let mut bench = joined(Protection::Off);
+        bench.point().delivered.clear();
+        bench.heads.clear();
+        bench.sent.clear();
+        {
+            let mut other = AccessPoint::new(Config::new(2, "Next door", None, 6));
+            other.tick(0);
+            let frame = other.out.pop().expect("a beacon");
+            let mut bus = bench.bus.borrow_mut();
+            bus.card.air.push(Heard { channel: 6, signal: -70, frame });
+            bus.card.names_home = names_home;
+        }
+        let from = bench.bus.borrow().card.commands.len();
+        bench.scans();
+        let (mut next, mut at_home) = (0, 0);
+        while bench.bus.borrow().card.scans() {
+            assert!(bench.stack.tx_send(&packet(next, 300)).unwrap().is_some());
+            next += 1;
+            bench.rest().unwrap();
+            let away = bench.bus.borrow().card.away();
+            assert!(!away || bench.handed() == 0, "handed over away from home (frame {next})");
+            at_home += usize::from(!away);
+            // The access point takes what is on the air, and the stop's time is over.
+            bench.talk();
+            bench.next_stop();
+            bench.stack.tx_reap().unwrap();
+        }
+        bench.run(50).unwrap();
+
+        // The scan is over: the access point hears that the station is here, and awake.
+        let said = bench.sent.iter().filter(|frame| frame[..2] == [0x48, 1]).count();
+        assert_eq!(said, 1);
+
+        // The plan: every channel the rules of the network's country let it listen on, home
+        // behind each; more than one command holds. A frame before the first stop, on each stop,
+        // and between the two commands.
+        let away = at_home;
+        assert!(away >= 38 && usize::from(next) == 2 * away + 2, "{next} frames, {away} stops");
+        assert_eq!(bench.numbers(), (0..next).collect::<Vec<_>>());
+        assert!(bench.heads.iter().all(|aired| aired.away.is_none()), "sent on a foreign channel");
+        let stats = bench.driver.stats();
+        assert_eq!((stats.lost.unsent, stats.port.unsent), (0, 0));
+        let bus = bench.bus.borrow();
+        let lists = bus.card.commands[from..].iter().filter(|raw| raw[..2] == [0x25, 0x16]);
+        let lists: Vec<usize> = lists.map(|raw| usize::from(raw[8])).collect();
+        assert_eq!(lists, [69, 2 * away - 69]);
+        let lines = bench.lines.borrow();
+        let done = lines.iter().rev().find(|line| line.starts_with("wifid: scan done ("));
+        let done = done.expect("the scan's line");
+        // Both networks are in the list, and the line counts the stops away from home alone.
+        assert!(done.starts_with("wifid: scan done (n=2 "), "{done}");
+        assert!(done.ends_with(&format!(" stops={away})")), "{done}");
+        // As many stays at home, and by which word the firmware named them.
+        let named = u8::from(names_home);
+        let home = format!("wifid: scan home (stays={away} of={away} named={named} away_ms=");
+        assert!(lines.iter().any(|line| line.starts_with(&home)), "{home} {lines:#?}");
+    }
 }
 
 #[test]
 fn an_access_point_that_vanishes_is_asked_and_then_left() {
     let mut bench = joined(Protection::Required);
     bench.point().off = true;
-    // The firmware missed its beacons and says so: about member 1, kind 0.
-    let event = [0x05, 0x0D, 0, 0, 12, 0, 0, 0, 1, 0, 0, 0];
-    bench.bus.borrow_mut().card.receive(10, &event);
+    assert!(bench.bus.borrow_mut().card.beacons_stop(), "the firmware was not told to watch");
     bench.run(2_000).unwrap();
     let probes = bench.sent.iter().filter_map(|frame| Header::parse(frame));
     let probes = probes.filter(|header| {
@@ -292,6 +456,28 @@ fn an_access_point_that_vanishes_is_asked_and_then_left() {
     assert!(probes.count() >= 4, "it is asked first");
     assert_eq!(bench.stack.link(), 0);
     assert_ne!(bench.driver.desk().record().state, State::Joined);
+}
+
+/// Beacons alone: every one of them comes up, nothing meant for an access point does, and the
+/// process wakes for nothing else. A transfer in the window, and it says nothing.
+#[test]
+fn a_quiet_network_says_what_it_costs() {
+    let mut bench = joined(Protection::Required);
+    bench.bus.borrow_mut().card.arrives(&[4 << 4, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0], -60, false);
+    bench.run(25_000).unwrap();
+    let said = |bench: &Bench| -> Vec<String> {
+        bench.lines.borrow().iter().filter(|line| line.contains("wifid: idle (")).cloned().collect()
+    };
+    let lines = said(&bench);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert!(line.contains(" beacons=9") || line.contains(" beacons=10"), "{line}");
+        // `empty` says nothing here: this bench runs a pass without a wake, twice a beacon.
+        assert!(line.contains(" foreign=0 "), "{line}");
+        assert!(line.contains(" own=0 sent=0 "), "{line}");
+    }
+    bench.run(300_000).unwrap();
+    assert_eq!(said(&bench).len(), 6, "a night adds nothing");
 }
 
 impl Bench {

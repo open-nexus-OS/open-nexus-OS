@@ -48,6 +48,8 @@ impl Rng {
             (self.next() % n as u64) as usize
         }
     }
+    // The pinned toolchain's form (CLAUDE.md: keep it, allow the lint behind `unknown_lints`).
+    #[allow(unknown_lints, clippy::manual_is_multiple_of)]
     fn one_in(&mut self, n: u64) -> bool {
         self.next() % n == 0
     }
@@ -389,7 +391,7 @@ fn test_reject_dishonest_client_damages_only_its_own_stream() {
     let mut b = Side::new(&wire, 1, 2);
     let (mut ha, mut hb) = open_pair(&mut a, &mut b, 7000, (12, 12), (12, 12), (0x1, 0x2));
     let (mut da, mut db) = open_pair(&mut a, &mut b, 7001, (12, 12), (12, 12), (0x3, 0x4));
-    let mut rng = Rng(0xBAD_C11E_57);
+    let mut rng = Rng(0x000B_ADC1_1E57);
     let mut now: i64 = 0;
     for _ in 0..3000 {
         for c in [&mut ha, &mut hb] {

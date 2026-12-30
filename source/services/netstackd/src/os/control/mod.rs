@@ -257,8 +257,9 @@ impl<K: Sys> Stack<K> {
     fn unmake(&mut self, now: u64, made: Made) {
         let Some(si) = self.session_by_epoch(made.epoch) else { return };
         if let Some(index) = self.sessions[si].resolve(made.handle) {
+            let sender = self.sessions[si].sender;
             if let Some(entry) = self.sessions[si].take(index) {
-                self.drop_sock(now, entry.sock);
+                self.drop_sock(now, sender, entry.sock);
             }
         }
     }

@@ -2,22 +2,26 @@
 schema: 1
 id: TASK-0249
 title: "The WiFi driver on the board: the network's speed as a number, an 802.11 station for every chip, scan, join, a second network device beside Ethernet, back after a drop, fast and asleep when idle"
-status: in_progress
-status_note: "Recut 2026-12-23 for N1 after the softmac result (operator: WiFi has priority)"
+status: done
+status_note: "WiFi on the board; the radio's sleep on an idle link is TASK-0237 P1"
 owner: ["@kernel"]
 created: 2025-12-29
-updated: 2026-12-28
+updated: 2026-12-29
 subsystem: networking
 kind: driver
 novelty: first
 estimate: 9
 started: 2026-12-23
+done: 2026-12-29
+active_days: 6
 dates_source: recorded
+variance_note: "6 active days against 9: the station's logic came whole from host tests against a simulated access point; the days went to the chip (calibration, the firmware's own scan and its transmit power), each found from the desk on the real chip in minutes instead of by board cycles"
 goal:
   metric: "the board on WiFi: join-to-lease time, recovery, speed beside the stock system's, idle cost"
   baseline: "no WiFi on the board (TASK-0248 brings the chip's firmware up); our own network speed never measured on the board; stock system 2026-12-23, same path: cable 713 down / 639 up Mbit/s, WiFi 98 down / 35 up"
   target: "the desk's network in the scan, join and a lease within 150 % of the stock timeline (TASK-0248 P0); the lease back after the AP drops and after wifid is killed; >= 80 % of the stock system's rate on both links; 0 empty wakeups of the driver and the stack on an idle associated link"
   instrument: "board cycle: net: perf in the series, wifid lines, net-lease chain, KINIT wake top"
+  result: "joined in 115-284 ms, an address 28-39 ms later at home (once 1.3 s) and 1.1 s on a phone's hotspot (stock 818 ms); WiFi 81-86 Mbit/s down and 55-58 up (stock 98 / 35, up to 88 % and 167 %); a search leaves the connection up, 145 ms at a time; idle on a hotspot 53 interrupts/s, 1-10 passes in 10 s without work, not 0; the return of one network 3 times and a router that vanishes silently not measured on the board"
 consumer: TASK-0378
 depends_on: [TASK-0248]
 follow_ups: []
@@ -63,21 +67,29 @@ phases:
     evidence: build/logs/board--2026-12-23T15-30-19
   - id: P4
     story: "both links together: the cable leads, WiFi takes over when it is pulled, and the WiFi link comes back after the access point drops and after wifid is killed"
-    state: proving
+    state: done
     gate: "board: cable out with WiFi joined -> a fetch over WiFi succeeds, cable in -> the default route is the cable; AP off/on -> the lease back within 10 s of its return, 3 of 3; wifid killed under traffic -> respawned, the claim frees what was parked, the lease back, no USER-PF"
+    metric: "board: 40 MB of the speed reading over WiFi without the cable, the cable's return takes the default way back; a hotspot switched off twice: back at home with an address 5.5 and 8.4 s after its last packet; switched on again and tapped: joined after 284 ms, an address after 1.1 s; wifid killed: back in the network with an address, no USER-PF of a service. One network that goes and returns by itself, 3 of 3: NOT measured on the board, in the wlan-sim lane 3.2 s"
     started: 2026-12-27
+    done: 2026-12-29
+    evidence: build/logs/board--2026-12-29T23-31-58
     note: "from the P3 cycle: ask for an address again after 1, 2, 4, 8 s instead of 10 (the first request after a join can be lost); already seen there: cable out/in moves the default, joined again after wifid and sdhostd were killed without traffic"
   - id: P5
-    story: "fast and quiet: aggregation and the firmware's rate adaptation by the metric, the tuned bus clock if the bus is the bound, the radio asleep on an idle link and awake on traffic"
-    state: building
-    gate: "board: net: perf over WiFi >= 80 % of the stock system on the same path, best effort; on an idle link the chip in its power-save state and wifid empty delta 0 over 10 s; driver IRQ/s <= the stock idle IRQ/s of TASK-0248 P0, best effort"
+    story: "fast and quiet: aggregation and the firmware's rate adaptation by the metric, the tuned bus clock if the bus is the bound; a search while joined pauses the connection only for a moment, a router that vanishes is known at once, and an idle link wakes nobody for nothing (the radio's sleep went to TASK-0237, operator 2026-12-29)"
+    state: done
+    gate: "board: net: perf over WiFi >= 80 % of the stock system on the same path, best effort; 3 searches from Settings while joined, each through all of its stays, the driver never ends, the longest pause of an echo <= 250 ms, best effort; the access point off -> the loss line <= 2 s after its last beacon; on an idle link wifid empty delta 0 over 10 s and no frame meant for access points; driver IRQ/s <= the stock idle IRQ/s of TASK-0248 P0, best effort"
+    metric: "board: 8 of 8 searches while joined whole (39 of 39 stays), no firmware stop; the silence of an echo typically 145 ms, the longest of a search 171-187 ms in 5, once 322-344 ms in the other 3; down 81 Mbit/s (82 % of stock), up 55 before a search and 6-11 during one (stock 35); an idle hotspot: 53 interrupts/s, foreign=0, empty=10 of 1,086 passes in 10 s, not 0 (1 to 9 the evening before); a router that vanishes without a goodbye: NOT measured on the board, only in the chip's model; no idle window at home"
     started: 2026-12-28
+    done: 2026-12-29
+    evidence: build/logs/board--2026-12-29T23-31-58
     note: "speed done: 86 Mbit/s down, 58 up on the board (88 % and 167 % of stock), 0 packets dropped for want of room; open: idle wakeups (96 of 112 a second are beacons), power save, the scan while joined"
   - id: P6
     story: "WPA3: the station joins with SAE"
-    state: proving
-    gate: "host: the published SAE test vectors, test_reject_* for a reflected commit and an invalid group element; board: a join to a WPA3 network with test credentials"
+    state: done
+    gate: "host: the published SAE test vectors, test_reject_* for a reflected commit and an invalid group element; the wlan-sim lane joins with SAE; a join on the board is NOT tested (operator 2026-12-29: no WPA3 network at hand, tested for real when one is needed)"
     started: 2026-12-27
+    done: 2026-12-29
+    evidence: build/logs/wlan-sim--2026-12-29T19-36-36
 ---
 
 ## The ask

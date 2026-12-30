@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/wifid/chip/src/transmit.rs, source/drivers/net/wifid/chip/src/association.rs, source/drivers/net/wifid/chip/src/model/network.rs, source/drivers/net/wifid/src/path.rs, source/drivers/net/wifid/src/can.rs, source/drivers/net/wifid/src/air.rs, userspace/nexus-wlan/src/traffic.rs]
 contracts: [RFC-0105, RFC-0137, ADR-0115]
-verified: 2026-12-28
+verified: 2026-12-29
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -34,11 +34,12 @@ gathers frames, and enciphers data.
 ## The last look at the rules
 
 `Air::may_send` stands in front of every frame: the station's rules allow the channel the radio is
-on, and no scan has the radio. The driver keeps its own copy of the rules (`Action::Rules`); a frame
-they refuse is counted (`lost=`) and never reaches the chip
-(`test_reject_radio_outside_the_rules`). Before a scan, another channel, another network or another
-pair key the driver waits until what it gave the chip has left. The link opens the same way: only
-when the chip has answered every command, so no packet meets a key still on its way.
+on, and no scan has the radio away from the network's channel (`test_reject_send_while_away`). The
+driver keeps its own copy of the rules (`Action::Rules`); a frame they refuse is counted (`lost=`)
+and never reaches the chip (`test_reject_radio_outside_the_rules`). Before a scan, another channel,
+another network or another pair key the driver waits until what it gave the chip has left. The link
+opens the same way: only when the chip has answered every command, so no packet meets a key still on
+its way.
 
 ## What the chip knows of a network
 
@@ -58,9 +59,12 @@ beacons are reported. The host tests compare the words with the recording.
 lowest rate, the key's place, whether it may be gathered.
 
 - Up to 32 frames go down in one sequence. The driver sleeps while it runs.
-- The chip has 1,672 pages of 64 bytes; a frame needs `2 * ceil(bytes / 128) + 2`. The host counts
-  them and never sends without room: the frame stays in the stack's ring, which is how the stack
-  hears that the air is slower than it is.
+- The chip has 1,672 pages of 64 bytes; a frame takes `2 * ceil(bytes / 128)`, its 48 bytes and the
+  cipher's check included. And it has 112 descriptors for packets that wait; the driver uses 96. The
+  host counts both and never sends without room: the frame stays in the stack's ring, which is how the
+  stack hears that the air is slower than it is. The chip says only how many pages are free, so which
+  frames left is worked out queue by queue, never more than did: one packet too many stops the
+  firmware (`never_more_frames_wait_in_the_chip_than_it_has_descriptors_for`).
 - **Without room** the driver looks once a millisecond until there is some: the one place where it
   asks instead of being told.
 - Management frames have a channel of their own; frames of the key handshake go at the lowest rate.

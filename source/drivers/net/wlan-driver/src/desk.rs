@@ -450,7 +450,8 @@ impl Desk {
 
     // ---- lines --------------------------------------------------------------------------------
 
-    fn say(&mut self, what: core::fmt::Arguments<'_>) {
+    /// A line under the driver's name: no network's name, no address.
+    pub fn say(&mut self, what: core::fmt::Arguments<'_>) {
         self.lines.push(format!("{}: {what}", self.name));
     }
 

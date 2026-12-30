@@ -22,12 +22,12 @@ pub(super) struct Last {
 pub(super) const MARGIN_PERCENT: u64 = 10;
 
 pub(super) const LAST: Option<Last> = Some(Last {
-    cycle: "2026-12-28T21-50-13",
-    cold_us: 27209,
-    pipelined_us: 20521,
-    hover_us: 464,
+    cycle: "2026-12-29T23-31-58",
+    cold_us: 27352,
+    pipelined_us: 20489,
+    hover_us: 455,
     ns_per_px: 3,
-    ux_max_us: 358554,
-    q16_us: 446,
-    area16_us: 444,
+    ux_max_us: 31119,
+    q16_us: 450,
+    area16_us: 440,
 });

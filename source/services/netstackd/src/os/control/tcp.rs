@@ -31,6 +31,7 @@ use nexus_net_os::LibDuration;
 
 use super::{Moved, Reply};
 use crate::os::authz;
+use crate::os::budget::{self, Object};
 use crate::os::events::{ev, publish_phase};
 use crate::os::state::{endpoints, Listener, Owner, Phase, Place, Sock, Stack, Sys, TcpSock};
 
@@ -69,7 +70,9 @@ impl<K: Sys> Stack<K> {
         let Some(index) = self.sessions[si].free_index() else {
             return Reply::status(OP, status::NO_BUFS);
         };
-        let Ok(object) = TcpObject::new(c.rx_log2, c.tx_log2) else {
+        // What the session's budget grants of the wish: those sizes or smaller, never a refusal.
+        let (rx_log2, tx_log2) = self.grant(si, 0, (c.rx_log2, c.tx_log2), Object::Tcp);
+        let Ok(object) = TcpObject::new(rx_log2, tx_log2) else {
             return Reply::status(OP, status::NO_BUFS);
         };
         let target = self.engine.target(c.addr.ip);
@@ -101,7 +104,8 @@ impl<K: Sys> Stack<K> {
         Reply::sock(OP, epoch, handle, Moved::Tcp(r))
     }
 
-    /// One backlog place of a listener in `which`: a fresh object, a library socket waiting.
+    /// One backlog place of a listener in `which`: a fresh object of the granted `sizes`, a
+    /// library socket waiting.
     fn open_place(
         &mut self,
         local: WireAddr,
@@ -141,12 +145,19 @@ impl<K: Sys> Stack<K> {
         let Some(index) = self.sessions[si].free_index() else {
             return Reply::status(OP, status::NO_BUFS);
         };
-        let (opts, sizes) = (options(l.flags), (l.rx_log2, l.tx_log2));
+        let (opts, wish) = (options(l.flags), (l.rx_log2, l.tx_log2));
         let mut places = alloc::vec::Vec::new();
+        // What the places made here hold above the floor: they are not in the session's table
+        // before the listener is, and each one's grant counts those before it.
+        let mut made = 0usize;
         for which in self.engine.listen_ifaces(l.addr.ip) {
             for _ in 0..l.backlog {
+                let sizes = self.grant(si, made, wish, Object::Tcp);
                 match self.open_place(l.addr, opts, sizes, which) {
-                    Some(place) => places.push(place),
+                    Some(place) => {
+                        made += budget::above(Object::Tcp, sizes);
+                        places.push(place);
+                    }
                     None => {
                         for place in &places {
                             let _ = self.engine.tcp_close(place.r);
@@ -189,7 +200,7 @@ impl<K: Sys> Stack<K> {
             return Reply::status(OP, status::NO_BUFS);
         };
         let place = listener.places.swap_remove(at);
-        let (local, opts, sizes) =
+        let (local, opts, wish) =
             (listener.local, listener.opts, (listener.rx_log2, listener.tx_log2));
         let r = place.r;
         let mut phase = place.phase;
@@ -206,6 +217,8 @@ impl<K: Sys> Stack<K> {
         }
         self.owners.set_tcp(r, Owner { epoch, index: index as u8 });
         // A fresh place takes its turn (a refusal leaves the backlog one short, never the op).
+        // The accepted socket is in the session's table by now: the grant counts it.
+        let sizes = self.grant(si, 0, wish, Object::Tcp);
         if let Some(fresh) = self.open_place(local, opts, sizes, r.which) {
             self.owners.set_tcp(fresh.r, Owner { epoch, index: li as u8 });
             if let Some(Sock::Listener(l)) =
@@ -251,8 +264,9 @@ impl<K: Sys> Stack<K> {
         let Some(index) = self.resolve_sock(si, raw) else {
             return Reply::status(OP, status::NOT_FOUND);
         };
+        let sender = self.sessions[si].sender;
         if let Some(entry) = self.sessions[si].take(index) {
-            self.drop_sock(now, entry.sock);
+            self.drop_sock(now, sender, entry.sock);
         }
         Reply::status(OP, status::OK)
     }

@@ -130,6 +130,19 @@ impl<S: Mind> Radio<S> {
         }
     }
 
+    /// A scan runs.
+    #[must_use]
+    pub fn scans(&self) -> bool {
+        self.scan.is_some()
+    }
+
+    /// A scan has it on the channel of others: nothing of this station's may go now.
+    #[must_use]
+    pub fn away(&self) -> bool {
+        let stop = self.scan.as_ref().and_then(|scan| scan.stops.get(scan.at));
+        stop.is_some_and(|stop| !stop.home)
+    }
+
     pub fn handle(&mut self, event: Event<'_>, now: u64) {
         let mut actions = Vec::new();
         self.station.handle(event, now, &mut actions);

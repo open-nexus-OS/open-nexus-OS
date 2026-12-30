@@ -4,8 +4,8 @@
 //! The chip on the host, as far as its host side was recorded: the register window and what it
 //! takes before the power is on, the power-on's own bits, the firmware's way in with the page count
 //! of the transmit side, the receive queue with its interrupt, a firmware that answers a command it
-//! is asked about, and a scan that hears what the test puts on the air. It answers what was measured
-//! and asserts what the chip cannot forgive.
+//! is asked about, and a scan that hears what the test puts on the air, stop by stop as the test
+//! lets its time pass. It answers what was measured and asserts what the chip cannot forgive.
 
 /// What it hears.
 mod air;
@@ -101,6 +101,9 @@ pub struct Chip {
     pub scan_ends: ScanEnds,
     /// Channel and stay of each stop of the last scan.
     pub stops: Vec<(u8, u8)>,
+    /// It has reasons of their own for a stop on the network's channel; if not, it says of it what
+    /// it says of every stop.
+    pub names_home: bool,
     pub radio: Radio,
     /// The frames it was given to send.
     pub aired: Vec<Aired>,
@@ -143,6 +146,7 @@ impl Default for Chip {
             air: Vec::new(),
             scan_ends: ScanEnds::Well,
             stops: Vec::new(),
+            names_home: true,
             radio: Radio::new(1, 1),
             aired: Vec::new(),
             frames_leave: true,
@@ -200,6 +204,11 @@ impl Chip {
         self.waiting.resize(self.waiting.len().next_multiple_of(8), 0);
         self.waiting.extend_from_slice(&head);
         self.waiting.extend_from_slice(packet);
+    }
+
+    /// The bytes in the receive queue.
+    pub fn waits(&self) -> usize {
+        self.waiting.len()
     }
 
     /// The reasons of the interrupt, whether they are let through or not.
@@ -487,7 +496,6 @@ impl ModelCard for Chip {
     }
 
     fn irq_line(&mut self) -> bool {
-        self.play();
         self.line && self.reasons() & self.local32(0x1100) != 0
     }
 }

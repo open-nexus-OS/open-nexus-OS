@@ -134,6 +134,13 @@ fn create_write_is_crash_atomic() {
 }
 
 #[test]
+fn a_copy_is_whole_or_not_there() {
+    assert_crash_atomic(|fs| {
+        fs.copy("/keep.txt", "/copy.txt").expect("copy");
+    });
+}
+
+#[test]
 fn rename_is_exactly_one_name_visible() {
     assert_crash_atomic(|fs| {
         fs.rename("/keep.txt", "/renamed.txt").expect("rename");

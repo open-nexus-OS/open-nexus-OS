@@ -11,7 +11,8 @@
 //! pages are free, so the count is as new as the last sequence without a question of its own.
 //!
 //! INVARIANTS:
-//! - No frame goes down without the pages it may take: the chip has no way to refuse one.
+//! - No frame goes down without the pages it takes and a descriptor: the chip has no way to refuse
+//!   one, its firmware stops.
 //! - A place is written again only after the sequence that sent it ran.
 
 use alloc::collections::VecDeque;
@@ -30,14 +31,18 @@ pub const HEAD: usize = 48;
 /// The most bytes of a frame, its headers included.
 pub const FRAME_MAX: usize = PLACE - HEAD;
 /// The pages the longest frame takes.
-const MOST_PAGES: u32 = pages(PLACE);
-/// Descriptors the chip has for packets that wait to be sent; each waiting one holds one of them.
+const MOST_PAGES: u32 = pages(PLACE + CHECK);
+/// Packets that may wait in the chip to be sent: each holds a descriptor, the host has 112 of them
+/// ([`crate::buffers`]), and the others stay for its commands.
 const DESCRIPTORS: usize = 96;
+/// The cipher's check, which the chip adds to a sealed frame and keeps room for.
+const CHECK: usize = 8;
 
-/// Free pages of 64 bytes that `bytes` of frame and head take: its memory is given out in twos of
-/// them, and two hold what it notes about the frame.
+/// The free pages of 64 bytes that `bytes` of head, frame and check take: the chip's memory is
+/// given out in twos of them (measured 2026-12-29: 63 lengths from 78 to 1,434 bytes, all exact).
+/// Whoever counts more believes frames gone that still wait, and hands the chip too many.
 const fn pages(bytes: usize) -> u32 {
-    2 * bytes.div_ceil(128) as u32 + 2
+    2 * bytes.div_ceil(128) as u32
 }
 
 /// How a frame is sent.
@@ -83,6 +88,7 @@ pub struct About {
 
 const LOWEST_FIVE: u32 = 4;
 const LOWEST_TWO: u32 = 0;
+const MANAGEMENT_QUEUE: u32 = 0x12;
 /// The chip's name for the cipher.
 const CCMP: u32 = 6;
 
@@ -92,6 +98,22 @@ impl About {
             Class::Management => CHANNEL_MANAGEMENT,
             Class::Careful | Class::Data { .. } => CHANNEL_PACKETS,
         }
+    }
+
+    /// The chip's queue the frame waits in; within one they leave in their order.
+    const fn queue(&self) -> u8 {
+        match self.class {
+            Class::Management => MANAGEMENT_QUEUE as u8,
+            Class::Careful | Class::Data { .. } => {
+                let (queue, second) = queue(self.tid);
+                queue as u8 | (second as u8) << 2
+            }
+        }
+    }
+
+    /// The pages it takes with `len` bytes.
+    const fn pages(&self, len: usize) -> u32 {
+        pages(HEAD + len + if self.sealed.is_some() { CHECK } else { 0 })
     }
 
     /// The words before a frame of `len` bytes.
@@ -104,7 +126,6 @@ impl About {
         const LDPC: u32 = 1 << 11;
         const ASKS_FIRST: u32 = 1 << 31;
         const CONFIRMED: u32 = 1 << 27;
-        const MANAGEMENT_QUEUE: u32 = 0x12;
         const LLC: usize = 8;
         let lowest = if self.five { LOWEST_FIVE } else { LOWEST_TWO };
         let mut words = [0_u32; HEAD / 4];
@@ -185,9 +206,9 @@ pub struct Outgoing {
     most: u32,
     /// What the sequences under way take of them, that look did not know of.
     out: u32,
-    /// The pages of each frame the chip may still have, in the order they went down. It says how
-    /// many pages are free, not how many frames wait: they leave in about this order.
-    inside: VecDeque<u32>,
+    /// The queue and the pages of each frame the chip may still have, in the order they went down.
+    /// It says how many pages are free, not how many frames wait.
+    inside: VecDeque<(u8, u32)>,
     filling: Batch,
 }
 
@@ -233,8 +254,9 @@ impl Outgoing {
         self.taken |= 1 << place;
         self.filling.places |= 1 << place;
         self.filling.count += 1;
-        self.filling.pages += pages(HEAD + len);
-        self.inside.push_back(pages(HEAD + len));
+        let pages = about.pages(len);
+        self.filling.pages += pages;
+        self.inside.push_back((about.queue(), pages));
         Ok(())
     }
 
@@ -285,10 +307,26 @@ impl Outgoing {
         self.pages = free;
         self.most = self.most.max(free);
         let held = self.most - free + self.out + self.filling.pages;
-        let mut counted = self.inside.iter().sum::<u32>();
+        let mut counted = self.inside.iter().map(|(_, pages)| pages).sum::<u32>();
         while counted > held {
-            counted -= self.inside.pop_front().unwrap_or(counted);
+            counted -= self.first_to_leave().unwrap_or(counted);
         }
+    }
+
+    /// Takes the next frame to leave out of the count. Which queue it left the chip does not say:
+    /// of the first of each it is the one with the most pages, so never more frames are believed
+    /// gone than went.
+    fn first_to_leave(&mut self) -> Option<u32> {
+        let mut seen = 0_u32;
+        let mut most: Option<(usize, u32)> = None;
+        for (at, (queue, pages)) in self.inside.iter().enumerate() {
+            let first = seen >> queue & 1 == 0;
+            seen |= 1 << queue;
+            if first && most.is_none_or(|(_, so_far)| *pages > so_far) {
+                most = Some((at, *pages));
+            }
+        }
+        self.inside.remove(most?.0).map(|(_, pages)| pages)
     }
 
     /// Waits at most about `within_us` until the chip sent what it was given; `false` = it did not.

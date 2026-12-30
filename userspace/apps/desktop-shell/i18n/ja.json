@@ -191,6 +191,7 @@
   "wifi.errFailed": "接続できませんでした",
   "wifi.errForm": "パスワードは 8〜63 文字です",
   "wifi.errKey": "パスワードが違います",
+  "wifi.errReach": "ネットワークが圏外です",
   "wifi.ethernet": "イーサネット",
   "wifi.join": "接続",
   "wifi.joining": "接続中 …",

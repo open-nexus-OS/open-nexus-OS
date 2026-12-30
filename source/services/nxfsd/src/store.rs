@@ -155,23 +155,11 @@ impl DataStore {
                 }
                 None => status_reply(VfsError::Invalid),
             },
-            // Copy = read source + create dest + write (same (from, to) codec
-            // as rename). Bounded by the engine's file cap; a directory source
-            // fails honestly (IsDir), never a silent partial copy.
+            // The engine's copy, whole or not at all (same (from, to) codec
+            // as rename); a directory source is IsDir.
             OP_COPY => match fileops::decode_rename(payload) {
                 Some((from, to)) => {
-                    const COPY_MAX: usize = 4 * 1024 * 1024;
-                    match self.fs.read(&to_nxfs_path(&from), 0, COPY_MAX) {
-                        Ok(bytes) => {
-                            let to_path = to_nxfs_path(&to);
-                            run_write(
-                                self.fs
-                                    .create(&to_path)
-                                    .and_then(|()| self.fs.write(&to_path, 0, &bytes)),
-                            )
-                        }
-                        Err(err) => status_reply(err.to_vfs()),
-                    }
+                    run_write(self.fs.copy(&to_nxfs_path(&from), &to_nxfs_path(&to)))
                 }
                 None => status_reply(VfsError::Invalid),
             },

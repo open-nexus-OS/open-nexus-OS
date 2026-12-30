@@ -5,7 +5,7 @@ role: guide
 subsystem: devx
 sources: [scripts/qemu-test.sh, source/apps/selftest-client/proof-manifest, tests, ".github/workflows/ci.yml"]
 contracts: [RFC-0013, RFC-0014, RFC-0038, ADR-0025, ADR-0063]
-verified: 2026-12-28
+verified: 2026-12-29
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -65,7 +65,7 @@ Each `ci-os-*` recipe wraps one profile with its timeout. Profiles live in
 | `just ci-os-reset`, `ci-os-ota*` | `reset`, `ota-*` | reboot, A/B flip, bundles, tamper/downgrade/fallback |
 | `just ci-os-dhcp`, `ci-os-dhcp-strict`, `ci-os-os2vm` | `dhcp*`, `os2vm` | network proofs (`ci-network`, in `test-all`) |
 | `just ci-os-net-kill` | `net-kill` | the network driver killed under traffic, and back |
-| `just ci-os-wlan-sim` | `wlan-sim`, `wlan-sim-again` | a simulated WiFi joined from Settings, gone and back; the login password; a second boot joins by itself |
+| `just ci-os-wlan-sim` | `wlan-sim`, `wlan-sim-again` | a simulated WiFi: joined from Settings, scanning, gone and back; the login password; a second boot joins by itself |
 | `just input-flood` | `visible` | ~900 pointer moves/s for 45 s; asserts no `alloc-fail` |
 
 Triage helpers: `RUN_PHASE=<phase> just test-os` stops after a phase

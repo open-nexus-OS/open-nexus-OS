@@ -114,12 +114,19 @@ fn the_firmware_says_where_the_scan_is() {
         assert_eq!(bytes.len(), CHANNEL_HEAD + body.len());
         Step::of(&Event::parse(&bytes).unwrap())
     };
-    assert_eq!(step(&[100, 0, 0x03, 0]), Some(Step::Entered(100)));
+    assert_eq!(step(&[100, 0, 0x03, 0]), Some(Step::Entered { channel: 100, home: false }));
+    assert_eq!(step(&[100, 0, 0x14, 0]), Some(Step::Left { channel: 100, home: false }));
+    // The network's own channel has reasons of its own.
+    assert_eq!(step(&[36, 0, 0x18, 0]), Some(Step::Entered { channel: 36, home: true }));
+    assert_eq!(step(&[36, 0, 0x19, 0]), Some(Step::Left { channel: 36, home: true }));
     assert_eq!(step(&[0, 0, 0x15, 0]), Some(Step::Over(true)));
     assert_eq!(step(&[0, 0, 0x25, 0]), Some(Step::Over(false)));
-    assert_eq!(step(&[0, 0, 0x04, 0]), None);
+    // What it says while it stays, and of a packet it sent: nobody asked.
+    assert!([0x00, 0x01, 0x02, 0x06, 0x07].iter().all(|how| step(&[0, 0, *how, 0]).is_none()));
     assert_eq!(step(&[0, 0]), None);
     // Every channel of both bands fits one scan.
     const { assert!(STOPS_MAX >= 42) };
-    assert_ne!(Stop { channel: 1, stay_ms: 120 }, Stop { channel: 1, stay_ms: 40 });
+    let stop = Stop { channel: 1, stay_ms: 120, home: false };
+    assert_ne!(stop, Stop { stay_ms: 40, ..stop });
+    assert_ne!(stop, Stop { home: true, ..stop });
 }

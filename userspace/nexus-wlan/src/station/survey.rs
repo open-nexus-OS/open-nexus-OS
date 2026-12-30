@@ -15,7 +15,7 @@ use crate::addr::Name;
 use crate::regulatory::{Channel, Span};
 use crate::scan::{plan, Row, Stop};
 
-use super::{Action, Outcome, Station, MILLISECOND};
+use super::{Action, Outcome, Phase, Station, MILLISECOND};
 
 /// Rows older than this are dropped at the next scan.
 const SCAN_MEMORY: u64 = 30_000 * MILLISECOND;
@@ -61,7 +61,7 @@ impl Station {
         self.table.expire(now.saturating_sub(SCAN_MEMORY), keep);
         self.scan = Scanning::Runs { began: now, look: false };
         out.push(Action::Rules(self.gate));
-        out.push(Action::Scan(plan(&self.gate, self.radio.asks)));
+        out.push(Action::Scan(plan(&self.gate, self.radio.asks, self.home())));
     }
 
     /// A scan of the watched channels alone. It takes no row off the table. With no channel to
@@ -81,7 +81,9 @@ impl Station {
         let mut gate = self.gate;
         gate.begin_scan(self.attempt.as_ref().map(|attempt| attempt.span));
         let watched = |stop: &Stop| self.watched.contains(&stop.channel);
-        let stops: Vec<Stop> = plan(&gate, self.radio.asks).into_iter().filter(watched).collect();
+        // A look is for a network that is gone: there is no home to go back to.
+        let all = plan(&gate, self.radio.asks, None);
+        let stops: Vec<Stop> = all.into_iter().filter(watched).collect();
         if stops.is_empty() {
             return out.push(Action::Outcome(Outcome::Scanned));
         }
@@ -89,6 +91,12 @@ impl Station {
         self.scan = Scanning::Runs { began: now, look: true };
         out.push(Action::Rules(self.gate));
         out.push(Action::Scan(stops));
+    }
+
+    /// The channel of the network this station is a member of.
+    fn home(&self) -> Option<Channel> {
+        let joined = self.attempt.as_ref().filter(|attempt| attempt.phase == Phase::Joined)?;
+        Some(joined.span.primary())
     }
 
     pub(super) fn stop_scan(&mut self, out: &mut Vec<Action>) {

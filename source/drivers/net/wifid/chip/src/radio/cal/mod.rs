@@ -82,6 +82,11 @@ impl Calibration {
         self.power.band(io, factory, tuned)
     }
 
+    /// See [`power::Power::hold`].
+    pub(super) fn hold<H: Bus>(&mut self, io: &mut Io<H>, tuned: Tuned) -> Result<(), Error> {
+        self.power.hold(io, tuned)
+    }
+
     /// Everything on a channel. With `may_send` the power is measured with packets that leave the
     /// antenna; without it the power stays at what is known of such chips.
     pub(super) fn channel<H: Bus>(

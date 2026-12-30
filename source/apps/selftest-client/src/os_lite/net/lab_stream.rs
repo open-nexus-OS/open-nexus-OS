@@ -47,7 +47,8 @@ pub(crate) fn pattern(pos: usize) -> u8 {
     (pos % PERIOD) as u8
 }
 
-/// A connection to the peer with `ask` said; windows of `2^win` bytes each way.
+/// A connection to the peer with `ask` said, asking for windows of `2^win` bytes each way; what
+/// the stack granted is the socket's (`Tcp::sizes`).
 pub(crate) fn open(net: &mut Net, peer: WireAddr, ask: Ask, win: u8) -> Option<Tcp> {
     let opts = TcpOptions { rx_log2: win, tx_log2: win, ..TcpOptions::default() };
     let mut stream = net.connect_with(peer, opts)?;

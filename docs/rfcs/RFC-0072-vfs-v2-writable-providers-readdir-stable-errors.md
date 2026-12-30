@@ -187,8 +187,15 @@ cannot ride the request that carries the reply cap:
 
 The same task removed a per-write leak on vfsd's never-freeing heap: every nxfs write
 allocated a fresh 64 KiB working buffer; the store now keeps one (and vfsd recycles its small
-allocations, `small-object-free-list`). `OP_COPY` still reads the whole source into the heap —
-an open finding (TASK-0068).
+allocations, `small-object-free-list`).
+
+### Amendment 2026-12-29 — a copy is whole or not there
+
+`OP_COPY` read at most 4 MiB of its source, wrote them under the new name and answered `OK`: a
+larger file lost its end without a word. The engine copies now (`Nxfs::copy`): the content goes
+through the one working buffer, and name and content are ONE journaled transaction. A source up to
+the file cap (64 MiB) is copied whole; `ENOSPC` and every other error leave neither a name nor a
+block; a crash leaves the whole copy or none. The wire is unchanged.
 
 ### Amendment 2026-09-07 — per-subject byte quotas on `/state` (`EDQUOTA`; TASK-0043 P0, model TASK-0133)
 

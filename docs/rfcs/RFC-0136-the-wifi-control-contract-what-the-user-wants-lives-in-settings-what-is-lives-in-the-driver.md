@@ -94,12 +94,23 @@ app-facing wire, the rules of the radio, the lines. Not: enterprise networks, an
   5. The table is data generated from the public regulatory database, with its provenance row.
 - *Scan*: not joined, the driver scans by itself with a growing gap; joined, only on `SCAN`, one in
   flight, at least 5 s apart, else `BUSY`.
+- *A scan while joined* (amendment 2026-12-28): the plan goes back to the network's channel behind
+  every other stop and stays there for 45 ms, so the connection rests for one stop (at most 150 ms
+  away) and not for the whole scan. The driver sends only while it knows that the radio is at home;
+  the stack's frames wait in the ring, a frame of the station's own counts as unsent. The access
+  point is told of each absence. A key frame, a channel switch, a loss, a leave or a tune ends the
+  scan first.
 - *The look* (amendment 2026-12-27): after a loss the driver scans at once only the channels on which
   the lost network's access points stood (at most 4 stops, by the same radio rules), then
   everything once, then looks again every 3 s for 10 minutes, beside the full scan at its growing
   gap, which a look does not move. A join after a loss takes only an access point heard in the scan
   or look that just ended. A look takes no network off the list. Lines: `<driver>: look (stops=)`
   for the first of a loss, `<driver>: look heard (after_ms=)`, `<driver>: looks over`.
+- *The named network* (amendment 2026-12-29): a network the user names (`NET_JOIN`, `NET_SAVE`) while
+  another is joined is gone to at once only if the last scan heard it. Otherwise the connection stays,
+  the driver scans once, and then leaves and joins it, or stays and says `not-in-reach` with the state
+  `joined`. With nothing joined that scan comes before any other network is tried. A later scan that
+  hears it moves nobody: it was named once.
 - *Forgetting by item* (`NET_FORGET_ITEM{item}`, op 10, `net.configure`): the network whose record
   names this item of the vault is forgotten as `NET_FORGET` does; an item no record names is
   deleted alone. The passwords page knows items, not networks.

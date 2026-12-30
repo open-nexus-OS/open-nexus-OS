@@ -6,7 +6,8 @@
 //! what is due is run in the order it would have happened, however late the process was woken.
 //!
 //! The ring's side is every WiFi driver's (`wlan_driver::port`). The air has one script of its
-//! own: on the word, the home network falls silent for a while and returns ([`SILENT_FOR`]).
+//! own: on the word, the home network falls silent for a while and returns ([`SILENT_FOR`]); on
+//! another, the radio looks around as if its user had asked, and the word is answered behind it.
 //! OWNERS: @runtime @drivers
 //! STATUS: Experimental (TASK-0249 P3, P4)
 //! API_STABILITY: Internal
@@ -31,9 +32,9 @@ use crate::networks;
 struct Air<'a>(&'a mut World<Desk>);
 
 impl Sender for Air<'_> {
-    /// The air takes every frame.
+    /// The air takes every frame but while a scan has the radio elsewhere: those wait in the ring.
     fn room(&mut self) -> bool {
-        true
+        !self.0.radio.away()
     }
 
     fn send(&mut self, ethernet: &[u8]) {
@@ -48,6 +49,8 @@ pub struct Card<M> {
     world: World<Desk>,
     /// What the air's own script did since the last call of [`Card::said`].
     said: Vec<&'static str>,
+    /// The scan somebody on the network asked for began.
+    looking: bool,
 }
 
 const SECOND: u64 = 1_000_000_000;
@@ -63,7 +66,12 @@ impl<M: SharedMem + Clone> Card<M> {
         let desk = Desk::new(name, Station::new(can));
         let mut world = World::new(desk, networks::in_reach(), now);
         world.now = now;
-        Ok(Card { port: Port::new(mem, world.radio.address())?, world, said: Vec::new() })
+        Ok(Card {
+            port: Port::new(mem, world.radio.address())?,
+            world,
+            said: Vec::new(),
+            looking: false,
+        })
     }
 
     /// The script of the air: the word makes every access point of the home network silent for a
@@ -83,6 +91,26 @@ impl<M: SharedMem + Clone> Card<M> {
                 point.silent(now + SILENT_IN, now + SILENT_IN + SILENT_FOR);
             }
             self.said.push("sim ap silent (in_ms=2000 for_ms=20000)");
+        }
+    }
+
+    /// The script's other word (`nexus_wlan_model::net::LOOK`): a scan while joined, as
+    /// the user's wish. The answer goes out once it is over, so who asked knows how long it ran.
+    fn look(&mut self) {
+        let now = self.world.now;
+        let asks = |point: &AccessPoint| point.behind.as_ref().is_some_and(|net| net.looks());
+        let Some(at) = self.world.points.iter().position(asks) else { return };
+        if self.world.radio.scans() {
+            self.looking = true;
+        } else if !self.looking {
+            // Refused so soon behind the last one: asked again at the next pass, until it runs.
+            self.desk().user_scan(now);
+        } else {
+            self.looking = false;
+            let point = &mut self.world.points[at];
+            if let Some(answer) = point.behind.as_mut().and_then(|net| net.looked()) {
+                point.send_data(answer.kind, &answer.payload, answer.all);
+            }
         }
     }
 
@@ -128,6 +156,9 @@ impl<M: SharedMem + Clone> Card<M> {
         self.script();
         let actions = self.desk().take_actions();
         self.world.carry_out(actions);
+        self.look();
+        let actions = self.desk().take_actions();
+        self.world.carry_out(actions);
         if !self.desk().on() {
             self.world.radio.rest();
         }
@@ -146,6 +177,7 @@ impl<M: SharedMem + Clone> Card<M> {
 
     /// `true` = nothing is left to do, the process may sleep.
     pub fn sleep_arm(&mut self) -> Result<bool, RingError> {
-        self.port.sleep_arm(true)
+        // The end of the scan's stop is what it wakes for then, not the frames that wait.
+        self.port.sleep_arm(!self.world.radio.away())
     }
 }

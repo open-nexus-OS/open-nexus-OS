@@ -161,6 +161,12 @@ impl Radio {
         Ok(failed)
     }
 
+    /// Before the firmware moves the radio for a scan that comes back to this channel: the station
+    /// sends there as strongly as it does now.
+    pub fn hold_power<H: Bus>(&mut self, io: &mut Io<H>) -> Result<(), Error> {
+        self.tuned.map_or(Ok(()), |tuned| self.calibration.hold(io, tuned))
+    }
+
     /// The firmware moved the radio, for a scan: no channel is set any more.
     pub fn moved(&mut self) {
         self.tuned = None;

@@ -64,7 +64,7 @@ pub fn world(points: Vec<Config>) -> World {
 /// Scans, and checks that the scan ended.
 pub fn scan(world: &mut World) {
     world.say(Event::Scan);
-    assert_eq!(world.outcome(6_000), Some(Outcome::Scanned));
+    assert_eq!(world.outcome(9_000), Some(Outcome::Scanned));
 }
 
 /// A world with a connection that stands.

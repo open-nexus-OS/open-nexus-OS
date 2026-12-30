@@ -38,6 +38,7 @@ use wlan_driver::port::{self, Port, Sender};
 use crate::air::{Air, ScanLost};
 use crate::firmware;
 use crate::path::Lost;
+use crate::quiet::Quiet;
 
 /// How long a command may take to be carried out: what the open driver of the chip family gives it.
 /// Measured on the stock system: 1.2 ms.
@@ -195,6 +196,7 @@ pub struct Driver<M, P> {
     began_ns: u64,
     ready: bool,
     stats: Stats,
+    quiet: Quiet,
 }
 
 impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
@@ -227,6 +229,7 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
             began_ns,
             ready: false,
             stats: Stats::default(),
+            quiet: Quiet::default(),
         };
         driver.wait_for(asked)?;
         Ok(driver)
@@ -323,9 +326,11 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
     fn work(&mut self) -> Result<Passed, Stop> {
         self.io.bus_mut()?.client.sleep_disarm();
         self.port.sleep_disarm();
-        let mut again = true;
+        let (mut again, mut found) = (true, false);
         for _ in 0..EVENTS {
-            match self.io.bus_mut()?.client.next_event()? {
+            let event = self.io.bus_mut()?.client.next_event()?;
+            found |= event.is_some();
+            match event {
                 Some(Event::Irq(delivery)) => self.interrupt(&delivery)?,
                 Some(Event::Ran(ticket, seq)) => self.ran(ticket, &seq)?,
                 None => {
@@ -341,7 +346,15 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
         // The station opens the port once; the keys it gave are in place when the chip says so.
         self.open = self.air.port() && (self.open || self.awaited.is_none());
         let link = self.port.follow(self.open, self.air.address());
+        let sent = self.batches.len();
         let notify = self.exchange()? | link.is_some();
+        found |= notify || again || self.batches.len() != sent;
+        let host = &mut self.io.bus_mut()?.host;
+        let now = host.now_ns();
+        let stats = self.stats();
+        if let Some(line) = self.quiet.passed(found, self.open, now, stats) {
+            self.io.bus_mut()?.host.line(&line);
+        }
         Ok(Passed { notify, again, link_up: link == Some(true), ..Passed::default() })
     }
 
@@ -354,7 +367,7 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
             }
         }
         let mut notify = self.port.give()?;
-        let sends = self.air.may_send();
+        let sends = self.air.may_send(self.io.bus_mut()?.host.now_ns());
         let mut down =
             Down { air: &mut self.air, io: &mut self.io, open: sends, blocked: false, error: None };
         notify |= self.port.take(&mut down)?;
@@ -515,7 +528,10 @@ impl<M: SharedMem + Clone, P: Process> Driver<M, P> {
             return Ok(());
         };
         match rx.kind {
-            RxKind::Frame => self.stats.others += u64::from(!self.air.frame(&rx, now)),
+            RxKind::Frame => {
+                self.quiet.frame(rx.packet);
+                self.stats.others += u64::from(!self.air.frame(&rx, now));
+            }
             RxKind::Reception => self.air.report(&rx, now),
             RxKind::Event => return self.event(rx.packet, now),
             RxKind::Other(_) => self.stats.others += 1,

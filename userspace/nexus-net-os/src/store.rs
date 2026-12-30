@@ -33,7 +33,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use nexus_abi::shared_mem::{holds, span, SharedMem};
-use nexus_net::layout::{tcp_object_bytes, tcp_rx_at, tcp_tx_at, OBJECT_HEADER};
+use nexus_net::layout::{sizes_word, tcp_object_bytes, tcp_rx_at, tcp_tx_at, OBJECT_HEADER, SIZES};
 
 /// Why a socket object could not be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,8 +401,12 @@ impl TcpObject {
         let (base, handle) = make(len)?;
         #[cfg(not(nexus_env = "os"))]
         let base = make(len);
+        let header = ObjectMem { base, len: OBJECT_HEADER, refused: AtomicU32::new(0) };
+        // What was granted, for the client (amendment 2026-12-29): written here, before any
+        // capability to the object exists outside the stack, and never read by the stack.
+        header.store32(SIZES, sizes_word(rx_log2, tx_log2));
         Ok(Self {
-            header: ObjectMem { base, len: OBJECT_HEADER, refused: AtomicU32::new(0) },
+            header,
             len,
             rx_log2,
             tx_log2,

@@ -25,7 +25,11 @@ use crate::Error;
 
 const ADDRESSES: Command = Command { category: 1, class: 6, function: 0 };
 const RATES: Command = Command { category: 2, class: 1, function: 0 };
-const BEACONS: Command = Command { category: 1, class: 9, function: 0x1B };
+/// Not the `1.9.1B` recorded beside it at a join: that one drops waiting frames.
+const BEACONS: Command = Command { category: 1, class: 9, function: 0x1E };
+/// A packet the firmware keeps, and which of them it takes when it speaks for the station itself.
+const PACKET: Command = Command { category: 1, class: 9, function: 1 };
+const OWN_PACKETS: Command = Command { category: 1, class: 0, function: 1 };
 const KEY: Command = Command { category: 1, class: 0xA, function: 1 };
 const AGGREGATES: Command = Command { category: 1, class: 0xC, function: 0 };
 
@@ -149,8 +153,47 @@ impl Member {
         self.row(io, commands)?;
         station::port(io, Some(network.interval))?;
         commands.send(io, RATES, Acks::NONE, bytes(network.rates.words()).as_flattened())?;
+        self.words(io, commands, &network)?;
         const MISSED_ONLY: u32 = 1 << 1 | 1 << 2;
         commands.ask(io, BEACONS, bytes([MISSED_ONLY | BEACONS_MISSED << 8]).as_flattened())
+    }
+
+    /// The frame that says "awake, and here" to the access point: with it, what waits there for
+    /// this station comes. `None` = the station is no member.
+    pub fn here(&self) -> Option<alloc::vec::Vec<u8>> {
+        let network = self.network.as_ref().filter(|network| network.number != 0)?;
+        let [_, here, _] = own_packets(self.address, network);
+        Some(here)
+    }
+
+    /// Gives the firmware what it says to the access point in this station's name around a scan's
+    /// stops: "away" and "back". Without them it reports each stop at home with its failure 3, with
+    /// them with 1 (measured 2026-12-29): one of the two still does not go, so whoever ends a scan
+    /// says [`Self::here`].
+    fn words<B: Bus>(
+        &self,
+        io: &mut Io<B>,
+        commands: &mut Commands,
+        network: &Network,
+    ) -> Result<(), Error> {
+        for (id, word) in own_packets(self.address, network).iter().enumerate() {
+            let mut body = [0; 4 + 26];
+            body[0] = id as u8;
+            body[2] = word.len() as u8;
+            body[4..][..word.len()].copy_from_slice(word);
+            commands.send(io, PACKET, Acks::RECEIVED, &body[..4 + word.len()])?;
+        }
+        commands.send(io, OWN_PACKETS, Acks::DONE, &[0, NONE, 0, 1, 2, NONE])?;
+        Ok(())
+    }
+
+    /// The firmware forgets them.
+    fn no_words<B: Bus>(&self, io: &mut Io<B>, commands: &mut Commands) -> Result<(), Error> {
+        commands.send(io, OWN_PACKETS, Acks::DONE, &[0, NONE, NONE, NONE, NONE, NONE])?;
+        for id in 0..3 {
+            commands.send(io, PACKET, Acks::RECEIVED, &[id, 1, 0, 0])?;
+        }
+        Ok(())
     }
 
     /// Back to a station that belongs to nobody. `None` = it was one.
@@ -168,6 +211,7 @@ impl Member {
                 }
             }
             commands.send(io, BEACONS, Acks::NONE, &[0; 4])?;
+            self.no_words(io, commands)?;
             commands.ask(io, SENDING, bytes(station::sending()).as_flattened())?;
             commands.ask(io, JOIN, bytes([station::NOBODY]).as_flattened())?;
             station::port(io, None)?;
@@ -354,10 +398,12 @@ impl Rates {
 pub struct BeaconsLost;
 
 impl BeaconsLost {
-    /// Reads it from an event; `None` = it is another one, or about the signal.
+    /// Reads it from an event; `None` = it is another one, about the signal, or about a station
+    /// this driver did not name (its own is 0).
     pub fn of(event: &Event<'_>) -> Option<Self> {
-        let [_, kind, _, _] = *event.body.first_chunk::<4>()?;
-        (event.kind == EventKind::BeaconFilter && kind & 0b11 == 0).then_some(Self)
+        let [station, kind, _, _] = *event.body.first_chunk::<4>()?;
+        let lost = station == 0 && kind & 0b11 == 0;
+        (event.kind == EventKind::BeaconFilter && lost).then_some(Self)
     }
 }
 
@@ -391,6 +437,27 @@ fn sending(newest: bool, five: bool) -> [u32; 17] {
     words[14] = REPORTS_IN_THE_NEW_FORM;
     words[15] = UP | 0xF << 20 | 0b11 << 30;
     words
+}
+
+/// No packet, in [`OWN_PACKETS`].
+const NONE: u8 = 0xFF;
+
+/// The three short frames a station tells its access point with whether it is there: the question
+/// for what waits, a frame without data, and the same with a priority. By their places in the
+/// firmware's memory.
+fn own_packets(own: [u8; 6], network: &Network) -> [alloc::vec::Vec<u8>; 3] {
+    const ASKS_FOR_WAITING: u8 = 0xA4;
+    const NO_DATA: u8 = 0x48;
+    const NO_DATA_WITH_PRIORITY: u8 = 0xC8;
+    const TO_THE_NETWORK: u8 = 1;
+    let number = (network.number | 0xC000).to_le_bytes();
+    let ask = [&[ASKS_FOR_WAITING, 0], &number[..], &network.address, &own].concat();
+    let empty = |kind| {
+        let head = [kind, TO_THE_NETWORK, 0, 0];
+        [&head[..], &network.address, &own, &network.address, &[0; 2]].concat()
+    };
+    let with_priority = [&empty(NO_DATA_WITH_PRIORITY)[..], &[0; 2]].concat();
+    [ask, empty(NO_DATA), with_priority]
 }
 
 /// The four classes of traffic wait as the standard says: how long after the last frame, from which

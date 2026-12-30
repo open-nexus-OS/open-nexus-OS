@@ -10,8 +10,8 @@
 # OWNERS: @runtime
 # STATUS: Experimental
 # API_STABILITY: Unstable
-# TEST_COVERAGE: --self-test (a bound chain, a stale-xid chain, a lost frame, a restarted driver,
-#                no chain)
+# TEST_COVERAGE: --self-test (a bound chain, a stale-xid chain, a lost frame, a frame past the
+#                driver's window, a restarted driver, no chain)
 #
 # Usage: check-net-lease-chain.sh [--log <uart.log>] [--spec <net-lease.txt>] [--self-test]
 # Exit:  0 every segment bound (WARNs allowed) · 1 a FAIL · 2 no chain in the log / usage
@@ -84,6 +84,8 @@ walk() {
         fail("segment " seg ": no address — last step: " last_step)
       }
     }
+    # The frames a driver reports from each link up on (nexus_driverkit::netring::hops::HOP_WINDOW).
+    BEGIN { HOP_WINDOW = 64 }
     FNR == 1 { pass++; life = 0 }
     # A restarted driver and the ring the stack makes for it count their frames from 1 again
     # (RFC-0134): a frame is named by the life of the driver and its number.
@@ -94,6 +96,9 @@ walk() {
     }
     pass == 2 {
       line = $0; sub(/\r$/, "", line)
+      if (line ~ /^netstackd: chain N1 link up/) { at++ }
+      # What the driver reported since that link up: HOP_WINDOW frames, then no more.
+      if (line ~ /: chain N3 tx n=/ && line !~ /^netstackd:/) { told[at]++; n = field(line, "n") + 0; if (n > newest[at]) { newest[at] = n } }
       # The hops of the driver: when, which pass (by=), and its sum of the frame (sum=, when the
       # driver keeps them; 0 = not kept).
       if (line ~ /: chain N3 tx n=/ && line !~ /^netstackd:/) { n = life "/" field(line, "n"); if (!(n in drv_tx)) { drv_tx[n] = field(line, "t_us") + 0; tx_by[n] = field(line, "by"); tx_sum[n] = field(line, "sum") } }
@@ -124,7 +129,8 @@ walk() {
         }
         last_step = "N2 " step " n=" n
         id = field(line, "id"); if (id != "") { asked_id[id] = n; asked_step[id] = step; asked_t[n] = t }
-        if (!(h in drv_tx)) { fail("N2→N3: " step " n=" n " never left the driver (no N3)") }
+        if (!(h in drv_tx) && told[seg] >= HOP_WINDOW && n + 0 > newest[seg]) { warn("N2→N3: " step " n=" n " is past the " HOP_WINDOW " frames the driver reports after a link up") }
+        else if (!(h in drv_tx)) { fail("N2→N3: " step " n=" n " never left the driver (no N3)") }
         else {
           d = drv_tx[h] - t; print "    N2→N3 " step " n=" n " sent  +" ms(d) "  by=" tx_by[h]
           if (d > budget["send_ms"]) warn("N2→N3: " step " n=" n " sent " ms(d) " after the stack queued it")
@@ -212,6 +218,14 @@ EOF
       -e '/n=2/d' -e '/N6/d' "$dir/bound.log" >"$dir/stale.log"
   grep -v 'N3 tx n=1 ' "$dir/bound.log" >"$dir/lost.log"
   echo "no chain here" >"$dir/none.log"
+  # The first DISCOVER found no answer, and the frames of a busy link came before the second one:
+  # past the window the driver says nothing about it. One frame fewer, and it should have.
+  local n
+  { sed -n 1,3p "$dir/bound.log"
+    for ((n = 2; n <= 64; n++)); do echo "emacd: chain N3 tx n=$n by=ring sum=0x55555555 t_us=1001200"; done
+    sed -e 1,3d -e '/N3 tx/d' -e '/N2 tx/s/ n=2 / n=71 /' "$dir/bound.log"
+  } >"$dir/busy.log"
+  grep -v 'N3 tx n=64 ' "$dir/busy.log" >"$dir/busy-lost.log"
   # The driver died and came back: its numbers begin again, with other bytes.
   { cat "$dir/bound.log"; echo "init: service restarted name=emacd pid=0x0000000000000002"
     sed -e 's/sum=0x\(.\)/sum=0x9/' -e 's/t_us=1/t_us=9/' "$dir/bound.log"; } >"$dir/restart.log"
@@ -235,6 +249,10 @@ EOF
   [[ $rc -eq 1 ]] || { echo "[self-test] a stale-xid chain: exit $rc, want 1" >&2; return 1; }
   rc=0; check "$dir/lost.log" >/dev/null || rc=$?
   [[ $rc -eq 1 ]] || { echo "[self-test] a frame the driver never sent: exit $rc, want 1" >&2; return 1; }
+  rc=0; check "$dir/busy.log" >/dev/null || rc=$?
+  [[ $rc -eq 0 ]] || { echo "[self-test] a frame past the driver's window: exit $rc, want 0" >&2; return 1; }
+  rc=0; check "$dir/busy-lost.log" >/dev/null || rc=$?
+  [[ $rc -eq 1 ]] || { echo "[self-test] a frame the driver never sent on a busy link: exit $rc, want 1" >&2; return 1; }
   rc=0; check "$dir/sum.log" >/dev/null || rc=$?
   [[ $rc -eq 1 ]] || { echo "[self-test] a frame the stack read with other bytes: exit $rc, want 1" >&2; return 1; }
   rc=0; check "$dir/restart.log" >/dev/null || rc=$?

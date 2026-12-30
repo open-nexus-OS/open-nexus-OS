@@ -191,6 +191,7 @@
   "wifi.errFailed": "Could not connect",
   "wifi.errForm": "A WLAN password has 8 to 63 characters",
   "wifi.errKey": "The password is wrong",
+  "wifi.errReach": "The network is not in reach",
   "wifi.ethernet": "Ethernet",
   "wifi.join": "Join",
   "wifi.joining": "Joining …",

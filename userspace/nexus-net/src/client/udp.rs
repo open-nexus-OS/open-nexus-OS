@@ -4,7 +4,8 @@
 //! CONTEXT: one UDP socket as a client holds it (RFC-0105 §2 "UDP socket object"): the stack
 //! made both record rings (`[4096 header][rx ring][tx ring]`); the client attaches the RX ring
 //! as its consumer and the TX ring as its producer — each header checked ONCE against the
-//! geometry the client itself asked for — and moves whole records with `records`. A record
+//! geometry the stack granted (the header's `SIZES` word, itself checked against the object's
+//! length) — and moves whole records with `records`. A record
 //! that does not decode is dropped and counted, never parsed further. Every call reports
 //! whether the stack must be kicked (a ring end found it asleep).
 //! OWNERS: @runtime
@@ -15,7 +16,9 @@
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::shared_ring::{Consumer, Producer, Ring, RingError, HEADER_BYTES};
 
-use crate::layout::{udp_object, udp_ring_slots, UDP_PAYLOAD_MAX, UDP_SLOT_BYTES};
+use crate::layout::{
+    udp as word, udp_object, udp_ring_slots, udp_sizes, UDP_PAYLOAD_MAX, UDP_SLOT_BYTES,
+};
 use crate::records::{self, Popped, PushError};
 use crate::wire::WireAddr;
 
@@ -28,6 +31,8 @@ pub struct UdpSocket<M> {
     rx: Consumer<M>,
     tx: Producer<M>,
     dropped: u32,
+    /// What the stack granted, as read once at `granted`.
+    sizes: (u8, u8),
 }
 
 /// One received datagram.
@@ -39,9 +44,14 @@ pub struct Datagram {
 }
 
 impl<M: SharedMem + Clone> UdpSocket<M> {
-    /// Attaches to the object of socket `handle` whose rings have `2^rx_log2` / `2^tx_log2`
-    /// data bytes (what the client asked for). `Err` = the object is not that socket.
-    pub fn attach(handle: u32, mem: M, rx_log2: u8, tx_log2: u8) -> Result<Self, RingError> {
+    /// Attaches to the object of socket `handle`, whose rings have the sizes the stack granted:
+    /// the header's `SIZES` word, read ONCE here. `Err` = the object is not that socket — the
+    /// word names a size outside the contract's range or a bit it does not know, describes an
+    /// object of another length than `mem`, or a ring's header does not check; no ring end is
+    /// kept then.
+    pub fn granted(handle: u32, mem: M) -> Result<Self, RingError> {
+        let sizes = udp_sizes(mem.load32(word::SIZES), mem.len(), HEADER_BYTES);
+        let (rx_log2, tx_log2) = sizes.ok_or(RingError::Range)?;
         let (rx_at, tx_at, end) =
             udp_object(rx_log2, tx_log2, HEADER_BYTES).ok_or(RingError::Range)?;
         if end > mem.len() {
@@ -50,7 +60,12 @@ impl<M: SharedMem + Clone> UdpSocket<M> {
         let ring = |at, log2| Ring::attach(mem.clone(), at, UDP_SLOT_BYTES, udp_ring_slots(log2));
         let rx = ring(rx_at, rx_log2)?.into_consumer();
         let tx = ring(tx_at, tx_log2)?.into_producer();
-        Ok(Self { handle, rx, tx, dropped: 0 })
+        Ok(Self { handle, rx, tx, dropped: 0, sizes: (rx_log2, tx_log2) })
+    }
+
+    /// `(rx_log2, tx_log2)` the stack granted: what was asked for, or less.
+    pub fn sizes(&self) -> (u8, u8) {
+        self.sizes
     }
 
     /// The stack's handle.
@@ -94,6 +109,7 @@ impl<M: SharedMem + Clone> UdpSocket<M> {
 #[cfg(all(test, nexus_env = "host"))]
 mod tests {
     use super::*;
+    use crate::layout::sizes_word;
     use nexus_driverkit::shared_ring::HostMem;
 
     const LOG2: u8 = 12;
@@ -105,15 +121,19 @@ mod tests {
         (ring(rx_at).into_producer(), ring(tx_at).into_consumer())
     }
 
+    /// An object as the stack makes it: zeroed, with the sizes it granted.
     fn object() -> HostMem {
-        HostMem::new(udp_object(LOG2, LOG2, HEADER_BYTES).expect("geometry").2)
+        let mem = HostMem::new(udp_object(LOG2, LOG2, HEADER_BYTES).expect("geometry").2);
+        mem.store32(word::SIZES, sizes_word(LOG2, LOG2));
+        mem
     }
 
     #[test]
     fn a_datagram_crosses_both_rings() {
         let mem = object();
         let (mut stack_rx, mut stack_tx) = stack(&mem);
-        let mut sock = UdpSocket::attach(5, &mem, LOG2, LOG2).expect("attach");
+        let mut sock = UdpSocket::granted(5, &mem).expect("attach");
+        assert_eq!(sock.sizes(), (LOG2, LOG2));
         let dns = WireAddr { ip: [10, 0, 2, 3], port: 53 };
         sock.send_to(dns, b"query").expect("send");
         let mut buf = [0u8; UDP_PAYLOAD_MAX];
@@ -132,11 +152,26 @@ mod tests {
     }
 
     #[test]
-    fn test_reject_an_object_too_small_for_the_asked_rings() {
+    fn test_reject_an_object_that_is_not_its_granted_sizes() {
+        // Sizes whose rings would lie past the mapping.
         let small = HostMem::new(4096);
-        assert!(UdpSocket::attach(1, &small, LOG2, LOG2).is_err());
+        small.store32(word::SIZES, sizes_word(LOG2, LOG2));
+        assert_eq!(UdpSocket::granted(1, &small).err(), Some(RingError::Range));
         let mem = object();
         // No rings made by the stack: the header does not check.
-        assert_eq!(UdpSocket::attach(1, &mem, LOG2, LOG2).err(), Some(RingError::BadHeader));
+        assert_eq!(UdpSocket::granted(1, &mem).err(), Some(RingError::BadHeader));
+        // Nobody wrote the word; out of range; a reserved bit; a valid pair of another length.
+        for bad in [
+            0,
+            sizes_word(11, LOG2),
+            sizes_word(LOG2, 21),
+            sizes_word(LOG2, LOG2) | 1 << 16,
+            sizes_word(LOG2 + 1, LOG2),
+            sizes_word(20, 20),
+        ] {
+            let _ = stack(&mem);
+            mem.store32(word::SIZES, bad);
+            assert_eq!(UdpSocket::granted(1, &mem).err(), Some(RingError::Range), "{bad:#x}");
+        }
     }
 }

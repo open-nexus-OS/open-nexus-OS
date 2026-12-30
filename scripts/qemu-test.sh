@@ -880,6 +880,7 @@ WLAN_SIM_MARKERS=(
   "SELFTEST: wlan sim join ok"
   "net: default route if="
   "SELFTEST: wlan sim default ok"
+  "SELFTEST: wlan sim scan ok"
   "wlansimd: selftest crash requested ("
   "SELFTEST: wlan sim restart ok"
   "wlansimd: sim ap silent"

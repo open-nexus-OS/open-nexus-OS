@@ -11,7 +11,7 @@ use nexus_wire::{settingsd as settings, vault};
 use nexus_wlan::record::{security_number, Radio, State};
 use nexus_wlan::scan::Security;
 use nexus_wlan::secret::{Use, USE_MAX};
-use nexus_wlan_model::net::{ARP, IPV4, ROUTER, ROUTER_MAC, SWITCH};
+use nexus_wlan_model::net::{ARP, IPV4, LOOK, LOOK_NUMBER, ROUTER, ROUTER_MAC, SWITCH};
 use wlan_driver::asks::{Ask, Peer, REQUEST_MAX};
 use wlan_driver::port::BUFFERS;
 use wlansimd::card::Card;
@@ -74,6 +74,31 @@ impl Machine {
         assert!(self.card.sleep_arm().unwrap());
     }
 
+    /// Passes until the driver sleeps. The clock stands still.
+    fn settles(&mut self) {
+        loop {
+            self.card.pass(self.now).unwrap();
+            assert_eq!(self.card.broken(), [""; 0]);
+            if !self.card.desk().has_actions() && self.card.sleep_arm().unwrap() {
+                return;
+            }
+        }
+    }
+
+    /// The stack hands a frame over. The driver wakes if the ring says that it is to be told.
+    fn rings(&mut self, frame: &[u8]) {
+        if self.stack.tx_send(frame).unwrap() == Some(true) {
+            self.settles();
+        }
+    }
+
+    /// The driver's own next deadline wakes it, `late` milliseconds behind.
+    fn wakes_next(&mut self, late: u64) {
+        let due = self.card.next_deadline().expect("something is due");
+        self.now = self.now.max(due) + late * MS;
+        self.settles();
+    }
+
     fn switch(&mut self, on: bool) {
         let now = self.now;
         self.card.desk().switch(on, now);
@@ -132,10 +157,11 @@ impl Machine {
         panic!("still {:?}: {lines:?}", self.card.desk().record().state);
     }
 
-    /// The next frame the stack finds in the ring.
+    /// The next frame the stack finds in the ring; it lends the driver a buffer for it.
     fn frame(&mut self) -> Option<Vec<u8>> {
         let mut out = vec![0; 2048];
         let len = self.stack.rx_pop(&mut out).unwrap()?;
+        self.stack.rx_fill(32).unwrap();
         out.truncate(len);
         Some(out)
     }
@@ -202,6 +228,39 @@ fn a_known_network_carries_the_stacks_frames() {
     assert_ne!(machine.stack.link(), link);
 }
 
+/// The router is asked every 10 ms while a scan listens to every other channel: each question is
+/// answered, and no answer takes longer than one stop elsewhere and the way.
+#[test]
+fn a_scan_holds_the_stacks_frames_and_loses_none() {
+    let (mut machine, _) = joined(Machine::new());
+    let own = machine.stack.mac_now().unwrap();
+    let mut asked = [&[0xff; 6][..], &own, &ARP.to_be_bytes(), &[0, 1, 8, 0, 6, 4, 0, 1]].concat();
+    asked.extend_from_slice(&own);
+    asked.extend_from_slice(&[10, 77, 0, 20, 0, 0, 0, 0, 0, 0]);
+    asked.extend_from_slice(&ROUTER);
+    machine.card.desk().record_moved();
+    let now = machine.now;
+    assert!(machine.card.desk().user_scan(now));
+    let (mut questions, mut answers) = (0, 0);
+    let (mut last, mut longest) = (machine.now, 0);
+    for _ in 0..900 {
+        // Whether the driver is to be woken for it is not asked here: away, it is not.
+        questions += u32::from(machine.stack.tx_send(&asked).unwrap().is_some());
+        machine.run(10, 0);
+        machine.stack.tx_reap().unwrap();
+        while machine.frame().is_some() {
+            answers += 1;
+            longest = longest.max(machine.now - last);
+            last = machine.now;
+        }
+    }
+    let now = machine.now;
+    assert!(machine.card.desk().user_scan(now), "the first one is over");
+    assert_eq!((questions, answers), (900, 900));
+    assert!(longest > 50 * MS && longest <= 200 * MS, "a hole of {longest} ns");
+    assert_eq!(machine.card.stats().unsent, 0);
+}
+
 /// Joins the one known network and gives the lines the driver said on the way.
 fn joined(mut machine: Machine) -> (Machine, Vec<String>) {
     machine.knows_home();
@@ -247,14 +306,64 @@ fn the_home_network_is_entered_by_what_the_vault_holds_for_it() {
 
 /// The word over the network itself: the home network falls silent for twenty seconds and returns,
 /// and the driver is on it again within four seconds of the return.
+/// An echo of the stack to an address behind the access point.
+fn echo(own: &[u8], to: &[u8; 4]) -> Vec<u8> {
+    let mut echo = [&ROUTER_MAC[..], own, &IPV4.to_be_bytes()].concat();
+    echo.extend_from_slice(&[0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0, 10, 77, 0, 20]);
+    echo.extend_from_slice(to);
+    echo.extend_from_slice(&[8, 0, 0, 0, 0, 1]);
+    echo.extend_from_slice(&LOOK_NUMBER.to_be_bytes());
+    echo
+}
+
+/// What the lane's harness does (`selftest-client`'s `radio_join`): the word, then one echo to the
+/// router behind the other until the word is answered. The longest wait is the hole a scan makes.
+///
+/// The driver runs when its own deadline or the stack's bell wakes it, as its process does, and up
+/// to `late` milliseconds after that.
+#[test]
+fn the_radio_looks_around_on_the_word_and_answers_it_when_it_is_over() {
+    for late in [0, 3, 11, 24] {
+        let (mut machine, _) = joined(Machine::new());
+        let own = machine.stack.mac_now().unwrap();
+        machine.rings(&echo(&own, &LOOK));
+        let (word, mut longest, mut echoes) = (machine.now, 0, 0);
+        let over = loop {
+            let sent = machine.now;
+            machine.rings(&echo(&own, &ROUTER));
+            let answer = loop {
+                match machine.frame() {
+                    Some(answer) => break answer,
+                    None => machine.wakes_next(late),
+                }
+                assert!(machine.now - sent < 20_000 * MS, "late={late}: an echo has no answer");
+            };
+            longest = longest.max(machine.now - sent);
+            if answer[26..30] == LOOK {
+                break machine.now;
+            }
+            echoes += 1;
+            machine.stack.tx_reap().unwrap();
+            // The harness's own pause; the driver goes on in it.
+            let next = machine.now + 10 * MS;
+            while machine.card.next_deadline().is_some_and(|due| due <= next) {
+                machine.wakes_next(late);
+            }
+            machine.now = machine.now.max(next);
+        };
+        assert!(echoes > 38, "late={late}: {echoes} echoes");
+        assert!(longest > 50 * MS && longest <= 250 * MS, "late={late}: {} ms", longest / MS);
+        assert!((over - word) / MS < 15_000, "late={late}: {} ms", (over - word) / MS);
+        let lines = machine.card.desk().take_lines().join("\n");
+        assert_eq!(lines.matches("scan done (n=").count(), 1, "{lines}");
+    }
+}
+
 #[test]
 fn the_home_network_falls_silent_on_the_word_and_is_joined_again_when_it_returns() {
     let (mut machine, _) = joined(Machine::new());
     let own = machine.stack.mac_now().unwrap();
-    let mut echo = [&ROUTER_MAC[..], &own, &IPV4.to_be_bytes()].concat();
-    echo.extend_from_slice(&[0x45, 0, 0, 28, 0, 0, 0, 0, 64, 1, 0, 0, 10, 77, 0, 20]);
-    echo.extend_from_slice(&SWITCH);
-    echo.extend_from_slice(&[8, 0, 0, 0, 0, 1, 0, 1]);
+    let echo = echo(&own, &SWITCH);
     assert_eq!(machine.stack.tx_send(&echo).unwrap(), Some(true));
     machine.run(200, 0);
     let answer = machine.frame().expect("the echo comes back");

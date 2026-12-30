@@ -15,7 +15,7 @@
 # This lane boots the visible profile, waits for the harness' own injector to
 # finish, then floods absolute pointer moves at the rate a drag produces, and
 # asserts what must NOT happen:
-#   * no `alloc-fail` / `alloc_error` from any service, and
+#   * no `alloc-fail` / `alloc_error` from any service (the memory-limit probe's is meant), and
 #   * hidrawd still forwarding at the end (`tx hz` non-zero while `rx hz` is).
 #
 # Limits, stated: this is a LOAD proof, not a latency one, and it needs QMP
@@ -106,9 +106,12 @@ wait "$lane" || true
 [ -f "$UART" ] || { echo "[FAIL] input-flood: no uart log" >&2; exit 1; }
 echo "[info] input-flood: $UART"
 
-if grep -qE 'alloc-fail|alloc_error' "$UART"; then
+# The ladder's own probe asks for more than its limit on purpose (`SELFTEST: heap …`, TASK-0111 P0):
+# that one refusal, by its limit, is no service that ran out.
+refused=$(grep -aE 'alloc-fail|alloc_error' "$UART" | grep -avE '^alloc-fail svc=heap-probe .* why=limit( |$)' || true)
+if [ -n "$refused" ]; then
   echo "[FAIL] input-flood: a service ran out of heap under input load:" >&2
-  grep -E 'alloc-fail|alloc_error' "$UART" | head -5 >&2
+  sed -n 1,5p <<<"$refused" >&2
   fail=1
 fi
 

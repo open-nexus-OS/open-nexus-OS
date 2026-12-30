@@ -77,6 +77,8 @@ Component WlanStatusRow {
                 SetValue { value: @t("con.ethBound") }
             } else if $state.wlanStatus == "joining" && $state.wlanTried == $state.wlanPick {
                 SetValue { value: @t("wlan.joining") }
+            } else if $state.wlanSeeks && $state.wlanTried == $state.wlanPick {
+                SetValue { value: @t("wlan.seeking") }
             } else if $props.known {
                 SetValue { value: @t("wlan.known") }
             } else {

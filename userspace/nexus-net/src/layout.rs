@@ -15,7 +15,7 @@
 //! API_STABILITY: Unstable
 //! TEST_COVERAGE: unit tests below (sizes, offsets disjoint, the event codec, rejects)
 
-use crate::wire::{LOG2_MAX, LOG2_MIN, TCP_LOG2_DEFAULT};
+use crate::wire::{LOG2_MAX, LOG2_MIN};
 
 /// Header bytes of every socket object (one page).
 pub const OBJECT_HEADER: usize = 4096;
@@ -189,6 +189,61 @@ impl Event {
     }
 }
 
+// ----- what a socket was granted ---------------------------------------------------------
+
+/// `SIZES` (stack-written u32, the same offset in both socket headers; amendment 2026-12-29):
+/// `rx_log2 | tx_log2 << 8`, written once when the stack makes the object. The stack grants what
+/// was asked or less; the client reads the word once, before it builds its window, and takes
+/// its sizes from nowhere else ([`tcp_sizes`], [`udp_sizes`]). The stack never reads it.
+pub const SIZES: usize = 72;
+
+const PAGE: usize = 4096;
+
+/// A length as the kernel hands it out: the next page multiple (`usize::MAX`, no object's
+/// length, where there is none).
+pub const fn page_rounded(bytes: usize) -> usize {
+    match bytes.checked_next_multiple_of(PAGE) {
+        Some(rounded) => rounded,
+        None => usize::MAX,
+    }
+}
+
+/// The `SIZES` word of an object with `2^rx_log2` / `2^tx_log2` bytes.
+pub const fn sizes_word(rx_log2: u8, tx_log2: u8) -> u32 {
+    rx_log2 as u32 | (tx_log2 as u32) << 8
+}
+
+/// The two sizes of a `SIZES` word; `None` for a bit the word does not name or a size outside
+/// the contract's range.
+const fn sizes_of(word: u32) -> Option<(u8, u8)> {
+    let (rx, tx) = (word as u8, (word >> 8) as u8);
+    if word >> 16 != 0 || rx < LOG2_MIN || rx > LOG2_MAX || tx < LOG2_MIN || tx > LOG2_MAX {
+        return None;
+    }
+    Some((rx, tx))
+}
+
+/// `(rx_log2, tx_log2)` a TCP socket's `SIZES` word grants in an object of `object_len` bytes
+/// (the capability's length). `None` = not this object: a reserved bit, a size out of range, or
+/// sizes whose object is not exactly that long — the client builds no window then.
+pub const fn tcp_sizes(word: u32, object_len: usize) -> Option<(u8, u8)> {
+    let Some((rx, tx)) = sizes_of(word) else { return None };
+    match tcp_object_bytes(rx, tx) {
+        Some(bytes) if page_rounded(bytes) == page_rounded(object_len) => Some((rx, tx)),
+        _ => None,
+    }
+}
+
+/// As [`tcp_sizes`] for a UDP socket object (`header_bytes` as in [`udp_object`]). An object's
+/// own size is not a page multiple, a capability's length is: both are compared page-rounded.
+pub const fn udp_sizes(word: u32, object_len: usize, header_bytes: usize) -> Option<(u8, u8)> {
+    let Some((rx, tx)) = sizes_of(word) else { return None };
+    match udp_object(rx, tx, header_bytes) {
+        Some((_, _, bytes)) if page_rounded(bytes) == page_rounded(object_len) => Some((rx, tx)),
+        _ => None,
+    }
+}
+
 // ----- the TCP socket object ------------------------------------------------------------
 
 /// Stack-written words (lines 0–1).
@@ -211,6 +266,8 @@ pub mod tcp {
     pub const LOCAL: usize = 32;
     /// 20 bytes: peer address.
     pub const PEER: usize = 52;
+    /// u32: what the stack granted ([`super::SIZES`]).
+    pub const SIZES: usize = super::SIZES;
     /// Client-written words (line 2).
     /// u64: the stream position up to which the client has read.
     pub const RX_TAIL: usize = 128;
@@ -264,6 +321,8 @@ pub mod udp {
     pub const LOCAL: usize = 32;
     /// u32 (stack): records dropped (bad length/kind/reserved, or an unadmitted destination).
     pub const DROPPED: usize = 64;
+    /// u32: what the stack granted ([`super::SIZES`]).
+    pub const SIZES: usize = super::SIZES;
 }
 
 /// Bytes of one UDP record ring slot (RFC-0125 `S = 8`).
@@ -307,15 +366,14 @@ pub const fn udp_record_slots(payload: usize) -> u32 {
 }
 
 const _: () = assert!(MAX_SOCKETS <= u16::MAX as usize);
-/// What the stack holds for a session whose sockets all have the default sizes: 33 MiB.
-const _: () = assert!(match tcp_object_bytes(TCP_LOG2_DEFAULT, TCP_LOG2_DEFAULT) {
-    Some(bytes) => MAX_SOCKETS * bytes <= 64 << 20,
-    None => false,
-});
+// What a session's sockets may hold together is netstackd's (`os::budget`, const-asserted there).
 const _: () = assert!(UDP_ADMIT_CACHE == 8, "RFC-0105 §2: 8 admitted remotes per UDP socket");
 const _: () = assert!(SESSION_OVERFLOW + 4 <= SESSION_BYTES);
 const _: () = assert!(tcp::TX_WANT + 4 <= OBJECT_HEADER);
 const _: () = assert!(tcp::PEER + 20 <= tcp::RX_TAIL, "stack lines end before the client's line");
+// `SIZES` overlaps no other word of either header and stays on the stack's lines.
+const _: () = assert!(tcp::PEER + 20 <= SIZES && SIZES + 4 <= tcp::RX_TAIL && SIZES % 4 == 0);
+const _: () = assert!(udp::DROPPED + 4 <= SIZES && udp::LOCAL + 20 <= udp::DROPPED);
 const _: () = assert!(udp_record_slots(UDP_PAYLOAD_MAX) < udp_ring_slots(LOG2_MIN));
 
 #[cfg(test)]
@@ -339,6 +397,52 @@ mod tests {
         assert_eq!(tcp_object_bytes(11, 16), None);
         assert_eq!(tcp_object_bytes(16, 21), None);
         assert_eq!(tx_commit_parts(tx_commit(7, 1234)), (7, 1234));
+    }
+
+    #[test]
+    fn granted_sizes_round_trip_through_the_header_word() {
+        for rx in LOG2_MIN..=LOG2_MAX {
+            for tx in LOG2_MIN..=LOG2_MAX {
+                let word = sizes_word(rx, tx);
+                let tcp = tcp_object_bytes(rx, tx).expect("in range");
+                assert_eq!(tcp_sizes(word, tcp), Some((rx, tx)));
+                let (_, _, udp) = udp_object(rx, tx, RING_HEADER).expect("in range");
+                // The capability's length is the object's, page-rounded.
+                assert_eq!(udp_sizes(word, page_rounded(udp), RING_HEADER), Some((rx, tx)));
+                assert_eq!(udp_sizes(word, udp, RING_HEADER), Some((rx, tx)));
+            }
+        }
+    }
+
+    #[test]
+    fn test_reject_header_sizes_outside_the_object() {
+        let len = tcp_object_bytes(16, 16).expect("in range");
+        assert_eq!(tcp_sizes(sizes_word(16, 16), len), Some((16, 16)));
+        // Out of range, each side, both ends.
+        for (rx, tx) in [(11, 16), (16, 11), (21, 16), (16, 21), (0, 0), (255, 255)] {
+            assert_eq!(tcp_sizes(sizes_word(rx, tx), len), None, "{rx}/{tx}");
+            assert_eq!(udp_sizes(sizes_word(rx, tx), len, RING_HEADER), None, "{rx}/{tx}");
+        }
+        // The word nobody wrote.
+        assert_eq!(tcp_sizes(0, len), None);
+        // A bit the word does not name.
+        for bit in 16..32 {
+            assert_eq!(tcp_sizes(sizes_word(16, 16) | 1 << bit, len), None, "bit {bit}");
+            let (_, _, udp) = udp_object(16, 16, RING_HEADER).expect("in range");
+            assert_eq!(udp_sizes(sizes_word(16, 16) | 1 << bit, udp, RING_HEADER), None);
+        }
+        // A valid pair of another length: larger (a window past the mapping), smaller, and the
+        // same bytes split the other way round is another object only where the length differs.
+        for (rx, tx) in [(17, 16), (16, 17), (20, 20), (15, 16), (12, 12)] {
+            assert_eq!(tcp_sizes(sizes_word(rx, tx), len), None, "{rx}/{tx}");
+        }
+        let (_, _, udp) = udp_object(13, 13, RING_HEADER).expect("in range");
+        for (rx, tx) in [(14, 13), (13, 14), (20, 20), (12, 13), (12, 12)] {
+            assert_eq!(udp_sizes(sizes_word(rx, tx), page_rounded(udp), RING_HEADER), None);
+        }
+        // A length that is no object's at all.
+        assert_eq!(tcp_sizes(sizes_word(12, 12), 0), None);
+        assert_eq!(tcp_sizes(sizes_word(12, 12), usize::MAX - 4096), None);
     }
 
     #[test]

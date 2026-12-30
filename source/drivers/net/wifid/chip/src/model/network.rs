@@ -11,8 +11,10 @@ use super::{Chip, HALT_DMA};
 use crate::transmit::HEAD;
 use crate::wire;
 
-/// Pages of 64 bytes for frames once the firmware runs, as measured.
+/// Pages of 64 bytes for frames once the firmware runs, and descriptors for packets that wait, as
+/// measured.
 const PAGES: u32 = 0x688;
+const DESCRIPTORS: usize = 112;
 
 /// A frame the host gave the chip.
 #[derive(Clone, Debug)]
@@ -22,6 +24,9 @@ pub struct Aired {
     pub frame: Vec<u8>,
     /// The key it is to be enciphered with, as its row held it when the frame left.
     pub key: Option<[u8; 16]>,
+    /// The channel a scan had the radio on, away from the network's, when the frame was handed
+    /// over: there it must not be sent. `None` = the radio was where the station is at home.
+    pub away: Option<u8>,
 }
 
 impl Aired {
@@ -41,7 +46,10 @@ pub(super) struct Network {
     joined: bool,
     /// Rows for gathered frames: the priority of each.
     gathers: [Option<u8>; 4],
-    used: u32,
+    /// What the firmware was told to watch the beacons for.
+    beacons: u32,
+    /// The queue and the pages of each frame that waits to be sent.
+    waits: Vec<(u8, u32)>,
     odd: Option<bool>,
 }
 
@@ -72,14 +80,21 @@ impl Chip {
     pub(super) fn frame(&mut self, bytes: &[u8], len: usize) {
         let head: [u32; HEAD / 4] = words(bytes);
         let frame = bytes[HEAD..len].to_vec();
-        let first = u32::from(frame[0]) >> 2 & 3;
-        assert_eq!(head[0] >> 16 & 0xF == 8, first == 0, "management has a channel of its own");
-        self.network.used += 2 * (len as u32).div_ceil(128) + 2;
-        assert!(self.network.used <= PAGES, "the chip's pages overran");
-        if self.frames_leave {
-            self.network.used = 0;
+        const NO_DATA: u8 = 0x48;
+        let by_itself = u32::from(frame[0]) >> 2 & 3 == 0 || frame[0] == NO_DATA;
+        assert_eq!(head[0] >> 16 & 0xF == 8, by_itself, "management has a channel of its own");
+        // The cipher's check comes behind a sealed frame.
+        let check = if head[8] >> 8 & 1 != 0 { 8 } else { 0 };
+        let queue = (head[2] >> 17 & 0x3F) as u8;
+        self.network.waits.push((queue, 2 * (len as u32 + check).div_ceil(128)));
+        assert!(self.pages_used() <= PAGES, "the chip's pages overran");
+        if self.network.waits.len() > DESCRIPTORS {
+            self.halted = Some(HALT_DMA);
         }
-        let mut aired = Aired { head, frame, key: None };
+        if self.frames_leave {
+            self.network.waits.clear();
+        }
+        let mut aired = Aired { head, frame, key: None, away: self.foreign() };
         aired.key = aired.sealed().and_then(|row| self.key_in(row));
         self.aired.push(aired);
     }
@@ -90,12 +105,27 @@ impl Chip {
 
     /// Pages that are free for frames.
     pub(super) fn frame_pages(&self) -> u32 {
-        PAGES - self.network.used
+        PAGES - self.pages_used()
+    }
+
+    fn pages_used(&self) -> u32 {
+        self.network.waits.iter().map(|(_, pages)| pages).sum()
     }
 
     /// The air took what was waiting.
     pub fn frames_left(&mut self) {
-        self.network.used = 0;
+        self.network.waits.clear();
+    }
+
+    /// The air took the frame that waited longest in one of the chip's queues; `false` = none did.
+    pub fn a_frame_left(&mut self, queue: u8) -> bool {
+        let first = self.network.waits.iter().position(|(own, _)| *own == queue);
+        first.map(|at| self.network.waits.remove(at)).is_some()
+    }
+
+    /// Frames that wait to be sent.
+    pub fn frames_wait(&self) -> usize {
+        self.network.waits.len()
     }
 
     /// The commands about the station and its network.
@@ -105,6 +135,7 @@ impl Chip {
             // Category 1, classes 6, 8, 10 and 12.
             (0x19, 0) => self.network.row = words(body),
             (0x21, 0) => self.network.joined = body[1] & 1 == 0,
+            (0x25, 0x1E) => [self.network.beacons] = words(body),
             (0x29, 1) => {
                 let key = body[8..].first_chunk::<16>().copied();
                 let holds = body[4..8] != [0; 4];
@@ -131,6 +162,17 @@ impl Chip {
     /// The firmware counts the station in, and its number there.
     pub fn member(&self) -> Option<u16> {
         self.network.joined.then_some((self.network.row[9] & 0xFFF) as u16)
+    }
+
+    /// The access point falls silent. The firmware says so if it was told to watch: `false` = it
+    /// was not, and nobody hears of it.
+    pub fn beacons_stop(&mut self) -> bool {
+        const WATCHED: u32 = 0b110;
+        let watched = self.network.beacons & WATCHED == WATCHED;
+        if watched {
+            self.receive(10, &[0x05, 0x0D, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        watched
     }
 
     /// Priorities whose frames may come gathered.

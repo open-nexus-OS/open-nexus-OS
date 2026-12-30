@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added - 2026-12-29 (WiFi stays usable while it searches)
+
+- **A search for networks no longer stops the connection** (RFC-0136): the radio goes back to its own
+  network behind every other channel. It is away for one channel, not for the whole search; the stack's
+  packets wait and none is lost. A key, a goodbye or a change of the network ends the search first.
+- **During a search the station is heard at home**: the chip's firmware ends the control of the transmit
+  power at every change of the channel, and the station was 25 dB too quiet; packets piled up until the
+  chip stopped. The driver now keeps the settled power, and counts the chip's places exactly.
+- **A tap on a network that was not heard yet looks for it first**: a phone's hotspot just switched on was
+  given up for the network at home at once. The connection stays meanwhile, the row says "Looking for
+  it…", and if it is not there the page says so.
+- **A router that vanishes is noticed by the chip**: the command that asks for it went out with the wrong
+  number, so the driver was never told.
+- **The chip keeps back what is meant for routers only**: other stations' requests no longer wake the
+  driver. `wifid: idle (` says what a network nobody uses costs.
+- **Lane step**: `wlan-sim` searches while joined and holds the longest wait of an echo to 250 ms.
+- **The WiFi drivers number their frames as the stack does**: a frame given back without a link counts too.
+  The check of the way to an address compared other frames, and called one lost that had been sent.
+
+### Changed - 2026-12-29 (a program's connections share a budget)
+
+- **A program with hundreds of connections cannot fill the network service** (RFC-0105): the sockets of a
+  session hold at most 64 MiB together. A socket that would take more than its share gets smaller
+  buffers; none is refused. What it got is in its own object, and `netstackd: stats` counts them
+  (`smaller=`).
+
+### Fixed - 2026-12-29 (a copied file lost its end)
+
+- **A copy of a file is whole or not there** (RFC-0072): of a file above 4 MiB only the first 4 MiB were
+  copied, and the answer was "done". Name and content are one entry of the disk's journal now.
+
 ### Added - 2026-12-28 (memory grows with its use; the network at the login; the disk's speed)
 
 - **An app's memory is no fixed 64 MiB any more** (ADR-0118): the heap starts with 1 MiB, grows by

@@ -44,8 +44,8 @@ use alloc::vec::Vec;
 use nexus_abi::shared_mem::SharedMem;
 use nexus_driverkit::shared_ring::{Consumer, Producer, Ring, HEADER_BYTES};
 use nexus_net::layout::{
-    udp as word, udp_object, udp_ring_slots, EPHEMERAL_PORTS, UDP_ADMIT_CACHE, UDP_PAYLOAD_MAX,
-    UDP_SLOT_BYTES,
+    page_rounded, sizes_word, udp as word, udp_object, udp_ring_slots, EPHEMERAL_PORTS,
+    UDP_ADMIT_CACHE, UDP_PAYLOAD_MAX, UDP_SLOT_BYTES,
 };
 use nexus_net::records::{self, Peeked, Popped, PushError};
 use nexus_net::wire::{is_multicast_v4, WireAddr};
@@ -60,6 +60,15 @@ use crate::tcp::Sockets;
 
 /// UDP sockets the engine holds at most.
 pub const MAX_UDP: usize = 1024;
+
+/// Bytes the stack holds for a UDP socket object with rings of `2^rx_log2` / `2^tx_log2` bytes
+/// (page-rounded, the capability's length); `None` outside the contract's range.
+pub const fn udp_object_bytes(rx_log2: u8, tx_log2: u8) -> Option<usize> {
+    match udp_object(rx_log2, tx_log2, HEADER_BYTES) {
+        Some((_, _, bytes)) => Some(page_rounded(bytes)),
+        None => None,
+    }
+}
 /// Records one socket moves per direction in one turn.
 pub const RECORDS_PER_TURN: u32 = 32;
 const LIB_PACKETS: usize = 8;
@@ -271,11 +280,12 @@ impl UdpTable {
             }
             None => return Err(UdpError::Full),
         };
-        let obj =
-            Rc::new(SharedObject::new(bytes.next_multiple_of(4096)).map_err(|e| match e {
-                StoreError::Range => UdpError::Range,
-                StoreError::NoMemory => UdpError::NoMemory,
-            })?);
+        let obj = Rc::new(SharedObject::new(page_rounded(bytes)).map_err(|e| match e {
+            StoreError::Range => UdpError::Range,
+            StoreError::NoMemory => UdpError::NoMemory,
+        })?);
+        // What was granted, for the client (amendment 2026-12-29); the stack never reads it.
+        obj.store32(word::SIZES, sizes_word(rx_log2, tx_log2));
         let ring = |at, log2| Ring::init(obj.clone(), at, UDP_SLOT_BYTES, udp_ring_slots(log2));
         let rx = ring(rx_at, rx_log2).map_err(|_| UdpError::Range)?.into_producer();
         let tx = ring(tx_at, tx_log2).map_err(|_| UdpError::Range)?.into_consumer();

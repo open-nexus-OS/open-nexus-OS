@@ -8,7 +8,7 @@ mod common;
 
 use common::{config, joined, protected, STATION};
 use nexus_wlan_model::air::World;
-use nexus_wlan_model::net::{Net, ARP, GUEST, IPV4, ROUTER, ROUTER_MAC};
+use nexus_wlan_model::net::{Net, ARP, GUEST, IPV4, LOOK, LOOK_NUMBER, ROUTER, ROUTER_MAC};
 
 /// What the network answers to `payload` of `kind`.
 fn ask(world: &mut World, kind: u16, payload: &[u8]) -> Vec<(u16, Vec<u8>)> {
@@ -72,12 +72,12 @@ fn a_guest_gets_an_address_and_reaches_the_router() {
         let udp = &offer[20..];
         let whole = [&ROUTER[..], &[255; 4], &[0, 17], &udp[4..6], udp].concat();
         assert_eq!(sum(&whole), 0xffff, "the datagram's checksum");
-        assert_eq!(world.points[0].behind.unwrap().leases, 0, "offered, not taken");
+        assert_eq!(world.points[0].behind.as_ref().unwrap().leases, 0, "offered, not taken");
 
         let wanted = [&[50, 4][..], &GUEST, &[54, 4], &ROUTER].concat();
         let taken = ask(&mut world, IPV4, &question(3, &wanted));
         assert_eq!(kind_of(&taken[0].1), 5);
-        assert_eq!(world.points[0].behind.unwrap().leases, 1);
+        assert_eq!(world.points[0].behind.as_ref().unwrap().leases, 1);
 
         let mut who = vec![0, 1, 8, 0, 6, 4, 0, 1];
         who.extend_from_slice(&[&STATION.0[..], &GUEST, &[0; 6], &ROUTER].concat());
@@ -89,8 +89,26 @@ fn a_guest_gets_an_address_and_reaches_the_router() {
         let (kind, back) = &back[0];
         assert_eq!((*kind, back[20], &back[24..]), (IPV4, 0, &echo[4..]));
         assert_eq!(sum(&back[20..]), 0xffff);
-        assert_eq!(world.points[0].behind.unwrap().echoes, 1);
+        assert_eq!(world.points[0].behind.as_ref().unwrap().echoes, 1);
     }
+}
+
+/// The word for a look around has its answer when whoever plays the air says that it was done.
+#[test]
+fn a_look_around_is_answered_when_it_is_over() {
+    let mut world = with_net(config(1, 6));
+    let echo = |number: u16| {
+        let [high, low] = number.to_be_bytes();
+        packet(1, GUEST, LOOK, &[8, 0, 0, 0, 1, 2, high, low])
+    };
+    assert_eq!(ask(&mut world, IPV4, &echo(LOOK_NUMBER - 1)).len(), 1, "a host as any other");
+    assert!(!world.points[0].behind.as_ref().unwrap().looks());
+    assert_eq!(ask(&mut world, IPV4, &echo(LOOK_NUMBER)), []);
+    let net = world.points[0].behind.as_mut().unwrap();
+    assert!(net.looks());
+    let answer = net.looked().unwrap();
+    assert_eq!((&answer.payload[12..16], answer.payload[20]), (&LOOK[..], 0));
+    assert!(!net.looks() && net.looked().is_none(), "answered once");
 }
 
 #[test]
@@ -98,7 +116,7 @@ fn test_reject_an_address_of_another_network() {
     let mut world = with_net(config(1, 6));
     let refused = ask(&mut world, IPV4, &question(3, &[50, 4, 192, 0, 2, 7]));
     assert_eq!(kind_of(&refused[0].1), 6);
-    assert_eq!(world.points[0].behind.unwrap().leases, 0);
+    assert_eq!(world.points[0].behind.as_ref().unwrap().leases, 0);
 }
 
 /// What the network does not answer is what the tests of the link count.

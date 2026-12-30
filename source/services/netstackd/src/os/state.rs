@@ -398,6 +398,8 @@ pub struct Counters {
     pub join_refused: u32,
     /// `UDP_JOIN`s refused `NO_BUFS`: the stack's group table (`udp::MAX_GROUPS`) is full.
     pub groups_full: u32,
+    /// Socket objects made smaller than asked for: the session's budget (`budget::grant`).
+    pub smaller: u32,
 }
 
 /// An outstanding ping or name query: the engine's tag → the session and the value the client
@@ -411,6 +413,9 @@ pub(crate) struct Outstanding {
 /// A closed TCP socket whose FIN or RST has not left yet.
 pub(crate) struct Linger {
     pub r: TcpRef,
+    /// Whose it was (the kernel's sender id): its object counts against every session of that
+    /// identity until it is gone (`budget::held`).
+    pub sender: u64,
     /// When a FIN that has not finished is given up (reset).
     pub until: u64,
     /// Reset: its RST leaves with the next turn's poll, then the socket goes.

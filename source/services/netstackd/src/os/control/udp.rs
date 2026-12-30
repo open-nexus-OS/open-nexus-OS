@@ -37,6 +37,7 @@ use nexus_net_os::udp::{JoinError, UdpError, UdpKind, MAX_UDP};
 use super::tcp::overlaps;
 use super::{Moved, Reply};
 use crate::os::authz;
+use crate::os::budget::Object;
 use crate::os::state::{Owner, Sock, Stack, Sys, UdpSock};
 
 impl<K: Sys> Stack<K> {
@@ -87,7 +88,9 @@ impl<K: Sys> Stack<K> {
                 None => return Reply::status(OP, status::NO_BUFS),
             },
         };
-        let id = match self.engine.udp_bind(local, b.rx_log2, b.tx_log2, kind) {
+        // What the session's budget grants of the wish: those sizes or smaller, never a refusal.
+        let (rx_log2, tx_log2) = self.grant(si, 0, (b.rx_log2, b.tx_log2), Object::Udp);
+        let id = match self.engine.udp_bind(local, rx_log2, tx_log2, kind) {
             Ok(id) => id,
             Err(UdpError::Range) => return self.malformed(OP, status::MALFORMED),
             Err(UdpError::Full | UdpError::NoMemory) => return Reply::status(OP, status::NO_BUFS),

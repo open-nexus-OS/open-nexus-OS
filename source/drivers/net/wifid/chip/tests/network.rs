@@ -14,13 +14,14 @@ use std::sync::Arc;
 use nexus_driverkit::sdio::model::{self, Model};
 use nexus_driverkit::sdio::Facts;
 use nexus_driverkit::shared_ring::HostMem;
-use wlan_chip::association::{Form, Member, Network, Rates, Slot};
+use wlan_chip::association::{BeaconsLost, Form, Member, Network, Rates, Slot};
 use wlan_chip::bus::{Io, Sdio};
 use wlan_chip::channel::{self, Commands};
 use wlan_chip::image::{self, KIND_NORMAL};
 use wlan_chip::model::Chip;
 use wlan_chip::radio::Width;
 use wlan_chip::transmit::{About, Class, Outgoing, PLACES};
+use wlan_chip::wire::Event;
 use wlan_chip::{station, Error, DEVICE, VENDOR};
 
 type Bench = Io<Sdio<Arc<HostMem>, Model<Chip>>>;
@@ -86,13 +87,17 @@ fn joined() -> (Bench, Commands, Member) {
     (io, c, member)
 }
 
-/// How it sends, that it joined, its row, the rates, the beacons: in the order recorded.
+/// How it sends, that it joined, its row, the rates, the beacons: in the order recorded. The
+/// beacons' command is the public driver's, and so are the frames the firmware is given for a scan:
+/// the recorded system scans by itself.
 #[test]
 fn a_join_is_told_as_recorded() {
     let (mut io, _, _) = joined();
     let got = commands(&mut io);
     let order: Vec<[u8; 3]> = got.iter().map(|(command, _)| *command).collect();
-    assert_eq!(order, [[1, 5, 2], [1, 8, 0], [1, 6, 0], [2, 1, 0], [1, 9, 0x1B]]);
+    let (packet, own) = ([1, 9, 1], [1, 0, 1]);
+    let ours = [packet, packet, packet, own, [1, 9, 0x1E]];
+    assert_eq!(order, [&[[1, 5, 2], [1, 8, 0], [1, 6, 0], [2, 1, 0]][..], &ours].concat());
 
     // Every bit named here was recorded with this value; ours leaves alone what it does not name.
     let recorded: [u32; 17] = [
@@ -193,6 +198,76 @@ fn leaving_takes_back_all_of_it() {
     assert!(member.leave(&mut io, &mut c).unwrap().is_none(), "it had left");
 }
 
+/// The firmware says "away" and "back" in the station's name around a scan's stops, with frames it
+/// was given at the join; it forgets them when the station leaves.
+#[test]
+fn the_firmware_has_the_stations_own_frames_while_it_is_a_member() {
+    let (mut io, mut c, mut member) = joined();
+    let got = commands(&mut io);
+    let own: Vec<_> = got.iter().filter(|(command, _)| *command == [1, 9, 1]).collect();
+    let [ask, no_data, with_priority] = own[..] else { panic!("{} frames", own.len()) };
+    // Its number with the two bits the standard asks for, and whom it is about.
+    let number = [&[0, 0, 16, 0, 0xA4, 0, 5, 0xC0][..], &ACCESS_POINT, &STATION].concat();
+    assert_eq!(ask.1, number);
+    let here = member.here().unwrap();
+    let parts = [&[0x48, 1, 0, 0][..], &ACCESS_POINT, &STATION, &ACCESS_POINT, &[0, 0]];
+    assert_eq!(here, parts.concat());
+    assert_eq!(no_data.1, [&[1, 0, 24, 0][..], &here].concat());
+    assert_eq!((with_priority.1.len(), with_priority.1[4]), (4 + 26, 0xC8));
+    let places = got.iter().find(|(command, _)| *command == [1, 0, 1]).unwrap();
+    assert_eq!(places.1, [0, 0xFF, 0, 1, 2, 0xFF]);
+
+    member.leave(&mut io, &mut c).unwrap();
+    assert_eq!(member.here(), None);
+    let got = commands(&mut io);
+    let places = got.iter().position(|(command, _)| *command == [1, 0, 1]).unwrap();
+    assert_eq!(got[places].1, [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+    let gone: Vec<_> =
+        got[places + 1..].iter().take(3).map(|(_, body)| body[..2].to_vec()).collect();
+    assert_eq!(gone, [[0, 1], [1, 1], [2, 1]], "taken back once nothing names them");
+}
+
+/// The firmware speaks of missed beacons only to a member that asked for it.
+#[test]
+fn a_silent_access_point_is_noticed_by_a_member() {
+    let mut io = bench();
+    let mut c = Commands::default();
+    let (mut member, _) = station::begin(&mut io, &mut c, STATION).unwrap();
+    member.meet(&mut io, &mut c, network(0), true).unwrap();
+    assert!(!io.bus_mut().unwrap().host.card.beacons_stop(), "nobody asked yet");
+    member.join(&mut io, &mut c, network(5), true).unwrap();
+    assert!(io.bus_mut().unwrap().host.card.beacons_stop());
+    assert!(member.leave(&mut io, &mut c).unwrap().is_some());
+    assert!(!io.bus_mut().unwrap().host.card.beacons_stop(), "it left");
+}
+
+#[test]
+fn test_reject_a_beacon_report_about_the_signal_or_another_station() {
+    let read = |station: u8, kind: u8| {
+        let packet = [0x05, 0x0D, 0, 0, 12, 0, 0, 0, station, kind, 0, 0];
+        BeaconsLost::of(&Event::parse(&packet).unwrap())
+    };
+    assert_eq!(read(0, 0), Some(BeaconsLost));
+    assert_eq!(read(0, 1), None);
+    assert_eq!(read(0, 2), None);
+    assert_eq!(read(1, 0), None);
+}
+
+/// What is said to an access point never comes up; what a station reads does.
+#[test]
+fn the_filter_leaves_a_station_its_frames() {
+    let (mut io, _, _) = joined();
+    let card = &mut io.bus_mut().unwrap().host.card;
+    let comes_up: Vec<u8> = (0..16u8)
+        .filter(|kind| {
+            let before = card.waits();
+            card.arrives(&[kind << 4, 0, 0, 0], -50, false);
+            card.waits() > before
+        })
+        .collect();
+    assert_eq!(comes_up, [1, 3, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]);
+}
+
 const ABOUT: About = About {
     class: Class::Data { gathered: None },
     five: true,
@@ -267,4 +342,43 @@ fn a_batch_holds_as_many_frames_as_there_are_places() {
     run(&mut io, &mut out);
     assert_eq!(io.bus_mut().unwrap().host.card.aired.len(), PLACES as usize);
     assert!(out.room());
+}
+
+/// What stopped the firmware on the board (2026-12-29): short frames that hardly leave. The host
+/// is to know how many still wait in the chip, whatever left in between and from which queue.
+#[test]
+fn never_more_frames_wait_in_the_chip_than_it_has_descriptors_for() {
+    const ORDINARY: u8 = 0;
+    const VOICE: u8 = 3;
+    // An answer to an echo, sealed: 134 bytes take 4 pages, not 6.
+    let short = [&[0x88][..], &[0; 133]].concat();
+    let long = [&[0x88][..], &[0; 1499]].concat();
+    let sealed = About { sealed: Some(0), ..ABOUT };
+    let voice = About { tid: 6, ..sealed };
+    for with_voice in [false, true] {
+        let mut io = bench();
+        io.bus_mut().unwrap().host.card.frames_leave = false;
+        let mut out = Outgoing::new(&mut io).unwrap();
+        let mut most = 0;
+        for round in 0..600 {
+            if with_voice && round % 2 == 0 && out.room() {
+                out.put(&mut io, &voice, &[&long]).unwrap();
+            }
+            if out.room() {
+                out.put(&mut io, &sealed, &[&short]).unwrap();
+            }
+            let (seq, batch) = out.look(&mut io).unwrap();
+            let bus = io.bus_mut().unwrap();
+            let ran = bus.client.run(seq, &mut bus.host).unwrap();
+            out.ran(&batch, &ran);
+            let card = &mut bus.host.card;
+            most = most.max(card.frames_wait());
+            // Voice goes first; of the others one in six does.
+            while card.a_frame_left(VOICE) {}
+            if round % 6 == 0 {
+                card.a_frame_left(ORDINARY);
+            }
+        }
+        assert!((90..=100).contains(&most), "{most} frames waited (voice: {with_voice})");
+    }
 }

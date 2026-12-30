@@ -402,9 +402,10 @@ steps:
   - key: N1
     section: NET
     story: "WiFi first (operator 2026-12-23, before the web lane): the SDIO function and the chip's host side, an 802.11 station any chip can use, the driver as a second network device, joined from Settings, and the network's speed as a number"
-    state: active
+    state: done
+    done: 2026-12-29
     tasks: [TASK-0248, TASK-0249, TASK-0378]
-    gate: "board: joined from Settings, a lease over WiFi, the cable leading and WiFi taking over, net: perf in the series for both links, the radio asleep on an idle link"
+    gate: "board: joined from Settings, a lease over WiFi, the cable leading and WiFi taking over, net: perf in the series for both links, a search that leaves the connection up (the radio's sleep on an idle link: TASK-0237 P1, operator 2026-12-29)"
   - key: W1
     section: WEB
     story: "a Rust std target and a C/C++ toolchain port for isolated components"

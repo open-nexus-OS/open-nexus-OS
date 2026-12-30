@@ -9,9 +9,10 @@ mod common;
 use common::{clean, config, join, joined, protected, scan, works, NAME, PASSPHRASE, STATION};
 use nexus_wlan::addr::Addr;
 use nexus_wlan::receive::Drop;
+use nexus_wlan::scan::AWAY_MAX;
 use nexus_wlan::station::{Event, Loss, Outcome};
-use nexus_wlan_model::access_point::Config;
-use nexus_wlan_model::air::World;
+use nexus_wlan_model::access_point::{AccessPoint, Config};
+use nexus_wlan_model::air::{World, MILLISECOND};
 
 const LOST: fn(Loss) -> Option<Outcome> = |loss| Some(Outcome::Lost(loss));
 
@@ -217,6 +218,32 @@ fn a_scan_does_not_end_the_connection() {
     scan(&mut world);
     world.run(300);
     works(&mut world);
+}
+
+/// A packet every 10 ms from the access point, while every other channel is listened to: the
+/// station is never away for longer than one stop, and it hears the neighbour all the same.
+#[test]
+fn a_scan_leaves_the_connection_no_longer_than_one_stop() {
+    let mut world = joined(config(1, 36));
+    world.points.push(AccessPoint::new(config(2, 149)));
+    world.radio.delivered.clear();
+    world.say(Event::Scan);
+    let (mut last, mut longest, began) = (world.now, 0, world.now);
+    while world.radio.outcomes.is_empty() && world.now < began + 9_000 * MILLISECOND {
+        world.points[0].send_data(0x0800, b"tick", false);
+        world.run(10);
+        if !world.radio.delivered.is_empty() {
+            world.radio.delivered.clear();
+            longest = longest.max(world.now - last);
+            last = world.now;
+        }
+    }
+    let away = u64::from(AWAY_MAX) * MILLISECOND;
+    assert!(longest > 0 && longest <= away, "away for {longest} ns");
+    assert!(world.now - last <= away, "it came back");
+    assert_eq!(world.radio.outcomes, [Outcome::Scanned]);
+    let rows = world.radio.station.table().rows();
+    assert!(rows.iter().any(|row| row.channel.number() == 149), "the neighbour is in the list");
 }
 
 #[test]

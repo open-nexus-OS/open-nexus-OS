@@ -184,7 +184,7 @@ impl Kick for Kicker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::tcp_object_bytes;
+    use crate::layout::{sizes_word, tcp_object_bytes};
     use crate::window::StackWindow;
     use crate::TcpStream as _;
     use core::cell::Cell;
@@ -203,12 +203,15 @@ mod tests {
         }
     }
 
+    /// An object as the stack makes it: zeroed, with the sizes it granted.
     fn object() -> HostMem {
-        HostMem::new(tcp_object_bytes(LOG2, LOG2).expect("size"))
+        let mem = HostMem::new(tcp_object_bytes(LOG2, LOG2).expect("size"));
+        mem.store32(word::SIZES, sizes_word(LOG2, LOG2));
+        mem
     }
 
     fn io<'a>(mem: &'a HostMem, kicks: &'a Counted) -> Io<&'a HostMem, &'a Counted> {
-        Io::new(TcpStream::new(7, mem, LOG2, LOG2).expect("socket"), kicks)
+        Io::new(TcpStream::attach(7, mem).expect("socket"), kicks)
     }
 
     /// The stack puts `bytes` into RX storage at stream position `at` and publishes the head.

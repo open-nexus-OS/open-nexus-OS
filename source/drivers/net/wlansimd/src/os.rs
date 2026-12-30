@@ -81,7 +81,7 @@ impl NetDriver for Nic {
 
     fn counts(&self) -> (u64, u64) {
         let stats = self.card.stats();
-        (stats.tx, stats.rx)
+        (stats.resolved(), stats.rx)
     }
 
     fn running(&self) -> bool {

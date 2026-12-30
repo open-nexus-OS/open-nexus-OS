@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/virtionetd, source/drivers/net/emacd, source/drivers/i2c/i2cd, source/services/time-syncd, source/services/netstackd, source/services/dsoftbusd, source/services/ingressd, source/services/fetchd, source/apps/selftest-client/proof-manifest/profiles/harness.toml, tools/os2vm.sh]
 contracts: [RFC-0006, RFC-0007, RFC-0092, RFC-0137, ADR-0025, ADR-0026]
-verified: 2026-12-28
+verified: 2026-12-29
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -30,7 +30,7 @@ verified: 2026-12-28
 | `wlansimd` | a radio without a chip, on the `wlan-sim` lanes only: made-up networks behind the driver half every WiFi driver links ([wifi.md](wifi.md)) | `net.station`, `vault.use`, `rng.entropy` |
 | `i2cd` | the SoC's I2C controllers, one owner of every enabled bus (one engine each, one interrupt endpoint): a queue of transfers, each checked against policyd by the asker's kernel id; a chip's function (the power chip's RTC) is a device of its own whose register windows bound every read and write (RFC-0130) | `device.mmio.i2c`, `ipc.core`, `policy.delegate`, `soc.glue.i2c` |
 | `time-syncd` | every time source (RFC-0131): the RTC (an MMIO window, or the power chip's function through i2cd — read at start, written back once network time is known) and SNTP over one client socket of the stack to the `time.server` setting, the lease's option 42 or the default; offers timed each reading through its one door | `ipc.core`, `device.mmio.rtc`, `i2c.rtc`, `time.set`, `net.session`; `net.connect` UDP 53/123 |
-| `netstackd` | smoltcp, the socket contract v2 (control by `exchange`, one event ring per session, sockets as shared objects, loopback its own interface); `OPEN` asks policyd for the session's kind: `net.session` full, `net.status` link, addressed and medium only, else `DENY`; one interface per medium, 0 the cable, 1 the radio; the one that leads carries what is new (RFC-0137); policy seam for `net.connect`/`net.bind`; no device capability. It follows each interface's switch (settings keys `net.ethernet`, `net.wlan`) by a settingsd watch and enforces it: held until the key's first value; while not on no frame passes (`net: admin held (settings)` → `net: admin up` \| `down`; `net: admin up (no settings)` where the watch could not be registered; the radio's lines end in ` if=1`) | `ipc.core`, `policy.delegate` |
+| `netstackd` | smoltcp, the socket contract v2 (control by `exchange`, one event ring per session, sockets as shared objects, 64 MiB of them a session, then smaller ones; loopback its own interface); `OPEN` asks policyd for the session's kind: `net.session` full, `net.status` link, addressed and medium only, else `DENY`; one interface per medium, 0 the cable, 1 the radio; the one that leads carries what is new (RFC-0137); policy seam for `net.connect`/`net.bind`; no device capability. It follows each interface's switch (settings keys `net.ethernet`, `net.wlan`) by a settingsd watch and enforces it: held until the key's first value; while not on no frame passes (`net: admin held (settings)` → `net: admin up` \| `down`; `net: admin up (no settings)` where the watch could not be registered; the radio's lines end in ` if=1`) | `ipc.core`, `policy.delegate` |
 | `dsoftbusd` | discovery, Noise XK sessions, mux, remote gateway — all through netstackd's socket contract, no MMIO | `ipc.core`, `statefs.read`, `statefs.write`, `net.session` |
 | `ingressd` | a NIC-facing front; exposure intents → loopback backends | `ipc.core`, `policy.delegate`, `net.session` |
 | `fetchd` | outbound HTTPS for a caller without a connection of its own (ADR-0112): one GET per request over its own client session, TLS in its process, the image's trust set and pins | `ipc.core`, `policy.delegate`, `rng.entropy`, `net.session`; callers need `net.fetch` |
@@ -42,12 +42,12 @@ The network services stand on the network plane (`nexus_service_topology::planes
 ## Authority rules
 
 1. **One stack.** A new networking feature extends netstackd's socket contract or sits above it. It never opens a second NIC driver or socket layer.
-2. **No raw NIC for apps.** `device.mmio.net` is the NIC, held by the net driver whose device it is (`virtionetd` or `emacd`; not by netstackd, not by the selftest). The radio's driver holds no window at all (ADR-0114). Granting it anywhere else bypasses every network policy check ([network-policy.md](../security/network-policy.md)).
+2. **No raw NIC for apps.** `device.mmio.net` is the NIC, held by the net driver whose device it is (`virtionetd` or `emacd`; not by netstackd, not by the selftest). The radio's driver holds no window at all (ADR-0114). Granting it elsewhere bypasses every network policy check ([network-policy.md](../security/network-policy.md)).
 3. **Inbound only through a front.** Only the NIC-facing fronts (`ingressd` for exposure intents, `dsoftbusd` for DSoftBus discovery and sessions) may bind `address = "any"`, each on the ports its profile names; the policy grammar enforces it (ADR-0061). A client socket — a TCP connect, a UDP socket on an ephemeral port — is no bind: it hears only from the remotes it was admitted to reach.
 4. **One driver process shape.** A net driver is its device behind `NetDriver` (driverkit `netring::shell`), run by `nexus_ipc::netdev::serve`: the pass rule, the attach, the two control requests and the chain's lines exist once. A driver of its own shape, or a second bring-up path beside the canonical stack, is not added.
-5. **State the path.** Every networking task says which path it belongs to and links here.
+5. **State the path.** Every networking task names its path and links here.
 6. **Addresses.** A subnet, IP, gateway or DNS target is normative only in [address-matrix.md](address-matrix.md). Changing one needs the ADR, the matrix and the harness gates in the same change.
-7. **No two paths forever.** If a second path ever exists, it either replaces the canonical one by an explicit deprecation or stays opt-in with a stated use case.
+7. **No two paths forever.** A second path either replaces the canonical one by an explicit deprecation or stays opt-in with a stated use case.
 
 ## Proof lanes
 
@@ -55,6 +55,6 @@ The network services stand on the network plane (`nexus_service_topology::planes
 |---|---|---|---|
 | single-VM smoke | `just test-os headless` | `headless` | `net: smoltcp iface up …` is the default "interface configured" proof; the address comes from DHCP, or on the 2-VM nodes from the declared MAC-to-address table; there is no fallback by deadline |
 | DHCP | `just ci-os-dhcp` / `just ci-os-dhcp-strict` | `dhcp` / `dhcp-strict` | DHCP lease + dependent L3/L4 proofs; `REQUIRE_QEMU_DHCP_STRICT=1` enforces them; icount off (real host I/O) |
-| WiFi without a chip | `just ci-os-wlan-sim` | `wlan-sim`, then `wlan-sim-again` | joined from Settings, a second lease, the default's move both ways, drivers killed and access points silent and back, joined at the next boot |
+| WiFi without a chip | `just ci-os-wlan-sim` | `wlan-sim`, then `wlan-sim-again` | joined from Settings, a second lease, the default's move both ways, a scan, drivers and access points gone and back, joined at the next boot |
 | 2-VM | `just ci-os-os2vm` | `os2vm` (runner `tools/os2vm.sh`) | both nodes' bus ladders over the lossy relay: discovery, sessions, remote packagefs + statefs; QUIC only, never slirp DHCP |
 | all | `just ci-network` | — | dhcp, net-kill, wlan-sim, os2vm |

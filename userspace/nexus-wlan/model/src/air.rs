@@ -41,6 +41,9 @@ pub struct World<S = Station> {
     pub points: Vec<AccessPoint>,
     pub weather: Weather,
     flights: Vec<Flight>,
+    /// Data for the station while a scan has its radio elsewhere: the access point was told of the
+    /// absence and sends it once the radio is back.
+    held: Vec<Flight>,
     chance: u64,
     /// Every frame the station sent, with its instant and channel.
     pub sent: Vec<(u64, u8, Vec<u8>)>,
@@ -55,6 +58,7 @@ impl<S: Mind> World<S> {
             points,
             weather: Weather::default(),
             flights: Vec::new(),
+            held: Vec::new(),
             chance: seed | 1,
             sent: Vec::new(),
         }
@@ -213,6 +217,8 @@ impl<S: Mind> World<S> {
             if flight.to_station {
                 if self.radio.channel().is_some_and(|own| own.number() == flight.channel) {
                     self.radio.hear(&flight.frame, flight.signal, now);
+                } else if self.radio.away() && self.is_data_for_the_station(&flight.frame) {
+                    self.held.push(flight);
                 }
             } else {
                 for point in &mut self.points {
@@ -223,10 +229,20 @@ impl<S: Mind> World<S> {
             }
         }
         self.radio.tick(now);
+        if !self.radio.away() {
+            let back = self.held.drain(..).map(|flight| Flight { at: now + WAY, ..flight });
+            self.flights.extend(back);
+        }
         for point in &mut self.points {
             point.tick(now);
         }
         self.collect();
+    }
+
+    fn is_data_for_the_station(&self, frame: &[u8]) -> bool {
+        const DATA: u8 = 0b10;
+        frame.first().is_some_and(|control| control >> 2 & 0b11 == DATA)
+            && frame.get(4..10) == Some(&self.radio.address().0[..])
     }
 
     /// Runs until the station says how something ended, and takes that.

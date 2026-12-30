@@ -191,6 +191,7 @@
   "wifi.errFailed": "Verbindung fehlgeschlagen",
   "wifi.errForm": "Ein WLAN-Passwort hat 8 bis 63 Zeichen",
   "wifi.errKey": "Das Passwort ist falsch",
+  "wifi.errReach": "Das Netzwerk ist nicht in Reichweite",
   "wifi.ethernet": "Ethernet",
   "wifi.join": "Verbinden",
   "wifi.joining": "Wird verbunden …",

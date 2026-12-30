@@ -32,6 +32,7 @@ use nexus_net_os::udp::UdpId;
 use nexus_net_os::TcpState;
 
 use super::authz;
+use super::budget::{self, Object};
 use super::events::ev;
 use super::ifaces::CABLE;
 use super::observability;
@@ -118,9 +119,18 @@ impl<K: Sys> Stack<K> {
         for linger in self.lingering.iter().filter(|l| !l.aborted) {
             fold(linger.until);
         }
-        let Self { sessions, engine, owners, .. } = self;
+        let Self { sessions, engine, owners, lingering, counters, .. } = self;
+        let dead = |place: &Place| place.phase.done && !place.phase.established;
         for session in sessions.iter_mut() {
-            let Session { socks, events, epoch, .. } = session;
+            let Session { socks, events, epoch, sender, .. } = session;
+            // A fresh place is granted against what the session holds (derived here, then
+            // followed place by place within this sweep).
+            let replaces = socks
+                .iter()
+                .flatten()
+                .any(|entry| matches!(&entry.sock, Sock::Listener(l) if l.places.iter().any(dead)));
+            let mut held =
+                if replaces { budget::held(engine, socks, lingering, *sender) } else { 0 };
             for (index, entry) in socks.iter_mut().enumerate() {
                 let Some(entry) = entry else { continue };
                 match &mut entry.sock {
@@ -144,18 +154,21 @@ impl<K: Sys> Stack<K> {
                     // one takes its turn (no object now = the backlog is one short).
                     Sock::Listener(listener) => {
                         let (local, opts) = (listener.local, listener.opts);
-                        let sizes = (listener.rx_log2, listener.tx_log2);
+                        let wish = (listener.rx_log2, listener.tx_log2);
                         listener.places.retain_mut(|place| {
-                            if !place.phase.done || place.phase.established {
+                            if !dead(place) {
                                 return true;
                             }
                             owners.clear_tcp(place.r);
+                            held = held.saturating_sub(budget::tcp_above(engine, place.r));
                             let _ = engine.tcp_close(place.r);
                             let which = place.r.which;
+                            let sizes = budget::grant_counted(counters, held, wish, Object::Tcp);
                             let fresh = TcpObject::new(sizes.0, sizes.1)
                                 .ok()
                                 .and_then(|o| engine.tcp_listen(o, local, which, opts).ok());
                             let Some(r) = fresh else { return false };
+                            held += budget::above(Object::Tcp, sizes);
                             *place = Place { r, phase: Phase::default() };
                             owners.set_tcp(r, Owner { epoch: *epoch, index: index as u8 });
                             true

@@ -18,6 +18,12 @@ pub const GUEST: [u8; 4] = [10, 77, 0, 20];
 /// the network is to fall silent for a while ([`Net::take_word`]): what a test on the device can
 /// say to the model over nothing but the network itself.
 pub const SWITCH: [u8; 4] = [10, 77, 0, 2];
+/// Its third. An echo sent to it with the number [`LOOK_NUMBER`] is the word that the station's
+/// radio is to look around, and its answer waits until that is over ([`Net::looks`],
+/// [`Net::looked`]): who asks knows both ends. Any other number is answered at once, so that the
+/// asker's stack can know the address before the word counts.
+pub const LOOK: [u8; 4] = [10, 77, 0, 3];
+pub const LOOK_NUMBER: u16 = 0x4C4F;
 /// The router's address on the wire: what [`AccessPoint::send_data`] sends from.
 ///
 /// [`AccessPoint::send_data`]: crate::access_point::AccessPoint::send_data
@@ -39,16 +45,29 @@ pub struct Answer {
 }
 
 /// What the network did, for the tests and the lane.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Net {
     /// Addresses handed out.
     pub leases: u32,
     pub echoes: u32,
     /// An echo came for [`SWITCH`] and nobody took note yet.
     word: bool,
+    /// The answer to the word for [`LOOK`], until whoever plays the air says that it was done.
+    look: Option<Answer>,
 }
 
 impl Net {
+    /// The guest asked for a look around, and has no answer yet.
+    #[must_use]
+    pub fn looks(&self) -> bool {
+        self.look.is_some()
+    }
+
+    /// The look around is over: the answer to send.
+    pub fn looked(&mut self) -> Option<Answer> {
+        self.look.take()
+    }
+
     /// Once after the guest sent the word ([`SWITCH`]).
     pub fn take_word(&mut self) -> bool {
         core::mem::take(&mut self.word)
@@ -72,8 +91,13 @@ impl Net {
         match head[9] {
             1 => {
                 // Answered from the address it was sent to.
-                let own = if head[16..20] == SWITCH { SWITCH } else { ROUTER };
+                let to = [head[16], head[17], head[18], head[19]];
+                let own = if [SWITCH, LOOK].contains(&to) { to } else { ROUTER };
                 let answer = self.echo(own, from, body);
+                if own == LOOK && body.get(6..8) == Some(&LOOK_NUMBER.to_be_bytes()) {
+                    self.look = answer;
+                    return None;
+                }
                 self.word |= answer.is_some() && own == SWITCH;
                 answer
             }
@@ -138,7 +162,7 @@ impl Net {
 fn arp(asked: &[u8]) -> Option<Answer> {
     let asked = asked.first_chunk::<28>()?;
     let wanted = [asked[24], asked[25], asked[26], asked[27]];
-    if asked[6..8] != [0, 1] || ![ROUTER, SWITCH].contains(&wanted) {
+    if asked[6..8] != [0, 1] || ![ROUTER, SWITCH, LOOK].contains(&wanted) {
         return None;
     }
     let mut payload = asked[..6].to_vec();

@@ -190,6 +190,38 @@ impl<D: BlockDevice> Nxfs<D> {
         self.splice_window(id, first_block, touched_end, new_size, Some(payload))
     }
 
+    /// Copies the file `from` to the new name `to` (exclusive, like
+    /// [`Self::create`]): name and content are ONE journaled transaction, so
+    /// after any crash the copy is whole or not there. Memory is bounded by
+    /// the working buffer, never by the file. A directory is [`NxfsError::IsDir`].
+    pub fn copy(&mut self, from: &str, to: &str) -> Result<()> {
+        let source = self.resolve(from)?;
+        let object = self.state.objects.get(&source).ok_or(NxfsError::NotFound)?;
+        if object.kind == KIND_DIR {
+            return Err(NxfsError::IsDir);
+        }
+        let (size, old_extents) = (object.size, object.extents.clone());
+        let (parent, name) = self.resolve_parent(to)?;
+        validate_name(&name)?;
+        let table = self.state.dirs.get(&parent).ok_or(NxfsError::NotDir)?;
+        if table.contains_key(&name) {
+            return Err(NxfsError::Exists);
+        }
+        let id = self.state.next_object;
+        let mut ops = alloc::vec![Op::MkNode { parent, id, kind: KIND_FILE, name }];
+        let blocks = size.div_ceil(LOGICAL_BLOCK_SIZE as u64);
+        if blocks == 0 {
+            return self.run_txn(ops, &[]);
+        }
+        let fresh = self.alloc_filled(0..blocks, size, &old_extents, None)?;
+        if fresh.len() > journal::MAX_EXTENTS_PER_WRITE {
+            self.state.free_extents(&fresh);
+            return Err(NxfsError::NoSpace);
+        }
+        ops.push(Op::Write { id, size, extents: fresh.clone() });
+        self.run_txn(ops, &fresh)
+    }
+
     /// Core of the windowed CoW: allocates fresh blocks for file blocks
     /// `[first_block, touched_end)`, fills them from the OLD content where
     /// the window overlaps it (head/tail partial blocks), overlays the
@@ -209,31 +241,8 @@ impl<D: BlockDevice> Nxfs<D> {
         let old_size = object.size;
         let old_extents = object.extents.clone();
 
-        let fresh_blocks = touched_end - first_block;
-        let fresh = self.state.alloc_blocks(fresh_blocks)?;
-
-        // Fill the fresh window through the engine's ONE working buffer. It
-        // leaves `self` for the fill (which borrows `self.dev`) and comes
-        // back on every path — a lost buffer would be re-allocated, and
-        // leaked, by the next write.
-        let mut buf = core::mem::take(&mut self.work_buf);
-        if buf.len() < WORK_BYTES {
-            buf = alloc::vec![0u8; WORK_BYTES]; // the first write of this mount
-        }
-        let filled = self.fill_fresh(
-            &mut buf,
-            &fresh,
-            first_block..touched_end,
-            old_size,
-            &old_extents,
-            payload,
-        );
-        self.work_buf = buf;
-        if let Err(err) = filled {
-            self.state.free_extents(&fresh);
-            return Err(err);
-        }
-
+        let window = first_block..touched_end;
+        let fresh = self.alloc_filled(window, old_size, &old_extents, payload)?;
         let new_extents = crate::stream::splice(&old_extents, first_block, touched_end, &fresh);
         if new_extents.len() > journal::MAX_EXTENTS_PER_WRITE {
             self.state.free_extents(&fresh);
@@ -241,6 +250,33 @@ impl<D: BlockDevice> Nxfs<D> {
         }
         let ops = alloc::vec![Op::Write { id, size: new_size, extents: new_extents }];
         self.run_txn(ops, &fresh)
+    }
+
+    /// Fresh blocks for file blocks `blocks`, filled ([`Self::fill_fresh`])
+    /// through the engine's ONE working buffer; none is kept on an error. The
+    /// buffer leaves `self` for the fill (which borrows `self.dev`) and comes
+    /// back on every path — a lost one would be re-allocated by the next write.
+    fn alloc_filled(
+        &mut self,
+        blocks: core::ops::Range<u64>,
+        old_size: u64,
+        old_extents: &[Extent],
+        payload: Option<Payload<'_>>,
+    ) -> Result<Vec<Extent>> {
+        let fresh = self.state.alloc_blocks(blocks.end - blocks.start)?;
+        let mut buf = core::mem::take(&mut self.work_buf);
+        if buf.len() < WORK_BYTES {
+            buf = alloc::vec![0u8; WORK_BYTES]; // the first write of this mount
+        }
+        let filled = self.fill_fresh(&mut buf, &fresh, blocks, old_size, old_extents, payload);
+        self.work_buf = buf;
+        match filled {
+            Ok(()) => Ok(fresh),
+            Err(err) => {
+                self.state.free_extents(&fresh);
+                Err(err)
+            }
+        }
     }
 
     /// Writes the `fresh` extents backing file blocks `blocks`, run by run in

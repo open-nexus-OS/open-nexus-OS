@@ -500,12 +500,33 @@ from end to end, so a stream touches all of it, however fast its client reads.
 
 **Known limits.** A first write of more than one segment waits for the first answer (180 ms at 40 ms an
 answer; `NODELAY` avoids it). After a rest the whole window leaves at once. A lost segment is repeated one
-by one, and by the clock after 1 s. A session has no budget in bytes: 64 sockets that ask for 2^20 hold
-134 MiB, as before.
+by one, and by the clock after 1 s. A session had no budget in bytes yet (amendment 2026-12-29).
 
 Proof: `userspace/nexus-net-os/tests/tcp_path.rs` (`default_window_is_not_the_bound`,
 `test_reject_flood_of_a_slow_path`, `the_slow_path_sees_a_flood`, `eight_holes_in_one_window_are_held`);
 board: `nx net perf`, the default at 90 % or more of the widest window.
+
+## Amendment 2026-12-29 (TASK-0111 P1: a session's sockets share a budget)
+
+**§2 — what a session may hold.** A session's socket objects take at most 64 MiB. A socket asks for its
+sizes as before; the stack grants them, or less. It refuses none for want of budget: a program with
+hundreds of connections gets smaller buffers, not errors.
+
+**The rule.** Every socket gets the smallest object (12/12) at any time; those of all places a session can
+have, a listener's backlog in every interface included, are set aside (18 MiB). What an object has above
+the smallest one comes out of the rest (46 MiB), and one socket takes at most an eighth of what is free
+of it. Too large a wish is halved, the larger side first and at equal sizes the send side, until it fits.
+64 sockets of the default size get the default size; of 64 that ask for 2^20 each way the first get that
+and the last still tens of KiB. A closed socket counts until its object is gone, for every session of its
+identity: closing a session frees nothing early.
+
+**What was granted is in the object.** Word `SIZES` (stack-written, offset 72 of both socket headers):
+`rx_log2 | tx_log2 << 8`. The client takes the sizes from there and from nowhere else, once, before it
+builds its window: each in 12..=20, no other bit set, and the object they describe, rounded to pages,
+exactly as long as the capability says (`cap_query`). Anything else is a protocol error and the socket is closed. No op and no
+reply changes. The stats line counts the sockets that got less than they asked for (`smaller=`).
+
+Proof: `test_reject_session_over_its_socket_budget`, `test_reject_header_sizes_outside_the_object`.
 
 ## Proof
 

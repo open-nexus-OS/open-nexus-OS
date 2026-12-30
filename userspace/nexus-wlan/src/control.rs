@@ -7,17 +7,21 @@
 //! this. No secret passes through here: the driver hands a network's key straight to the join.
 //! After a loss it looks for the network where it stood, every few seconds for a bounded time,
 //! beside the scan of everything at its growing gap ("The look"). Only a network heard in the scan
-//! or look that just ended is chosen.
+//! or look that just ended is chosen. One the user names and nobody heard is looked for first: the
+//! connection there is stays until it was found ("The named network").
 //! OWNERS: @runtime
 //! STATUS: Experimental (TASK-0249 P1, P4)
-//! TEST_COVERAGE: tests/control.rs
+//! TEST_COVERAGE: tests/control/
 
 use alloc::vec::Vec;
 
 use crate::addr::{Addr, Name};
-use crate::record::{Failure, Radio, Record, Seen, State, SEEN_MAX};
+use crate::record::{Failure, Record};
 use crate::regulatory::Band;
 use crate::scan::{Network, Security};
+
+/// The record the surfaces read.
+mod shown;
 
 /// Networks the user may have saved.
 pub const KNOWN_MAX: usize = 32;
@@ -140,6 +144,8 @@ pub struct Control {
     /// heard before is in the list and is not chosen.
     since: u64,
     looks: Option<Looks>,
+    /// The user named a network that was not heard: the scan that runs says whether it is in reach.
+    seeks: bool,
     /// The looks ran out of time and nobody was told yet.
     over: bool,
     /// Networks whose key was wrong: not tried again until the user changes something.
@@ -169,6 +175,7 @@ impl Control {
             networks: Vec::new(),
             since: 0,
             looks: None,
+            seeks: false,
             over: false,
             refused: Vec::new(),
             failed: Vec::new(),
@@ -198,6 +205,7 @@ impl Control {
         });
         let wished = want != self.want;
         self.want = want;
+        self.seeks &= radio && !wished;
         // Another wish, or the lost network changed or forgotten: nothing is looked for any more.
         let find = |list: &[Profile], id| list.iter().find(|profile| profile.id == id).copied();
         let kept = |looks: &Looks| find(&old, looks.id) == find(&self.profiles, looks.id);
@@ -221,9 +229,11 @@ impl Control {
                     let same = |list: &[Profile]| list.iter().find(|p| p.id == id).copied();
                     let moved = same(&old) != same(&self.profiles);
                     let other = matches!(want, Want::Network(wish) if wish != id);
-                    if moved || (wished && other) {
+                    if moved {
                         out.push(Command::Leave);
                         self.look_again(now, out);
+                    } else if wished && other {
+                        self.go_to_the_named(now, out);
                     }
                 } else if matches!(phase, Phase::Idle { .. } | Phase::Looking { .. }) {
                     self.look_again(now, out);
@@ -233,15 +243,12 @@ impl Control {
     }
 
     /// The user asks for the same once more: a network that was refused is worth another try, and one
-    /// that stands in for the wished one gives way to it.
+    /// that stands in for the wished one gives way to it once that is heard.
     pub fn again(&mut self, now: u64, out: &mut Vec<Command>) {
         self.refused.clear();
         self.failed.clear();
         match (self.current(), self.want) {
-            (Some(id), Want::Network(wish)) if wish != id => {
-                out.push(Command::Leave);
-                self.look_again(now, out);
-            }
+            (Some(id), Want::Network(wish)) if wish != id => self.go_to_the_named(now, out),
             (None, _) if matches!(self.phase, Phase::Idle { .. } | Phase::Looking { .. }) => {
                 self.look_again(now, out);
             }
@@ -279,6 +286,16 @@ impl Control {
         match self.phase {
             Phase::Joined { id, band, .. } => {
                 self.phase = Phase::Joined { id, band, scanning: false };
+                if core::mem::take(&mut self.seeks) {
+                    match self.wished() {
+                        Some(profile) => {
+                            out.push(Command::Leave);
+                            self.failed.clear();
+                            self.begin(profile, now, out);
+                        }
+                        None => self.said_not_in_reach(),
+                    }
+                }
             }
             // Nothing is judged anew: a network that failed since the last scan stays passed over.
             Phase::Looking { scan_at } => match (self.pick(), scan_at) {
@@ -291,6 +308,9 @@ impl Control {
                 // A wrong key stays wrong; every other failure is judged anew from this scan.
                 if self.failure != Failure::WrongKey || self.refused.is_empty() {
                     self.failure = Failure::None;
+                }
+                if core::mem::take(&mut self.seeks) {
+                    self.said_not_in_reach();
                 }
                 self.choose(now, out);
             }
@@ -394,58 +414,6 @@ impl Control {
         }
     }
 
-    /// The state record; its generation is one higher when anything in it changed.
-    pub fn record(&mut self) -> &Record {
-        let joined = match self.phase {
-            Phase::Joined { id, .. } => self.profile(id),
-            _ => None,
-        };
-        let mut record = Record {
-            radio: if self.phase == Phase::Off { Radio::Off } else { Radio::On },
-            state: match self.phase {
-                Phase::Off => State::Idle,
-                // A look every few seconds does not move the record.
-                Phase::Idle { .. } | Phase::Looking { .. } => match self.failure {
-                    Failure::None => State::Idle,
-                    _ => State::Failed,
-                },
-                Phase::Scanning => State::Scanning,
-                Phase::Secret { .. } | Phase::Joining { .. } => State::Joining,
-                Phase::Joined { .. } => State::Joined,
-            },
-            error: self.failure,
-            band: match self.phase {
-                Phase::Joined { band, .. } => Some(band),
-                _ => None,
-            },
-            signal: if joined.is_some() { self.signal } else { 0 },
-            joined: None,
-            generation: self.shown.generation,
-            networks: Vec::new(),
-        };
-        for network in self.networks.iter().take(SEEN_MAX) {
-            let known = self.profiles.iter().find(|p| same_network(p, network));
-            let here = joined.is_some_and(|profile| same_network(&profile, network));
-            if here {
-                record.joined = Some(record.networks.len() as u8);
-            }
-            record.networks.push(Seen {
-                name: network.name,
-                signal: if here { self.signal } else { network.signal },
-                security: network.security,
-                known: known.is_some(),
-                joined: here,
-                auto: known.is_some_and(|profile| profile.auto),
-                five: network.channel.band() == Band::Five,
-            });
-        }
-        if record != self.shown {
-            record.generation = record.generation.wrapping_add(1);
-            self.shown = record;
-        }
-        &self.shown
-    }
-
     /// The network an attempt or a connection is about.
     fn current(&self) -> Option<u8> {
         match self.phase {
@@ -481,14 +449,49 @@ impl Control {
         }
     }
 
-    /// The wish changed: what the last scan heard is tried first, then a new scan.
+    /// Nothing is joined and the wish changed: what the last scan heard is tried first, then a new
+    /// scan. A named network that was not heard is not passed over for one that was: the scan first.
     fn look_again(&mut self, now: u64, out: &mut Vec<Command>) {
         self.gap = GAP_FIRST;
         self.failed.clear();
         self.failure = Failure::None;
-        self.choose(now, out);
-        if let Phase::Idle { .. } = self.phase {
+        self.seeks = self.unheard();
+        if !self.seeks {
+            self.choose(now, out);
+        }
+        if self.seeks || matches!(self.phase, Phase::Idle { .. }) {
             self.scan(now, out);
+        }
+    }
+
+    /// The user named another network than the one in use. One that was heard is gone to at once.
+    /// For any other the connection stays, and a scan says whether it is in reach; an attempt that
+    /// is under way is not worth keeping.
+    fn go_to_the_named(&mut self, now: u64, out: &mut Vec<Command>) {
+        self.failed.clear();
+        let (heard, unheard) = (self.wished().is_some(), self.unheard());
+        match &mut self.phase {
+            // It is no network of the user's: there is nothing to look for.
+            Phase::Joined { .. } if !heard && !unheard => {}
+            Phase::Joined { scanning, .. } if unheard => {
+                self.failure = Failure::None;
+                self.seeks = true;
+                if !core::mem::replace(scanning, true) {
+                    self.since = now;
+                    out.push(Command::Scan);
+                }
+            }
+            _ => {
+                out.push(Command::Leave);
+                self.look_again(now, out);
+            }
+        }
+    }
+
+    /// The scan for a named network is over.
+    fn said_not_in_reach(&mut self) {
+        if self.unheard() {
+            self.failure = Failure::NotInReach;
         }
     }
 
@@ -508,26 +511,36 @@ impl Control {
         heard.find(|network| same_network(profile, network)).map(|network| network.signal)
     }
 
+    /// Nothing speaks against another try.
+    fn open(&self, profile: &Profile) -> bool {
+        !self.refused.contains(&profile.id) && !self.failed.contains(&profile.id)
+    }
+
+    /// The network the user named, if it was heard and is worth a try.
+    fn wished(&self) -> Option<Profile> {
+        let Want::Network(id) = self.want else { return None };
+        self.profile(id).filter(|profile| self.open(profile) && self.heard(profile).is_some())
+    }
+
+    /// The user named a network of theirs, and it was not heard.
+    fn unheard(&self) -> bool {
+        let Want::Network(id) = self.want else { return false };
+        self.profile(id).is_some_and(|profile| self.heard(&profile).is_none())
+    }
+
     /// The network to try next: the wished one, else the strongest that joins by itself.
     fn pick(&self) -> Option<Profile> {
-        let open = |profile: &&Profile| {
-            !self.refused.contains(&profile.id) && !self.failed.contains(&profile.id)
-        };
-        let wished = match self.want {
-            Want::Network(id) => self.profile(id).filter(|p| open(&p) && self.heard(p).is_some()),
-            Want::Auto => None,
-        };
         let strongest = || {
             self.profiles
                 .iter()
-                .filter(open)
+                .filter(|profile| self.open(profile))
                 // An open network is joined only when the user names it.
                 .filter(|profile| profile.auto && profile.security != Security::Open)
                 .filter_map(|profile| self.heard(profile).map(|signal| (signal, *profile)))
                 .max_by_key(|(signal, _)| *signal)
                 .map(|(_, profile)| profile)
         };
-        wished.or_else(strongest)
+        self.wished().or_else(strongest)
     }
 
     fn begin(&mut self, profile: Profile, now: u64, out: &mut Vec<Command>) {
@@ -545,9 +558,8 @@ impl Control {
         if let Some(profile) = self.pick() {
             return self.begin(profile, now, out);
         }
-        let missing = |id| self.profile(id).is_some_and(|p| self.heard(&p).is_none());
-        if self.failure == Failure::None && matches!(self.want, Want::Network(id) if missing(id)) {
-            self.failure = Failure::NotInReach;
+        if self.failure == Failure::None {
+            self.said_not_in_reach();
         }
         self.idle(now.saturating_add(self.gap), now);
         self.gap = (self.gap * 2).min(GAP_LONGEST);

@@ -148,13 +148,15 @@ pub struct Stats {
     pub overflow: u32,
     /// Datagrams client sockets dropped: not from a remote they were admitted to reach.
     pub unsolicited: u64,
+    /// Socket objects made smaller than asked for (a session's budget, amendment 2026-12-29).
+    pub smaller: u32,
 }
 
 /// `netstackd: stats (sessions= tcp_rx= tcp_tx= tx_moved= udp_copies=<rx>/<tx> denied=
-/// foreign= malformed= overflow= unsolicited=)`.
+/// foreign= malformed= overflow= unsolicited= smaller=)`.
 pub(crate) fn stats(s: &Stats) -> String {
     format!(
-        "netstackd: stats (sessions={} tcp_rx={} tcp_tx={} tx_moved={} udp_copies={}/{} denied={} foreign={} malformed={} overflow={} unsolicited={})",
+        "netstackd: stats (sessions={} tcp_rx={} tcp_tx={} tx_moved={} udp_copies={}/{} denied={} foreign={} malformed={} overflow={} unsolicited={} smaller={})",
         s.sessions,
         s.tcp_rx,
         s.tcp_tx,
@@ -165,6 +167,7 @@ pub(crate) fn stats(s: &Stats) -> String {
         s.foreign,
         s.malformed,
         s.overflow,
-        s.unsolicited
+        s.unsolicited,
+        s.smaller
     )
 }

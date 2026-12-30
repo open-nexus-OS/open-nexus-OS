@@ -41,6 +41,14 @@ pub struct Stats {
     pub drop_nobuf: u64,
 }
 
+impl Stats {
+    /// Frames of the stack that left the driver, sent or given back: the numbers its hop lines
+    /// carry (`nexus_driverkit::netring::hops`), so that they are the stack's own.
+    pub const fn resolved(&self) -> u64 {
+        self.tx.saturating_add(self.unsent)
+    }
+}
+
 /// Where the stack's frames go.
 pub trait Sender {
     /// Room for one more; `false` = not now: the frame stays and is offered again.

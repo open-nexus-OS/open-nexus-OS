@@ -5,7 +5,7 @@ role: guide
 subsystem: networking
 sources: [source/drivers/net/wifid, source/drivers/sdio/sdhostd, source/libs/nexus-driverkit/src/sdio, source/drivers/storage/sdhci/src/sdio, resources/firmware/wlan]
 contracts: [RFC-0135, RFC-0106, ADR-0114, ADR-0116]
-verified: 2026-12-28
+verified: 2026-12-29
 ---
 
 <!-- Copyright 2026 Open Nexus OS Contributors -->
@@ -25,23 +25,23 @@ verified: 2026-12-28
 
 `wifid` opens the function, starts the chip and then has one pass, run behind every wake: take the
 completions that came, read what the chip has waiting, send what the stack has, arm the interrupt
-again. It wakes for the doorbell, the stack's ring, a request and one deadline. No deadline is judged
-while a read is out.
+again. It wakes for the doorbell, the stack's ring, a request and one deadline, never judged while a read is
+out.
 
-- **It recovers nothing.** Whatever goes wrong ends the process with the reason in one line. init
-  starts it again, its open resets the chip: one way to a running chip instead of two.
+- **It recovers nothing.** Whatever goes wrong ends the process, the reason in one line. init starts
+  it again, its open resets the chip: one way to a running chip, not two.
 - **The host service's death is an event**: the doorbell's last sender is gone, the receive ends
   (`wifid: ends (the bus is gone)`).
 - **Asking for the counters waits for the chip**: `STATS` is answered once the firmware answered its
-  first command. The board harness ends both services and waits for that
+  first command. The board harness ends both services and waits for it
   (`SELFTEST: wlan driver restart ok`).
 
 `sdhostd` finds its hosts in the page init granted (every one is reset, only the one with a function
 is used), brings them up through socd — which takes the chip's supply away and gives it back, the
 one reset its bus interface has (RFC-0106) — and claims the page after both resets read back. Only
 then does it name memory. For the change to 1.8 V the clock really stops for 10 ms; a host that
-keeps it on leaves the chip deaf until its supply was off. Then the clock runs for 1 ms before the
-next command. `missed=1` now and then ends nothing.
+keeps it on leaves the chip deaf until its supply was off. Then it runs for 1 ms before the
+next command. `missed=1` ends nothing.
 
 | Line | Says |
 |---|---|
@@ -50,18 +50,19 @@ next command. `missed=1` now and then ends nothing.
 | `sdhostd: open (fn= block= id= handed= missed=)` | a session begins on a chip that just started |
 | `sdhostd: stats (…)` | the counters of the open session (RFC-0135) |
 | `wifid: firmware up (version= cut= ms=)` | the image runs, the receive side is open |
-| `wifid: radio up (paths= no-balance= no-predistortion= ms=)` | the radio holds a frequency and is calibrated; how many paths a calibration failed on |
+| `wifid: radio up (paths= no-balance= no-predistortion= ms=)` | the radio is calibrated; how many paths a calibration failed on |
 | `wifid: ready (first event ms=)` | the firmware made this a station and said so |
 | `wifid: scan done (n= bands= ms= points= radar= stops=)` | networks, bands, time, access points, those on a radar channel, channels visited |
 | `wifid: scan heard (band= ch= dbm=)` | the strongest access point of a band |
-| `wifid: scan failed (stops= ms=)` | the firmware gave the scan up |
-| `wifid: stats (…)`, `wifid: packets (…)` | what came from the chip and how long the bus was busy (`bus_us`); the network's packets |
+| `wifid: scan failed (stops= ms=)` | the firmware gave up |
+| `wifid: stats (…)`, `wifid: packets (…)` | what came from the chip, how long the bus was busy (`bus_us`); the packets |
+| `wifid: idle (ms= irqs= reads= passes= empty= beacons= …)` | ten quiet seconds in a network: what woke the driver; six lines a stay |
 | `wifid: join (sec= band= dfs=)`, `joined (ms=)`, `join failed (reason=)` | an attempt and its end |
 
 No line holds a network's name or an address.
 
-A driver that ends says why in `wifid: FAIL (step=chip why=…)`. A firmware that stopped explains
-every other error: `Halted(number)` takes its place (4096 = the chip's DMA part).
+A driver that ends says why: `wifid: FAIL (step=chip why=…)`. For a firmware that stopped,
+`Halted(number)` takes its place (4096 = a wrong length, or too many packets).
 
 ## How the chip code reaches a register
 
@@ -99,14 +100,14 @@ its reason there (`left_out` in
 
 A read carries several packets, each at a multiple of 8 with its own descriptor: frames, the report
 on a received frame, events of the firmware. `wire::received` takes a read apart and ends it at the
-first length that does not fit. `wire::Event::parse` knows the events the driver uses; any other is
-returned as unknown with its three numbers.
+first length that does not fit. `wire::Event::parse` knows the events the driver uses, and returns
+any other as unknown with its three numbers.
 
 ## Firmware and licences (ADR-0116)
 
 - The published image lies unmodified in `resources/firmware/wlan/` with its licence and a
   provenance row; `just firmware-provenance` holds it to its hash.
-- A new version is a new line in `image.rs` (`LIST`) and in that README, never a swapped file.
+- A new version is a new line in `image.rs` (`LIST`) and that README, never a swapped file.
 - Files derived from the openly licensed driver of the chip family live in `wlan-chip` alone
   (BSD-3-Clause) and name their source file and commit in the head. Its tables lie as numbers in
   `chip/tables/`, made by `tools/gen-wlan-tables.py` and held to their hashes by the same gate.
@@ -119,11 +120,10 @@ cargo test -p nexus-driverkit sdio # the transport, both sides
 cargo test -p storage-sdhci        # the recorded card start, the controller
 cargo test -p sdhostd              # the page's hosts, sessions, resets, what a death leaves
 cargo test -p wifid                # the driver's pass, a scan, a network joined, how it ends
-scripts/check-wlan.sh              # a board log: the start, the scans, both services killed and back
+scripts/check-wlan.sh              # a board log: start, scans, both services killed and back
 ```
 
-**Try a change on the real chip first**: `run.sh` in the last measurement above runs the driver on
-the desk against it.
+**Try a change on the real chip first**: the last measurement's `run.sh` runs the driver on the
+desk against it.
 
-The model chip (`wlan_chip::model`) answers what was measured and asserts what the real one cannot
-forgive: CMD53 before the power is on, a wrong length in an address, more packets than pages.
+The model chip (`wlan_chip::model`) answers as measured and asserts what the real one cannot forgive: CMD53 before the power is on, a wrong length, too many packets.

@@ -31,7 +31,13 @@ pub(super) struct Power {
     follows: bool,
     /// The last measured channel by path and [`Part`].
     measured: [[Measured; 4]; 2],
+    /// What the control last settled on, by path, and the channel it did so on.
+    settled: Option<(u8, [u32; 2])>,
 }
+
+/// Where the control starts from on a channel it never settled on: 16 dB below what the tables say,
+/// to come up to the right power from below.
+const FROM_BELOW: u32 = 0xC0;
 
 /// How much the power changes for each step of temperature: 30 values a row.
 static SWING: &[u8] = include_bytes!("../../../tables/swing.bin");
@@ -59,7 +65,7 @@ impl Power {
                 None => usual(io, path, tuned)?,
             }
         }
-        self.go(io)?;
+        self.go(io, tuned)?;
         start_from(io, factory, tuned)
     }
 
@@ -95,7 +101,7 @@ impl Power {
                 self.measure(io, gain, factory, tuned, path)?;
             }
         }
-        self.go(io)?;
+        self.go(io, tuned)?;
         start_from(io, factory, tuned)
     }
 
@@ -113,7 +119,23 @@ impl Power {
         Ok(())
     }
 
-    fn go<H: Bus>(&mut self, io: &mut Io<H>) -> Result<(), Error> {
+    /// What the control settled on becomes the value the chip sends with while nothing follows, and
+    /// the one it starts from when it comes back to this channel. The firmware switches the control
+    /// off whenever it changes the channel: from [`FROM_BELOW`] the station would then be 25 dB too
+    /// quiet to be heard (measured 2026-12-29).
+    pub(super) fn hold<H: Bus>(&mut self, io: &mut Io<H>, tuned: Tuned) -> Result<(), Error> {
+        let mut settled = [0; 2];
+        for path in PATHS {
+            settled[path] = io.bb_get(R_TXAGC_BB + side(path), B_TXAGC_BB)?;
+            start(io, path, settled[path])?;
+        }
+        self.settled = Some((tuned.center(), settled));
+        Ok(())
+    }
+
+    fn go<H: Bus>(&mut self, io: &mut Io<H>, tuned: Tuned) -> Result<(), Error> {
+        let settled = self.settled.filter(|(channel, _)| *channel == tuned.center());
+        let from = settled.map_or([FROM_BELOW; 2], |(_, settled)| settled);
         for path in PATHS {
             let at = side(path);
             io.bb_all(&[
@@ -124,12 +146,8 @@ impl Power {
                 (R_P0_TSSI_AVG + at, B_P0_TSSI_EN, 1),
             ])?;
             io.rf_put(path, RR_TXGA_V1, RR_TXGA_V1_TRK_EN, 1)?;
-            io.bb_all(&[
-                (R_P0_TSSI_TRK + at, B_P0_TSSI_RFC, 3),
-                (R_P0_TSSI_TRK + at, B_P0_TSSI_OFT, 0xC0),
-                (R_P0_TSSI_TRK + at, B_P0_TSSI_OFT_EN, 0),
-                (R_P0_TSSI_TRK + at, B_P0_TSSI_OFT_EN, 1),
-            ])?;
+            io.bb_all(&[(R_P0_TSSI_TRK + at, B_P0_TSSI_RFC, 3)])?;
+            start(io, path, from[path])?;
         }
         self.follows = true;
         Ok(())
@@ -176,6 +194,12 @@ impl Power {
         kept.put_back(io)?;
         before.put_back(io)
     }
+}
+
+/// The chip adds this to a rate's power, in quarters of a dB, until the control moves it.
+fn start<H: Bus>(io: &mut Io<H>, path: Path, value: u32) -> Result<(), Error> {
+    let at = R_P0_TSSI_TRK + side(path);
+    io.bb_all(&[(at, B_P0_TSSI_OFT, value), (at, B_P0_TSSI_OFT_EN, 0), (at, B_P0_TSSI_OFT_EN, 1)])
 }
 
 /// Strong and weak, in quarters of a dBm.

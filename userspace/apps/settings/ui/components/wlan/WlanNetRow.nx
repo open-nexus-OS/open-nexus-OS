@@ -25,6 +25,8 @@ Component WlanNetRow {
         on Tap -> dispatch(WlanShow($props.id, $props.name))
     } else if $props.known && $state.wlanTried == $props.id && $state.wlanStatus == "joining" {
         WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.joining"), icon: $props.icon, locked: $props.security != "open", joined: false }
+    } else if $props.known && $state.wlanTried == $props.id && $state.wlanSeeks {
+        WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.seeking"), icon: $props.icon, locked: $props.security != "open", joined: false }
     } else if $props.known {
         Stack {
             WlanNetFace { id: $props.id, name: $props.name, note: @t("wlan.known"), icon: $props.icon, locked: $props.security != "open", joined: false }

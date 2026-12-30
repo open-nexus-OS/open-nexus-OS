@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The driver over the real rings, between a host service, a chip, a stack and the services it
-//! asks: the host's side runs in place whenever the driver sleeps, the air whenever both do.
+//! asks: the host's side runs in place whenever the driver sleeps, the air whenever both do, and a
+//! scan goes to its next stop when the air is silent too.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -133,10 +134,22 @@ impl Bench {
         Ok(!again && !self.driver.desk().has_actions() && self.driver.sleep_arm()?)
     }
 
-    /// The process's loop until both sides have nothing to do. The clock stands still.
+    /// The driver and the host's side until both have nothing to do. The air stands still, and a
+    /// scan stays on the stop it is on.
+    pub fn rest(&mut self) -> Result<(), Stop> {
+        loop {
+            if self.pass()? && !self.bus.borrow_mut().turn().unwrap() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The process's loop until both sides and the air have nothing to do. The clock stands still.
     pub fn settle(&mut self) -> Result<(), Stop> {
         loop {
-            if self.pass()? && !self.bus.borrow_mut().turn().unwrap() && !self.air() {
+            self.rest()?;
+            // When nobody has anything to say on it, a scan's time on its stop is over.
+            if !self.talk() && !self.bus.borrow_mut().card.scan_goes_on() {
                 return Ok(());
             }
         }
@@ -222,7 +235,7 @@ impl Bench {
 
     /// The access point hears what the chip sent and the chip what it says; `true` = something was
     /// said. The chip's cipher is here.
-    fn air(&mut self) -> bool {
+    pub fn talk(&mut self) -> bool {
         let now = self.now.get();
         let Some(point) = &mut self.point else { return false };
         let mut bus = self.bus.borrow_mut();
@@ -243,8 +256,8 @@ impl Bench {
         point.tick(now);
         let signal = point.config.signal;
         for frame in core::mem::take(&mut point.out) {
-            if card.scans() {
-                // Not on its channel, or for a moment only: the scan has beacons of its own.
+            if card.away() {
+                // Not on its channel: the scan has beacons of its own.
                 continue;
             }
             said = true;

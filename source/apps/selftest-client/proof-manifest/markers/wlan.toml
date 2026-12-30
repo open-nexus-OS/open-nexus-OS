@@ -83,6 +83,16 @@ phase = "net"
 proves = "the default way did not move to the radio and back"
 forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }
 
+[marker."SELFTEST: wlan sim scan ok"]
+phase = "net"
+proves = "the radio looked for other networks while it was in this one, and no echo through it waited longer than 250 ms for its answer; the number is the longest wait"
+emit_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
+[marker."SELFTEST: wlan sim scan FAIL"]
+phase = "net"
+proves = "an echo was lost or waited too long while the radio looked around, or the scan never ended"
+forbidden_when = { profile = ["wlan-sim", "wlan-sim-again"] }
+
 [marker."SELFTEST: wlan sim restart ok"]
 phase = "net"
 proves = "the radio's driver ended, the cable's right behind it, and init started exactly one other radio driver, which joined the known network by itself and got its lease confirmed; the cable is back too"

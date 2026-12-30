@@ -31,6 +31,8 @@ Store ConnStore {
     // The network whose passphrase is being typed, and the one last asked for from here.
     wlanAsked: Str = "",
     wlanTried: Str = "",
+    // It is looked for: the radio did not hear it yet, and the connection there is stays meanwhile.
+    wlanSeeks: Bool = false,
     wlanSecret: Str = "",
     wlanShowSecret: Bool = false,
     // What the switch's next write says, and what airplane mode found: "on" | "off".
@@ -74,6 +76,9 @@ reduce WlanEvent {
         state.wlanName = name;
         state.wlanIcon = icon;
         state.wlanNets = nets;
+        if status == "joining" || fault != "" {
+            state.wlanSeeks = false;
+        }
     },
 }
 
@@ -129,6 +134,7 @@ reduce ConnEvent {
     WlanScan => state.wlanError = 0,
     WlanJoin(id) => {
         state.wlanTried = id;
+        state.wlanSeeks = true;
         state.wlanAsked = "";
         state.wlanError = 0;
     },
@@ -144,6 +150,8 @@ reduce ConnEvent {
         state.wlanError = 0;
     },
     WlanUnask => {
+        state.wlanTried = "";
+        state.wlanSeeks = false;
         state.wlanAsked = "";
         state.wlanSecret = "";
         state.wlanShowSecret = false;
@@ -161,7 +169,10 @@ reduce ConnEvent {
         state.wlanError = 0;
     },
     // What was typed stays, so a wrong form can be put right.
-    WlanRefused(code) => state.wlanError = code,
+    WlanRefused(code) => {
+        state.wlanError = code;
+        state.wlanSeeks = false;
+    },
 }
 
 @effect on ToggleWifi {

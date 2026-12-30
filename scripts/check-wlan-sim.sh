@@ -5,8 +5,9 @@
 # CONTEXT: The simulated radio's lanes against a UART log (TASK-0249 P3, TASK-0378, RFC-0136,
 #          RFC-0137). Every step is the cause of the next: the driver is known to the stack, its
 #          network is joined (the lane's user saves it, or the machine knew it), a lease on the
-#          second interface, the default way to the radio and back, the radio's driver ended, the
-#          new one known to the stack under another number and to every app that followed the old
+#          second interface, the default way to the radio and back, a look around that leaves no hole
+#          in the connection and hears every network the first one heard, the radio's driver ended,
+#          the new one known to the stack under another number and to every app that followed the old
 #          one, joined again; the network silent for twenty seconds and joined again within ten of its
 #          return. Then the login password (TASK-0107, TASK-0108): set and asked for a passphrase, or
 #          asked at the next boot's greeter, a wrong one first. And what must not be there: a name in
@@ -17,7 +18,8 @@
 # API_STABILITY: Unstable
 # TEST_COVERAGE: --self-test (both lanes good; a step missing; WPA2 for WPA3; two steps swapped; one app that did
 #          not follow; a name in the log; a passphrase in hex; the second boot asked a user; a late
-#          return; a login before the wrong one was refused; the radio told to an app before a login)
+#          return; a login before the wrong one was refused; the radio told to an app before a login; a
+#          look around in a network that heard less than the first)
 #
 # Usage: check-wlan-sim.sh --lane join|again [--log <uart.log>] · check-wlan-sim.sh --self-test
 # Exit:  0 as the contracts say · 1 a step failed · 2 usage
@@ -61,6 +63,8 @@ virtionetd: selftest crash requested (
 net: default route if=1 medium=wlan
 net: default route if=0 medium=eth
 SELFTEST: wlan sim default ok
+wlansimd: scan done (n=
+SELFTEST: wlan sim scan ok (hole_ms=
 wlansimd: selftest crash requested (
 net: link down (driver gone) if=1
 netstackd: radio desk (gen=3)
@@ -136,6 +140,14 @@ check() {
     echo "  [FAIL] an address $back ms after the access points returned, want $BACK_MS at most"
     fails=$((fails + 1))
   fi
+  # The look around from inside a network, last before its proof, hears as many as the first scan.
+  local heard inside
+  heard=$(sed -n 's/.*wlansimd: scan done (n=\([0-9]*\).*/\1/p' "$log" | head -1)
+  inside=$(sed '/SELFTEST: wlan sim scan ok/q' "$log" | sed -n 's/.*wlansimd: scan done (n=\([0-9]*\).*/\1/p' | tail -1)
+  if [[ -n "$heard" && "${inside:-0}" -lt "$heard" ]]; then
+    echo "  [FAIL] ${inside:-0} network(s) heard from inside one, the first scan heard $heard"
+    fails=$((fails + 1))
+  fi
   if grep -aE "wlansimd: (join failed|looks over)" "$log"; then
     echo "  [FAIL] a join failed or the looks were given up"
     fails=$((fails + 1))
@@ -170,9 +182,10 @@ self_test() {
   local dir good_join good_again bad=0
   dir="$(mktemp -d)"
   trap 'rm -rf "$dir"' RETURN
-  steps_of join | sed 's/^/x /; s/back ok (after_ms=$/&4100)/' > "$dir/join"
+  local numbers='s/^/x /; s/back ok (after_ms=$/&4100)/; s/scan done (n=$/&5 ms=9)/'
+  { echo "wlansimd: scan done (n=5 ms=9)"; steps_of join | sed "$numbers"; } > "$dir/join"
   printf 'apphost: wlan watched (gen=%s)\n' 1 1 3 3 >> "$dir/join"
-  steps_of again | sed 's/^/x /; s/back ok (after_ms=$/&4100)/' > "$dir/again"
+  { echo "wlansimd: scan done (n=5 ms=9)"; steps_of again | sed "$numbers"; } > "$dir/again"
   printf '%s\n' 'settingsd: load networks (n=1)' 'keystored: vault ready (items=1 root=software)' \
     'apphost: wlan watched (gen=3)' >> "$dir/again"
   good_join="$dir/join"
@@ -210,8 +223,10 @@ self_test() {
   expect 1 "the radio told to an app before a login" again "$dir/early"
   { cat "$good_join"; echo "keystored: 647269667477 6f6f64" | tr -d ' '; } > "$dir/typed"
   expect 1 "a password in hex" join "$dir/typed"
+  sed 's/^x \(wlansimd: scan done (n=\)5/x \14/' "$good_join" > "$dir/deaf"
+  expect 1 "a look around that heard less from inside a network" join "$dir/deaf"
   [[ "$bad" -eq 0 ]] || return 1
-  echo "[PASS] check-wlan-sim self-test (13 cases)"
+  echo "[PASS] check-wlan-sim self-test (14 cases)"
 }
 
 if [[ "$SELF_TEST" == "1" ]]; then

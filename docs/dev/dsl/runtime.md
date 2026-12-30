@@ -162,7 +162,7 @@ socket and no `WlanEvent`.
 needs `nexus.permission.NETWORK`, and the policy service must grant the app `net.survey` — which
 networks are in reach says where someone is. `radio` is `"absent"` (this machine has no WiFi, or its
 driver is gone: show nothing), `"off"` or `"on"`; `status` is `"idle"`, `"scanning"`, `"joining"`,
-`"joined"` or `"failed"`; `error` says why the last attempt failed (`"wrong-key"`,
+`"joined"` or `"failed"`; `error` says why the last attempt failed, with `"joined"` too: the network the user named, while the radio stayed on another (`"wrong-key"`,
 `"not-in-reach"`, `"refused"`, `"timeout"`, `"unsupported"`, `"rules"`, or `""`); `name` and
 `icon` (its strength as a symbol: `wifi`, `wifi.2`, `wifi.1`, or `""` = none) are the joined
 network's. A `WlanNet` is `id` (its stable key, and what [`svc.wlan`](services.md) takes), `name`,

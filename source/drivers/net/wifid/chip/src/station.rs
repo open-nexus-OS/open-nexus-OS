@@ -70,6 +70,7 @@ pub fn begin<B: Bus>(
     commands: &mut Commands,
     address: [u8; 6],
 ) -> Result<(Member, Sent), Error> {
+    io.wr32(MGNT_FLTR, TO_STATION)?;
     port(io, None)?;
     rows(io)?;
     // Not held: nobody of the 128 stations is, in four words, and in four more who is meant.

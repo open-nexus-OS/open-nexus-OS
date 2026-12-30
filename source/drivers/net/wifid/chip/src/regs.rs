@@ -283,8 +283,11 @@ pub const RX_FILTER_OWN: u32 = 0x86;
 pub const CTRL_FLTR: u32 = 0xCE24;
 pub const MGNT_FLTR: u32 = 0xCE28;
 pub const DATA_FLTR: u32 = 0xCE2C;
-/// Every kind of the filter's frames to the host.
+/// Every kind of the filter's frames to the host: two bits a kind, 0 drops it.
 pub const TO_HOST: u32 = 0x5555_5555;
+/// The management frames a station reads: not what is said to an access point (kinds 0, 2 and 4:
+/// asking to join, to join again, who is there), nor what networks without one say (9).
+pub const TO_STATION: u32 = TO_HOST & !(0b11 | 0b11 << 4 | 0b11 << 8 | 0b11 << 18);
 pub const ADDR_CAM_CTRL: u32 = 0xCE34;
 pub const ADDR_CAM_RANGE_MASK: u32 = 0xFF << 16;
 pub const ADDR_CAM_CLR: u32 = 1 << 8;

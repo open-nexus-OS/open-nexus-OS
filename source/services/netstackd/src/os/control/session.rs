@@ -173,7 +173,7 @@ impl<K: Sys> Stack<K> {
         }
         for place in session.socks.iter_mut() {
             if let Some(entry) = place.take() {
-                self.drop_sock(now, entry.sock);
+                self.drop_sock(now, session.sender, entry.sock);
             }
         }
         // A ping still out ends in the engine; its result finds no record and is dropped.
@@ -186,13 +186,13 @@ impl<K: Sys> Stack<K> {
         self.sys.close(session.events.endpoint);
     }
 
-    /// Closes what a socket holds in the engine.
-    pub(crate) fn drop_sock(&mut self, now: u64, sock: Sock) {
+    /// Closes what a socket of `sender` holds in the engine.
+    pub(crate) fn drop_sock(&mut self, now: u64, sender: u64, sock: Sock) {
         match sock {
-            Sock::Tcp(tcp) => self.release_tcp(now, tcp.r, &tcp.phase),
+            Sock::Tcp(tcp) => self.release_tcp(now, sender, tcp.r, &tcp.phase),
             Sock::Listener(listener) => {
                 for place in &listener.places {
-                    self.release_tcp(now, place.r, &place.phase);
+                    self.release_tcp(now, sender, place.r, &place.phase);
                 }
             }
             Sock::Udp(udp) => {
@@ -204,8 +204,9 @@ impl<K: Sys> Stack<K> {
 
     /// A TCP socket nobody names any more. A connection that still stands is reset — or, when
     /// its client asked for FIN, given [`LINGER_NS`] to finish — before its library socket and
-    /// object go; the turn's sweep closes it.
-    pub(crate) fn release_tcp(&mut self, now: u64, r: TcpRef, phase: &Phase) {
+    /// object go; the turn's sweep closes it. Until then the object counts against `sender`'s
+    /// sessions (`budget::held`).
+    pub(crate) fn release_tcp(&mut self, now: u64, sender: u64, r: TcpRef, phase: &Phase) {
         self.owners.clear_tcp(r);
         let quiet = matches!(
             self.engine.tcp_state(r),
@@ -225,7 +226,7 @@ impl<K: Sys> Stack<K> {
             let _ = self.engine.tcp_abort(r);
         }
         let until = now.saturating_add(LINGER_NS);
-        self.lingering.push(Linger { r, until, aborted: !graceful });
+        self.lingering.push(Linger { r, sender, until, aborted: !graceful });
         if graceful {
             self.note_deadline(until);
         }
@@ -248,6 +249,7 @@ impl<K: Sys> Stack<K> {
             malformed: c.malformed.wrapping_add(c.unknown_frames),
             overflow: self.sessions.iter().fold(0, |n, s| n.wrapping_add(s.events.overflow())),
             unsolicited: self.engine.udp_unsolicited(),
+            smaller: c.smaller,
         }
     }
 }
