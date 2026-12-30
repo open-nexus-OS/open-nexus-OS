@@ -33,7 +33,7 @@ jobs:
     name: lint (just check)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # device-tree-compiler: `just board-goldens` compiles each board tree (TASK-0260B).
       - name: Install system deps (capnproto, just, dtc)
         run: sudo apt-get update && sudo apt-get install -y capnproto device-tree-compiler just
@@ -45,7 +45,7 @@ jobs:
           toolchain: nightly-2026-11-07
           components: rustfmt, clippy
       - name: Cargo cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -56,7 +56,7 @@ jobs:
       # scripts/fetch-fonts.sh). Cached so the fetch is a checksum no-op on
       # warm runs instead of a re-download per job.
       - name: Font cache (pinned Noto Sans CJK)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: resources/fonts/noto
           key: ${{ runner.os }}-fonts-${{ hashFiles('scripts/fetch-fonts.sh') }}
@@ -72,7 +72,7 @@ jobs:
     name: host tests (just test-host + test-e2e)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install system deps (capnproto, just)
         run: sudo apt-get update && sudo apt-get install -y capnproto just
       - name: Install Rust (pinned nightly-2026-11-07)
@@ -80,7 +80,7 @@ jobs:
         with:
           toolchain: nightly-2026-11-07
       - name: Cargo cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -91,7 +91,7 @@ jobs:
       # scripts/fetch-fonts.sh). Cached so the fetch is a checksum no-op on
       # warm runs instead of a re-download per job.
       - name: Font cache (pinned Noto Sans CJK)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: resources/fonts/noto
           key: ${{ runner.os }}-fonts-${{ hashFiles('scripts/fetch-fonts.sh') }}
@@ -104,7 +104,7 @@ jobs:
     name: miri (just miri-strict + miri-fs)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install system deps (capnproto, just)
         run: sudo apt-get update && sudo apt-get install -y capnproto just
       - name: Install Rust (nightly + miri)
@@ -113,7 +113,7 @@ jobs:
           toolchain: nightly-2026-11-07
           components: miri, rust-src
       - name: Cargo cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -129,7 +129,7 @@ jobs:
     name: deadcode (just deadcode)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install system deps (ripgrep, just)
         run: sudo apt-get update && sudo apt-get install -y ripgrep just
       - name: just deadcode
@@ -139,7 +139,7 @@ jobs:
     name: kernel (just build-kernel + lint-kernel + test-kernel)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install system deps (capnproto, just)
         run: sudo apt-get update && sudo apt-get install -y capnproto just
       - name: Install Rust (nightly, riscv target + build-std)
@@ -149,7 +149,7 @@ jobs:
           targets: riscv64gc-unknown-none-elf, riscv64imac-unknown-none-elf
           components: rust-src, clippy
       - name: Cargo cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -168,7 +168,7 @@ jobs:
     needs: host-tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install system deps (qemu, capnproto, mold, just, ripgrep)
         run: |
           sudo apt-get update
@@ -191,7 +191,7 @@ jobs:
           targets: riscv64gc-unknown-none-elf, riscv64imac-unknown-none-elf
           components: llvm-tools-preview, rust-src
       - name: Cargo cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -202,7 +202,7 @@ jobs:
       # scripts/fetch-fonts.sh). Cached so the fetch is a checksum no-op on
       # warm runs instead of a re-download per job.
       - name: Font cache (pinned Noto Sans CJK)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: resources/fonts/noto
           key: ${{ runner.os }}-fonts-${{ hashFiles('scripts/fetch-fonts.sh') }}
@@ -211,6 +211,11 @@ jobs:
       # because it shells out to scripts/qemu-test.sh directly.
       - name: just inputs
         run: just inputs
+      # The lane's time and TLS servers are `nx lab …` (RFC-0131, RFC-0129). The
+      # harness starts target/debug/nx but does not build it; without it the
+      # TLS probes can only fail.
+      - name: Build nx (the lane's lab servers)
+        run: cargo build -p nx
       # `headless` is the CI profile (justfile: `ci-os-headless`): full service
       # chain, display phases truncated (GitHub runners have no display/GPU
       # backend). `full` expects visible/display markers and is for local
@@ -229,7 +234,7 @@ jobs:
         run: just ci-os-smp
       - name: Upload run logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: qemu-run-logs
           # Logs land in build/logs/<profile>--<timestamp>/ (uart.log,
